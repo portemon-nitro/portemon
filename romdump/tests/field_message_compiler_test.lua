@@ -32,7 +32,6 @@ local function sourceReferenceBankIds()
     ids[assert(bankId)] = true
   end
   ids[MenuProtocol.STANDARD_MESSAGE_BANK] = true
-  ids[BattlePresentationSources.MESSAGE_BANKS.scriptController] = true
   -- The in-field Start Menu labels resolve from this bank through the
   -- protocol constant; see FieldMessageCompiler's required bank set.
   ids[MenuProtocol.START_MENU_MESSAGE_BANK] = true
