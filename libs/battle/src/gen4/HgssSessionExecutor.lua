@@ -1181,62 +1181,6 @@ local function statusAdjustedSpeed(speed, combatantId, mon, bridge)
   return speed
 end
 
--- Applies the native physical-attack interaction for abilities answering
--- the attack checkpoint while statused (the resilient boost being the
--- current case): the holder keeps that passive ratio. Burn itself never
--- reshapes the attack stat here; the canonical damage owner halves
--- post-division damage instead. Ability meaning stays in the passive
--- families.
----@param attacker table<string, integer> live attacker level and battle stats under adjustment
----@param combatantId integer holder combatant under the checkpoint
----@param mon unknown battle-local mon record carrying ability and condition
----@param category unknown executing move category selecting the split
----@param bridge NativePassiveBridge live passive composition for the holder
-local function statusAdjustedAttack(attacker, combatantId, mon, category, bridge)
-  if category ~= "physical" then
-    return
-  end
-  local _, conditionKey = statusFacts(mon)
-  local boost = bridge:statRatio(combatantId, "attack", conditionKey ~= nil, "physical")
-  if boost ~= nil then
-    attacker.attack = math.floor((attacker.attack * boost.numerator) / boost.denominator)
-  end
-end
-
--- Applies the native defense interaction for abilities answering the
--- defense checkpoint while statused (the scale mail being the current
--- case): the holder keeps that passive ratio on the staged category
--- stat. Ability meaning stays in the passive families.
----@param defender table<string, integer> live defender level and battle stats under adjustment
----@param combatantId integer holder combatant under the checkpoint
----@param mon unknown battle-local mon record carrying ability and condition
----@param category unknown executing move category selecting the split
----@param bridge NativePassiveBridge live passive composition for the holder
-local function statusAdjustedDefense(defender, combatantId, mon, category, bridge)
-  local stat = nil
-  if category == "physical" then
-    stat = "defense"
-  elseif category == "special" then
-    stat = "specialDefense"
-  end
-  if stat == nil then
-    return
-  end
-  local _, conditionKey = statusFacts(mon)
-  local boost = bridge:statRatio(combatantId, stat --[[@as string]], conditionKey ~= nil, nil)
-  if boost ~= nil then
-    defender[
-      stat --[[@as string]]
-    ] = math.floor(
-      (
-        defender[
-          stat --[[@as string]]
-        ] * boost.numerator
-      ) / boost.denominator
-    )
-  end
-end
-
 -- Native held items halving battle Speed: Macho Brace, Iron Ball, and
 -- all six power training items. Source reference:
 -- sSpeedHalvingItemEffects in src/battle/overlay_12_0224E4FC.c.
@@ -1548,7 +1492,7 @@ end
 ---@param defenderStages table<string, integer> live defender battle-local stages
 ---@param category unknown executing move category selecting the stat pair
 ---@param moveName string executing move identity under the error context
----@return table<string, integer> move-frame combat facts for the staged arithmetic
+---@return table<string, unknown> move-frame combat facts for the staged arithmetic
 local function combatPair(
   attacker,
   attackerRaw,
@@ -1768,6 +1712,25 @@ function StrikeFacts.duel(state, userId, foeId, moveFacts, pursuitInterruption)
     revengeAny = lastAny,
     followMeTarget = followMeTarget,
   }
+end
+
+function StrikeFacts.retaliationRecipient(state, userId, targetId, moveFacts, pursuitInterruption, factKey)
+  local duel = StrikeFacts.duel(state, userId, targetId, moveFacts, pursuitInterruption)
+  local answer = duel[factKey]
+  if type(answer) ~= "table" then
+    return nil
+  end
+  local recipient = answer.attacker --[[@as integer]]
+  local followMe = duel.followMeTarget
+  if
+    type(followMe) == "number"
+    and BattleState.combatant(state, followMe).hp > 0
+    and BattleState.participant(state, BattleState.combatant(state, followMe).participant --[[@as integer]]).side
+      == BattleState.participant(state, BattleState.combatant(state, recipient).participant --[[@as integer]]).side
+  then
+    recipient = followMe
+  end
+  return recipient
 end
 
 -- Beat Up party facts: the defender base defense plus the eligible
@@ -2609,8 +2572,6 @@ local function strikeCombatFacts(state, combatant, defender, speciesFacts, categ
   for _, key in ipairs({ "attack", "defense", "specialAttack", "specialDefense" }) do
     attackerStats[key] = StatStages.effective(attackerRaw[key], attackerStages[key], key)
   end
-  statusAdjustedAttack(attackerStats, combatant.id --[[@as integer]], combatant.mon, "physical", bridge)
-  statusAdjustedAttack(attackerStats, combatant.id --[[@as integer]], combatant.mon, "special", bridge)
   local defenderStats = projectCombatant(defender, speciesFacts, bridge, state)
   local defenderRaw, liveDefenderStages = unstagedCombatant(defender, speciesFacts)
   local defenderStages = {} ---@type table<string, integer>
@@ -2632,9 +2593,17 @@ local function strikeCombatFacts(state, combatant, defender, speciesFacts, categ
   for _, key in ipairs({ "attack", "defense", "specialAttack", "specialDefense" }) do
     defenderStats[key] = StatStages.effective(defenderRaw[key], defenderStages[key], key)
   end
-  statusAdjustedDefense(defenderStats, defender.id --[[@as integer]], defender.mon, "physical", bridge)
-  statusAdjustedDefense(defenderStats, defender.id --[[@as integer]], defender.mon, "special", bridge)
   local _, attackerCondition = statusFacts(combatant.mon)
+  local _, defenderCondition = statusFacts(defender.mon)
+  local statusAttackModifier =
+    bridge:statRatio(combatant.id --[[@as integer]], "attack", attackerCondition ~= nil, "physical")
+  local physicalDefenseModifier = nil
+  local specialDefenseModifier = nil
+  if attackerAbility ~= "MOLD_BREAKER" then
+    physicalDefenseModifier = bridge:statRatio(defender.id --[[@as integer]], "defense", defenderCondition ~= nil, nil)
+    specialDefenseModifier =
+      bridge:statRatio(defender.id --[[@as integer]], "specialDefense", defenderCondition ~= nil, nil)
+  end
   -- Called moves resolve after this projection, while HGSS CalcMoveDamage
   -- selects the stat pair from the executed move's category.
   local factsByCategory = {
@@ -2659,17 +2628,35 @@ local function strikeCombatFacts(state, combatant, defender, speciesFacts, categ
       moveName
     ),
   }
+  if attackerAbility == "HUGE_POWER" or attackerAbility == "PURE_POWER" then
+    factsByCategory.physical.earlyAttackModifier = statusAttackModifier
+  else
+    factsByCategory.physical.statusAttackModifier = statusAttackModifier
+  end
+  factsByCategory.physical.statusDefenseModifier = physicalDefenseModifier
+  factsByCategory.special.statusDefenseModifier = specialDefenseModifier
+  local facts = combatPair(
+    attackerStats,
+    attackerRaw,
+    attackerStages,
+    defenderStats,
+    defenderRaw,
+    defenderStages,
+    category,
+    moveName
+  )
+  if category == "physical" then
+    if attackerAbility == "HUGE_POWER" or attackerAbility == "PURE_POWER" then
+      facts.earlyAttackModifier = statusAttackModifier
+    else
+      facts.statusAttackModifier = statusAttackModifier
+    end
+    facts.statusDefenseModifier = physicalDefenseModifier
+  elseif category == "special" then
+    facts.statusDefenseModifier = specialDefenseModifier
+  end
   return {
-    facts = combatPair(
-      attackerStats,
-      attackerRaw,
-      attackerStages,
-      defenderStats,
-      defenderRaw,
-      defenderStages,
-      category,
-      moveName
-    ),
+    facts = facts,
     factsByCategory = factsByCategory,
     attackerStats = attackerStats,
     defenderStats = defenderStats,
@@ -2752,6 +2739,12 @@ local function recipientStrikeFacts(
   local targets = {} ---@type table<integer, table<string, unknown>>
   local targetFacts = {} ---@type table<integer, table<string, unknown>>
   local defenderTypes = {} ---@type table<integer, string[]>
+  for _, positionId in ipairs(state.positionOrder) do
+    local occupant = BattleState.position(state, positionId).occupant
+    if occupant ~= nil then
+      defenderTypes[occupant] = combatantTypes(BattleState.combatant(state, occupant), speciesFacts, state)
+    end
+  end
   local genders = {} ---@type table<integer, string>
   local userGender = genderOf(userMon, speciesFacts)
   if userGender ~= nil then
@@ -2830,7 +2823,6 @@ local function recipientStrikeFacts(
       foeSpecies = foeSpecies,
       foeTransformed = NativePassiveBridge.wrap(state):hasVolatile(defenderId, "TRANSFORM"),
     }
-    defenderTypes[defenderId] = combatantTypes(defender, speciesFacts, state)
     targets[#targets + 1] = { combatant = defenderId }
     if head == nil then
       head = defenderId
@@ -2863,6 +2855,7 @@ local function recipientStrikeFacts(
     weather = sharedWeather,
     weatherSuppressed = sharedWeatherSuppressed,
     terrain = (state.environment --[[@as table<string, unknown>]]).terrain or "plain",
+    attackerTypes = combatantTypes(combatant, speciesFacts, state),
   }
 end
 
@@ -3041,6 +3034,25 @@ local function volatileTrapOf(state, combatantId, speciesFacts)
   return nil
 end
 
+---@param typeMap table<integer, string[]>? semantic types per active combatant
+---@param combatantId integer combatant identity under the poison typing check
+---@return boolean whether the combatant has the poison type
+local function hasPoisonType(typeMap, combatantId)
+  if type(typeMap) ~= "table" then
+    return false
+  end
+  local types = (typeMap --[[@as table<integer, string[]>]])[combatantId]
+  if type(types) ~= "table" then
+    return false
+  end
+  for _, typeEntry in ipairs(types) do
+    if type(typeEntry) == "string" and typeEntry:lower() == "poison" then
+      return true
+    end
+  end
+  return false
+end
+
 -- Checkpoint facts shared by one holder's innate answers: the entry
 -- token and species materialize the ephemeral instances while the clock,
 -- live health, condition, sky, and ability travel as handler facts.
@@ -3119,21 +3131,7 @@ local function innateFactsFor(state, context, health, ceilings, combatantId, typ
       focused = typed:hasBattleEffect(combatantId, "focusenergy"),
       infatuated = typed:hasBattleEffect(combatantId, "infatuation"),
       ppZero = ppZero,
-      isPoisonType = (function()
-        if type(typeMap) ~= "table" then
-          return false
-        end
-        local types = (typeMap --[[@as table<integer, string[]>]])[combatantId]
-        if type(types) ~= "table" then
-          return false
-        end
-        for _, typeEntry in ipairs(types) do
-          if type(typeEntry) == "string" and typeEntry:lower() == "poison" then
-            return true
-          end
-        end
-        return false
-      end)(),
+      isPoisonType = hasPoisonType(typeMap, combatantId),
       weather = weatherSuppressed(state) and "none" or activeWeather(state),
       residual = true,
       stream = state.rng,
@@ -4653,20 +4651,52 @@ function StrikeFacts.redrawCalledTargets(state, combatant, actor, payload, strea
     error(unknownRangeError(drawn, drawnFacts))
   end
   drawnPolicy = effectivePolicy(state, actor.combatant --[[@as integer]], drawnPolicy)
-  if drawnPolicy == started.policy then
+  local retaliationKey = nil
+  if drawn == "COUNTER" then
+    retaliationKey = "revengePhysical"
+  elseif drawn == "MIRROR_COAT" then
+    retaliationKey = "revengeSpecial"
+  elseif drawn == "METAL_BURST" then
+    retaliationKey = "revengeAny"
+  end
+  if drawnPolicy == started.policy and retaliationKey == nil then
     return nil
   end
   local drawnCategory = type(drawnFacts) == "table" and (drawnFacts --[[@as table<string, unknown>]]).category or nil
-  local redrawn = resolveStrikeRecipients(
-    state,
-    actor.combatant --[[@as integer]],
-    drawnPolicy,
-    payload.target --[[@as table<string, unknown>]],
-    stream
-  )
+  local redrawn = {} ---@type integer[]
+  if drawnPolicy == started.policy then
+    for _, target in
+      ipairs(node.targets --[[@as table<integer, table<string, unknown>>]])
+    do
+      redrawn[#redrawn + 1] = target.combatant --[[@as integer]]
+    end
+  else
+    redrawn = resolveStrikeRecipients(
+      state,
+      actor.combatant --[[@as integer]],
+      drawnPolicy,
+      payload.target --[[@as table<string, unknown>]],
+      stream
+    )
+  end
   if #redrawn == 0 then
     frame.failed = "no-targets"
     return nil
+  end
+  frame.retaliationPrepared = false
+  if retaliationKey ~= nil then
+    local recipient = StrikeFacts.retaliationRecipient(
+      state,
+      actor.combatant --[[@as integer]],
+      redrawn[1],
+      started.moveFacts,
+      false,
+      retaliationKey
+    )
+    if recipient ~= nil then
+      redrawn = { recipient }
+      frame.retaliationPrepared = true
+    end
   end
   local rebuilt =
     recipientStrikeFacts(state, combatant, redrawn, started.speciesFacts, drawnCategory, drawn, started.moveFacts)
@@ -6239,8 +6269,34 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     if #targetIds == 0 then
       return
     end
-    local executionActorId = actor.combatant --[[@as integer]]
+    local pressureExtraPp =
+      NativeAbilitySupport.handlers.pressureCost(state, actor.combatant --[[@as integer]], targetIds)
+    local retaliationPrepared = false
     local selectedTarget = payload.target --[[@as table<string, unknown>]]
+    local retaliationKey = nil
+    if moveName == "COUNTER" then
+      retaliationKey = "revengePhysical"
+    elseif moveName == "MIRROR_COAT" then
+      retaliationKey = "revengeSpecial"
+    elseif moveName == "METAL_BURST" then
+      retaliationKey = "revengeAny"
+    end
+    if retaliationKey ~= nil then
+      local recipient = StrikeFacts.retaliationRecipient(
+        state,
+        actor.combatant --[[@as integer]],
+        targetIds[1],
+        moveFacts,
+        pursuitInterruption,
+        retaliationKey
+      )
+      if recipient ~= nil then
+        targetIds = { recipient }
+        selectedTarget = { kind = "combatant", combatant = recipient }
+        retaliationPrepared = true
+      end
+    end
+    local executionActorId = actor.combatant --[[@as integer]]
     local MoveInterference = require("libs.battle.src.gen4.NativeMoveInterference")
     local redirectOrder = NativeAbilitySupport.combatantsAtPositions(
       state,
@@ -6254,7 +6310,8 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         moveName,
         executionActorId,
         targetIds,
-        moveFlags --[[@as table<string, unknown>]]
+        moveFlags --[[@as table<string, unknown>]],
+        redirectOrder
       )
     end
     if interception ~= nil then
@@ -6320,7 +6377,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         interception.redirectMoveType = redirected.moveType
       end
     end
-    local chargeBoost = sequenceState ~= nil and sequenceState.electricBoost == true
+    local chargeBoost = context:hasBattleEffect(executionActorId, "charge")
     local category = type(moveRecord) == "table" and (moveRecord --[[@as table<string, unknown>]]).category or nil
     -- One strike-facts projection keeps the turn closure inside its
     -- upvalue budget: every recipient's staged pair, types, speeds,
@@ -6337,15 +6394,6 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       moveFacts,
       payload.pursuitInterruption == true
     )
-    local pressureTargets = {} ---@type integer[]
-    for _, target in
-      ipairs(strike.targets --[[@as table<integer, table<string, unknown>>]])
-    do
-      local targetId = (target --[[@as table<string, unknown>]]).combatant
-      assert(type(targetId) == "number", "pressure targets carry combatant identities")
-      pressureTargets[#pressureTargets + 1] = targetId --[[@as integer]]
-    end
-    local pressureExtraPp = NativeAbilitySupport.handlers.pressureCost(state, executionActorId, pressureTargets)
     local facts = strike.facts
     local attackerAbility = strike.attackerAbility
     local attackerCondition = strike.attackerCondition
@@ -6375,6 +6423,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     -- hidden power, the distinct-move history for last resort, and the
     -- beat-up party. Absent facts fail in their handler, never default.
     local user = StrikeFacts.user(state, executionActor, userMon)
+    local executionSide = BattleState.participant(state, effectiveCombatant.participant --[[@as integer]]).side
     -- Magic Coat and Snatch run after the selected actor's native move
     -- failure checks. Interception changes who executes the move, but it
     -- does not move those earlier legality checks to the interceptor.
@@ -6425,6 +6474,62 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
             moveKeysOf(opponent.mon --[[@as table<string, unknown>]])
         end
       end
+    end
+    local function refreshStrikeFactsFor(defenderId, executedMove)
+      local executedMoveKey = executedMove --[[@as string]]
+      local executedFacts = moveFacts[executedMoveKey]
+      return recipientStrikeFacts(state, effectiveCombatant, {
+        defenderId --[[@as integer]],
+      }, speciesFacts, executedFacts.category, executedMoveKey, moveFacts, payload.pursuitInterruption == true)
+    end
+    local hitEntryCheckpointSettled = false
+    local function settleHitCheckpoint(defenderId, phase, executedMove)
+      local order
+      if phase == "entry" then
+        hitEntryCheckpointSettled = true
+        order = NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions)
+        NativeAbilitySupport.settlePostAction(state, speciesFacts, moveFacts, chart, order)
+      elseif phase == "target_items" then
+        order = { executionActorId, defenderId }
+      else
+        assert(phase == "field_sweep", "strikes settle only native after-hit phases")
+        order = NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions)
+      end
+      NativeAbilitySupport.settleEntryStatusCures(state, order)
+      if phase == "entry" then
+        ResidualAnswers.midTurn(state, BattleContext.wrap(state), speciesFacts, moveFacts, nil, {}, nil, order, true)
+        return
+      end
+      ResidualAnswers.midTurn(state, BattleContext.wrap(state), speciesFacts, moveFacts, executionActorId, {
+        defenderId --[[@as integer]],
+      }, phase == "field_sweep" and executedMove == "U_TURN" and executionActorId or nil, order, true)
+    end
+    local function spreadTargetCount(defenderId, executedMove)
+      local executedMoveKey = executedMove --[[@as string]]
+      local move = moveFacts[executedMoveKey]
+      local range = move.range
+      if range ~= 4 and range ~= 8 then
+        return 1
+      end
+      local count = 0
+      for _, positionId in
+        ipairs(state.positionOrder --[[@as integer[] ]])
+      do
+        local occupant = BattleState.position(state, positionId).occupant
+        if
+          occupant ~= nil
+          and ((range == 8 and occupant ~= defenderId) or (range == 4 and occupant ~= executionActorId))
+        then
+          local candidate = BattleState.combatant(state, occupant)
+          if candidate.hp > 0 then
+            local side = BattleState.participant(state, candidate.participant --[[@as integer]]).side
+            if range == 8 or side ~= executionSide then
+              count = count + 1
+            end
+          end
+        end
+      end
+      return count
     end
     local inputs = {
       actionId = action.id,
@@ -6483,30 +6588,24 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       beatup = strike.beatup,
       chargeBoost = chargeBoost,
       helpingHand = BattleContext.wrap(state):hasBattleEffect(executionActorId, "helpinghand"),
+      gravity = NativeAbilitySupport.fieldActive(state, "gravity"),
+      refreshStrikeFacts = refreshStrikeFactsFor,
+      settleHitCheckpoint = settleHitCheckpoint,
+      spreadTargetCount = spreadTargetCount,
     }
     local node = MoveExecution.start(inputs)
     if pursuitInterruption then
       (node.locals --[[@as table<string, unknown>]]).pursuitInterruption = true
     end
-    local executedFacts = type(node.executingMove) == "string" and moveFacts[node.executingMove] or nil
     local nodeLocals = node.locals --[[@as table<string, unknown>]]
     if
-      chargeBoost
-      and nodeLocals.failed == nil
-      and type(executedFacts) == "table"
-      and (executedFacts --[[@as table<string, unknown>]]).moveType == "electric"
+      nodeLocals.failed == nil
+      and (node.executingMove == "EXPLOSION" or node.executingMove == "SELFDESTRUCT")
+      and NativeAbilitySupport.handlers.preventExplosion(state, context, executionActorId)
     then
-      local function consumeElectricBoost(current)
-        current.electricBoost = nil
-        return current
-      end
-      require("libs.battle.src.gen4.SequenceMoveState").update(
-        context,
-        executionActorId,
-        { kind = "charge", combatant = executionActorId },
-        consumeElectricBoost
-      )
+      nodeLocals.failed = "damp"
     end
+    nodeLocals.retaliationPrepared = retaliationPrepared
     if interception ~= nil and nodeLocals.failed == nil then
       local redirectAbility = interception.redirectAbility
       if type(redirectAbility) == "string" then
@@ -6546,6 +6645,29 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         node = node,
         policy = policy,
       }) or settledTargets
+    end
+    local executed = node.executingMove
+    if
+      nodeLocals.failed == nil
+      and nodeLocals.retaliationPrepared == true
+      and (executed == "COUNTER" or executed == "MIRROR_COAT" or executed == "METAL_BURST")
+    then
+      local pressureTargetIds = {} ---@type integer[]
+      for _, target in ipairs(settledTargets) do
+        pressureTargetIds[#pressureTargetIds + 1] = target.combatant --[[@as integer]]
+      end
+      local latePressure = NativeAbilitySupport.handlers.pressureCost(state, executionActorId, pressureTargetIds)
+      local slotIndex = node.ppOwnerSlot
+      if latePressure > 0 and type(slotIndex) == "number" then
+        local slot = (ppOwnerMoves --[[@as table<integer, table<string, unknown>>]])[slotIndex + 1]
+        assert(type(slot) == "table" and type(slot.pp) == "number", "retaliation PP checkpoint owns its selected slot")
+        for _ = 1, latePressure do
+          if slot.pp <= 0 then
+            break
+          end
+          slot.pp = slot.pp - 1
+        end
+      end
     end
     StrikeFacts.recordHistory(state, executionActor, node, settledTargets)
     -- The terminal step drops the executed identity, so the streak
@@ -6613,7 +6735,9 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       departs = #eligibleReserves(state, leaver.participant --[[@as integer]], claimed) > 0
     end
     local postActionOrder = NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions)
-    NativeAbilitySupport.settlePostAction(state, speciesFacts, moveFacts, chart, postActionOrder)
+    if not hitEntryCheckpointSettled then
+      NativeAbilitySupport.settlePostAction(state, speciesFacts, moveFacts, chart, postActionOrder)
+    end
     local checkpointOrder = NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions)
     NativeAbilitySupport.settleEntryStatusCures(state, checkpointOrder)
     ResidualAnswers.midTurn(
@@ -6720,7 +6844,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         end
       end
     end
-    local exchangeReason = reason or "voluntary"
+    local exchangeReason = reason == "u_turn_after_pursuit" and "u_turn" or reason or "voluntary"
     local reserves = eligibleReserves(state, combatant.participant --[[@as integer]], {})
     local reserved = siblingReserves(state, payload.replacement --[[@as integer]])
     local fainted = faintedIds(state)
@@ -7831,6 +7955,9 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         break
       end
       resume = outcome.frame
+    end
+    for _, combatantId in ipairs(turnOrder) do
+      require("libs.battle.src.gen4.SequenceMoveState").settleFatigue(context, stream, combatantId)
     end
     sweepExpiredEffects(state)
     sweepFaints(state)

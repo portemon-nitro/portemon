@@ -12,7 +12,10 @@ local Accuracy = require("libs.battle.src.gen4.Accuracy")
 local BattleErrors = require("libs.battle.src.errors")
 local BattleRng = require("libs.battle.src.gen4.BattleRng")
 local NativeEffectHandlers = require("libs.battle.src.gen4.behaviors.effects.NativeEffectHandlers")
+local SequenceMoveState = require("libs.battle.src.gen4.SequenceMoveState")
 local NativePassiveBridge = require("libs.battle.src.gen4.NativePassiveBridge")
+local StatusAdmission = require("libs.battle.src.gen4.behaviors.moves.StatusAdmission")
+local StatusReflection = require("libs.battle.src.gen4.behaviors.moves.StatusReflection")
 local StatStages = require("libs.battle.src.gen4.StatStages")
 local TypeEffectiveness = require("libs.battle.src.gen4.TypeEffectiveness")
 
@@ -192,10 +195,21 @@ end
 
 ---@param frame table<string, unknown> move frame under execution
 ---@param role "user"|"foe" ability holder selected from the move facts
+---@param defender integer? combatant selecting per-target ability facts
 ---@return string? ability the holder's ability, when supplied by this execution
-local function abilityOf(frame, role)
+local function abilityOf(frame, role, defender)
   local locals = frame.locals --[[@as table<string, unknown>]]
   local abilities = locals.abilities
+  local targetFacts = locals.targetFacts
+  local perTarget = type(defender) == "number"
+      and type(targetFacts) == "table"
+      and (targetFacts --[[@as table<integer, unknown>]])[defender]
+    or nil
+  if
+    type(perTarget) == "table" and type((perTarget --[[@as table<string, unknown>]]).abilities) == "table"
+  then
+    abilities = (perTarget --[[@as table<string, unknown>]]).abilities
+  end
   if type(abilities) ~= "table" then
     return nil
   end
@@ -595,7 +609,7 @@ end
 ---@param holder integer combatant receiving the status
 ---@param status string major condition applied by the move
 local function synchronize(ctx, frame, holder, status)
-  local ability = abilityOf(frame, holder == userOf(frame) and "user" or "foe")
+  local ability = abilityOf(frame, holder == userOf(frame) and "user" or "foe", holder)
   if ability == nil then
     return
   end
@@ -612,18 +626,21 @@ local function synchronize(ctx, frame, holder, status)
     if type(event.reflected) == "string" then
       local user = userOf(frame)
       local userEntry = ctx:entryOf(user)
-      ctx:applyStatus(user, event.reflected, {}, causeFor(frame), {
-        operation = {
-          kind = "status-applied",
-          subject = { combatant = user, activation = userEntry.activation },
-          source = {
-            kind = "move",
-            key = frame.executingMove,
-            actor = { combatant = user, activation = userEntry.activation },
-          },
-          condition = event.reflected,
-          application = "standard",
-        },
+      local reflectedStatus = event.reflected --[[@as string]]
+      local locals = frame.locals --[[@as table<string, unknown>]]
+      local typesByCombatant = locals.defenderTypes --[[@as table<integer, string[]>?]]
+      local recipientTypes = type(typesByCombatant) == "table" and typesByCombatant[user] or locals.attackerTypes
+      local recipientAbility = abilityOf(frame, "user")
+      StatusReflection.apply(ctx, {
+        holder = holder,
+        recipient = user,
+        status = reflectedStatus,
+        ability = recipientAbility,
+        types = recipientTypes or {},
+        weather = locals.weatherSuppressed == true and "none" or locals.weather,
+        safeguard = ctx:sideEffect(userEntry.side, "safeguard") ~= nil,
+        uproar = false,
+        cause = causeFor(frame),
       })
     end
   end
@@ -764,36 +781,6 @@ local POISON_ABSORBED = {
   POISONPOWDER = true,
 }
 
-local STATUS_ABILITY_KEY = {
-  paralysis = "paralysis",
-  poison = "poison",
-  toxic = "poison",
-  sleep = "sleep",
-  burn = "burn",
-  freeze = "freeze",
-  confusion = "confusion",
-  infatuation = "infatuation",
-}
-
----@param frame table<string, unknown> move frame under execution
----@param defender integer defender combatant under the status gate
----@param status string major status identity under application
----@return boolean true when a non-ignored ability prevents the status
-local function statusAbilityImmune(frame, defender, status)
-  if abilityOf(frame, "user") == "MOLD_BREAKER" then
-    return false
-  end
-  local statusAttempt = STATUS_ABILITY_KEY[status]
-  if statusAttempt == nil then
-    return false
-  end
-  local locals = frame.locals --[[@as table<string, unknown>]]
-  return abilityPrevents(frame, defender, abilityOf(frame, "foe"), "beforeHit", {
-    statusAttempt = statusAttempt,
-    weather = locals.weatherSuppressed == true and "none" or locals.weather,
-  })
-end
-
 ---@param frame table<string, unknown> move frame under execution
 ---@param defender integer defender combatant under the immunity check
 ---@return boolean true when the defender absorbs the status move
@@ -841,6 +828,30 @@ local function statusImmune(frame, defender)
   return false
 end
 
+local STATUS_ABILITY_KEY = {
+  confusion = "confusion",
+  infatuation = "infatuation",
+}
+
+---@param frame table<string, unknown> move frame under execution
+---@param defender integer defender combatant under the status gate
+---@param status string volatile condition under application
+---@return boolean true when a non-ignored ability prevents the condition
+local function statusAbilityImmune(frame, defender, status)
+  if abilityOf(frame, "user") == "MOLD_BREAKER" then
+    return false
+  end
+  local statusAttempt = STATUS_ABILITY_KEY[status]
+  if statusAttempt == nil then
+    return false
+  end
+  local locals = frame.locals --[[@as table<string, unknown>]]
+  return abilityPrevents(nil, defender, abilityOf(frame, "foe", defender), "beforeHit", {
+    statusAttempt = statusAttempt,
+    weather = locals.weatherSuppressed == true and "none" or locals.weather,
+  })
+end
+
 ---@param ctx BattleContext battle context under sleep prevention
 ---@return boolean true when at least one active combatant is making an Uproar
 local function uproarActive(ctx)
@@ -860,32 +871,37 @@ local function makeStatus(status)
     assert(type(frame) == "table", "conditions step from their move frame")
     local record = frame --[[@as table<string, unknown>]]
     local stream = checkStream(record.stream)
+    local locals = record.locals --[[@as table<string, unknown>]]
+    local typesByCombatant = locals.defenderTypes --[[@as table<integer, string[]>]]
+    local weather = (locals.weatherSuppressed == true and "none" or locals.weather) --[[@as string]]
     local applied = false
     local missed = false
     for _, entry in
       ipairs(record.targets --[[@as table<integer, unknown>]])
     do
       local defender = targetOf(entry)
-      if statusImmune(record, defender) then
+      if not foeAccuracy(ctx, record, defender) then
+        missed = true
+      elseif statusImmune(record, defender) then
         -- Absorbed targets contribute a failure, never a miss draw.
-      elseif statusAbilityImmune(record, defender, status) then
-        -- A matching ability prevents the persistent condition.
-      elseif status == "sleep" and uproarActive(ctx) then
-        -- Uproar prevents sleep across the field while its source turn
-        -- counter remains active.
+      elseif
+        StatusAdmission.isBlocked({
+          combatant = defender,
+          ability = abilityOf(record, "foe", defender),
+          types = typesByCombatant[defender],
+          status = status,
+          source = "move",
+          weather = weather,
+          safeguard = ctx:sideEffect(ctx:entryOf(defender).side, "safeguard") ~= nil,
+          moldBreaker = abilityOf(record, "user") == "MOLD_BREAKER",
+          uproar = uproarActive(ctx),
+        })
+      then
+        -- Source-aware admission keeps move shields and status wards together.
       elseif ctx:hasBattleEffect(defender, "substitute") then
         -- A marked substitute absorbs the condition outright.
-      elseif not foeAccuracy(ctx, record, defender) then
-        missed = true
       else
-        local state = {}
-        if status == "sleep" then
-          -- Native sleep lasts two to five turns, drawn once per
-          -- application from the labeled battle stream.
-          state = { turns = 2 + (stream:nextU16("sleep_turns", causeFor(record)) % 4) }
-        elseif status == "toxic" then
-          state = { counter = 0 }
-        end
+        local state = StatusAdmission.freshState(status, stream, causeFor(record))
         local defenderEntry = ctx:entryOf(defender)
         local userEntry = ctx:entryOf(userOf(record))
         local statusFacts = {
@@ -1302,10 +1318,8 @@ local function stepRecover(ctx, frame)
   return { kind = "complete", result = "hit" }
 end
 
--- Roost restores half the battle maximum health through the entry
--- projection, like the flat recovery family. Full health refuses without
--- effect. The grounded-landing type suppression is not yet implemented
--- and is not claimed here.
+-- Roost restores half the battle maximum and removes the user's Flying
+-- matchup contribution through the end of this turn.
 local function stepRoost(ctx, frame)
   assert(type(ctx) == "table", "conditions step through the battle context")
   assert(type(frame) == "table", "conditions step from their move frame")
@@ -1319,6 +1333,12 @@ local function stepRoost(ctx, frame)
     return { kind = "complete", result = "failed" }
   end
   local outcome = ctx:heal(user, math.floor(entry.maxHp --[[@as integer]] / 2), causeFor(record))
+  ctx:addBattleEffect(
+    NativeEffectHandlers.definitionFor("roost"),
+    activeScope(ctx, user),
+    moveSource(user),
+    { version = 1, turns = 1 }
+  )
   ctx:emit("healed", causeFor(record), { target = user, restored = outcome.after - outcome.before, noBlink = true })
   return { kind = "complete", result = "hit" }
 end
@@ -2065,6 +2085,7 @@ local function stepGravity(ctx, frame)
   )
   for _, combatant in ipairs(ctx:activeCombatants()) do
     ctx:removeBattleEffect(combatant, "magnetrise")
+    SequenceMoveState.cancelAirborne(ctx, combatant, moveSource(userOf(record)))
   end
   emitUsed(ctx, record)
   return { kind = "complete", result = "hit" }

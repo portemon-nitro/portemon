@@ -77,6 +77,7 @@ local function scenarioMoveFacts(seeds)
     SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0 },
     STRUGGLE = { power = 50, accuracy = 100, category = "physical", moveType = "normal", priority = 0 },
   }
+  facts.TACKLE.accuracy = 100
   for _, seed in ipairs(seeds or {}) do
     local learned = seed.mon --[[@as table<string, unknown>]]
     for _, entry in
@@ -822,13 +823,13 @@ function T.magic_coat_reflects_a_flagged_move_and_snatch_uses_the_snatcher_as_ac
   local singleMons = singleSnapshot.combatants --[[@as table<integer, table<string, unknown>>]]
   Assert.equal(
     (singleMons[1].stages --[[@as table<string, integer>]]).attack,
-    -1,
-    "Magic Coat does not arm in a one-on-one battle"
+    0,
+    "Magic Coat leaves its user's attack unchanged in a one-on-one battle"
   )
   Assert.equal(
     (singleMons[2].stages --[[@as table<string, integer>]]).attack,
-    0,
-    "a one-on-one single-target move keeps its ordinary recipient"
+    -1,
+    "Magic Coat reflects a one-on-one single-target move back to its user"
   )
   single:dispose()
 
@@ -1767,7 +1768,7 @@ function T.departed_slots_keep_native_speed_facts_through_replacement_and_restor
     local tieDraws = rngLabelCount(session, "speed_tie", callsBefore)
     Assert.equal(
       tieDraws,
-      equalFoes and 35 or 0,
+      equalFoes and 18 or 0,
       "native action-slot visits retain each independent action-end and closing sort; actual " .. tieDraws
     )
     if not equalFoes then
@@ -1888,8 +1889,10 @@ function T.terminal_action_end_skips_the_entry_ability_scan()
   end
   Assert.equal(
     traceDraws,
-    26,
-    "the source AfterMoveEffects and terminal transcript retain exactly twenty-six Trace draws"
+    28,
+    "the per-hit AfterMoveEffects and terminal transcript retain twenty-eight Trace draws ("
+      .. tostring(traceDraws)
+      .. ")"
   )
   session:dispose()
 end
@@ -2329,6 +2332,123 @@ function T.multi_hit_strikes_publish_the_actual_sequence_total_after_the_last_hi
   session:dispose()
 end
 
+function T.color_change_updates_the_damage_type_between_bullet_seed_hits()
+  local striker = singleMoveCombatant(1, 11, "CHIKORITA", "BULLET_SEED")
+  striker.mon.ability = "SKILL_LINK"
+  local defender = singleMoveCombatant(2, 23, "EEVEE", "TACKLE")
+  defender.mon.ability = "COLOR_CHANGE"
+  local facts = {
+    BULLET_SEED = strikeFacts(0, "grass", 25),
+    TACKLE = strikeFacts(0, "normal", 1),
+    STRUGGLE = struggleFacts(),
+  }
+  local species = typedSpeciesFacts({
+    { species = "CHIKORITA", types = { "grass" } },
+    { species = "EEVEE", types = { "normal" } },
+  })
+  local session = projectionDuel(striker, defender, facts, species, NATIVE_SEED)
+  local events = playOpeningTurn(session)
+  local damages = {}
+  for _, event in ipairs(events) do
+    local cause = event.cause --[[@as table<string, unknown>]]
+    if event.kind == "struck" and cause.key == "BULLET_SEED" then
+      damages[#damages + 1] = event.payload.damage
+    end
+  end
+  Assert.equal(#damages, 5, "Skill Link completes all Bullet Seed strikes")
+  Assert.isTrue(damages[1] > damages[2], "Color Change's new Grass type resists every later hit")
+  for index = 3, #damages do
+    Assert.isTrue(damages[index] < damages[1], "each later strike uses the changed live type")
+  end
+  Assert.equal(session:capture().combatants[2].mon.ability, "COLOR_CHANGE", "the reaction keeps the defender ability")
+  session:dispose()
+end
+
+function T.sitrus_berry_heals_between_hits_of_one_move()
+  local facts = {
+    DOUBLE_HIT = strikeFacts(0, "normal", 40),
+    TACKLE = strikeFacts(0, "normal", 1),
+    STRUGGLE = struggleFacts(),
+  }
+  local species = typedSpeciesFacts({
+    { species = "CHIKORITA", types = { "grass" } },
+    { species = "EEVEE", types = { "normal" } },
+  })
+  local CatalogFixture = require("libs.mons.tests.catalog_fixture")
+  local MonStats = require("libs.mons.src.gen4.MonStats")
+  local catalog = CatalogFixture.makeCatalog()
+  local function openSession(withBerry)
+    local striker = {
+      id = 1,
+      mon = SessionFixture.makeMon(11, { species = "CHIKORITA", level = 9 }),
+    }
+    striker.mon.moves = { { move = "DOUBLE_HIT", pp = 10, ppUps = 0 } }
+    local defender = {
+      id = 2,
+      mon = SessionFixture.makeMon(23, { species = "EEVEE", level = 5 }),
+    }
+    defender.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+    local maxHp = MonStats.derive(defender.mon, catalog).maxHp
+    defender.mon.condition.currentHp = math.floor(maxHp / 2) + 1
+    defender.mon.heldItem = withBerry and "SITRUS_BERRY" or "NONE"
+    return projectionDuel(striker, defender, facts, species, NATIVE_SEED), maxHp
+  end
+  local session, maxHp = openSession(true)
+  local before = session:capture()
+  Assert.isTrue(before.combatants[2].hp > math.floor(maxHp / 2), "the berry starts above its activation threshold")
+  Assert.equal(before.combatants[2].mon.heldItem, "SITRUS_BERRY", "the berry is still held at the action boundary")
+  local events = playOpeningTurn(session)
+  local strikeOrdinals = {}
+  local firstStrikeDamage = nil
+  local berryOrdinal = nil
+  for index, event in ipairs(events) do
+    local cause = event.cause --[[@as table<string, unknown>]]
+    if event.kind == "struck" and cause.key == "DOUBLE_HIT" then
+      strikeOrdinals[#strikeOrdinals + 1] = index
+      if firstStrikeDamage == nil then
+        firstStrikeDamage = event.payload.damage
+      end
+    elseif event.kind == "healed" and cause.key == "SITRUS_BERRY" then
+      berryOrdinal = index
+    end
+  end
+  local afterTurn = session:capture()
+  local defenderAfter = afterTurn.combatants[2]
+  Assert.equal(
+    #strikeOrdinals,
+    2,
+    "the berry does not interrupt the two-hit sequence (" .. tostring(#strikeOrdinals) .. " hits)"
+  )
+  Assert.isTrue(defenderAfter.hp > 0, "Sitrus heals the defender before a later strike can finish it")
+  Assert.equal(defenderAfter.mon.heldItem, "NONE", "the per-strike checkpoint consumes Sitrus")
+  Assert.equal(firstStrikeDamage, 6, "the seeded first hit has the source-calculated damage")
+  Assert.equal(defenderAfter.hp, 4, "Sitrus restores five HP between the two six-damage hits")
+  Assert.isTrue(
+    berryOrdinal ~= nil and strikeOrdinals[1] < berryOrdinal and berryOrdinal < strikeOrdinals[2],
+    "Sitrus activates after hit one and before hit two"
+  )
+  session:dispose()
+
+  local control = openSession(false)
+  local controlEvents = playOpeningTurn(control)
+  local controlHits = 0
+  for _, event in ipairs(controlEvents) do
+    if
+      event.kind == "struck" and (event.cause --[[@as table<string, unknown>]]).key == "DOUBLE_HIT"
+    then
+      controlHits = controlHits + 1
+    end
+  end
+  local controlHp = control:capture().combatants[2].hp
+  Assert.equal(controlHits, 2, "the unhealed control reaches the lethal second hit")
+  Assert.equal(
+    controlHp,
+    0,
+    "the same unhealed sequence faints the target (hp " .. tostring(controlHp) .. ", max " .. tostring(maxHp) .. ")"
+  )
+  control:dispose()
+end
+
 function T.type_immunity_publishes_the_target_and_reason_without_a_strike()
   local striker = singleMoveCombatant(1, 11, "EEVEE", "TACKLE")
   local defender = singleMoveCombatant(2, 23, "CHIKORITA", "TACKLE")
@@ -2556,7 +2676,7 @@ function T.unequal_speeds_order_without_tie_draws_while_true_ties_draw_independe
   tied:dispose()
   Assert.equal(
     tiedCalls,
-    mixedCalls + 15,
+    mixedCalls + 8,
     "a genuine tie draws at each source execution and battler sort; mixed " .. mixedCalls .. ", tied " .. tiedCalls
   )
   for seed = 1, 8 do
@@ -6743,7 +6863,7 @@ function T.psycho_shift_moves_the_users_major_condition_to_a_healthy_target()
   local contracts = SessionFixture.sessionContracts()
   local user = leveledCombatant(1, 11, "CHIKORITA", 20)
   user.mon.moves = { { move = "PSYCHO_SHIFT", pp = 15, ppUps = 0 } }
-  user.mon.condition.effects = { { key = "poison", version = 1, state = {} } }
+  user.mon.condition.effects = { { key = "toxic", version = 1, state = { counter = 5 } } }
   local target = leveledCombatant(2, 23, "EEVEE", 20)
   target.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
   local scenario = actionScenario(WILD_FORMAT, { user }, { target }, nil)
@@ -6765,7 +6885,12 @@ function T.psycho_shift_moves_the_users_major_condition_to_a_healthy_target()
 
   local snapshot = session:capture()
   Assert.equal(snapshot.combatants[1].mon.condition.effects[1], nil, "Psycho Shift cures its source on success")
-  Assert.equal(snapshot.combatants[2].mon.condition.effects[1].key, "poison", "Psycho Shift transfers the condition")
+  Assert.equal(snapshot.combatants[2].mon.condition.effects[1].key, "toxic", "Psycho Shift transfers the condition")
+  Assert.equal(
+    snapshot.combatants[2].mon.condition.effects[1].state.counter,
+    1,
+    "the transferred toxic condition starts its own counter before the turn's residual tick"
+  )
   session:dispose()
 end
 
@@ -6896,7 +7021,7 @@ function T.power_trick_swaps_the_effective_physical_attack_and_defense()
     local physicalStats = scenario.speciesFacts.CHIKORITA[0].baseStats
     physicalStats.attack = 10
     physicalStats.defense = 100
-    local facts = { TACKLE = handFacts(40, 95, "physical", "normal", 0) }
+    local facts = { TACKLE = handFacts(40, 100, "physical", "normal", 0) }
     if enabled then
       local trick = handFacts(0, 0, "other", "psychic", 0)
       trick.effect = 0
@@ -9885,9 +10010,56 @@ function T.pressure_deducts_an_extra_point_from_the_targeted_move()
   session:dispose()
 end
 
+function T.counter_charges_pressure_again_after_selecting_its_retaliation_target()
+  local striker = singleMoveCombatant(1, 11, "CHIKORITA", "COUNTER")
+  striker.mon.moves[1].pp = 10
+  local defender = singleMoveCombatant(2, 23, "EEVEE", "TACKLE")
+  defender.mon.ability = "PRESSURE"
+  local species = typedSpeciesFacts({
+    { species = "CHIKORITA", types = { "grass" } },
+    { species = "EEVEE", types = { "normal" } },
+  })
+  local session = projectionDuel(striker, defender, {
+    COUNTER = { power = 1, accuracy = 100, category = "physical", moveType = "normal", priority = -5 },
+    TACKLE = strikeFacts(0, "normal", 20),
+    STRUGGLE = struggleFacts(),
+  }, species, NATIVE_SEED)
+
+  playOpeningTurn(session)
+  local snapshot = session:capture()
+  Assert.isTrue(snapshot.combatants[2].hp < snapshot.combatants[2].maxHp, "Counter damages its selected recipient")
+  Assert.equal(
+    snapshot.combatants[1].mon.moves[1].pp,
+    7,
+    "Counter pays its use, initial Pressure cost, and final-recipient Pressure checkpoint"
+  )
+  session:dispose()
+end
+
+function T.failed_counter_does_not_charge_retaliation_pressure()
+  local striker = singleMoveCombatant(1, 11, "CHIKORITA", "COUNTER")
+  striker.mon.moves[1].pp = 10
+  local defender = singleMoveCombatant(2, 23, "EEVEE", "SPLASH")
+  defender.mon.ability = "PRESSURE"
+  local species = typedSpeciesFacts({
+    { species = "CHIKORITA", types = { "grass" } },
+    { species = "EEVEE", types = { "normal" } },
+  })
+  local session = projectionDuel(striker, defender, {
+    COUNTER = { power = 1, accuracy = 100, category = "physical", moveType = "normal", priority = -5 },
+    SPLASH = strikeFacts(0, "normal", 0),
+    STRUGGLE = struggleFacts(),
+  }, species, NATIVE_SEED)
+
+  playOpeningTurn(session)
+  local snapshot = session:capture()
+  Assert.equal(snapshot.combatants[1].mon.moves[1].pp, 8, "failed Counter pays only its use and initial Pressure cost")
+  session:dispose()
+end
+
 -- Damp checks every living active combatant, including an opposing holder,
 -- before an explosive move can spend PP or execute.
-function T.opposing_damp_blocks_explosion_before_pp_is_spent()
+function T.opposing_damp_spends_pp_before_preventing_explosion()
   local striker = singleMoveCombatant(1, 11, "CHIKORITA", "EXPLOSION")
   local defender = singleMoveCombatant(2, 23, "EEVEE", "TACKLE")
   defender.mon.ability = "DAMP"
@@ -9902,7 +10074,7 @@ function T.opposing_damp_blocks_explosion_before_pp_is_spent()
   }, species, NATIVE_SEED)
 
   playOpeningTurn(session)
-  Assert.equal(session:capture().combatants[1].mon.moves[1].pp, 35, "Damp denies Explosion before spending PP")
+  Assert.equal(session:capture().combatants[1].mon.moves[1].pp, 34, "Damp prevents Explosion after its PP is spent")
   session:dispose()
 end
 
@@ -10109,6 +10281,558 @@ function T.slow_start_halves_physical_attack_damage_for_the_first_five_turns()
     firstStrikeDamage("NONE") > firstStrikeDamage("SLOW_START"),
     "Slow Start halves the effective physical Attack before damage calculation"
   )
+end
+
+function T.huge_and_pure_power_survive_the_composed_choice_band_projection()
+  local species = typedSpeciesFacts({
+    { species = "EEVEE", types = { "normal" } },
+    { species = "CHIKORITA", types = { "grass" } },
+  })
+  local function firstStrikeDamage(ability, heldItem)
+    local striker = singleMoveCombatant(1, 11, "EEVEE", "TACKLE")
+    striker.mon.ability = ability
+    striker.mon.heldItem = heldItem
+    local defender = singleMoveCombatant(2, 23, "CHIKORITA", "TACKLE")
+    local session = projectionDuel(striker, defender, {
+      TACKLE = strikeFacts(100, "normal", 100),
+      STRUGGLE = struggleFacts(),
+    }, species, NATIVE_SEED)
+    playOpeningTurn(session)
+    local damage = damageTaken(session, 2)
+    session:dispose()
+    return damage
+  end
+  for _, ability in ipairs({ "HUGE_POWER", "PURE_POWER" }) do
+    Assert.isTrue(
+      firstStrikeDamage(ability, "NONE") > firstStrikeDamage("NONE", "NONE"),
+      ability .. " doubles raw Attack in the composed physical strike"
+    )
+    Assert.isTrue(
+      firstStrikeDamage(ability, "CHOICE_BAND") > firstStrikeDamage("NONE", "CHOICE_BAND"),
+      ability .. " remains active alongside the later Choice Band modifier"
+    )
+  end
+end
+
+function T.huge_power_precedes_choice_band_in_the_composed_damage_value()
+  local species = typedSpeciesFacts({ { species = "EEVEE", types = { "normal" } } })
+  local CatalogFixture = require("libs.mons.tests.catalog_fixture")
+  local catalog = CatalogFixture.makeCatalog()
+  local MonStats = require("libs.mons.src.gen4.MonStats")
+  local function strikeDamage(ability, heldItem)
+    local attacker = SessionFixture.makeMon(11, { species = "EEVEE", level = 100 })
+    attacker.personality = 10
+    attacker.ivs.attack = 31
+    attacker.evs.attack = 0
+    attacker.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+    local defender = SessionFixture.makeMon(23, { species = "EEVEE", level = 100 })
+    defender.personality = 0
+    defender.ivs.defense = 0
+    defender.ivs.hp = 31
+    defender.evs.defense = 0
+    defender.evs.hp = 252
+    defender.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+    attacker.ability = ability
+    attacker.heldItem = heldItem
+    local attackerStats = MonStats.derive(attacker, catalog)
+    local defenderStats = MonStats.derive(defender, catalog)
+    defender.condition.currentHp = defenderStats.maxHp
+    local session = projectionDuel(
+      { id = 1, mon = attacker },
+      { id = 2, mon = defender },
+      { TACKLE = strikeFacts(0, "normal", 70), STRUGGLE = struggleFacts() },
+      species,
+      NATIVE_SEED
+    )
+    local events = playOpeningTurn(session)
+    local dealt, critical
+    for _, event in ipairs(events) do
+      if event.kind == "struck" and event.payload.target == 2 then
+        dealt = event.payload.damage
+        critical = event.payload.critical
+      end
+    end
+    local randomPercent
+    for _, draw in ipairs(session:_live().rng._trace) do
+      if draw.label == "damage_roll" then
+        randomPercent = 100 - draw.value % 16
+        break
+      end
+    end
+    Assert.isFalse(critical, "the exact vector remains noncritical")
+    Assert.notNil(randomPercent, "the composed strike records its damage roll")
+    session:dispose()
+    return dealt,
+      randomPercent, --[[@as integer, integer]]
+      attackerStats,
+      defenderStats
+  end
+  local function expectedDamage(attack, randomPercent, level, defense)
+    local levelFactor = math.floor(2 * level / 5) + 2
+    local base = math.floor(math.floor(levelFactor * 70 * attack / defense) / 50) + 2
+    local rolled = math.floor(base * randomPercent / 100)
+    return math.floor(rolled * 3 / 2)
+  end
+  local plain, randomPercent, rawStats, targetStats = strikeDamage("NONE", "NONE")
+  local bandOnly = strikeDamage("NONE", "CHOICE_BAND")
+  local doubledOnly = strikeDamage("HUGE_POWER", "NONE")
+  local doubledAndBand = strikeDamage("HUGE_POWER", "CHOICE_BAND")
+  local attack = rawStats.attack
+  local level = rawStats.level
+  local defense = targetStats.defense
+  Assert.equal(attack % 2, 1, "the fixture keeps an odd raw Attack for modifier-order coverage")
+  local choiceAttack = math.floor(attack * 3 / 2)
+  local hugeAttack = attack * 2
+  local hugeAndChoiceAttack = math.floor(hugeAttack * 3 / 2)
+  local wrongOrderAttack = math.floor(choiceAttack * 2)
+  Assert.equal(
+    plain,
+    expectedDamage(attack, randomPercent, level, defense),
+    "the control uses the raw odd Attack: " .. tostring(plain) .. " / " .. tostring(randomPercent)
+  )
+  Assert.equal(
+    bandOnly,
+    expectedDamage(choiceAttack, randomPercent, level, defense),
+    "Choice Band follows native flooring: " .. tostring(bandOnly) .. " / " .. tostring(randomPercent)
+  )
+  Assert.equal(
+    doubledOnly,
+    expectedDamage(hugeAttack, randomPercent, level, defense),
+    "Huge Power doubles before damage: " .. tostring(doubledOnly) .. " / " .. tostring(randomPercent)
+  )
+  Assert.equal(
+    doubledAndBand,
+    expectedDamage(hugeAndChoiceAttack, randomPercent, level, defense),
+    "Huge Power precedes Choice Band: "
+      .. tostring(doubledAndBand)
+      .. " vs "
+      .. tostring(expectedDamage(hugeAndChoiceAttack, randomPercent, level, defense))
+      .. " at "
+      .. table.concat({ attack, level, defense, randomPercent }, "/")
+  )
+  Assert.isTrue(
+    doubledAndBand ~= expectedDamage(wrongOrderAttack, randomPercent, level, defense),
+    "the composed result distinguishes the wrong Choice Band then Huge Power order"
+  )
+end
+
+function T.nonlethal_fire_body_hit_thaws_the_target()
+  local attacker = singleMoveCombatant(1, 11, "EEVEE", "FLAMETHROWER")
+  local defender = singleMoveCombatant(2, 23, "EEVEE", "TACKLE")
+  defender.mon.condition.effects = { { key = "freeze", version = 1, state = {} } }
+  local species = typedSpeciesFacts({ { species = "EEVEE", types = { "normal" } } })
+  local session = projectionDuel(attacker, defender, {
+    FLAMETHROWER = {
+      power = 1,
+      accuracy = 100,
+      category = "special",
+      moveType = "fire",
+      effectChance = 0,
+      priority = 1,
+    },
+    TACKLE = strikeFacts(0, "normal", 40),
+    STRUGGLE = struggleFacts(),
+  }, species, NATIVE_SEED)
+  local events = playOpeningTurn(session)
+  Assert.equal(session:capture().combatants[2].mon.condition.effects[1], nil, "a nonlethal Fire body hit cures freeze")
+  Assert.isTrue(damageTaken(session, 2) > 0, "the Fire hit deals bodily damage")
+  local struckAt, curedAt, defenderActionAt = nil, nil, nil
+  for index, event in ipairs(events) do
+    if event.kind == "struck" and event.payload.target == 2 then
+      struckAt = index
+    elseif event.kind == "cured" and event.cause.key == "FLAMETHROWER" and event.payload.target == 2 then
+      curedAt = index
+    elseif event.kind == "struck" and event.cause.key == "TACKLE" and event.payload.target == 1 then
+      defenderActionAt = index
+    end
+  end
+  Assert.notNil(struckAt, "the Fire hit publishes its body strike")
+  Assert.notNil(curedAt, "the Fire hit publishes its freeze cure")
+  Assert.notNil(defenderActionAt, "the cured defender later reaches a body strike")
+  Assert.isTrue(
+    struckAt < curedAt and curedAt < defenderActionAt,
+    "the Fire strike itself thaws before the defender's action"
+  )
+  session:dispose()
+end
+
+function T.fixed_physical_damage_triggers_jaboca_recoil_and_consumption()
+  local attacker = singleMoveCombatant(1, 11, "EEVEE", "SEISMIC_TOSS")
+  local defender = singleMoveCombatant(2, 23, "EEVEE", "SPLASH")
+  defender.mon.heldItem = "JABOCA_BERRY"
+  defender.mon.ability = "ROUGH_SKIN"
+  local species = typedSpeciesFacts({ { species = "EEVEE", types = { "normal" } } })
+  local session = projectionDuel(attacker, defender, {
+    SEISMIC_TOSS = {
+      power = 1,
+      accuracy = 100,
+      category = "physical",
+      moveType = "normal",
+      priority = 0,
+      flags = { contact = true },
+    },
+    SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0 },
+    STRUGGLE = struggleFacts(),
+  }, species, NATIVE_SEED)
+  local before = session:capture().combatants[1].hp
+  playOpeningTurn(session)
+  local after = session:capture()
+  Assert.equal(after.combatants[2].mon.heldItem, "NONE", "Jaboca is consumed by fixed physical damage")
+  local recoil = math.max(1, math.floor(before / 8))
+  Assert.equal(after.combatants[1].hp, before - recoil * 2, "Rough Skin and Jaboca each apply one eighth recoil")
+  Assert.equal(damageTaken(session, 2), 9, "Seismic Toss retains its level-based fixed amount")
+  session:dispose()
+end
+
+function T.fixed_damage_does_not_publish_super_effective_for_enigma()
+  local attacker = singleMoveCombatant(1, 11, "EEVEE", "SEISMIC_TOSS")
+  local defender = singleMoveCombatant(2, 23, "CHIKORITA", "SPLASH")
+  defender.mon.heldItem = "ENIGMA_BERRY"
+  local species = typedSpeciesFacts({
+    { species = "EEVEE", types = { "normal" } },
+    { species = "CHIKORITA", types = { "grass" } },
+  })
+  local session = projectionDuel(attacker, defender, {
+    SEISMIC_TOSS = {
+      power = 1,
+      accuracy = 100,
+      category = "special",
+      moveType = "fire",
+      priority = 0,
+    },
+    SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0 },
+    STRUGGLE = struggleFacts(),
+  }, species, NATIVE_SEED)
+  local events = playOpeningTurn(session)
+  local snapshot = session:capture()
+  local struck = false
+  for _, event in ipairs(events) do
+    if event.kind == "struck" and event.payload.target == 2 then
+      struck = event.payload.damage == 9
+    end
+  end
+  Assert.isTrue(struck, "fixed damage ignores the type multiplier")
+  Assert.equal(snapshot.combatants[2].mon.heldItem, "ENIGMA_BERRY", "the fixed hit does not consume Enigma")
+  for _, event in ipairs(events) do
+    Assert.isFalse(event.kind == "healed" and event.payload.target == 2, "the fixed hit does not heal from Enigma")
+  end
+  session:dispose()
+end
+
+function T.noncontact_fixed_ko_does_not_trigger_aftermath()
+  local attacker = singleMoveCombatant(1, 11, "EEVEE", "SEISMIC_TOSS")
+  local defender = singleMoveCombatant(2, 23, "CHIKORITA", "SPLASH")
+  defender.mon.ability = "AFTERMATH"
+  defender.mon.condition.currentHp = 1
+  local species = typedSpeciesFacts({
+    { species = "EEVEE", types = { "normal" } },
+    { species = "CHIKORITA", types = { "grass" } },
+  })
+  local session = projectionDuel(attacker, defender, {
+    SEISMIC_TOSS = {
+      power = 1,
+      accuracy = 100,
+      category = "physical",
+      moveType = "normal",
+      priority = 0,
+      flags = { contact = false },
+    },
+    SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0 },
+    STRUGGLE = struggleFacts(),
+  }, species, NATIVE_SEED)
+  local before = session:capture().combatants[1].hp
+  local events = playOpeningTurn(session)
+  Assert.equal(session:capture().combatants[2].hp, 0, "the fixed strike knocks out its target")
+  Assert.equal(session:capture().combatants[1].hp, before, "noncontact damage does not recoil through Aftermath")
+  for _, event in ipairs(events) do
+    Assert.isFalse(event.kind == "ability" and event.payload.key == "AFTERMATH", "Aftermath requires contact")
+  end
+  session:dispose()
+end
+
+function T.synchronize_reflects_contact_ability_status_to_its_inflictor()
+  local species = typedSpeciesFacts({ { species = "EEVEE", types = { "normal" } } })
+  local observed = false
+  for seed = 1, 24 do
+    local attacker = singleMoveCombatant(1, 11, "EEVEE", "TACKLE")
+    attacker.mon.ability = "SYNCHRONIZE"
+    local defender = singleMoveCombatant(2, 23, "EEVEE", "SPLASH")
+    defender.mon.ability = "STATIC"
+    local session = projectionDuel(attacker, defender, {
+      TACKLE = {
+        power = 40,
+        accuracy = 100,
+        category = "physical",
+        moveType = "normal",
+        priority = 1,
+        flags = { contact = true },
+      },
+      SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0 },
+      STRUGGLE = struggleFacts(),
+    }, species, seed)
+    local events = playOpeningTurn(session)
+    local reflected = false
+    local staticEventIndex = nil
+    local synchronizeEventIndex = nil
+    for _, event in ipairs(events) do
+      if event.kind == "ability" and event.payload.key == "STATIC" then
+        staticEventIndex = event.sequence
+        reflected = true
+        Assert.equal(
+          session:capture().combatants[1].mon.condition.effects[1].key,
+          "paralysis",
+          "Static afflicts its contact attacker"
+        )
+        Assert.equal(
+          session:capture().combatants[2].mon.condition.effects[1].key,
+          "paralysis",
+          "Synchronize reflects to Static's holder"
+        )
+      elseif event.kind == "ability" and event.payload.key == "SYNCHRONIZE" then
+        synchronizeEventIndex = event.sequence
+        Assert.equal(event.payload.combatant, 1, "Synchronize is attributed to its holder")
+        Assert.equal(event.payload.target, 2, "the reflected target is Static's holder")
+      end
+    end
+    if reflected then
+      Assert.isTrue(
+        type(staticEventIndex) == "number"
+          and type(synchronizeEventIndex) == "number"
+          and staticEventIndex < synchronizeEventIndex,
+        "the originating ability settles before Synchronize"
+      )
+    end
+    session:dispose()
+    if reflected then
+      observed = true
+      break
+    end
+  end
+  Assert.isTrue(observed, "the seeded contact sequence reaches a Static status proc")
+end
+
+function T.sun_blocks_a_real_ice_beam_freeze_proc()
+  local species = typedSpeciesFacts({
+    { species = "EEVEE", types = { "normal" } },
+  })
+  local observedProc = false
+  for seed = 1, 64 do
+    local attacker = singleMoveCombatant(1, 11, "EEVEE", "ICE_BEAM")
+    local defender = singleMoveCombatant(2, 23, "EEVEE", "SPLASH")
+    defender.mon.ability = "DROUGHT"
+    defender.mon.condition.currentHp = 150
+    local session = projectionDuel(attacker, defender, {
+      ICE_BEAM = {
+        power = 1,
+        accuracy = 100,
+        category = "special",
+        moveType = "ice",
+        priority = 1,
+        effectChance = 10,
+      },
+      SPLASH = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0 },
+      STRUGGLE = struggleFacts(),
+    }, species, seed)
+    playOpeningTurn(session)
+    local freezeProc = false
+    for _, draw in ipairs(session:_live().rng._trace) do
+      if draw.label == "secondary_effect" and draw.cause.key == "ICE_BEAM" and draw.value % 100 < 10 then
+        freezeProc = true
+      end
+    end
+    if freezeProc then
+      local snapshot = session:capture()
+      local sunny = false
+      for _, effect in ipairs(snapshot.effects) do
+        sunny = sunny or (effect.key == "sunnyday" and effect.scope.kind == "field")
+      end
+      Assert.isTrue(sunny, "Drought supplies active unsuppressed sunlight in the composed session")
+      Assert.isNil(snapshot.combatants[2].mon.condition.effects[1], "sunlight rejects the admitted freeze proc")
+      observedProc = true
+      session:dispose()
+      break
+    end
+    session:dispose()
+  end
+  Assert.isTrue(observedProc, "the fixed seed range exercises Ice Beam's freeze secondary roll")
+end
+
+function T.spread_contact_reflection_uses_the_current_ability_inflictor()
+  local contracts = SessionFixture.sessionContracts()
+  local observed = false
+  for seed = 1, 24 do
+    local scenario = departedSpeedOrderScenario(false)
+    local attacker = scenario.participants[1].roster[1]
+    local mate = scenario.participants[1].roster[2]
+    local firstTarget = scenario.participants[2].roster[1]
+    local reactiveTarget = scenario.participants[2].roster[2]
+    attacker.mon.ability = "SYNCHRONIZE"
+    attacker.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+    mate.mon.moves = { { move = "SPLASH", pp = 40, ppUps = 0 } }
+    firstTarget.mon.moves = { { move = "SPLASH", pp = 40, ppUps = 0 } }
+    reactiveTarget.mon.moves = { { move = "SPLASH", pp = 40, ppUps = 0 } }
+    firstTarget.mon.condition.currentHp = 150
+    reactiveTarget.mon.condition.currentHp = 150
+    reactiveTarget.mon.ability = "STATIC"
+    scenario.moveFacts.TACKLE.range = 4
+    scenario.moveFacts.TACKLE.power = 40
+    scenario.random.seed = seed
+    local session = contracts.Battle.newSession(scenario, nativeContent())
+    local opening = SessionFixture.driveUntilSettled(session)
+    for _, request in ipairs(opening.request.requests) do
+      local choices = {}
+      for _, actor in ipairs(request.actors) do
+        local target = actor.combatant == attacker.id and 1 or actor.combatant == mate.id and 1 or 3
+        choices[#choices + 1] = SessionFixture.attackChoice(actor, 0, SessionFixture.positionTarget(target))
+      end
+      Assert.isTrue(session:submit(SessionFixture.replyFor(request, choices)), "spread contact choices are accepted")
+    end
+    local events = session:advance(96).events or {}
+    local staticEvent = nil
+    local synchronizeEvent = nil
+    for _, event in ipairs(events) do
+      if event.kind == "ability" and event.payload.key == "STATIC" then
+        staticEvent = event
+      elseif event.kind == "ability" and event.payload.key == "SYNCHRONIZE" then
+        synchronizeEvent = event
+      end
+    end
+    if staticEvent ~= nil then
+      local snapshot = session:capture()
+      Assert.isNil(
+        snapshot.combatants[firstTarget.id].mon.condition.effects[1],
+        "the nonreactive first target stays healthy"
+      )
+      Assert.equal(
+        snapshot.combatants[attacker.id].mon.condition.effects[1].key,
+        "paralysis",
+        "Static afflicts the Synchronize attacker"
+      )
+      Assert.equal(
+        snapshot.combatants[reactiveTarget.id].mon.condition.effects[1].key,
+        "paralysis",
+        "the current Static inflictor receives reflection"
+      )
+      Assert.notNil(synchronizeEvent, "the attacker announces its reflected status")
+      Assert.equal(synchronizeEvent.payload.combatant, attacker.id, "Synchronize is attributed to its holder")
+      Assert.equal(synchronizeEvent.payload.target, reactiveTarget.id, "reflection names the current inflictor")
+      Assert.isTrue(staticEvent.sequence < synchronizeEvent.sequence, "Static settles before reflection")
+      observed = true
+    end
+    session:dispose()
+    if observed then
+      break
+    end
+  end
+  Assert.isTrue(observed, "the deterministic seed range reaches the second target's contact ability")
+end
+
+function T.substitute_hit_settles_the_real_entry_scan_before_the_next_strike()
+  local contracts = SessionFixture.sessionContracts()
+  local scenario = departedSpeedOrderScenario(false)
+  local alphaLead = scenario.participants[1].roster[1]
+  local alphaMate = scenario.participants[1].roster[2]
+  local traceHolder = scenario.participants[2].roster[1]
+  local secondFoe = scenario.participants[2].roster[2]
+  alphaLead.mon.moves = {
+    { move = "DOUBLE_SLAP", pp = 10, ppUps = 0 },
+    { move = "SPLASH", pp = 40, ppUps = 0 },
+  }
+  alphaLead.mon.ability = "PRESSURE"
+  alphaMate.mon.moves = { { move = "TACKLE", pp = 35, ppUps = 0 } }
+  alphaMate.mon.ability = "STATIC"
+  traceHolder.mon.moves = {
+    { move = "SUBSTITUTE", pp = 10, ppUps = 0 },
+    { move = "SPLASH", pp = 40, ppUps = 0 },
+  }
+  traceHolder.mon.ability = "TRACE"
+  secondFoe.mon.moves = { { move = "SPLASH", pp = 40, ppUps = 0 } }
+  traceHolder.mon.condition.currentHp = 150
+  secondFoe.mon.condition.currentHp = 150
+  scenario.moveFacts.TACKLE.range = 0
+  scenario.moveFacts.TACKLE.power = 100
+  scenario.moveFacts.DOUBLE_SLAP = {
+    power = 100,
+    accuracy = 0,
+    category = "physical",
+    moveType = "normal",
+    priority = 0,
+    range = 0,
+    flags = { contact = true, flinchEligible = true },
+  }
+  scenario.moveFacts.SUBSTITUTE = {
+    power = 0,
+    accuracy = 0,
+    category = "other",
+    moveType = "normal",
+    priority = 0,
+    range = 0,
+    flags = { dealsDamage = false, checksAccuracy = false },
+  }
+  local session = contracts.Battle.newSession(scenario, nativeContent())
+
+  local function submitTurn(moveSlot, leadTarget, mateTarget, traceSlot)
+    local opening = SessionFixture.driveUntilSettled(session)
+    Assert.equal(opening.status, "waiting", "the doubles turn requests both controllers")
+    for _, request in ipairs(opening.request.requests) do
+      local choices = {}
+      for _, actor in ipairs(request.actors) do
+        local id = actor.combatant
+        local slot = id == 1 and moveSlot or id == 3 and 0 or id == 2 and traceSlot or 0
+        local target = id == 1 and leadTarget or id == 3 and mateTarget or id == 2 and 3 or 3
+        choices[#choices + 1] = SessionFixture.attackChoice(actor, slot, SessionFixture.positionTarget(target))
+      end
+      Assert.isTrue(session:submit(SessionFixture.replyFor(request, choices)), "the doubles choices are accepted")
+    end
+    return session:advance(96)
+  end
+
+  submitTurn(1, 1, 1, 0)
+  local prepared = session:capture()
+  local dollCreated = false
+  for _, effect in ipairs(prepared.effects) do
+    if effect.key == "substitute" and effect.scope.combatant == traceHolder.id then
+      dollCreated = true
+    end
+  end
+  Assert.isTrue(dollCreated, "the Trace holder creates a Substitute before the measured turn")
+
+  local traceDrawsBefore = rngLabelCount(session, "trace")
+  local targetHpBefore = session:capture().combatants[2].hp
+  local hitTraceStart = #session:_live().rng._trace
+  submitTurn(0, 1, 2, 1)
+  local settled = session:capture()
+  Assert.isTrue(
+    settled.combatants[2].hp < targetHpBefore,
+    "a later Double Slap strike reaches body HP after breaking the doll"
+  )
+  local dollRemains = false
+  for _, effect in ipairs(settled.effects) do
+    dollRemains = dollRemains or (effect.key == "substitute" and effect.scope.combatant == traceHolder.id)
+  end
+  Assert.isFalse(dollRemains, "the first Double Slap strike breaks the doll")
+  local criticalOrdinals = {}
+  local traceOrdinals = {}
+  local hitTrace = session:_live().rng._trace
+  for index = hitTraceStart + 1, #hitTrace do
+    local draw = hitTrace[index]
+    if draw.label == "critical_check" and draw.cause.key == "DOUBLE_SLAP" then
+      criticalOrdinals[#criticalOrdinals + 1] = draw.ordinal
+    elseif draw.label == "trace" then
+      traceOrdinals[#traceOrdinals + 1] = draw.ordinal
+    end
+  end
+  Assert.isTrue(#criticalOrdinals >= 2, "Double Slap reaches at least two per-hit critical checkpoints")
+  local traceBetweenHits = false
+  for _, traceOrdinal in ipairs(traceOrdinals) do
+    traceBetweenHits = traceBetweenHits or (criticalOrdinals[1] < traceOrdinal and traceOrdinal < criticalOrdinals[2])
+  end
+  Assert.isTrue(
+    traceBetweenHits,
+    "the full-field entry scan settles after the doll-breaking hit and before the next strike"
+  )
+  Assert.isTrue(rngLabelCount(session, "trace") > traceDrawsBefore, "the per-hit checkpoint samples Trace donors")
+  session:dispose()
 end
 
 function T.slow_start_ends_once_after_five_native_turns()
@@ -11206,7 +11930,7 @@ end
 -- A denied strike spends nothing and draws only its prescribed timing
 -- rolls: the sleep-locked lead keeps its power points while the healthy
 -- foe spends exactly one, the turn emits the executed strike before the
--- single status gate over nine stream draws, and the same turn replays
+-- single status gate over thirteen stream draws, and the same turn replays
 -- identically through an interruption capture.
 function T.denied_strikes_spend_no_power_and_replay_identically_across_restore()
   local contracts = SessionFixture.sessionContracts()
@@ -11239,7 +11963,7 @@ function T.denied_strikes_spend_no_power_and_replay_identically_across_restore()
   Assert.equal(gated, 1, "the denied turn gates the sleep-locked lead")
   Assert.equal(
     directCapture.rng.calls - callsBefore,
-    19,
+    13,
     "the denied turn draws send-out, action-end and battler sorts independently; actual "
       .. tostring(directCapture.rng.calls - callsBefore)
   )

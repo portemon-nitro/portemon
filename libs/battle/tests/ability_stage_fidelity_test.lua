@@ -145,11 +145,26 @@ local function runMove(moveKey, moveFacts, extra)
     defenderTypes = { [2] = { "normal" } },
     typeChart = chart(),
     friendship = 255,
-    stream = BattleRng.new(SEED),
   }
   for key, value in pairs(extra or {}) do
-    inputs[key] = value
+    if key ~= "safeguard" then
+      inputs[key] = value
+    end
   end
+  if extra ~= nil and extra.safeguard == true then
+    local target = ctx:entryOf(2)
+    ctx:addBattleEffect(
+      NativeEffectHandlers.definitionFor("safeguard"),
+      { kind = "side", side = target.side },
+      { kind = "move", key = "SAFEGUARD" },
+      { version = 1, turns = 5 }
+    )
+  end
+  if extra ~= nil and extra.micle == true then
+    ctx:armMicle(1)
+  end
+  local stream = BattleRng.new(SEED)
+  inputs.stream = stream
   local node = Execution.start(inputs)
   for _ = 1, 8 do
     node = Execution.step(ctx, node)
@@ -160,7 +175,7 @@ local function runMove(moveKey, moveFacts, extra)
   end
   local finished = node --[[@as table<string, unknown>]]
   assert(finished.kind == "complete" and finished.frame == nil, "the ability-sensitive move settles")
-  return { outcome = finished, ctx = ctx, state = state }
+  return { outcome = finished, ctx = ctx, state = state, stream = stream }
 end
 
 function T.tests.simple_doubles_a_positive_stage_change()
@@ -206,7 +221,11 @@ function T.tests.intimidate_stores_one_stage_against_simple()
   BattleState.combatant(state, 1).mon.ability = "INTIMIDATE"
   BattleState.combatant(state, 2).mon.ability = "SIMPLE"
   NativeEffectHandlers.applyPassiveTiming(state, "entry", 1, nil, nil, nil, nil, nil)
-  Assert.equal(BattleContext.wrap(state):entryOf(2).stages.attack, -1, "Intimidate stores one Attack stage against Simple")
+  Assert.equal(
+    BattleContext.wrap(state):entryOf(2).stages.attack,
+    -1,
+    "Intimidate stores one Attack stage against Simple"
+  )
 end
 
 function T.tests.intimidate_simple_clamps_the_stored_stage_boundary()
@@ -227,16 +246,17 @@ function T.tests.trace_reads_a_suppressed_donors_raw_ability()
   BattleState.combatant(state, 2).mon.ability = "PRESSURE"
   local ctx = BattleContext.wrap(state)
   local donor = ctx:entryOf(2)
-  ctx:addBattleEffect({
-    key = "GASTRO_ACID",
-    stateVersion = 1,
-    validateState = function(candidate)
-      assert(type(candidate) == "table" and candidate.version == 1, "Gastro Acid marker carries its version")
-      return { version = 1 }
-    end,
-    timings = { { timing = "leave", handler = "GASTRO_ACID", orderClass = "affliction" } },
-    lifecycle = { stacking = "replace", transfer = "clear", persistent = false },
-  },
+  ctx:addBattleEffect(
+    {
+      key = "GASTRO_ACID",
+      stateVersion = 1,
+      validateState = function(candidate)
+        assert(type(candidate) == "table" and candidate.version == 1, "Gastro Acid marker carries its version")
+        return { version = 1 }
+      end,
+      timings = { { timing = "leave", handler = "GASTRO_ACID", orderClass = "affliction" } },
+      lifecycle = { stacking = "replace", transfer = "clear", persistent = false },
+    },
     { kind = "active", combatant = 2, activation = donor.activation },
     { kind = "move", key = "GASTRO_ACID" },
     { version = 1 }
@@ -298,7 +318,9 @@ function T.tests.doubles_intimidate_targets_follow_the_sampled_speed_order()
   BattleState.combatant(state, 1).mon.ability = "INTIMIDATE"
   NativeEffectHandlers.applyPassiveTiming(state, "entry", 1, nil, nil, nil, nil, nil, { 1, 3, 2 })
   local changed = {} ---@type integer[]
-  for _, event in ipairs(state.outbox --[[@as table<integer, table<string, unknown>>]]) do
+  for _, event in
+    ipairs(state.outbox --[[@as table<integer, table<string, unknown>>]])
+  do
     if event.kind == "stage" then
       changed[#changed + 1] = event.payload.target --[[@as integer]]
     end
@@ -423,6 +445,14 @@ function T.tests.major_status_abilities_prevent_matching_status_moves()
     Assert.equal(probe.outcome.result, "failed", case.ability .. " prevents " .. case.status)
     Assert.isNil(probe.ctx:statusOf(2), case.ability .. " leaves the target unstatused")
   end
+end
+
+function T.tests.safeguard_prevents_direct_major_status_moves()
+  local probe = runMove("THUNDER_WAVE", facts("THUNDER_WAVE"), { safeguard = true, micle = true })
+  Assert.equal(probe.outcome.result, "failed", "Safeguard rejects direct move status")
+  Assert.isNil(probe.ctx:statusOf(2), "Safeguard leaves the target free of paralysis")
+  Assert.equal(probe.stream:capture().calls, 1, "the native hit checkpoint draws before Safeguard rejects status")
+  Assert.isNil(probe.ctx:battleEffectState(1, "micle"), "the hit checkpoint consumes Micle before Safeguard")
 end
 
 function T.tests.mold_breaker_bypasses_major_status_ability_prevention()

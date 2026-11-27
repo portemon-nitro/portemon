@@ -499,28 +499,34 @@ function NativeEffectHandlers.applyPassiveTiming(
   if copiedTrace then
     consumedFlag = "trace"
   end
-  if timing == "beforeAction" and type(pending) == "table" then
-    local move = (pending --[[@as table<string, unknown>]]).move
-    if move == "SELF_DESTRUCT" or move == "EXPLOSION" then
-      bridge = NativePassiveBridge.wrap(state)
-      for _, combatantId in
-        ipairs(state.combatantOrder --[[@as integer[] ]])
-      do
-        local combatant = BattleState.combatant(state, combatantId)
-        if combatant.active ~= nil and combatant.hp > 0 then
-          local damp = bridge:invoke("beforeAction", combatantId, { actionCheck = true, explosion = true })
-          for _, event in ipairs(damp.events) do
-            local answer = event --[[@as table<string, unknown>]]
-            if answer.prevented == true then
-              context:emit("ability", { kind = "ability", key = "DAMP", combatant = combatantId }, answer)
-              return "DAMP"
-            end
+  return nil, consumedFlag
+end
+
+---@param state table<string, unknown> battle state after a move spends PP
+---@param context table<string, unknown> battle context publishing the prevention
+---@param user integer executing combatant
+---@return boolean true when a living Damp holder prevented the effect
+function NativeEffectHandlers.preventExplosion(state, context, user)
+  local bridge = NativePassiveBridge.wrap(state)
+  local userAbility = bridge:abilityOf(user)
+  for _, combatantId in
+    ipairs(state.combatantOrder --[[@as integer[] ]])
+  do
+    local holder = BattleState.combatant(state, combatantId)
+    if holder.active ~= nil and holder.hp > 0 then
+      if userAbility ~= "MOLD_BREAKER" then
+        local outcome = bridge:invoke("beforeAction", combatantId, { actionCheck = true, explosion = true })
+        for _, event in ipairs(outcome.events) do
+          local answer = event --[[@as table<string, unknown>]]
+          if answer.key == "DAMP" and answer.prevented == true then
+            context:emit("ability", { kind = "ability", key = "DAMP", combatant = combatantId }, answer)
+            return true
           end
         end
       end
     end
   end
-  return nil, consumedFlag
+  return false
 end
 
 ---@param state table<string, unknown> live battle state under PP accounting
@@ -1153,6 +1159,7 @@ local function buildResidualHandlers(facts)
     "magiccoat",
     "snatch",
     "protect",
+    "roost",
     "detect",
     "endure",
     "destinybond",
@@ -1161,6 +1168,7 @@ local function buildResidualHandlers(facts)
     "embargo",
     "healblock",
     "magnetrise",
+    "charge",
   }) do
     local expire = makeExpiry()
     if key == "raindance" or key == "sunnyday" then

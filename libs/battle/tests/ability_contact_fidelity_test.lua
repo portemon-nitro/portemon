@@ -119,6 +119,27 @@ function T.tests.color_change_records_a_persistent_type_override()
   Assert.isTrue(ctx:entryOf(2).activation ~= nil, "the override belongs to the active entry")
 end
 
+function T.tests.color_change_requires_bodily_damage()
+  local ReactiveAbilities = require("libs.battle.src.gen4.behaviors.abilities.ReactiveAbilities")
+  local handlers = {}
+  ReactiveAbilities.register(handlers)
+  local instance = {
+    key = "COLOR_CHANGE",
+    scope = { combatant = 2 },
+  }
+  Assert.isNil(
+    handlers.COLOR_CHANGE(instance, { moveType = "normal", dealtDamage = false }),
+    "a connected zero-body-damage hit does not change the defender type"
+  )
+  local bodily = handlers.COLOR_CHANGE(instance, { moveType = "normal", dealtDamage = true })
+  Assert.isTrue(type(bodily) == "table", "a bodily hit triggers Color Change")
+  Assert.equal(
+    (bodily --[[@as table<string, unknown>]]).becomeType,
+    "normal",
+    "a bodily hit still supplies its effective move type"
+  )
+end
+
 function T.tests.flash_fire_persists_after_absorbing_fire()
   local state = liveState()
   local ctx = strike(state, "TACKLE", "fire", "FLASH_FIRE", nil, nil, nil, "missed")

@@ -292,7 +292,11 @@ function T.synchronize_reflects_only_poison_burn_and_paralysis()
     Assert.isTrue(reflected.done, "the synchronize pass runs to completion")
     Assert.equal(#reflected.events, 1, status .. " announces its reflection")
     Assert.equal(reflected.events[1].key, "SYNCHRONIZE", "the announcement carries its source identity")
-    Assert.equal(reflected.events[1].reflected, status, "the announcement names the reflected status")
+    Assert.equal(
+      reflected.events[1].reflected,
+      status == "toxic" and "poison" or status,
+      "the announcement names the reflected status"
+    )
   end
   for _, status in ipairs({ "sleep", "freeze" }) do
     local bag = EffectBag.new()

@@ -263,7 +263,8 @@ function T.entry_and_modifier_handlers_announce_then_stay_silent_when_inapplicab
   Assert.isTrue(announced.done, "the entry pass runs to completion")
   assertSingleEvent(announced.events, "INTIMIDATE", 1)
 
-  local gagged = entryDispatch:invoke("entry", dispatchContext({ timing = "entry", suppressedIds = { [herald.id] = true } }))
+  local gagged =
+    entryDispatch:invoke("entry", dispatchContext({ timing = "entry", suppressedIds = { [herald.id] = true } }))
   Assert.isTrue(gagged.done, "a suppressed pass still completes")
   Assert.deepEqual(gagged.events, {}, "suppression silences the handler without unbinding it")
 
@@ -290,7 +291,7 @@ function T.reactive_and_triggered_handlers_fire_then_stay_silent_when_inapplicab
   local sparkBag = EffectBag.new()
   addBoundInstance(sparkBag, "STATIC", "afterHit", EffectFixture.activeScope(2, 1))
   local sparkDispatch = EffectDispatch.new(sparkBag, handlers)
-  local sparked = sparkDispatch:invoke("afterHit", dispatchContext({ contact = true }))
+  local sparked = sparkDispatch:invoke("afterHit", dispatchContext({ contact = true, dealtDamage = true }))
   assertSingleEvent(sparked.events, "STATIC", 2)
   local untouched = sparkDispatch:invoke("afterHit", dispatchContext({ contact = false }))
   Assert.deepEqual(untouched.events, {}, "a non-contact hit stays silent without failing")

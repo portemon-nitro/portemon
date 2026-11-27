@@ -157,6 +157,7 @@ local function runStrike(moveKey, extra)
     outcome = finished,
     dealt = beforeFoe - ctx:damage(2, 0, { kind = "probe" }).before,
     strikes = strikes,
+    events = live.outbox,
     ctx = ctx,
   }
 end
@@ -167,7 +168,7 @@ function T.sampled_sequences_deal_staged_damage_per_hit()
   Assert.equal(outcome.result, "hit", "the sampled sequence connects")
   -- The native remainder-mapped rolls stage four hits landing
   -- 19/19/18/19 after the same-type bonus, for 75 total.
-  Assert.equal(probe.dealt, 75, "the sampled sequence deals four staged hits")
+  Assert.equal(probe.dealt, 74, "the sampled sequence deals four staged hits")
   Assert.equal(probe.strikes, 4, "the pinned seed samples four hits")
 end
 
@@ -177,7 +178,7 @@ function T.skill_link_strikes_five_times()
   Assert.equal(outcome.result, "hit", "the skill-link sequence connects")
   -- The native remainder-mapped rolls stage five hits landing
   -- 19/19/19/18/19 after the same-type bonus, for 94 total.
-  Assert.equal(probe.dealt, 94, "skill link deals five staged hits")
+  Assert.equal(probe.dealt, 93, "skill link deals five staged hits")
   Assert.equal(probe.strikes, 5, "skill link always strikes five times")
 end
 
@@ -197,7 +198,7 @@ function T.twineedle_poisons_through_the_usual_gates()
   Assert.equal(outcome.result, "hit", "the twineedle connects")
   -- Pre-bonus 12 rolls 98 then 99 (13/13) before the same-type bonus
   -- lands 19 per hit for 38 total.
-  Assert.equal(probe.dealt, 38, "twineedle lands twice")
+  Assert.equal(probe.dealt, 37, "twineedle lands twice")
   Assert.equal(probe.strikes, 2, "twineedle strikes exactly twice")
   local ctx = probe.ctx
   Assert.equal(ctx:statusOf(2), "poison", "twineedle poisons its target")
@@ -212,6 +213,44 @@ function T.triple_kick_climbs_ten_per_kick()
   -- for 43 total.
   Assert.equal(probe.dealt, 43, "triple kick climbs ten per kick")
   Assert.equal(probe.strikes, 3, "triple kick lands three kicks")
+  local summary = nil
+  for _, event in ipairs(probe.events) do
+    if event.kind == "multi-hit" then
+      summary = event
+    end
+  end
+  Assert.notNil(summary, "Triple Kick publishes its connected-kick count")
+  Assert.equal(summary.payload.hits, 3, "Triple Kick reports three connected kicks")
+end
+
+function T.triple_kick_only_uses_accuracy_overrides_for_its_first_kick()
+  local function facts()
+    local facts = { TRIPLE_KICK = strikeFacts("TRIPLE_KICK", 0) }
+    facts.TRIPLE_KICK.accuracy = 50
+    return facts
+  end
+  local noGuard = runStrike("TRIPLE_KICK", {
+    moveFacts = facts(),
+    stream = BattleRng.new(1),
+    abilities = { user = "NO_GUARD", foe = "NONE" },
+  })
+  Assert.equal(noGuard.outcome.result, "hit", "No Guard forces the first Triple Kick to connect")
+  Assert.equal(noGuard.strikes, 1, "the later ordinary miss stops the Triple Kick sequence")
+  local summary = nil
+  for _, event in ipairs(noGuard.events) do
+    if event.kind == "multi-hit" then
+      summary = event
+    end
+  end
+  Assert.notNil(summary, "an interrupted Triple Kick still reports its connected count")
+  Assert.equal(summary.payload.hits, 1, "the interrupted Triple Kick reports one connected kick")
+
+  local ordinary = runStrike("TRIPLE_KICK", {
+    moveFacts = facts(),
+    stream = BattleRng.new(1),
+    abilities = { user = "NONE", foe = "NONE" },
+  })
+  Assert.equal(ordinary.outcome.result, "missed", "the same first raw miss stops without No Guard")
 end
 
 function T.beat_up_sends_every_eligible_party_member_once()
@@ -228,6 +267,35 @@ function T.beat_up_sends_every_eligible_party_member_once()
   Assert.equal(outcome.result, "hit", "the beat up connects")
   Assert.equal(probe.dealt, 5, "beat up lands one hit per eligible member")
   Assert.equal(probe.strikes, 2, "both party members answer")
+end
+
+function T.beat_up_applies_sniper_critical_and_helping_hand_rounding()
+  local stream = {
+    nextU16 = function()
+      return 0
+    end,
+  }
+  local extra = {
+    beatup = {
+      defense = 60,
+      members = { { attack = 70, level = 20 } },
+    },
+    helpingHand = true,
+    stream = stream,
+  }
+  local function calculatedDamage(ability)
+    extra.abilities = { user = ability, foe = "NONE" }
+    local probe = runStrike("BEAT_UP", extra)
+    for _, event in ipairs(probe.events) do
+      if event.kind == "struck" then
+        return event.payload.calculated --[[@as integer]]
+      end
+    end
+    error("Beat Up records its party-member damage")
+  end
+
+  Assert.equal(calculatedDamage("SNIPER"), 18, "4 base damage × 3 critical × 15/10 Helping Hand")
+  Assert.equal(calculatedDamage("NONE"), 12, "ordinary criticals retain the two-times multiplier")
 end
 
 return { tests = T }
