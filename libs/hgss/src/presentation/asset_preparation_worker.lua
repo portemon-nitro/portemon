@@ -24,6 +24,7 @@ function Worker.run(requestChannel, replyChannel)
 
   local Errors = require("libs.errors.src.Errors")
   local StorageErrors = require("libs.storage.src.errors")
+  local ResidentCache = require("libs.storage.src.ResidentCache")
   local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
   local NativeTextureBank = require("libs.assets.src.model.NativeTextureBank")
   local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
@@ -219,53 +220,93 @@ function Worker.run(requestChannel, replyChannel)
     replyChannel:push({ token = token, ok = true, kind = "image", path = path, imageData = imageData })
   end
 
-  -- One selected package member: read exactly the confined mounted path the
-  -- main thread resolved, verify the actual byte count against the manifest, and
-  -- return the Data once with its source identity. A known read failure keeps
-  -- the selected source's identity and logical path in the typed category; a
-  -- malformed dispatch record is a programming error that stops the worker, not
-  -- a plausible read failure. Nothing retains the bytes after the reply.
+  -- Materialize the exact selected winner on this worker. Package refs keep
+  -- their confined physical read; compressed base refs use the storage
+  -- owner's native materialization path. STORE base refs never dispatch here.
   local function prepareSource(token, job)
     assert(type(job.path) == "string" and job.path ~= "", "source preparation requires its logical path")
-    assert(type(job.physicalPath) == "string" and job.physicalPath ~= "", "source preparation requires a confined path")
     assert(type(job.size) == "number" and job.size >= 0, "source preparation requires a declared size")
     assert(
       type(job.sourceId) == "string" and type(job.contentId) == "string",
       "source preparation requires its source identity"
     )
-    ---@type boolean, string|love.FileData|nil, unknown
-    local callOk, data, readError = pcall(love.filesystem.read, "data", job.physicalPath)
-    if not callOk then
-      readError = data
-      data = nil
-    end
-    if data == nil then
-      local text = string.format(
-        "%s: selected source %s at %s could not be read: %s",
-        StorageErrors.MOD_ASSET_READ_FAILED,
-        job.sourceId,
-        job.path,
-        tostring(readError)
-      )
-      replyChannel:push({
-        token = token,
-        ok = false,
-        kind = "source",
+    local packageSource = type(job.physicalPath) == "string"
+    local residentSource = type(job.body) == "userdata" and job.method == 8
+    assert(
+      packageSource ~= residentSource
+        and (not packageSource or job.physicalPath ~= "")
+        and (not residentSource or (type(job.unsignedCrc32) == "number" and type(job.compressedSha256) == "string")),
+      "source preparation requires exactly one selected source representation"
+    )
+    local fileData ---@type love.Data
+    if residentSource then
+      local ok, result = pcall(ResidentCache.readBlob, {
         path = job.path,
         sourceId = job.sourceId,
         contentId = job.contentId,
-        code = StorageErrors.MOD_ASSET_READ_FAILED,
-        error = text,
+        size = job.size,
+        method = job.method,
+        body = job.body,
+        unsignedCrc32 = job.unsignedCrc32,
+        compressedSha256 = job.compressedSha256,
       })
-      return
+      if not ok then
+        local code = StorageErrors.CACHE_READ_FAILED
+        local text = tostring(result)
+        if Errors.is(result) then
+          local failure = result --[[@as Errors.Error]]
+          code = failure.code
+          text = Errors.format(failure)
+        end
+        replyChannel:push({
+          token = token,
+          ok = false,
+          kind = "source",
+          path = job.path,
+          sourceId = job.sourceId,
+          contentId = job.contentId,
+          code = code,
+          error = text,
+        })
+        return
+      end
+      fileData = result --[[@as love.Data]]
+    else
+      local readData = love.filesystem.read --[[@as fun(container: "data", path: string): love.FileData?]]
+      ---@type boolean, love.FileData?, unknown
+      local callOk, bytes, readError = pcall(readData, "data", job.physicalPath)
+      if not callOk then
+        readError = bytes
+        bytes = nil
+      end
+      if bytes == nil then
+        local text = string.format(
+          "%s: selected source %s at %s could not be read: %s",
+          StorageErrors.MOD_ASSET_READ_FAILED,
+          job.sourceId,
+          job.path,
+          tostring(readError)
+        )
+        replyChannel:push({
+          token = token,
+          ok = false,
+          kind = "source",
+          path = job.path,
+          sourceId = job.sourceId,
+          contentId = job.contentId,
+          code = StorageErrors.MOD_ASSET_READ_FAILED,
+          error = text,
+        })
+        return
+      end
+      fileData = bytes --[[@as love.FileData]]
     end
-    local fileData = data --[[@as love.Data]]
     local actual = fileData:getSize()
     if actual ~= job.size then
       fileData:release()
       local text = string.format(
         "%s: selected source %s at %s carries %d bytes but the manifest declares %d",
-        StorageErrors.MOD_ASSET_READ_FAILED,
+        packageSource and StorageErrors.MOD_ASSET_READ_FAILED or StorageErrors.CACHE_READ_FAILED,
         job.sourceId,
         job.path,
         actual,
@@ -278,7 +319,7 @@ function Worker.run(requestChannel, replyChannel)
         path = job.path,
         sourceId = job.sourceId,
         contentId = job.contentId,
-        code = StorageErrors.MOD_ASSET_READ_FAILED,
+        code = packageSource and StorageErrors.MOD_ASSET_READ_FAILED or StorageErrors.CACHE_READ_FAILED,
         error = text,
       })
       return

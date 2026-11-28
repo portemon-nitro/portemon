@@ -9,15 +9,16 @@
 -- dispatch ahead of queued prefetch requests, but a running worker job is never
 -- preempted. Channel messages stay flat; bulk memory crosses as love
 -- Data/ImageData, and no native pointer is ever serialized. The worker is
--- created on the first actual asynchronous dispatch, so compact base
--- acquisition (messages, collision, PCM) needs no thread host at all.
+-- created on the first actual asynchronous dispatch, so STORE base acquisition
+-- (messages, collision, PCM) needs no thread host at all.
 --
--- A disk-backed selected reference (one package member) adds the private
--- `source` prerequisite: its bytes are read exactly once on the same physical
--- worker, published into that same kernel, and only then may its graphical
--- decode dispatch with the borrowed Data. The source task and every compact
--- synchronous acquisition share one interest per source/content identity, so
--- cancellation of a dependent never duplicates or frees the physical read.
+-- A selected reference (one package member or one compressed resident member)
+-- adds the private `source` prerequisite: its logical bytes are materialized
+-- exactly once on the same physical worker, published into that same kernel,
+-- and only then may its graphical decode dispatch with the borrowed Data. STORE
+-- resident members borrow directly. The source task and every compact source
+-- acquisition share one interest per source/content identity, so cancellation
+-- of a dependent never duplicates or frees the physical read.
 
 ---@class AssetPreparationQueueOptions
 ---@field decoded ResidentAssetCache the selected epoch's decoded CPU owner
@@ -32,7 +33,7 @@
 ---@field path string generated file path
 ---@field selector ModelAsset.TextureReference? native bank texture/palette selector for g4tx
 ---@field data love.Data? generated payload handed to the worker, absent for a selected source read
----@field directData love.Data? base-resident bytes transferred without a kernel entry, set only on ready source records
+---@field directData love.Data? STORE resident bytes transferred without a kernel entry, set only on ready source records
 ---@field key string decoded-value identity in the shared CPU owner
 ---@field priority "demand"|"prefetch" list this record is queued on
 ---@field demandRequested boolean? a consumer is blocked on this logical acquisition, whatever stage it is at
@@ -42,8 +43,8 @@
 ---@field lease ResidentAssetCacheLease? this token's own borrow, until take/wait/cancel
 ---@field readyReserved boolean? true while its key holds one scheduling reservation
 ---@field stage ("source"|"decode")? whether this token still owes the source read or is the decode itself
----@field sourceKey string? selected source/content identity of a disk-backed request
----@field reference CacheFs.PackageRef? immutable selected member descriptor captured at request time
+---@field sourceKey string? selected source/content identity of a materialized request
+---@field reference ResidentCache.BlobRef|CacheFs.PackageRef? immutable selected member descriptor captured at request time
 ---@field inputLease ResidentAssetCacheLease? source bytes a queued decode continuation owns until dispatch
 ---@field physicalToken integer? the dispatched request that will carry this logical record's reply
 
@@ -56,7 +57,7 @@
 -- the one retained allocation but nothing else about the others.
 ---@class AssetPreparationQueueSourceInterest
 ---@field key string selected source/content identity
----@field reference CacheFs.PackageRef immutable selected member descriptor
+---@field reference ResidentCache.BlobRef|CacheFs.PackageRef immutable selected member descriptor
 ---@field owner integer? token whose physical dispatch performs the read
 ---@field members table<integer, boolean> every logical token needing these bytes
 ---@field demandRequested boolean? a member required this read; stays urgent until the shared read settles
@@ -158,7 +159,7 @@ end
 -- One selected source is identified by its package source identity and the
 -- resolved member identity, never by logical path alone: two packages (or two
 -- epochs) may serve different bytes at the same path.
----@param reference CacheFs.PackageRef
+---@param reference CacheFs.PackageRef|ResidentCache.BlobRef
 ---@return string
 local function sourceIdentity(reference)
   return lengthPrefixedKey({ reference.sourceId, reference.contentId })
@@ -581,7 +582,11 @@ function AssetPreparationQueue:_start(token)
     local reference = assert(record.reference, "a source preparation job needs its selected reference")
     job.kind = "source"
     job.physicalPath = reference.physicalPath
+    job.body = reference.body
+    job.method = reference.method
     job.size = reference.size
+    job.unsignedCrc32 = reference.unsignedCrc32
+    job.compressedSha256 = reference.compressedSha256
     job.sourceId = reference.sourceId
     job.contentId = reference.contentId
   else
@@ -1142,18 +1147,18 @@ function AssetPreparationQueue:request(kind, logicalPath, priority)
   )
   if kind == "source" then
     assert(
-      reference.data == nil and type(reference.physicalPath) == "string",
-      "the source request kind reads a disk-backed selected member: " .. tostring(file)
+      type(reference.physicalPath) == "string" or (reference.method == 8 and type(reference.body) == "userdata"),
+      "the source request kind reads a materialized selected member: " .. tostring(file)
     )
-    return self:_requestSource(reference --[[@as CacheFs.PackageRef]], file, priority)
+    return self:_requestSource(reference, file, priority)
   end
-  if reference.data == nil then
+  if not (type(reference.body) == "userdata" and reference.method == 0) then
     return self:_requestSelectedDecode(
       kind --[[@as "mesh"|"image"|"image-derivative"|"g4gx"|"g4tx"]],
       file,
       selector,
       logicalPath,
-      reference --[[@as CacheFs.PackageRef]],
+      reference --[[@as ResidentCache.BlobRef|CacheFs.PackageRef]],
       priority
     )
   end
@@ -1170,7 +1175,7 @@ function AssetPreparationQueue:request(kind, logicalPath, priority)
       kind = kind,
       path = file,
       selector = type(logicalPath) == "table" and logicalPath or nil,
-      data = reference.data,
+      data = reference.body,
       key = key,
       priority = priority,
       state = "ready",
@@ -1185,7 +1190,7 @@ function AssetPreparationQueue:request(kind, logicalPath, priority)
     kind = kind,
     path = file,
     selector = type(logicalPath) == "table" and logicalPath or nil,
-    data = reference.data,
+    data = reference.body,
     key = key,
     priority = priority,
     state = "queued",
@@ -1216,7 +1221,7 @@ end
 -- One direct selected-source request: an already retained allocation answers
 -- with its own lease, and otherwise the token joins the one interest for that
 -- source and reads it through the shared physical worker.
----@param reference CacheFs.PackageRef
+---@param reference ResidentCache.BlobRef|CacheFs.PackageRef
 ---@param path string logical selected path
 ---@param priority "demand"|"prefetch"
 ---@return integer
@@ -1278,15 +1283,15 @@ function AssetPreparationQueue:_requestSource(reference, path, priority)
   return token
 end
 
--- One graphical request over a disk-backed selected member. The source read is
--- a prerequisite of the decode: this token either owns it, joins its interest
+-- One graphical request over a package or compressed resident member. The source
+-- read is a prerequisite of the decode: this token either owns it, joins its interest
 -- as the decode primary or as a follower of a pending primary, or decodes
 -- immediately from an allocation the shared owner already retains.
 ---@param kind "mesh"|"image"|"image-derivative"|"g4gx"|"g4tx"
 ---@param file string logical selected path
 ---@param selector string canonical decode selector
 ---@param logicalPath string|ModelAsset.TextureReference original request selector
----@param reference CacheFs.PackageRef
+---@param reference ResidentCache.BlobRef|CacheFs.PackageRef
 ---@param priority "demand"|"prefetch"
 ---@return integer
 function AssetPreparationQueue:_requestSelectedDecode(kind, file, selector, logicalPath, reference, priority)
@@ -1469,9 +1474,9 @@ function AssetPreparationQueue:takeSource(token)
   return sourceLease
 end
 
--- Borrow one selected source without blocking: base resident bytes answer
--- immediately with no worker traffic, an already-resident selected source
--- answers ready with its own lease, and a disk-backed selected member
+-- Borrow one selected source without blocking: STORE resident bytes answer
+-- immediately with no worker traffic, an already-resident materialized source
+-- answers ready with its own lease, and a package or DEFLATE resident member
 -- enrolls the one pending source read the stage polls once per update.
 -- The token polls/cancels/promotes through the existing paths; takeSource
 -- transfers its lease with acquireSource release semantics.
@@ -1485,7 +1490,7 @@ function AssetPreparationQueue:requestSource(reference, priority)
     "source borrow requires a resolved reference"
   )
   assert(VALID_PRIORITIES[priority], "unknown preparation priority " .. tostring(priority))
-  if reference.data ~= nil then
+  if type(reference.body) == "userdata" and reference.method == 0 then
     self:_drain()
     self:_checkWorkerHealth()
     self._nextToken = self._nextToken + 1
@@ -1498,19 +1503,17 @@ function AssetPreparationQueue:requestSource(reference, priority)
       priority = priority,
       state = "ready",
       stage = "decode",
-      directData = reference.data,
+      directData = reference.body,
     }
     self:_dispatch()
     return token
   end
   assert(
-    type(reference.contentId) == "string"
-      and type(reference.physicalPath) == "string"
-      and type(reference.path) == "string"
-      and type(reference.size) == "number",
-    "disk source borrow requires a resolved selected reference: " .. tostring(reference.path)
+    (type(reference.contentId) == "string" and type(reference.path) == "string" and type(reference.size) == "number")
+      and (type(reference.physicalPath) == "string" or (reference.method == 8 and type(reference.body) == "userdata")),
+    "source borrow requires a resolved materializable reference: " .. tostring(reference.path)
   )
-  return self:_requestSource(reference --[[@as CacheFs.PackageRef]], reference.path, priority)
+  return self:_requestSource(reference, reference.path, priority)
 end
 
 -- Drop logical interest; a running job is not preempted and its late result
@@ -1665,8 +1668,8 @@ function AssetPreparationQueue:acquireSource(reference)
     type(reference) == "table" and type(reference.sourceId) == "string",
     "source acquisition requires a resolved reference"
   )
-  if reference.data ~= nil then
-    local baseLease = { value = reference.data }
+  if type(reference.body) == "userdata" and reference.method == 0 then
+    local baseLease = { value = reference.body }
     ---@cast baseLease AssetPreparationQueueSourceLease
     function baseLease:release()
       if self.value == nil then
@@ -1677,18 +1680,16 @@ function AssetPreparationQueue:acquireSource(reference)
     return baseLease
   end
   assert(
-    type(reference.contentId) == "string"
-      and type(reference.physicalPath) == "string"
-      and type(reference.path) == "string"
-      and type(reference.size) == "number",
-    "disk source acquisition requires a resolved selected reference: " .. tostring(reference.path)
+    (type(reference.contentId) == "string" and type(reference.path) == "string" and type(reference.size) == "number")
+      and (type(reference.physicalPath) == "string" or (reference.method == 8 and type(reference.body) == "userdata")),
+    "source acquisition requires a resolved materializable reference: " .. tostring(reference.path)
   )
   self:_drain()
   self:_checkWorkerHealth()
   if self._workerFailure ~= nil then
     error(self._workerFailure, 0)
   end
-  local selected = reference --[[@as CacheFs.PackageRef]]
+  local selected = reference --[[@as ResidentCache.BlobRef|CacheFs.PackageRef]]
   local key = sourceIdentity(selected)
   local kernelLease ---@type ResidentAssetCacheLease?
   local resident = self._decoded:find(key)

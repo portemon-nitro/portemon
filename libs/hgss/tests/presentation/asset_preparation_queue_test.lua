@@ -6,6 +6,9 @@
 -- in the graphics layer.
 
 local Assert = require("tests.support.Assert")
+local Zip32 = require("libs.codec.src.Zip32")
+local BinaryView = require("libs.codec.src.BinaryView")
+local nativeLove = assert(rawget(_G, "love"), "queue fixtures need native Data")
 
 local T = {}
 
@@ -46,13 +49,13 @@ local function fakeCacheFs()
           path = relativePath,
           sourceId = "base:test-generation",
           contentId = "test-generation\0" .. relativePath,
-          size = 0,
-          data = {
-            path = relativePath,
-            getString = function()
-              return "resident:" .. relativePath
-            end,
-          },
+          size = #("resident:" .. relativePath),
+          method = 0,
+          body = assert(nativeLove.data.newByteData("resident:" .. relativePath)),
+          unsignedCrc32 = Zip32.crc32(BinaryView.fromString("resident:" .. relativePath)),
+          compressedSha256 = (nativeLove.data.hash("sha256", "resident:" .. relativePath):gsub(".", function(char)
+            return string.format("%02x", string.byte(char))
+          end)),
         }
         references[relativePath] = reference
       end
@@ -890,7 +893,7 @@ function T.dispatched_requests_carry_the_resolved_resident_payload()
     Assert.notNil(record, "the request must reach the worker input channel")
     assert(record, "the pushed request record must be available")
     local reference = assert(cacheFs:resolveAsset("geometry/a.g4mesh"), "the queue resolves the resident reference")
-    Assert.isTrue(record.data == reference.data, "the worker receives the resolved resident bytes themselves")
+    Assert.isTrue(record.data == reference.body, "the worker receives the resolved resident bytes themselves")
     Assert.equal(record.path, "geometry/a.g4mesh", "the logical path still names the job for diagnostics")
     Assert.isNil(record.logicalPath, "the job carries one logical path, not a second bank-memo identity")
     Assert.isNil(record.versionId, "the worker builds no second versioned cache")
@@ -1104,7 +1107,7 @@ function T.coalesced_requests_transfer_independent_leases_over_one_charge()
 
     local reference = assert(cacheFs:resolveAsset("geometry/shared.g4mesh"))
     Assert.equal(
-      reference.data:getString(),
+      reference.body:getString(),
       "resident:geometry/shared.g4mesh",
       "the borrowed base bytes stay untouched and out of the charge"
     )
@@ -1911,7 +1914,7 @@ function T.staged_coverage_borrows_selected_sources_without_blocking()
     Assert.equal(queue:poll(baseToken), "ready", "base bytes borrow without a worker round trip")
     Assert.equal(sourcePushCount(baseHost), 0, "base bytes borrow with no worker traffic")
     local baseLease = queue:takeSource(baseToken)
-    Assert.isTrue(baseLease.value == baseReference.data, "the base lease carries the resolved bytes directly")
+    Assert.isTrue(baseLease.value == baseReference.body, "the base lease carries the resolved bytes directly")
     baseLease:release()
     Assert.isNil(baseLease.value, "a returned base lease clears its reference")
     baseLease:release()

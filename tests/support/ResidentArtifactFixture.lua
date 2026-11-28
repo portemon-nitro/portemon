@@ -51,7 +51,14 @@ end
 ---@param sealed PreparedArtifact.Sealed
 function ResidentArtifactFixture.mirror(cacheFs, sealed)
   for _, entry in ipairs(sealed.entries) do
-    cacheFs:write(entry.path, entry.data)
+    local data = entry.data
+    if data == nil then
+      data = require("libs.storage.src.ResidentCache").readBlob(entry)
+    end
+    cacheFs:write(entry.path, data)
+    if entry.data == nil and entry.method == 8 then
+      data:release()
+    end
   end
 end
 

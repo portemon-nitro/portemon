@@ -909,7 +909,16 @@ function T.cold_global_and_scene_build_one_verified_screen(scope, context)
       end
       revealed = true
       worker.ready = true
-      driveToEnter(envelope, port, launchId, versionId)
+      local realRead = view.read
+      view.read = function(reader, path)
+        if type(path) == "string" and path:sub(-#".bg3.chars") == ".bg3.chars" then
+          error("compressed BG3 characters were read synchronously on the gameplay thread: " .. path, 0)
+        end
+        return realRead(reader, path)
+      end
+      local entered, enterFailure = pcall(driveToEnter, envelope, port, launchId, versionId)
+      view.read = realRead
+      assert(entered, enterFailure)
       Assert.equal(
         #constructions,
         1,
@@ -1570,6 +1579,7 @@ suite.metadata.derivedAssets = {
   "battle-trainer-picture:back-PKMN_TRAINER_ETHAN",
   "battle-ball:POKE_BALL",
   "audio-bank:152",
+  "audio-bank:751",
   "field-font:global",
   "field-ui:global",
   "move-icons:global",

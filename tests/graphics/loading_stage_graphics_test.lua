@@ -157,6 +157,9 @@ local function startupPairCacheFs(versionId)
     exists = function()
       return true
     end,
+    resolveAsset = function(_, path)
+      return { path = path, size = #assert(files[path], "unexpected generated read " .. tostring(path)), physicalPath = "__package/" .. path }
+    end,
     readData = function(_, path)
       return assert(love.data.newByteData(assert(files[path], "unexpected generated read " .. tostring(path))))
     end,
@@ -710,6 +713,7 @@ function T.failed_pair_adoption_releases_staged_art_without_half_published_sprit
   local bad = {
     loadLua = good.loadLua,
     exists = good.exists,
+    resolveAsset = good.resolveAsset,
     readData = function(_, path)
       if path == followerPath then
         return nil
@@ -863,6 +867,9 @@ local function sizedPairCacheFs(followerWidth, versionId)
     end,
     exists = function()
       return true
+    end,
+    resolveAsset = function(_, path)
+      return { path = path, size = #assert(files[path], "unexpected generated read " .. tostring(path)), physicalPath = "__package/" .. path }
     end,
     readData = function(_, path)
       return assert(love.data.newByteData(assert(files[path], "unexpected generated read " .. tostring(path))))

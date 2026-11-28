@@ -1358,6 +1358,9 @@ function T.cache_read_faults_escape_artifact_and_child_readiness()
   }
   local directCache = {
     versionId = "heartgold",
+    resolveAsset = function()
+      return nil
+    end,
     -- Resident readiness probes borrow the payload first, so the fixture
     -- reader exposes the same capability and fails at the same boundary.
     readData = function()
@@ -1393,6 +1396,9 @@ function T.cache_read_faults_escape_artifact_and_child_readiness()
   }
   local childCache = {
     versionId = "heartgold",
+    resolveAsset = function()
+      return nil
+    end,
     readData = function(_, path)
       if path == FieldMessageCache.bankPath(219) then
         error(fault, 0)

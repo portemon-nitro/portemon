@@ -359,6 +359,9 @@ local function stagedCacheFs(record)
     paletteColors[index] = { r = 0, g = 0, b = 0 }
   end
   local cacheFs = { versionId = "synthetic" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   local menuSourceBytes = {}
   local function includeMenuSource(source)
     menuSourceBytes[source.path] = string.rep(string.char(0, 0, 0, 0), source.width * source.height)
@@ -567,6 +570,9 @@ function T.preparation_retains_intro_and_terrain_drawables_with_source_metadata(
   Assert.equal(#stagedCache:read(feedbackSource.path), 8 * 8 * 4, "the feedback source map bytes are staged")
   local reads = {}
   local countingCache = { versionId = stagedCache.versionId }
+  function countingCache:resolveAsset()
+    return nil
+  end
   function countingCache:loadLua(path)
     return stagedCache:loadLua(path)
   end
@@ -683,6 +689,9 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
   }
   local reads = {}
   local cacheFs = { versionId = baseCacheFs.versionId }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return manifest
@@ -981,6 +990,72 @@ function T.preparation_stages_unbaked_intro_characters_for_palette_fades()
   envelope:dispose()
 end
 
+function T.failed_bg3_source_rolls_back_the_pending_candidate()
+  local record = sceneRecord(SCENE_KEY)
+  local cacheFs = stagedCacheFs(record)
+  local charactersPath = record.layers[1].characters.path
+  local baseCharactersPath = record.layers[1].baseCharacters.path
+  local bodies = {}
+  function cacheFs:resolveAsset(path)
+    if path == charactersPath or path == baseCharactersPath then
+      local body = love.data.newByteData("compressed-source-body")
+      bodies[path] = body
+      return { method = 8, body = body }
+    end
+    return nil
+  end
+  local pool = ledgerPool(0, {})
+  local queue = { tokens = {}, cancelled = {} }
+  function queue:request(kind, path)
+    Assert.equal(kind, "source", "the BG3 failure fixture requests source reads")
+    local token = #self.tokens + 1
+    self.tokens[token] = path
+    return token
+  end
+  function queue:poll(token)
+    if self.tokens[token] == charactersPath then
+      return "failed", "probe-bg3-source-failed"
+    end
+    return "pending"
+  end
+  function queue:cancel(token)
+    self.cancelled[token] = (self.cancelled[token] or 0) + 1
+  end
+  function queue:takeSource(_)
+    error("a pending BG3 source cannot be taken", 0)
+  end
+  function pool:preparation()
+    return { queue = queue }
+  end
+  local envelope = newEnvelope(cacheFs, pool)
+  local services = envelope:_preparationServices()
+  local ready, failure = prepareScene(services)
+  Assert.isNil(ready, "a failed BG3 source never prepares the scene")
+  Assert.isTrue(
+    type(failure) == "string"
+      and failure:find(SCENE_KEY, 1, true) ~= nil
+      and failure:find(charactersPath, 1, true) ~= nil
+      and failure:find("probe-bg3-source-failed", 1, true) ~= nil,
+    "the terminal source failure names its scene, path, and cause: " .. tostring(failure)
+  )
+  Assert.isNil(services.sceneLayer(), "the failed candidate publishes no partial scene")
+  Assert.equal(#queue.tokens, 2, "both BG3 character sources joined the candidate")
+  local pendingCancels = 0
+  for token, path in ipairs(queue.tokens) do
+    if path == baseCharactersPath then
+      pendingCancels = pendingCancels + (queue.cancelled[token] or 0)
+    else
+      Assert.equal(queue.cancelled[token] or 0, 0, "the consumed failed source is not cancelled again")
+    end
+  end
+  Assert.equal(pendingCancels, 1, "rollback cancels the still-pending BG3 source exactly once")
+  envelope:dispose()
+  Assert.equal(pendingCancels, 1, "disposal does not cancel the rolled-back source again")
+  for _, body in pairs(bodies) do
+    body:release()
+  end
+end
+
 function T.failed_terrain_upload_returns_the_leases_it_already_holds()
   local record = sceneRecord(SCENE_KEY)
   local pool = ledgerPool(0, { [record.terrainSprites.foe.image] = "probe-foe-upload-failed" })
@@ -1043,6 +1118,9 @@ local function dualSceneCacheFs(recordA, recordB, recordC)
   -- fails visibly instead of silently re-reading it.
   local withheld = {} ---@type table<string, boolean>
   local cacheFs = { versionId = "synthetic" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   local records = {}
   for _, record in ipairs({ recordA, recordB, recordC }) do
     if record ~= nil then

@@ -166,10 +166,14 @@ function T.bank_acquisition_borrows_the_resident_source_and_returns_it_once()
   local entries = {}
   for bankId, data in pairs(banks) do
     local path = FieldMessageCache.bankPath(bankId)
+    local packed = ResidentCache.pack(data, path)
     entries[#entries + 1] = {
       path = path,
-      data = data,
-      size = data:getSize(),
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
       sourceId = sourceId,
       contentId = version .. "\0" .. path,
     }
@@ -181,11 +185,14 @@ function T.bank_acquisition_borrows_the_resident_source_and_returns_it_once()
   local function acquireSource(reference)
     Assert.notNil(reference, "a compact bank must resolve its resident reference before it is borrowed")
     acquisitions = acquisitions + 1
-    borrowed[#borrowed + 1] = reference.data
-    local lease = { value = reference.data }
+    borrowed[#borrowed + 1] = reference.body
+    local lease = { value = ResidentCache.readBlob(reference) }
     function lease:release()
       if self.value == nil then
         return
+      end
+      if reference.method == 8 then
+        self.value:release()
       end
       self.value = nil
       releases = releases + 1
@@ -197,7 +204,7 @@ function T.bank_acquisition_borrows_the_resident_source_and_returns_it_once()
   local bank = assert(provider:acquireBank(542), "an acquired resident bank yields its compact view")
   Assert.equal(bank.messageCount, 2, "the borrowed bank keeps its message count")
   Assert.equal(acquisitions, 1, "acquiring a bank takes exactly one resident source interest")
-  Assert.isTrue(borrowed[1] == banks[542], "the bank is opened over the bytes the resident store owns")
+  Assert.isTrue(borrowed[1] == store:resolveAsset(FieldMessageCache.bankPath(542)).body, "the bank is opened from the store's immutable member")
 
   local template = assert(provider:get(542, 1))
   Assert.equal(template.text, "1", "the selected message still formats from the borrowed bank")

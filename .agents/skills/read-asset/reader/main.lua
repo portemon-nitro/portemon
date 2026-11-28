@@ -158,17 +158,7 @@ local function openSnapshot(versionId, modules)
   local generationId = assert(candidate.identity.generationId, "the snapshot carries its generation identity")
   local sourceId = "base:" .. generationId
   local store = modules.ResidentCache.new(versionId, sourceId)
-  local entries = {}
-  for position, entry in ipairs(candidate.entries) do
-    entries[position] = {
-      path = entry.path,
-      data = entry.data,
-      size = entry.size,
-      sourceId = sourceId,
-      contentId = generationId .. "\0" .. entry.path,
-    }
-  end
-  store:commit(store:prepare(entries))
+  store:commit(store:prepare(candidate.entries))
   return modules.CacheFs.fromStore(store)
 end
 

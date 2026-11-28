@@ -245,7 +245,15 @@ local function stubPreparation(cache)
   local queue = {}
   function queue:release() end
   function queue:acquireSource(reference)
-    return { value = reference.data, release = function() end }
+    local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+    return {
+      value = data,
+      release = function()
+        if reference.method == 8 then
+          data:release()
+        end
+      end,
+    }
   end
   function queue:request(kind, path, priority)
     return { kind = kind, path = path, priority = priority }

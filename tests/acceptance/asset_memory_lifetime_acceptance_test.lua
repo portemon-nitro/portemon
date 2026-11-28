@@ -25,7 +25,7 @@ local FLAG_GOT_BAG = FieldScriptSymbols.flagsByName.FLAG_GOT_BAG
 
 local T = {
   metadata = {
-    derivedAssets = { "field-runtime", "map:7" },
+    derivedAssets = { "field-runtime", "map:7", "map-data:7", "audio-bank:730" },
     tags = { "asset-memory" },
   },
   tests = {},
@@ -981,13 +981,28 @@ function T.tests.headless_compact_acquisition_borrows_resident_bytes_without_a_w
   local version = "headless-compact"
   local sourceId = "base:headless-compact"
   local pcmPath = "data/generated/audio/headless-sample.pcm16le"
-  local pcmBytes = string.rep(string.char(0x10, 0x27), 8) -- eight frames of 10000
+  local values = { 10000 }
+  local seed = 1
+  for frame = 2, 512 do
+    seed = (seed * 25173 + 13849) % 65536
+    values[frame] = seed
+  end
+  local parts = {}
+  for _, value in ipairs(values) do
+    parts[#parts + 1] = string.char(value % 256, math.floor(value / 256))
+  end
+  local pcmBytes = table.concat(parts)
+  local packed = ResidentCache.pack(assert(love.data.newByteData(pcmBytes)), pcmPath)
+  Assert.equal(packed.method, 0, "the headless fast path uses an incompressible STORE sample")
   local store = ResidentCache.new(version, sourceId)
   store:commit(store:prepare({
     {
       path = pcmPath,
-      data = assert(love.data.newByteData(pcmBytes)),
-      size = #pcmBytes,
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
       sourceId = sourceId,
       contentId = version .. "\0" .. pcmPath,
     },
@@ -1015,21 +1030,21 @@ function T.tests.headless_compact_acquisition_borrows_resident_bytes_without_a_w
 
   local reference = assert(cache:resolveAsset(pcmPath), "the resident store resolves its own sample bytes")
   local lease = queue:acquireSource(reference)
-  Assert.isTrue(lease.value == reference.data, "base source acquisition roots the store's own bytes")
+  Assert.isTrue(lease.value == reference.body, "STORE source acquisition roots the store's own bytes")
   Assert.equal(
     decoded:stats().idleBytes + decoded:stats().pinnedBytes,
     0,
     "a borrowed base source is never charged to the decoded CPU owner"
   )
   local pcm = Pcm16.fromData(lease.value)
-  Assert.equal(pcm.frames, 8, "the borrowed bytes read as packed PCM16 in place")
+  Assert.equal(pcm.frames, 512, "the borrowed bytes read as packed PCM16 in place")
   Assert.equal(pcm:read(0), 10000, "the borrowed frame values are the resident ones")
-  Assert.equal(pcm:read(7), 10000, "every borrowed frame reads inside the store's buffer")
+  Assert.equal(pcm:read(511), values[512], "every borrowed frame reads inside the store's buffer")
 
   lease:release()
   Assert.isNil(lease.value, "a returned source lease clears its reference")
   lease:release()
-  Assert.isTrue(store:readData(pcmPath) == reference.data, "the base backing outlives the returned source lease")
+  Assert.isTrue(store:readData(pcmPath) == reference.body, "the base backing outlives the returned source lease")
   queue:release()
   Assert.equal(threadConstructions, 0, "compact use and its release never start or join a worker")
 end

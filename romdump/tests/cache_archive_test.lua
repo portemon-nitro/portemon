@@ -22,6 +22,7 @@
 -- the recorded trace is the archive's own I/O, not a reimplementation of it.
 
 local Assert = require("tests.support.Assert")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 local SnapshotArchive = require("tests.support.SnapshotArchive")
 
 local T = {}
@@ -40,6 +41,15 @@ pcall(require, "love.data")
 pcall(require, "love.timer")
 local love = require("love")
 local fs = love.filesystem
+local realCompress = love.data.compress
+love.data.compress = function(container, format, payload, level)
+  trace:push({
+    op = "compress",
+    hash = love.data.hash("sha256", payload),
+    size = type(payload) == "userdata" and payload:getSize() or #payload,
+  })
+  return realCompress(container, format, payload, level)
+end
 
 local failures = settings.failures or {}
 local gated = settings.gated
@@ -203,13 +213,7 @@ end
 
 local function blob(path, text)
   local identity = generation()
-  return {
-    path = path,
-    data = assert(love.data.newByteData(text), "the cut needs real Data buffers"),
-    size = #text,
-    sourceId = "base:" .. identity.generationId,
-    contentId = identity.generationId .. "\0" .. path,
-  }
+  return CompressedCacheFixture.blob(identity, path, text)
 end
 
 local function versionFor(name)
@@ -426,6 +430,130 @@ local function seedPreviousSnapshot(versionId)
   end
 end
 
+-- A cold cut already owns final ZIP member bodies. The real writer streams
+-- those exact bodies and their logical facts under standard ZIP headers; it
+-- does not compress an existing member again, and an older immutable cut keeps
+-- its own bodies after a later member is published.
+function T.compressed_cut_is_written_directly_and_old_cuts_keep_their_bodies()
+  local identity = generation()
+  local versionId = versionFor("direct-compressed")
+  local scenePath = "data/generated/field/30/scene.lua"
+  local imagePath = "assets/generated/field/30/deferred.png"
+  local first = CompressedCacheFixture.blob(identity, scenePath, string.rep("cold-publication-scene\n", 64), 8)
+  local image = CompressedCacheFixture.blob(identity, imagePath, "PNGDATA", 0)
+  local later = CompressedCacheFixture.blob(identity, "data/generated/field/30/empty.bin", "", 0)
+  local function cut(sequence, entries)
+    local files = { scenePath, imagePath }
+    if #entries == 3 then
+      files[#files + 1] = "data/generated/field/30/empty.bin"
+    end
+    return cutFor({
+      versionId = versionId,
+      identity = identity,
+      sequence = sequence,
+      entries = entries,
+      artifacts = {
+        {
+          kind = "map",
+          key = "30",
+          marker = "compressed-ready",
+          dependencies = {},
+          ownedRoots = { "data/generated/field/30" },
+          sharedPaths = { imagePath },
+          files = files,
+        },
+      },
+      complete = true,
+    })
+  end
+
+  local persistedBytes
+  withWriter({ versionId = versionId }, function(probe)
+    local oldCut = cut(8, { first, image })
+    probe.control:push(oldCut)
+    oldCut = nil
+    local oldAck = assert(awaitAck(probe, 8), "the first compressed cut persists")
+    Assert.equal(oldAck.op, "snapshot-persisted", "the writer accepts prepared compressed members: " .. tostring(oldAck.error and oldAck.error.message))
+    local oldIndex, oldMembers, oldBytes = SnapshotArchive.read(versionId)
+    Assert.equal(oldIndex.schema, "portemon-cache-zip-v2", "the direct writer emits the v2 manifest")
+    Assert.equal(oldMembers[scenePath], string.rep("cold-publication-scene\n", 64), "standard ZIP readback yields logical bytes")
+    Assert.equal(oldMembers[imagePath], "PNGDATA", "the deferred image keeps its logical bytes")
+    local oldBodies = {}
+    for _, row in ipairs(oldIndex.entries) do
+      local expected = assert(
+        row.path == scenePath and first or row.path == imagePath and image or nil,
+        "the old cut lists only its two captured members"
+      )
+      oldBodies[row.path] = expected.body:getString()
+      local dataOffset = row.localHeaderOffset + 30 + #row.path
+      Assert.equal(
+        oldBytes:sub(dataOffset + 1, dataOffset + expected.body:getSize()),
+        expected.body:getString(),
+        "the ZIP local span is the prepared body byte-for-byte"
+      )
+      Assert.equal(row.method, expected.method, "the writer preserves the prepared method")
+      Assert.equal(row.compressedSize, expected.body:getSize(), "the writer preserves the prepared body length")
+      Assert.equal(row.compressedSha256, CompressedCacheFixture.sha256(expected.body), "the manifest identifies the exact body")
+      Assert.equal(row.uncompressedSize, expected.size, "logical size never becomes compressed size")
+    end
+    local operations = drainTrace(probe)
+    local forbidden = {
+      [CompressedCacheFixture.sha256(first.body)] = true,
+      [CompressedCacheFixture.sha256(image.body)] = true,
+      [CompressedCacheFixture.sha256(string.rep("cold-publication-scene\n", 64))] = true,
+      [CompressedCacheFixture.sha256("PNGDATA")] = true,
+    }
+    local memberCompressions = 0
+    for _, operation in ipairs(operations) do
+      if operation.op == "compress" and forbidden[operation.hash] then
+        memberCompressions = memberCompressions + 1
+      end
+    end
+    Assert.equal(memberCompressions, 0, "writing an existing compressed cut performs no member compression")
+    Assert.isTrue(#oldBytes > 0, "the standard archive has physical bytes")
+
+    probe.control:push(cut(9, { first, image, later }))
+    local newAck = assert(awaitAck(probe, 9), "the later compressed cut persists")
+    Assert.equal(newAck.op, "snapshot-persisted", "a later member publishes in the same representation")
+    local newIndex, newMembers = SnapshotArchive.read(versionId)
+    Assert.equal(#newIndex.entries, 3, "the later cut carries its additional empty member")
+    Assert.equal(newMembers["data/generated/field/30/empty.bin"], "", "empty STORE member round-trips")
+    persistedBytes = assert(love.filesystem.read(versionId .. "/cache.zip"))
+    for _, row in ipairs(newIndex.entries) do
+      if oldBodies[row.path] ~= nil then
+        Assert.equal(row.method, row.path == scenePath and 8 or 0, "the old member keeps its method")
+        Assert.equal(row.compressedSha256, CompressedCacheFixture.sha256(row.path == scenePath and first.body or image.body), "the old member keeps its exact body identity")
+      end
+    end
+    Assert.equal(first.body:getString(), oldBodies[scenePath], "later publication never mutates the old body")
+    assertNoWorkerError(drainTrace(probe), "direct compressed cuts")
+  end)
+  Assert.isTrue(love.filesystem.createDirectory(versionId), "the failure scenario restores its previous snapshot root")
+  Assert.isTrue(love.filesystem.write(versionId .. "/cache.zip", persistedBytes), "the last known-good snapshot is restored before replacement")
+
+  withWriter({
+    versionId = versionId,
+    failures = { { op = "write", pathContains = "cache.zip.new" } },
+  }, function(probe)
+    probe.control:push(cut(10, { first, image, later }))
+    local failed = assert(awaitAck(probe, 10), "the failed replacement still answers")
+    Assert.equal(failed.op, "snapshot-failed", "a failed direct write is not reported durable")
+    Assert.notNil(failed.error, "the direct write failure keeps its cause")
+    local recovered, recoveredMembers = recoverableSnapshot(versionId)
+    Assert.notNil(recovered, "the previous compressed snapshot remains recoverable")
+    Assert.equal(recovered.sequence, 9, "failed rotation keeps the last known-good cut: " .. tostring(recovered.sequence))
+    Assert.equal(
+      recoveredMembers[scenePath],
+      string.rep("cold-publication-scene\n", 64),
+      "the recoverable compressed member keeps its logical bytes"
+    )
+    assertNoWorkerError(drainTrace(probe), "failed direct compressed cut")
+  end)
+  first.body:release()
+  image.body:release()
+  later.body:release()
+end
+
 -- One cut, one archive: the manifest carries the captured identity, sequence,
 -- whole-artifact closure, and completion facts of that cut, every declared
 -- member holds the committed bytes with its checked size and CRC, and a payload
@@ -468,7 +596,11 @@ function T.one_snapshot_carries_exactly_the_cut_it_was_given()
   })
   local payloads = {}
   for _, entry in ipairs(cut.entries) do
-    payloads[entry.path] = entry.data:getString()
+    local logical = require("libs.storage.src.ResidentCache").readBlob(entry)
+    payloads[entry.path] = logical:getString()
+    if entry.method == 8 then
+      logical:release()
+    end
   end
 
   withWriter({ versionId = versionId }, function(probe)
@@ -483,7 +615,7 @@ function T.one_snapshot_carries_exactly_the_cut_it_was_given()
 
     local index, members = SnapshotArchive.read(versionId)
     Assert.notNil(index, "a successful write leaves one canonical archive")
-    Assert.equal(index.schema, "portemon-cache-zip-v1", "the archive declares its own snapshot schema")
+    Assert.equal(index.schema, "portemon-cache-zip-v2", "the archive declares its own snapshot schema")
     Assert.deepEqual(index.identity, identity, "the manifest carries the exact derived-cache identity")
     Assert.equal(index.sequence, 7, "the manifest carries the captured sequence")
     Assert.equal(index.complete, false, "a cut that is not the exhaustive closure never claims completeness")
@@ -664,7 +796,11 @@ function T.an_owned_output_two_artifacts_publish_is_one_hydrated_entry()
     local hydrated = assert(hydration)
     Assert.equal(#hydrated.entries, 1, "a next boot hydrates one entry per path")
     Assert.equal(hydrated.entries[1].path, ownedPath, "the hydrated entry is the shared logical path")
-    Assert.equal(hydrated.entries[1].data:getString(), "return { record = true }\n", "the member keeps its bytes")
+    local logical = require("libs.storage.src.ResidentCache").readBlob(hydrated.entries[1])
+    Assert.equal(logical:getString(), "return { record = true }\n", "the member keeps its bytes")
+    if hydrated.entries[1].method == 8 then
+      logical:release()
+    end
     Assert.equal(#hydrated.artifacts, 2, "both artifact facts hydrate")
     for _, artifact in ipairs(hydrated.artifacts) do
       Assert.deepEqual(artifact.files, { ownedPath }, "the hydrated artifact names the payload: " .. artifact.key)

@@ -161,13 +161,13 @@ function InteractiveCacheCompletion:_expandComplete(budget)
   end
   local enrolled = 0
   while enrolled < 8 do
+    if not session:_spendNode(budget) then
+      return
+    end
     local job = assert(self.completeNext, "complete enumeration owns its canonical enumerator")()
     if job == nil then
       self.completeExhausted = true
       self.completeNext = nil
-      return
-    end
-    if not session:_spendNode(budget) then
       return
     end
     enrolled = enrolled + 1

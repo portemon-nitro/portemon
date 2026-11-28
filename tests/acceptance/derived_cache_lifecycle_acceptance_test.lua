@@ -128,24 +128,13 @@ local function preparedGeneratedView(versionId)
   end
   local CacheFs = require("libs.storage.src.CacheFs")
   local ResidentCache = require("libs.storage.src.ResidentCache")
-  local SnapshotArchive = require("tests.support.SnapshotArchive")
-  local index, members = SnapshotArchive.read(versionId)
-  Assert.notNil(index, "the scoped preparation must leave one snapshot archive this process can read")
-  local generationId = assert(index.identity.generationId, "the snapshot carries its generation identity")
+  local CacheArchive = require("romdump.src.build.CacheArchive")
+  local candidate, failure = CacheArchive.open(versionId)
+  Assert.notNil(candidate, "the scoped preparation must leave one snapshot archive this process can hydrate: " .. tostring(failure and failure.message))
+  local generationId = assert(candidate.identity.generationId, "the snapshot carries its generation identity")
   local sourceId = "base:" .. generationId
   local store = ResidentCache.new(versionId, sourceId)
-  local entries = {}
-  for position, path in ipairs(SnapshotArchive.memberPaths(index)) do
-    local bytes = assert(members[path], "a declared snapshot member must be readable: " .. path)
-    entries[position] = {
-      path = path,
-      data = assert(love.data.newByteData(bytes)),
-      size = #bytes,
-      sourceId = sourceId,
-      contentId = generationId .. "\0" .. path,
-    }
-  end
-  store:commit(store:prepare(entries))
+  store:commit(store:prepare(candidate.entries))
   preparedReader = CacheFs.fromStore(store)
   return preparedReader
 end
@@ -1290,7 +1279,15 @@ function T.tests.first_play_and_field_dialogue_hold_while_snapshot_persistence_i
     local provider = assert(
       FieldMessageProvider.new(reader, {
         acquireSource = function(reference)
-          return { value = reference.data, release = function() end }
+          local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+          return {
+            value = data,
+            release = function()
+              if reference.method == 8 then
+                data:release()
+              end
+            end,
+          }
         end,
       }),
       "the production message provider reads the installed view"

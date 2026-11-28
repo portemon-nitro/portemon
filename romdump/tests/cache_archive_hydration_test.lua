@@ -6,9 +6,8 @@
 -- compressed archive as native Data, mounts it under a distinct name, and
 -- trusts member shape and size without another Lua checksum walk.
 local Assert = require("tests.support.Assert")
-local LuaWriter = require("libs.codec.src.LuaWriter")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 local SnapshotArchive = require("tests.support.SnapshotArchive")
-local ZipBuilder = require("tests.support.ZipBuilder")
 
 local T = {}
 local INDEX_MEMBER_NAME = "cache-index.lua"
@@ -51,13 +50,7 @@ local function identity()
 end
 
 local function blob(gen, path, text)
-  return {
-    path = path,
-    data = assert(love.data.newByteData(text)),
-    size = #text,
-    sourceId = "base:" .. gen.generationId,
-    contentId = gen.generationId .. "\0" .. path,
-  }
+  return CompressedCacheFixture.blob(gen, path, text)
 end
 
 -- One captured cut with two payloads sharing an owned root, for both the
@@ -165,7 +158,7 @@ local function releaseHydration(hydration)
     return
   end
   for _, entry in ipairs(hydration.entries) do
-    releaseIfLive(entry.data)
+    releaseIfLive(entry.body)
   end
 end
 
@@ -178,15 +171,18 @@ local function observeOpen(archive, versionId, expectedIdentity, fileName, optio
   local Zip32 = require("libs.codec.src.Zip32")
   local realRead, realMount = fs.read, fs.mount
   local realUnmount, realNewFileData = fs.unmount, fs.newFileData
+  local realNewByteData = love.data.newByteData
   local realCrc32 = Zip32.crc32
   local trace = {
     archiveReads = {},
     mountedReads = {},
     members = {},
+    memberBodies = {},
     mounts = {},
     unmounts = {},
     copies = 0,
     crcCalls = 0,
+    manifestCrcCalls = 0,
   }
   local liveMounts = {}
 
@@ -230,6 +226,13 @@ local function observeOpen(archive, versionId, expectedIdentity, fileName, optio
     trace.copies = trace.copies + 1
     return realNewFileData(...)
   end
+  love.data.newByteData = function(...)
+    local value = realNewByteData(...)
+    if type(value) == "userdata" then
+      trace.memberBodies[#trace.memberBodies + 1] = value
+    end
+    return value
+  end
   fs.mount = function(...)
     local data, archiveName, mountpoint = ...
     local record = {
@@ -269,17 +272,22 @@ local function observeOpen(archive, versionId, expectedIdentity, fileName, optio
     end
     return unmounted
   end
-  Zip32.crc32 = function(...)
-    trace.crcCalls = trace.crcCalls + 1
-    if options.raiseOnCrc then
-      error("ordinary hydration invoked the member CRC walk", 0)
+  Zip32.crc32 = function(view, ...)
+    if view._label == "snapshot manifest" then
+      trace.manifestCrcCalls = trace.manifestCrcCalls + 1
+    else
+      trace.crcCalls = trace.crcCalls + 1
+      if options.raiseOnCrc then
+        error("ordinary hydration invoked the member CRC walk", 0)
+      end
     end
-    return realCrc32(...)
+    return realCrc32(view, ...)
   end
 
   local ok, hydration, failure = pcall(archive.open, versionId, expectedIdentity, fileName)
   fs.read, fs.mount = realRead, realMount
   fs.unmount, fs.newFileData = realUnmount, realNewFileData
+  love.data.newByteData = realNewByteData
   Zip32.crc32 = realCrc32
   -- A deliberately failing spy can interrupt the owner before its normal
   -- cleanup. Finish that host cleanup without hiding what the trace observed.
@@ -305,6 +313,7 @@ end
 
 local function nativeHydrationProblems(trace, expectedMemberCount)
   local problems = {}
+  assert(expectedMemberCount >= 0, "member count must be non-negative")
   if #trace.archiveReads ~= 1 then
     problems[#problems + 1] = string.format("expected one compressed archive read, observed %d", #trace.archiveReads)
   else
@@ -344,10 +353,9 @@ local function nativeHydrationProblems(trace, expectedMemberCount)
       problems[#problems + 1] = "compressed Data stayed live after unmount"
     end
   end
-  if #trace.mountedReads ~= expectedMemberCount + 1 then
+  if #trace.mountedReads ~= 1 then
     problems[#problems + 1] = string.format(
-      "expected one manifest read and %d member reads, observed %d reads",
-      expectedMemberCount,
+      "expected only one manifest read, observed %d reads",
       #trace.mountedReads
     )
   end
@@ -368,10 +376,9 @@ local function nativeHydrationProblems(trace, expectedMemberCount)
       end
     end
   end
-  if manifestReads ~= 1 or declaredReads ~= expectedMemberCount then
+  if manifestReads ~= 1 or declaredReads ~= 0 then
     problems[#problems + 1] = string.format(
-      "expected one manifest read and %d declared member reads, observed %d and %d",
-      expectedMemberCount,
+      "expected one manifest read and no declared member reads, observed %d and %d",
       manifestReads,
       declaredReads
     )
@@ -381,14 +388,20 @@ local function nativeHydrationProblems(trace, expectedMemberCount)
   elseif #trace.mounts == 1 and trace.unmounts[1].archiveName ~= trace.mounts[1].archiveName then
     problems[#problems + 1] = "unmount did not use the mounted archive name"
   end
+  if trace.manifestCrcCalls ~= 1 then
+    problems[#problems + 1] = string.format("expected one small manifest CRC check, observed %d", trace.manifestCrcCalls)
+  end
   if trace.crcCalls ~= 0 then
-    problems[#problems + 1] = string.format("warm hydration performed %d Lua CRC call(s)", trace.crcCalls)
+    problems[#problems + 1] = string.format("warm hydration performed %d logical member CRC call(s)", trace.crcCalls)
   end
   return problems
 end
 
 local function finishObservation(observation)
   releaseHydration(observation.hydration)
+  for _, member in ipairs(observation.trace.memberBodies) do
+    releaseIfLive(member)
+  end
   for _, member in ipairs(observation.trace.members) do
     releaseIfLive(member)
   end
@@ -447,6 +460,151 @@ function T.native_data_mount_round_trips_the_writer_archive()
   SnapshotArchive.removeTree(versionId)
 end
 
+-- A warm boot copies only the exact compressed spans. Metadata, enumeration,
+-- installation, and lookup do not inflate an asset; the physical archive can
+-- disappear before the first logical read, and STORE/DEFLATE retain native
+-- ownership across that boundary.
+function T.warm_hydration_retains_compressed_bodies_until_selected_reads()
+  local CacheArchive = require("romdump.src.build.CacheArchive")
+  local CacheFs = require("libs.storage.src.CacheFs")
+  local ResidentCache = require("libs.storage.src.ResidentCache")
+  local gen = identity()
+  local root = "archive-probe-compressed-warm"
+  local text = string.rep("return { label = 'warm-compressed-member' }\n", 128)
+  local empty = ""
+  local stored = "PNGDATA"
+  local written = CompressedCacheFixture.write(root, CompressedCacheFixture.cut(gen, 31, {
+    CompressedCacheFixture.blob(gen, "assets/generated/field/30/atlas.png", stored, 0),
+    CompressedCacheFixture.blob(gen, "data/generated/field/30/empty.bin", empty, 0),
+    CompressedCacheFixture.blob(gen, "data/generated/field/30/scene.lua", text, 8),
+  }, { complete = true, milestones = { "bootstrap" }, artifacts = {
+    {
+      kind = "map",
+      key = "30",
+      marker = "warm-ready",
+      dependencies = {},
+      ownedRoots = { "data/generated/field/30", "assets/generated/field/30" },
+      sharedPaths = { "assets/generated/field/30/atlas.png" },
+      files = {
+        "assets/generated/field/30/atlas.png",
+        "data/generated/field/30/empty.bin",
+        "data/generated/field/30/scene.lua",
+      },
+    },
+  } }))
+  local expectedMeta = {}
+  for _, row in ipairs(written.index.entries) do
+    expectedMeta[row.path] = row
+  end
+  local fs = love.filesystem
+  local realRead, realDecompress = fs.read, love.data.decompress
+  local reads, decompressions = {}, 0
+  local archiveData
+  fs.read = function(...)
+    local first, second = ...
+    local mode, path = first, second
+    if path == nil then
+      mode, path = nil, first
+    end
+    reads[#reads + 1] = { mode = mode, path = path }
+    local value, failure = realRead(...)
+    if path == root .. "/cache.zip" then
+      archiveData = value
+    end
+    return value, failure
+  end
+  love.data.decompress = function(...)
+    decompressions = decompressions + 1
+    return realDecompress(...)
+  end
+
+  local store, candidate, materialized
+  local ok, failure = xpcall(function()
+    local openOk, hydrated, openFailure = pcall(CacheArchive.open, root, gen)
+    Assert.isTrue(openOk, "warm hydration returns a candidate or typed rejection: " .. tostring(hydrated))
+    Assert.isNil(openFailure, "the synthetic standard v2 archive hydrates: " .. tostring(openFailure and openFailure.message))
+    candidate = assert(hydrated, "the complete candidate is available")
+    Assert.equal(candidate.complete, true, "the candidate keeps its completeness fact")
+    Assert.equal(#candidate.entries, 3, "hydration carries one body reference per member")
+    Assert.equal(decompressions, 0, "warm hydration never inflates a logical member")
+    Assert.equal(#reads, 2, "warm hydration reads only the archive and its small manifest")
+    Assert.equal(reads[1].mode, "data", "the compressed archive crosses the host boundary as Data")
+    Assert.isTrue(reads[2].path:sub(-#"cache-index.lua") == "cache-index.lua", "the only mounted read is the manifest")
+    Assert.isTrue(type(archiveData) == "userdata" and not pcall(archiveData.getSize, archiveData), "archive backing is released after hydration")
+
+    local residentBytes = 0
+    for _, entry in ipairs(candidate.entries) do
+      local expected = assert(written.bodies[entry.path], "hydration names a fixture member")
+      local metadata = assert(expectedMeta[entry.path], "hydration keeps the fixture metadata")
+      Assert.isNil(entry.data, "a hydrated base reference has no raw logical-data alias")
+      Assert.equal(entry.method, metadata.method, "the method survives hydration")
+      Assert.equal(type(entry.body), "userdata", "each retained member body is native Data")
+      Assert.equal(entry.body:getSize(), expected:getSize(), "the retained span has the exact compressed length")
+      Assert.equal(entry.body:getString(), expected:getString(), "the retained span is the emitted body")
+      Assert.equal(entry.compressedSha256, CompressedCacheFixture.sha256(expected), "the body hash survives hydration")
+      Assert.equal(entry.size, metadata.uncompressedSize, "logical size is independent of body size")
+      Assert.equal(entry.unsignedCrc32, metadata.unsignedCrc32, "logical CRC survives hydration")
+      residentBytes = residentBytes + entry.body:getSize()
+    end
+    for _, row in ipairs(written.index.entries) do
+      residentBytes = residentBytes - row.compressedSize
+    end
+    Assert.equal(residentBytes, 0, "resident body sum equals the ZIP compressed member sizes")
+
+    store = ResidentCache.new(root, "base:" .. gen.generationId)
+    store:commit(store:prepare(candidate.entries))
+    local reader = CacheFs.fromStore(store)
+    Assert.equal(#store:paths(""), 3, "installation publishes every logical path")
+    Assert.equal(reader:getInfo("data/generated/field/30/scene.lua").size, #text, "metadata reports logical size")
+    Assert.isTrue(reader:exists("data/generated/field/30/empty.bin", "file"), "empty members remain addressable")
+    Assert.equal(decompressions, 0, "lookup and metadata do not materialize bytes")
+    Assert.isTrue(fs.remove(root .. "/cache.zip"), "the physical ZIP is removed after warm boot")
+
+    local scene = assert(reader:resolveAsset("data/generated/field/30/scene.lua"), "the compressed member resolves")
+    Assert.equal(type(scene.body), "userdata", "resolution still exposes only native body Data")
+    Assert.equal(decompressions, 0, "resolution performs no logical read")
+    materialized = assert(reader:readData(scene.path), "the selected member materializes on demand")
+    Assert.equal(materialized:type(), "Data", "raw DEFLATE materializes through the native ByteData overload")
+    Assert.equal(materialized:getString(), text, "the materialized member is byte-exact")
+    Assert.equal(decompressions, 1, "only the requested DEFLATE member is inflated")
+    local atlas = assert(reader:resolveAsset("assets/generated/field/30/atlas.png"), "the STORE member resolves")
+    Assert.isTrue(reader:readData(atlas.path) == atlas.body, "STORE read borrows its body without allocation")
+    Assert.equal(decompressions, 1, "STORE borrow performs no decompression")
+    local zero = assert(reader:readData("data/generated/field/30/empty.bin"), "zero-size STORE member materializes")
+    Assert.equal(zero:getSize(), 0, "zero-size native Data remains valid")
+    Assert.equal(decompressions, 1, "empty STORE member needs no decompression")
+  end, debug.traceback)
+  fs.read, love.data.decompress = realRead, realDecompress
+  if store ~= nil then
+    store:close()
+  elseif candidate ~= nil then
+    for _, entry in ipairs(candidate.entries) do
+      if type(entry.body) == "userdata" then
+        entry.body:release()
+      end
+    end
+  end
+  if materialized ~= nil then
+    materialized:release()
+  end
+  for _, body in pairs(written.bodies) do
+    body:release()
+  end
+  SnapshotArchive.removeTree(root)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+local function logicalBytes(entry)
+  local logical = require("libs.storage.src.ResidentCache").readBlob(entry)
+  local bytes = logical:getString()
+  if entry.method == 8 then
+    logical:release()
+  end
+  return bytes
+end
+
 function T.hydration_round_trips_and_rejects_damage()
   local CacheArchive = require("romdump.src.build.CacheArchive")
   local gen = identity()
@@ -465,7 +623,7 @@ function T.hydration_round_trips_and_rejects_damage()
     local hydration = observation.hydration
     local sceneBytes, sceneSize
     if hydration ~= nil then
-      sceneBytes = hydration.entries[2].data:getString()
+      sceneBytes = logicalBytes(hydration.entries[2])
       sceneSize = hydration.entries[2].size
     end
     local problems = nativeHydrationProblems(observation.trace, 2)
@@ -557,7 +715,8 @@ function T.warm_hydration_never_invokes_the_member_crc_spy()
       .. " call(s): "
       .. tostring(observation.raised)
   )
-  Assert.equal(crcCalls, 0, "a valid warm read performs no Lua CRC traversal")
+  Assert.equal(crcCalls, 0, "a valid warm read performs no logical member CRC traversal")
+  Assert.equal(observation.trace.manifestCrcCalls, 1, "the small manifest is checked once")
   Assert.isNil(observation.failure, "the CRC-free warm read returns its hydration")
   SnapshotArchive.removeTree(versionId)
 end
@@ -575,18 +734,39 @@ function T.failed_hydration_releases_every_acquired_buffer()
   writeSnapshot(versionId, gen, 16)
   local canonical = versionId .. "/cache.zip"
   local goodBytes = assert(love.filesystem.read(canonical))
-  local parsed, members = SnapshotArchive.read(versionId)
-  assert(parsed, "the saved snapshot is readable before the failure injection")
+  local parsed = assert(SnapshotArchive.read(versionId))
+  local goodCandidate = assert(CacheArchive.open(versionId, gen))
+  local damaged = goodBytes
   for _, entry in ipairs(parsed.entries) do
     if entry.path == scenePath then
-      entry.uncompressedSize = entry.uncompressedSize + 1
+      local offset = entry.localHeaderOffset + 30 + #entry.path + entry.compressedSize - 1
+      damaged = goodBytes:sub(1, offset - 1)
+        .. string.char((goodBytes:byte(offset) + 1) % 256)
+        .. goodBytes:sub(offset + 1)
     end
   end
-  local files = { { name = "cache-index.lua", data = assert(LuaWriter.encode(parsed)) } }
-  for _, entry in ipairs(parsed.entries) do
-    files[#files + 1] = { name = entry.path, data = assert(members[entry.path]) }
+  local wrongEntries = {}
+  for position, entry in ipairs(goodCandidate.entries) do
+    wrongEntries[position] = entry
+    if entry.path == scenePath then
+      wrongEntries[position] = {}
+      for key, value in pairs(entry) do
+        wrongEntries[position][key] = value
+      end
+      wrongEntries[position].size = entry.size + 1
+    end
   end
-  local wrongSizeBytes = ZipBuilder.build(files)
+  local wrongCut = CompressedCacheFixture.cut(gen, 16, wrongEntries, {
+    artifacts = goodCandidate.artifacts,
+    complete = true,
+    milestones = { "bootstrap" },
+    firstPlay = true,
+  })
+  CompressedCacheFixture.write(versionId, wrongCut, function() end)
+  local wrongSizeBytes = assert(love.filesystem.read(canonical))
+  for _, entry in ipairs(goodCandidate.entries) do
+    entry.body:release()
+  end
   local otherGeneration = assert(identity())
   otherGeneration = {
     versionId = otherGeneration.versionId,
@@ -597,8 +777,8 @@ function T.failed_hydration_releases_every_acquired_buffer()
 
   local problems = {}
   for _, case in ipairs({
-    { name = "member read", options = { failMemberPath = scenePath }, bytes = goodBytes, unmounts = 1 },
-    { name = "member size", options = {}, bytes = wrongSizeBytes, unmounts = 1 },
+    { name = "body hash", options = {}, bytes = damaged, unmounts = 1 },
+    { name = "member size", options = {}, bytes = wrongSizeBytes, unmounts = 1, code = "CACHE_ARCHIVE_SCHEMA_INVALID" },
     {
       name = "generation",
       identity = otherGeneration,
@@ -626,6 +806,11 @@ function T.failed_hydration_releases_every_acquired_buffer()
     end
     if #observation.trace.unmounts ~= case.unmounts then
       problems[#problems + 1] = case.name .. " released an unexpected number of mounts"
+    end
+    for position, member in ipairs(observation.trace.memberBodies) do
+      if not isReleased(member) then
+        problems[#problems + 1] = string.format("%s left copied member %d live", case.name, position)
+      end
     end
     for position, member in ipairs(observation.trace.members) do
       if not isReleased(member) then
@@ -708,7 +893,7 @@ function T.a_second_hydration_state_serves_the_same_archive()
   local sequence = hydrated and hydrated.sequence
   local count = hydrated and #hydrated.entries or 0
   local path = hydrated and hydrated.entries[2].path
-  local bytes = hydrated and hydrated.entries[2].data:getString()
+  local bytes = hydrated and logicalBytes(hydrated.entries[2])
   local secondProblems = nativeHydrationProblems(second.trace, 2)
   finishObservation(second)
   Assert.isTrue(second.ok, "the second hydration resolves: " .. tostring(second.raised))
@@ -808,7 +993,7 @@ function T.a_payload_larger_than_one_pacing_chunk_round_trips()
   end
   Assert.notNil(restored, "the large member hydrates")
   Assert.equal(restored.size, #largeBytes, "the hydrated member reports its full size")
-  Assert.equal(restored.data:getString(), largeBytes, "the hydrated member keeps every byte")
+  Assert.equal(logicalBytes(restored), largeBytes, "the hydrated member keeps every byte")
   SnapshotArchive.removeTree(versionId)
 end
 

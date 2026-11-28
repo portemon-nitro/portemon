@@ -32,6 +32,7 @@ end
 local SPECIES_IDS = WalkingPoolFixture.followerSpeciesIds()
 
 local function cache(versionId)
+  local reads = { data = {} }
   local heroes = {
     ethan = {
       atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
@@ -56,17 +57,123 @@ local function cache(versionId)
     heroes = heroes,
     followers = followers,
   }
+  local encoded = PngWriter.encode(1, 1, string.char(0, 0, 0, 0))
   return {
+    reads = reads,
     loadLua = function()
       return record
     end,
     exists = function()
       return true
     end,
+    resolveAsset = function(_, path)
+      return { path = path, size = #encoded, physicalPath = "__package/" .. path }
+    end,
     readData = function(_, path)
-      return assert(love.data.newByteData(PngWriter.encode(1, 1, string.char(0, 0, 0, 0)))), path
+      local data = assert(love.data.newByteData(encoded))
+      reads.data[#reads.data + 1] = data
+      return data, path
     end,
   }
+end
+
+local function releaseIfLive(data)
+  local live = pcall(data.getSize, data)
+  if live then
+    data:release()
+  end
+  return live
+end
+
+function T.loading_images_release_owned_data_and_keep_borrowed_store_bodies()
+  local host = FakeGraphics.new({ imageSizes = { { 32, 16 }, { 32, 16 }, { 32, 16 } } })
+  host.getDimensions = function()
+    return 256, 192
+  end
+  host.getDPIScale = function()
+    return 1
+  end
+  local presentation = Presentation.new({
+    versionId = "heartgold",
+    pairIndex = 1,
+    width = 256,
+    height = 192,
+    graphics = host,
+    random = function()
+      return 0
+    end,
+  })
+  local assets = cache(nil)
+  local body = assert(love.data.newByteData(PngWriter.encode(1, 1, string.char(0, 0, 0, 0))))
+  local ok, failure = xpcall(function()
+    Assert.isTrue(presentation:adoptGeneratedAssets(assets), "the selected walking pair adopts: " .. tostring(presentation.artFailure))
+    Assert.equal(#assets.reads.data, 2, "each atlas has one owned source allocation")
+    for index, data in ipairs(assets.reads.data) do
+      Assert.isFalse(releaseIfLive(data), "loading image " .. index .. " releases its source Data after ImageData creation")
+    end
+
+    local borrowed = cache(nil)
+    borrowed.resolveAsset = function(_, path)
+      return { path = path, size = body:getSize(), method = 0, body = body }
+    end
+    borrowed.readData = function()
+      return body
+    end
+    local borrowedImage = presentation:_loadImage(borrowed, "atlas.png")
+    Assert.isTrue(borrowedImage ~= nil)
+    Assert.equal(body:getString(), PngWriter.encode(1, 1, string.char(0, 0, 0, 0)), "a borrowed STORE body stays live")
+    borrowedImage:release()
+  end, debug.traceback)
+  for _, data in ipairs(assets.reads.data) do
+    releaseIfLive(data)
+  end
+  releaseIfLive(body)
+  presentation:dispose()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+function T.loading_image_decode_failure_releases_owned_source_data()
+  local host = FakeGraphics.new()
+  host.getDimensions = function()
+    return 256, 192
+  end
+  host.getDPIScale = function()
+    return 1
+  end
+  local presentation = Presentation.new({
+    versionId = "heartgold",
+    pairIndex = 1,
+    width = 256,
+    height = 192,
+    graphics = host,
+    random = function()
+      return 0
+    end,
+  })
+  local assets = cache(nil)
+  local path = "assets/generated/startup/loader/subjects/heroes/ethan.png"
+  local realNewImageData = love.image.newImageData
+  love.image.newImageData = function()
+    error("injected image decode failure", 0)
+  end
+  local ok, failure = xpcall(function()
+    local decodeFailure = Assert.throws(function()
+      presentation:_loadImage(assets, path)
+    end)
+    Assert.isTrue(tostring(decodeFailure):find("injected image decode failure", 1, true) ~= nil)
+    Assert.equal(#assets.reads.data, 1)
+    Assert.isFalse(releaseIfLive(assets.reads.data[1]), "failed ImageData creation releases the owned source Data")
+  end, debug.traceback)
+  love.image.newImageData = realNewImageData
+  for _, data in ipairs(assets.reads.data) do
+    releaseIfLive(data)
+  end
+  presentation:dispose()
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 local function fillColors(host, from)
@@ -583,6 +690,9 @@ local function startupPairCacheFs(pairIndex, versionId, heroWidth, heroHeight, f
     exists = function()
       return true
     end,
+    resolveAsset = function(_, path)
+      return { path = path, size = #PngWriter.encode(1, 1, string.char(0, 0, 0, 0)), physicalPath = "__package/" .. path }
+    end,
     readData = function(_, path)
       reads[#reads + 1] = path
       return assert(love.data.newByteData(PngWriter.encode(1, 1, string.char(0, 0, 0, 0)))), path
@@ -793,6 +903,9 @@ local function generationCacheFs(pairIndex, versionId, generationId, heroWidth, 
     end,
     exists = function()
       return true
+    end,
+    resolveAsset = function(_, path)
+      return { path = path, size = #PngWriter.encode(1, 1, string.char(0, 0, 0, 0)), physicalPath = "__package/" .. path }
     end,
     readData = function(_, path)
       return assert(love.data.newByteData(PngWriter.encode(1, 1, string.char(0, 0, 0, 0)))), path

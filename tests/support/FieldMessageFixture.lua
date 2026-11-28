@@ -68,10 +68,14 @@ function FieldMessageFixture.resident(versionId, banks)
   for bankId, messages in pairs(banks) do
     local path = FieldMessageCache.bankPath(bankId)
     local data = FieldMessageFixture.encode(FieldMessageFixture.bank(bankId, messages))
+    local packed = ResidentCache.pack(data, path)
     entries[#entries + 1] = {
       path = path,
-      data = data,
-      size = data:getSize(),
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
       sourceId = sourceId,
       contentId = versionId .. "\0" .. path,
     }

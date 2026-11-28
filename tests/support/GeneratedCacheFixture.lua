@@ -54,13 +54,7 @@ local function build(versionId)
   for position, entry in
     ipairs(hydrated.entries --[[@as table[] ]])
   do
-    entries[position] = {
-      path = entry.path,
-      data = entry.data,
-      size = entry.size,
-      sourceId = sourceId,
-      contentId = generationId .. "\0" .. entry.path,
-    }
+    entries[position] = entry
   end
   store:commit(store:prepare(entries))
   return {
@@ -85,10 +79,15 @@ local function entry(path, bytes, sourceId, contentId)
   assert(type(path) == "string" and path ~= "", "a fixture payload needs its logical path")
   local text = type(bytes) == "userdata" and bytes:getString() or bytes
   assert(type(text) == "string", "fixture payload must be bytes: " .. path)
+  local logical = assert(love.data.newByteData(text), "fixture payload must be readable bytes: " .. path)
+  local packed = ResidentCache.pack(logical, path)
   return {
     path = path,
-    data = assert(love.data.newByteData(text), "fixture payload must be readable bytes: " .. path),
-    size = #text,
+    body = packed.body,
+    size = packed.size,
+    method = packed.method,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
     sourceId = sourceId,
     contentId = contentId,
   }
@@ -103,13 +102,7 @@ local function baseEntries(base)
   for position, committed in
     ipairs(base.candidate.entries --[[@as table[] ]])
   do
-    entries[position] = {
-      path = committed.path,
-      data = committed.data,
-      size = committed.size,
-      sourceId = base.sourceId,
-      contentId = base.generationId .. "\0" .. committed.path,
-    }
+    entries[position] = committed
   end
   return entries
 end
@@ -259,12 +252,17 @@ function GeneratedCacheFixture.residentReader(cacheFs, sourceTag)
       end
       local reference = references[path]
       if reference == nil then
+        local logical = assert(love.data.newByteData(bytes))
+        local packed = ResidentCache.pack(logical, path)
         reference = {
           path = path,
           sourceId = sourceId,
           contentId = sourceId .. "\0" .. path,
-          size = #bytes,
-          data = assert(love.data.newByteData(bytes)),
+          size = packed.size,
+          method = packed.method,
+          body = packed.body,
+          unsignedCrc32 = packed.unsignedCrc32,
+          compressedSha256 = packed.compressedSha256,
         }
         references[path] = reference
       end

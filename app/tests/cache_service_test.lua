@@ -7,9 +7,12 @@
 -- computes digests inline; those are the intended reds.
 
 local Assert = require("tests.support.Assert")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 local SnapshotBootFixture = require("tests.support.SnapshotBootFixture")
+local SnapshotArchive = require("tests.support.SnapshotArchive")
 
 local T = {}
+local pushInstallation, requireInstalledReader
 
 -- Release-mode producer identity: the selection contract requires the r<int>
 -- release shape (development digests are computed by the selection path the
@@ -1364,6 +1367,199 @@ function T.rejected_offer_fails_the_boot_gate_permanently()
   service:shutdown()
 end
 
+-- Complete and partial v2 snapshots enter through the real archive reader and
+-- production service installation. A complete candidate is independent of its
+-- physical ZIP and source; partial closure resumes only missing work, malformed
+-- candidates publish nothing, and a retired generation cannot install late.
+function T.compressed_snapshot_recovery_preserves_generation_and_resume_boundaries()
+  local Service = requireService()
+  local CacheArchive = require("romdump.src.build.CacheArchive")
+  local identity = SnapshotBootFixture.identity("heartgold")
+  local root = "compressed-recovery-probe"
+  local scenePath = "data/generated/field/30/scene.lua"
+  local imagePath = "assets/generated/field/30/atlas.png"
+  local sceneText = string.rep("return { offline = true }\n", 64)
+  local scene = CompressedCacheFixture.blob(identity, scenePath, sceneText, 8)
+  local image = CompressedCacheFixture.blob(identity, imagePath, "PNGDATA", 0)
+  local function cut(sequence, complete, entries)
+    return CompressedCacheFixture.cut(identity, sequence, entries, {
+      complete = complete,
+      milestones = complete and { "bootstrap", "field-runtime" } or { "bootstrap" },
+      artifacts = {
+        {
+          kind = "map",
+          key = "30",
+          marker = complete and "complete-ready" or "partial-ready",
+          dependencies = {},
+          ownedRoots = { "data/generated/field/30" },
+          sharedPaths = { imagePath },
+          files = { scenePath, imagePath },
+        },
+      },
+    })
+  end
+  local full = cut(7, true, { scene, image })
+  local partial = cut(3, false, { scene })
+  partial.artifacts[1].files = { scenePath }
+  partial.artifacts[1].sharedPaths = {}
+  local written = CompressedCacheFixture.write(root, full)
+  local service = assert(Service.new({ thread = newChannelHost() }))
+  local firstEpoch = assert(service:select({ versionId = "heartgold", development = true }))
+  local ok, failure = xpcall(function()
+    local candidate, openFailure = CacheArchive.open(root, identity)
+    Assert.isNil(openFailure, "the complete v2 candidate is accepted: " .. tostring(openFailure and openFailure.message))
+    candidate = assert(candidate, "the complete candidate exists")
+    Assert.equal(candidate.complete, true, "the complete closure fact survives hydration")
+    Assert.isTrue(love.filesystem.remove(root .. "/cache.zip"), "the physical archive is removed before installation")
+    pushInstallation(service, {
+      epoch = firstEpoch,
+      identity = identity,
+      sequence = candidate.sequence,
+      initial = true,
+      entries = candidate.entries,
+      milestones = candidate.milestones,
+      complete = candidate.complete,
+    })
+    service:update()
+    local reader = requireInstalledReader(service, firstEpoch)
+    Assert.equal(reader:readData(scenePath):getString(), sceneText, "complete offline installation serves exact logical bytes")
+    Assert.equal(reader:resolveAsset(imagePath).method, 0, "offline STORE member stays body-backed")
+    service:update()
+    local bootCommands = {}
+    local command = service._command:pop()
+    while command ~= nil do
+      bootCommands[#bootCommands + 1] = command
+      command = service._command:pop()
+    end
+    for _, emitted in ipairs(bootCommands) do
+      Assert.isTrue(
+        emitted.op ~= "offer-source" and emitted.op ~= "check-boot-source" and emitted.op ~= "request",
+        "complete offline boot emits no source, rebuild, or missing-work request"
+      )
+    end
+
+    local otherIdentity = {}
+    for key, value in pairs(identity) do
+      otherIdentity[key] = value
+    end
+    otherIdentity.generationId = identity.generationId .. "-other"
+    partial.identity = otherIdentity
+    partial.generationId = otherIdentity.generationId
+    local secondEpoch = assert(service:select({ versionId = "heartgold", development = true }))
+    service:injectReply({
+      op = "select-result",
+      epoch = secondEpoch,
+      ok = true,
+      generationId = otherIdentity.generationId,
+    })
+    service:update()
+    CompressedCacheFixture.write(root, partial)
+    local partialCandidate, partialFailure = CacheArchive.open(root, otherIdentity)
+    Assert.isNil(partialFailure, "a partial current candidate is accepted for resume")
+    partialCandidate = assert(partialCandidate, "the partial candidate exists")
+    Assert.equal(partialCandidate.complete, false, "partial closure never claims completeness")
+    pushInstallation(service, {
+      epoch = secondEpoch,
+      identity = otherIdentity,
+      sequence = partialCandidate.sequence,
+      initial = true,
+      entries = partialCandidate.entries,
+      milestones = partialCandidate.milestones,
+      complete = false,
+    })
+    service:update()
+    local requestId = assert(service:request(secondEpoch, {
+      requestKind = "milestone",
+      name = "field-runtime",
+      urgency = "required",
+    }), "the missing closure is requested")
+    local staleCommand = service._command:pop()
+    while staleCommand ~= nil do
+      staleCommand = service._command:pop()
+    end
+    service:update()
+    local command = service._command:pop()
+    while command ~= nil and command.op ~= "request" do
+      command = service._command:pop()
+    end
+    Assert.notNil(command, "partial resume emits the missing work to the controller")
+    Assert.equal(command.op, "request", "resume uses the existing request protocol")
+    Assert.equal(command.requestId, requestId, "the request keeps its service identity")
+    Assert.equal(command.name, "field-runtime", "only the missing closure is demanded")
+    local secondReader = requireInstalledReader(service, secondEpoch)
+    local beforeLate = secondReader:resolveAsset(scenePath)
+
+    pushInstallation(service, {
+      epoch = firstEpoch,
+      identity = identity,
+      sequence = 8,
+      entries = { CompressedCacheFixture.blob(identity, "data/generated/field/30/late.lua", "late", 0) },
+    })
+    service:update()
+    Assert.isTrue(secondReader:resolveAsset(scenePath) == beforeLate, "a retired generation cannot replace the live member")
+    Assert.isNil(secondReader:resolveAsset("data/generated/field/30/late.lua"), "late old-epoch bytes never enter the new generation")
+    Assert.equal(secondReader:readData(scenePath):getString(), sceneText, "the live generation keeps its exact bytes")
+
+    local canonicalBytes = written.bytes
+    Assert.isTrue(love.filesystem.write(root .. "/cache.zip.bak", canonicalBytes), "a valid backup is staged")
+    Assert.isTrue(love.filesystem.write(root .. "/cache.zip", canonicalBytes:sub(1, 40)), "the canonical candidate is truncated")
+    local backup, backupFailure = CacheArchive.open(root, identity, "cache.zip.bak")
+    Assert.isNil(backupFailure, "the existing backup remains independently readable")
+    Assert.equal(assert(backup).sequence, 7, "backup recovery keeps the last known-good cut")
+    Assert.isNil(CacheArchive.open(root, identity), "a truncated canonical candidate is refused before publication")
+
+    local function rejectCase(name, mutate, options)
+      options = options or {}
+      local fixtureCut = cut(7, true, { scene, image })
+      if options.schema ~= nil then
+        fixtureCut.schema = options.schema
+      end
+      CompressedCacheFixture.write(root, fixtureCut, mutate)
+      if options.truncate then
+        local bytes = assert(love.filesystem.read(root .. "/cache.zip"))
+        Assert.isTrue(love.filesystem.write(root .. "/cache.zip", bytes:sub(1, 40)), "truncated candidate is written")
+      end
+      local rejected, reason = CacheArchive.open(root, options.identity or identity)
+      Assert.isNil(rejected, name .. " publishes no partial candidate")
+      Assert.notNil(reason, name .. " reports a typed rejection")
+      Assert.isTrue(
+        reason.code == "CACHE_ARCHIVE_SCHEMA_INVALID" or reason.code == "CACHE_ARCHIVE_UNREADABLE",
+        name .. " stays in the archive failure vocabulary: " .. tostring(reason.code)
+      )
+    end
+    rejectCase("stale schema", nil, { schema = "portemon-cache-zip-v1" })
+    rejectCase("truncated archive", nil, { truncate = true })
+    rejectCase("invalid path", function(index)
+      index.entries[1].path = "../escape.lua"
+    end)
+    rejectCase("invalid offset", function(index)
+      index.entries[1].localHeaderOffset = 4294967295
+    end)
+    rejectCase("invalid method", function(index)
+      index.entries[1].method = 7
+    end)
+    rejectCase("invalid logical size", function(index)
+      index.entries[1].uncompressedSize = index.entries[1].uncompressedSize + 1
+    end)
+    rejectCase("compressed body bit flip", function(_, bodies)
+      local original = assert(bodies[scenePath])
+      local changed = original:getString():sub(1, -2) .. string.char((original:getString():byte(-1) + 1) % 256)
+      bodies[scenePath] = assert(love.data.newByteData(changed))
+    end)
+    rejectCase("invalid manifest identity", function(index)
+      index.identity.generationId = identity.generationId .. "-wrong"
+    end)
+    Assert.isTrue(love.filesystem.remove(root .. "/cache.zip.bak"), "the valid backup is removed after the recovery checks")
+  end, debug.traceback)
+  service:shutdown()
+  SnapshotArchive.removeTree(root)
+  scene.body:release()
+  image.body:release()
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 -- The generated corpus a selected epoch compiles lives in memory: the
 -- controller installs bytes (and the small completion facts) through ordered
 -- packets, and the game thread exposes one stable reader only once the
@@ -1383,10 +1579,17 @@ local function probeIdentity()
 end
 
 local function residentEntry(identity, path, text)
+  local packed = require("libs.storage.src.ResidentCache").pack(
+    assert(hostLove.data.newByteData(text), "the probe needs a real Data buffer"),
+    path
+  )
   return {
     path = path,
-    data = assert(hostLove.data.newByteData(text), "the probe needs a real Data buffer"),
-    size = #text,
+    body = packed.body,
+    size = packed.size,
+    method = packed.method,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
     sourceId = "base:" .. identity.generationId,
     contentId = identity.generationId .. "\0" .. path,
   }
@@ -1394,7 +1597,7 @@ end
 
 -- One installation sequence as the controller publishes it: private begin,
 -- bounded entry parts, then the commit carrying only the small semantic facts.
-local function pushInstallation(service, spec)
+pushInstallation = function(service, spec)
   service:injectReply({
     op = "cache-install-begin",
     epoch = spec.epoch,
@@ -1432,7 +1635,7 @@ local function pushInstallation(service, spec)
   })
 end
 
-local function requireInstalledReader(service, epoch)
+requireInstalledReader = function(service, epoch)
   Assert.isTrue(
     type(service.getCacheFs) == "function",
     "the service hands out no installed generated reader, so gameplay reads physical generated files"
@@ -1522,11 +1725,11 @@ function T.an_observation_waits_for_installed_bytes_and_the_reader_shares_them()
 
   local reader = requireInstalledReader(service, epoch)
   local borrowed = assert(reader:readData(atlas.path), "the installed reader lends the freshly installed bytes")
-  Assert.isTrue(borrowed == atlas.data, "the reader lends the published buffer rather than a serialized copy")
+  Assert.isTrue(borrowed == atlas.body, "the reader lends the published buffer rather than a serialized copy")
   Assert.equal(borrowed:getString(), "PNGDATA", "the lent buffer carries the committed payload")
   local resolved = assert(reader:resolveAsset(scene.path), "the installed reader resolves the earlier entry")
   Assert.equal(resolved.size, scene.size, "the resolved reference reports the payload size")
-  Assert.isTrue(reader:readData(scene.path) == scene.data, "earlier entries keep lending their own buffers")
+  Assert.isTrue(reader:resolveAsset(scene.path).body == scene.body, "earlier entries keep lending their own bodies")
 
   local identitySeen = service:cacheIdentity(epoch)
   Assert.notNil(identitySeen, "the installed epoch exposes its full cache identity")
@@ -1826,12 +2029,17 @@ end
 -- the bytes cross by reference rather than as a serialized copy.
 local PUBLISHER_THREAD = [[
 local data = (rawget(_G, "love") and love.data) or require("love.data")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local reply, arrived, gate, hold, spec = ...
 local function entry(row)
+  local packed = ResidentCache.pack(assert(data.newByteData(row.text)), row.path)
   return {
     path = row.path,
-    data = assert(data.newByteData(row.text)),
-    size = #row.text,
+    body = packed.body,
+    size = packed.size,
+    method = packed.method,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
     sourceId = spec.sourceId,
     contentId = spec.contentIdPrefix .. row.path,
   }

@@ -866,7 +866,7 @@ function T.real_atlas_producer_defers_its_pngs_until_the_continuation_writes_the
   end
   for _, path in ipairs(imagePaths) do
     local entry = assert(sealedPaths[path], "the sealed parent carries the deferred PNG: " .. path)
-    Assert.equal(entry.data:getString():sub(1, 4), "\137PNG", "the continuation writes one plain PNG: " .. path)
+    Assert.equal(entry.body:getString():sub(1, 4), "\137PNG", "the continuation writes one plain PNG: " .. path)
   end
   for _, entry in ipairs(sealedReply.entries) do
     Assert.isNil(entry.path:find("%.rgba$"), "the sealed output holds no persistent RGBA file: " .. entry.path)

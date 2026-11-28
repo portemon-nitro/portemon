@@ -337,7 +337,15 @@ local function fakePreparationQueue()
     self.cancels[#self.cancels + 1] = token
   end
   function queue:acquireSource(reference)
-    return { value = reference.data, release = function() end }
+    local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+    return {
+      value = data,
+      release = function()
+        if reference.method == 8 then
+          data:release()
+        end
+      end,
+    }
   end
   function queue:release() end
   return queue

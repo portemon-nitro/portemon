@@ -176,10 +176,46 @@ end
 -- ready borrows immediately, or one terminal failure for every request
 -- when constructed with a cause. Request counts stay observable so
 -- callers can prove single-attempt and latched-failure behavior.
+---@param cacheFs table<string, unknown> logical reader behind source requests
 ---@param failure string? terminal classification cause behind every request, nil answers ready
 ---@return table scripted pool behind the envelope under test
-local function scriptedPool(failure)
+local function scriptedPool(cacheFs, failure)
   local pool = { requests = 0 }
+  local sources = {}
+  local sourceQueue = {}
+  function sourceQueue:request(kind, path)
+    assert(kind == "source", "the scripted preparation queue only stages sources")
+    local token = #sources + 1
+    while sources[token] ~= nil do token = token + 1 end
+    local bytes = assert(cacheFs:read(path), "scripted source is staged: " .. path)
+    local data = assert(love.data.newByteData(bytes))
+    sources[token] = { path = path, data = data }
+    return token
+  end
+  function sourceQueue:poll(token)
+    assert(sources[token] ~= nil, "unknown scripted source token")
+    return "ready"
+  end
+  function sourceQueue:takeSource(token)
+    local source = assert(sources[token], "unknown scripted source token")
+    sources[token] = nil
+    local lease = { value = source.data }
+    function lease:release()
+      self.value:release()
+      self.value = nil
+    end
+    return lease
+  end
+  function sourceQueue:cancel(token)
+    local source = sources[token]
+    if source ~= nil then
+      source.data:release()
+      sources[token] = nil
+    end
+  end
+  function pool:preparation()
+    return { queue = sourceQueue }
+  end
   function pool:request(_, _, _)
     self.requests = self.requests + 1
     return self.requests
@@ -326,7 +362,7 @@ local function bindEnvelope(runtime, versionId, measurement, graphics, transitio
     text = doubles.text,
     audio = doubles.audio,
     graphics = graphics,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(syntheticEffectCacheFs(GeneratedCacheFixture.reader(versionId))),
     derivedAssets = readySelectedLeaves(transitionAssets or {}),
     fieldRenderer = transition ~= nil and transition.fieldRenderer or nil,
     captureFieldLayers = transition ~= nil and transition.captureFieldLayers or nil,
@@ -1510,6 +1546,9 @@ function T.admission_scene_ticket_takes_over_or_cancels_exactly_once()
   end
   local function newEnvelope(pool, version)
     local cacheFs = { versionId = version }
+    function cacheFs.resolveAsset()
+      return nil
+    end
     function cacheFs:loadLua(_)
       return nil
     end
@@ -1778,8 +1817,11 @@ end
 function T.staged_scene_upload_failure_reports_its_key_once()
   local sceneKey = "general/plain/day"
   local imagePath = BattlePresentationCache.sceneImagePath(sceneKey)
-  local pool = scriptedPool("probe-decode-boom")
+  local pool = scriptedPool(cacheFs, "probe-decode-boom")
   local cacheFs = { versionId = "upload-probe" }
+  function cacheFs.resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(_)
     return nil
   end
@@ -1927,6 +1969,9 @@ function T.cold_scene_demand_waits_then_enters_once_staged()
     local revealed = false
     local imageStaged = false
     local view = { versionId = cacheFs.versionId }
+    function view.resolveAsset()
+      return nil
+    end
     function view.loadLua(_, path)
       if path == recordPath then
         return revealed and stagedRecord or nil
@@ -1985,7 +2030,7 @@ function T.cold_scene_demand_waits_then_enters_once_staged()
       end,
       graphics = {},
       derivedAssets = derivedAssets,
-      imagePool = scriptedPool(),
+      imagePool = scriptedPool(view),
     })
     local function demand()
       return {
@@ -2055,6 +2100,9 @@ function T.faded_intro_uploads_once_and_releases_exactly_once()
     return image
   end
   local cacheFs = { versionId = "faded-intro-probe" }
+  function cacheFs.resolveAsset()
+    return nil
+  end
   function cacheFs.loadLua(_)
     return nil
   end
@@ -2073,7 +2121,7 @@ function T.faded_intro_uploads_once_and_releases_exactly_once()
       return dualMeasurement("faded-intro:dual")
     end,
     graphics = graphics,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local services = envelope:_preparationServices()
   local function introSource(byte)
@@ -2106,6 +2154,9 @@ end
 -- no half-adopted image survives, and a later raster may still upload.
 function T.faded_intro_upload_failure_fails_closed()
   local cacheFs = { versionId = "faded-intro-failure-probe" }
+  function cacheFs.resolveAsset()
+    return nil
+  end
   function cacheFs.loadLua(_)
     return nil
   end
@@ -2124,7 +2175,7 @@ function T.faded_intro_upload_failure_fails_closed()
       return dualMeasurement("faded-intro-failure:dual")
     end,
     graphics = {},
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local services = envelope:_preparationServices()
   local source = { id = "probe-intro", width = 8, height = 8, pixels = string.rep("\1", 8 * 8 * 4) }
@@ -2156,6 +2207,9 @@ function T.palette_images_reuse_replace_and_release_exactly_once()
     return image
   end
   local cacheFs = { versionId = "palette-image-probe" }
+  function cacheFs.resolveAsset()
+    return nil
+  end
   function cacheFs.loadLua(_)
     return nil
   end
@@ -2174,7 +2228,7 @@ function T.palette_images_reuse_replace_and_release_exactly_once()
       return dualMeasurement("palette-image:dual")
     end,
     graphics = graphics,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local services = envelope:_preparationServices()
   local function probeSource(id, byte)
@@ -2234,6 +2288,9 @@ function T.scene_host_failure_fails_closed_naming_its_scene()
   for _, versionId in ipairs(readyVersions()) do
     local cacheFs = GeneratedCacheFixture.reader(versionId)
     local view = { versionId = cacheFs.versionId }
+    function view.resolveAsset()
+      return nil
+    end
     function view.loadLua(_, path)
       if path == recordPath then
         return nil
@@ -2492,7 +2549,7 @@ function T.disposed_pending_launch_builds_no_screen_for_the_next_launch()
         end,
         graphics = uploadCapableGraphics(),
         derivedAssets = derivedAssets,
-        imagePool = scriptedPool(),
+        imagePool = scriptedPool(cacheFs),
       })
       local host1 = launchHost()
       local firstId = "disposed-first-probe"
@@ -2606,7 +2663,7 @@ function T.preparing_waits_for_the_staged_scene_through_the_runtime_gate()
       end,
       graphics = uploadCapableGraphics(),
       derivedAssets = derivedAssets,
-      imagePool = scriptedPool(),
+      imagePool = scriptedPool(cacheFs),
     })
     local launchId = "preparing-gate-probe"
     local port = envelope:factory()({
@@ -3354,7 +3411,7 @@ local function bindScheduledEnvelope(runtime, versionId, measurement, graphicsOv
       return measurement
     end,
     graphics = graphicsOverride or uploadCapableGraphics(),
-    imagePool = poolOverride or scriptedPool(imageFailure),
+    imagePool = poolOverride or scriptedPool(syntheticEffectCacheFs(GeneratedCacheFixture.reader(versionId)), imageFailure),
     derivedAssets = derivedAssets,
   })
   local ports = {}
@@ -3659,7 +3716,7 @@ function T.scheduled_precommit_faults_raise_their_original_cause()
       local graphics = uploadCapableGraphics()
       local pool = nil
       if point == "upload" then
-        pool = scriptedPool("probe upload failure")
+        pool = scriptedPool(runtime.cacheFs, "probe upload failure")
       end
       local envelope, binding, _ = bindScheduledEnvelope(
         runtime,
@@ -3917,7 +3974,7 @@ function T.scheduled_port_operation_failures_report_once_with_their_context()
         return dualMeasurement("deferred-operation-failure:dual")
       end,
       graphics = uploadCapableGraphics(),
-      imagePool = scriptedPool(),
+      imagePool = scriptedPool(cacheFs),
       derivedAssets = derivedAssets,
     })
     local launchId = "operation-failure-probe"
@@ -4025,7 +4082,7 @@ function T.scheduled_live_port_dispose_releases_the_screen_once_and_keeps_the_en
         return dualMeasurement("deferred-live-dispose:dual")
       end,
       graphics = uploadCapableGraphics(),
-      imagePool = scriptedPool(),
+      imagePool = scriptedPool(cacheFs),
       derivedAssets = derivedAssets,
     })
     local launchId = "live-dispose-probe"
@@ -4140,7 +4197,7 @@ function T.selected_trainer_and_ball_leaves_stage_without_the_global_inventory()
       return dualMeasurement("selected-leaf:dual")
     end,
     derivedAssets = host.derivedAssets,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local ok, failure = xpcall(function()
     local coreIdentity = assert(envelope._manifest, "the envelope holds its verified core")
@@ -4283,7 +4340,7 @@ function T.selected_audio_banks_gate_the_launch_without_unrelated_tracks()
       return dualMeasurement("selected-bank:dual")
     end,
     derivedAssets = host.derivedAssets,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local ok, failure = xpcall(function()
     envelope._musicRole = "SEQ_GS_VS_TRAINER"
@@ -4353,7 +4410,7 @@ function T.retired_leaf_generation_stages_without_poisoning_the_core()
       return dualMeasurement("stale-leaf:dual")
     end,
     derivedAssets = host.derivedAssets,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local ok, failure = xpcall(function()
     local verified = assert(envelope._manifest, "the envelope holds its verified core")
@@ -4422,7 +4479,7 @@ function T.dropped_launches_release_leaf_maps_while_the_core_persists()
       return dualMeasurement("launch-lifetime:dual")
     end,
     derivedAssets = host.derivedAssets,
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(cacheFs),
   })
   local ok, failure = xpcall(function()
     local verified = assert(envelope._manifest, "the envelope holds its verified core")
@@ -4822,6 +4879,8 @@ return {
     derivedAssets = {
       "field-runtime",
       "audio-bank:721",
+      "audio-bank:751",
+      "audio-bank:152",
       "mon-portrait-page:30",
       "mon-portrait-page:34",
       "mon-icon-page:0",
@@ -4846,6 +4905,12 @@ return {
       "map:61",
       "map:63",
       "map:64",
+      "map:60",
+      "map:33",
+      "map:31",
+      "map:47",
+      "map:48",
+      "map:61",
       "trainers:global",
       "encounters:global",
       "battle-presentation:global",

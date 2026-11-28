@@ -19,6 +19,7 @@ local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local FieldMessageCacheWriter = require("romdump.src.digest.ui.FieldMessageCacheWriter")
 local InteractiveCacheBuild = require("romdump.src.build.InteractiveCacheBuild")
+local InteractiveCacheCompletion = require("romdump.src.build.InteractiveCacheCompletion")
 local MenuProtocol = require("libs.assets.src.MenuProtocol")
 local MonCache = require("libs.assets.src.MonCache")
 local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
@@ -1223,6 +1224,35 @@ function T.bootstrap_membership_is_exactly_the_menu_font()
   Assert.equal(#jobs, 1, "bootstrap carries only the menu prerequisite")
   Assert.equal(jobs[1].kind, "field-font", "the menu prerequisite is the field font")
   Assert.equal(jobs[1].key, "global", "the menu prerequisite is the global font")
+end
+
+-- An exhausted update budget must not advance or exhaust the complete cursor:
+-- dropping a consumed candidate loses its fact while later terminal accounting
+-- still attests completion.
+function T.complete_enumeration_checks_budget_before_advancing_its_cursor()
+  local session = {
+    retired = false,
+    sourceLoaded = true,
+    pagesKnown = true,
+    adopted = {},
+    _spendNode = function()
+      return false
+    end,
+    _register = function()
+      error("an exhausted completion budget must not register work")
+    end,
+  }
+  local completion = InteractiveCacheCompletion.new(session --[[@as InteractiveCacheBuild]])
+  completion:requestComplete("required")
+  local advances = 0
+  completion.completeNext = function()
+    advances = advances + 1
+    return nil
+  end
+  completion:_expandComplete({ used = 32, exhausted = true, worked = false })
+  Assert.equal(advances, 0, "the canonical cursor stays on the unconsumed candidate")
+  Assert.isFalse(completion.completeExhausted, "an unvisited cursor cannot attest exhaustion")
+  Assert.isFalse(completion:answer(), "completion remains pending until the cursor is actually exhausted")
 end
 
 function T.complete_request_is_idempotent_and_performs_no_synchronous_work()

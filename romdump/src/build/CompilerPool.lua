@@ -569,7 +569,7 @@ end
 -- caller has already validated the cut against the selected generation; entry
 -- identities are minted here, by the one publisher, exactly as a fresh commit
 -- mints them. Seeding is not a publication of this process.
----@param entries { path: string, data: love.Data, size: integer }[]
+---@param entries ResidentCache.BlobRef[]
 ---@param artifacts ArtifactState.Fact[]
 function CompilerPool:seedCommittedGeneration(entries, artifacts)
   assert(not self.closed, "compiler pool is shut down")
@@ -579,13 +579,7 @@ function CompilerPool:seedCommittedGeneration(entries, artifacts)
   local wanted = {}
   for index, entry in ipairs(entries) do
     assert(type(entry) == "table" and type(entry.path) == "string", "a seeded entry carries its logical path")
-    wanted[index] = {
-      path = entry.path,
-      data = entry.data,
-      size = entry.data:getSize(),
-      sourceId = store:sourceId(),
-      contentId = facts.generationId .. "\0" .. entry.path,
-    }
+    wanted[index] = entry
   end
   store:commit(store:prepare(wanted))
   for _, artifact in ipairs(artifacts) do
@@ -2346,26 +2340,42 @@ function CompilerPool:_commitArtifact(record, result)
     local committed = store:resolveAsset(entry.path)
     if committed == nil then
       batch[#batch + 1] = entry
-    elseif not PreparedArtifact.equalContent(entry.path, committed.data, entry.data) then
-      Errors.raise("PREPARED_SHARED_CONFLICT", "staged output contradicts the committed artifact", {
-        path = entry.path,
-      })
-    elseif not sameBytes(committed.data, entry.data) then
-      batch[#batch + 1] = entry
+    elseif committed.method == entry.method and sameBytes(committed.body, entry.body) then
+      -- Equal final member bytes need no logical allocation.
+    else
+      local committedLogical = ResidentCache.readBlob(committed)
+      local acquired, stagedLogical = pcall(ResidentCache.readBlob, entry)
+      if not acquired then
+        if committed.method == 8 then
+          committedLogical:release()
+        end
+        error(stagedLogical, 0)
+      end
+      local compared, equal, identical =
+        pcall(PreparedArtifact.equalContent, entry.path, committedLogical, stagedLogical)
+      if compared then
+        identical = sameBytes(committedLogical, stagedLogical)
+      end
+      if committed.method == 8 then
+        committedLogical:release()
+      end
+      if entry.method == 8 then
+        stagedLogical:release()
+      end
+      if not compared then
+        error(equal, 0)
+      end
+      if not equal then
+        Errors.raise("PREPARED_SHARED_CONFLICT", "staged output contradicts the committed artifact", {
+          path = entry.path,
+        })
+      elseif not identical then
+        batch[#batch + 1] = entry
+      end
     end
-    files[#files + 1] = { path = entry.path, size = entry.data:getSize() }
+    files[#files + 1] = { path = entry.path, size = entry.size }
   end
-  local wanted = {}
-  for _, entry in ipairs(batch) do
-    wanted[#wanted + 1] = {
-      path = entry.path,
-      data = entry.data,
-      size = entry.data:getSize(),
-      sourceId = store:sourceId(),
-      contentId = record.generationId .. "\0" .. entry.path,
-    }
-  end
-  local prepared = store:prepare(wanted)
+  local prepared = store:prepare(batch)
   local dependencyKeys = {}
   for _, dependency in ipairs(record.dependencies) do
     dependencyKeys[#dependencyKeys + 1] = ArtifactState.key(dependency.kind, dependency.key)

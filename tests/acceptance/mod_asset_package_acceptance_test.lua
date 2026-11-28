@@ -195,7 +195,7 @@ function T.tests.selected_package_overrides_reach_the_running_field_in_order()
       state.packages = packages
       local reference = selected:resolveAsset(overridePath)
       Assert.notNil(reference, "the selected view resolves the overridden logical path")
-      Assert.isNil(reference.data, "a package entry is a disk source, never resident base bytes")
+      Assert.isNil(reference.body, "a package entry is a disk source, never a resident base body")
       Assert.isTrue(
         reference.sourceId ~= baseOverride.sourceId,
         "a package entry never shares identity with the base entry at the same path"
@@ -839,13 +839,7 @@ local function closedCompleteBase(identity, root, baseOnlyPath, replacedPath)
   local store = ResidentCache.new(identity.versionId, "base:" .. tostring(identity.generationId))
   local batch = {}
   for position, reference in ipairs(SnapshotBootFixture.entries(candidate)) do
-    batch[position] = {
-      path = reference.path,
-      data = reference.data,
-      size = reference.size,
-      sourceId = reference.sourceId,
-      contentId = reference.contentId,
-    }
+    batch[position] = reference
   end
   store:commit(store:prepare(batch))
   return CacheFs.fromStore(store), candidate
@@ -881,12 +875,12 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
     measurements.closedBaseArchiveBytes = assert(love.filesystem.getInfo(closedRoot .. "/cache.zip")).size
     measurements.closedBaseResidentBytes = 0
     for _, entry in ipairs(candidate.entries) do
-      measurements.closedBaseResidentBytes = measurements.closedBaseResidentBytes + entry.size
+      measurements.closedBaseResidentBytes = measurements.closedBaseResidentBytes + entry.body:getSize()
     end
     Assert.isTrue(measurements.closedBaseArchiveBytes > 0, "a persisted complete base has archive bytes")
     Assert.isTrue(
-      measurements.closedBaseResidentBytes >= measurements.closedBaseArchiveBytes - 4096,
-      "the resident base carries at least the payload the archive stored, minus archive framing"
+      measurements.closedBaseResidentBytes > 0 and measurements.closedBaseResidentBytes <= measurements.closedBaseArchiveBytes,
+      "the resident base carries the compressed payload bodies stored by the archive"
     )
 
     ModPackageFixture.withReadLog(log, function()
@@ -901,9 +895,16 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
       state.packages = packages
       local provider = FieldMessageProvider.new(selected, {
         acquireSource = function(target)
-          local data = target.data or assert(packages:readData(target))
+          local data = target.physicalPath and assert(packages:readData(target))
+            or require("libs.storage.src.ResidentCache").readBlob(target)
           local lease = { value = data }
           function lease:release()
+            if self.value == nil then
+              return
+            end
+            if target.method == 8 then
+              self.value:release()
+            end
             self.value = nil
           end
           return lease
@@ -918,7 +919,7 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
       provider:dispose()
       local baseOnly = assert(selected:resolveAsset(closedOnlyPath), "a path no package names falls through to base")
       Assert.equal(
-        assert(baseOnly.data:getString()),
+        assert(selected:readData(closedOnlyPath):getString()),
         "return { closedBaseMember = true }\n",
         "the closed base's own bytes are served unchanged"
       )
@@ -942,7 +943,7 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
     measurements.baseArchiveBytes = assert(love.filesystem.getInfo(versionId .. "/cache.zip")).size
     measurements.residentBaseBytes = 0
     for _, entry in ipairs(preparedSnapshot.entries) do
-      measurements.residentBaseBytes = measurements.residentBaseBytes + entry.size
+      measurements.residentBaseBytes = measurements.residentBaseBytes + entry.body:getSize()
     end
     for _, bankId in ipairs({ OVERRIDE_BANK, BASE_BANK }) do
       local reference = assert(base:resolveAsset(FieldMessageCache.bankPath(bankId)), "the base carries its banks")
@@ -978,9 +979,11 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
       local game = state.game
       game:waitForFieldEntry()
       local provider = assert(game.runtime.messageProvider, "the running field owns its message provider")
+      local decoded = assert(game.runtime.decoded, "the running field borrows the shared decoded owner")
       local idleAfterRound = {}
       local readsAfterRound = {}
       for round = 1, 3 do
+        local providerBefore = provider:stats()
         assert(provider:acquireBank(OVERRIDE_BANK), "round " .. round .. " opens the selected bank")
         Assert.equal(
           assert(provider:get(OVERRIDE_BANK, 0)).text,
@@ -988,10 +991,12 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
           "round " .. round .. " serves the selected content"
         )
         provider:releaseBank(OVERRIDE_BANK)
+        local providerAfter = provider:stats()
+        Assert.equal(providerAfter.live, providerBefore.live, "round " .. round .. " closes every message bank it opened")
+        Assert.equal(providerAfter.references, providerBefore.references, "round " .. round .. " returns every message reference it took")
         game:step()
         local decoded = assert(game.runtime.decoded, "the running field borrows the shared decoded owner")
         local stats = decoded:stats()
-        Assert.equal(stats.pinnedBytes, 0, "round " .. round .. " returns every lease it took")
         idleAfterRound[round] = stats.idleBytes
         readsAfterRound[round] = ModPackageFixture.payloadReadCount(log, overridePath)
       end
@@ -1012,7 +1017,10 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
       )
       Assert.equal(game:renderAttempts(), 0, "the scenario stops before GPU rendering")
       measurements.outstandingPinnedBytes = assert(game.runtime.decoded):stats().pinnedBytes
-      Assert.equal(measurements.outstandingPinnedBytes, 0, "the played field holds no outstanding lease")
+      game:close()
+      state.game = nil
+      Assert.equal(decoded:stats().pinnedBytes, 0, "closing the played field returns its active source leases")
+      measurements.outstandingPinnedBytes = decoded:stats().pinnedBytes
     end)
 
     love.filesystem.write = originalWrite

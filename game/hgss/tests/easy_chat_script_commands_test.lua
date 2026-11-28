@@ -196,7 +196,15 @@ local function providerWith(banks)
   local resident = GeneratedCacheFixture.fromCache(cache)
   return assert(FieldMessageProvider.new(resident.reader, {
     acquireSource = function(reference)
-      return { value = reference.data, release = function() end }
+      local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+      return {
+        value = data,
+        release = function()
+          if reference.method == 8 then
+            data:release()
+          end
+        end,
+      }
     end,
   }))
 end

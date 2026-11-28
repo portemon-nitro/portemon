@@ -71,8 +71,15 @@ function ScenePreparationFixture.new(cacheFs)
   function queue:release() end
 
   function queue:acquireSource(reference)
-    local lease = { value = assert(reference and reference.data, "a source acquisition needs a resolved reference") }
+    local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+    local lease = { value = data }
     function lease:release()
+      if self.value == nil then
+        return
+      end
+      if reference.method == 8 then
+        self.value:release()
+      end
       self.value = nil
     end
     return lease

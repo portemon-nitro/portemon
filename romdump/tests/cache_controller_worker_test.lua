@@ -6,9 +6,39 @@
 local Assert = require("tests.support.Assert")
 local CacheControllerWorker = require("romdump.src.build.CacheControllerWorker")
 local CacheFs = require("libs.storage.src.CacheFs")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local FakeCache = require("tests.support.FakeCache")
 
 local T = {}
+
+---@param identity table<string, unknown>
+---@param path string
+---@param text string
+---@return ResidentCache.BatchEntry
+local function cutEntry(identity, path, text)
+  local packed = ResidentCache.pack(assert(love.data.newByteData(text)), path)
+  return {
+    path = path,
+    sourceId = "base:" .. identity.generationId,
+    contentId = identity.generationId .. "\0" .. path,
+    size = packed.size,
+    method = packed.method,
+    body = packed.body,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
+  }
+end
+
+---@param entry ResidentCache.BlobRef
+---@return string
+local function logicalBytes(entry)
+  local logical = ResidentCache.readBlob(entry)
+  local bytes = logical:getString()
+  if entry.method == 8 then
+    logical:release()
+  end
+  return bytes
+end
 
 local LIVE_CADENCE_SECONDS = 0.005
 
@@ -1012,7 +1042,7 @@ local function capturedCut(options)
   local artifacts = {}
   for index, source in ipairs(options.sources or {}) do
     local path = source.path
-    entries[index] = { path = path, data = assert(love.data.newByteData(source.text)), size = #source.text }
+    entries[index] = cutEntry(identity, path, source.text)
   end
   local files = {}
   for _, entry in ipairs(entries) do
@@ -1791,8 +1821,51 @@ function T.completed_generation_idles_without_polling_and_honors_borrowed_views(
   local worker = rig.worker
   local pool = assert(worker.pool, "the selection owns its compiler pool")
   local generationId = assert(worker.selectedIdentity, "the selection owns its identity").generationId
-  local borrowerId = assert(pool.workers[1], "the pool owns its worker").id
-  pool.sourceBorrowers[borrowerId] = true
+  Assert.equal(pool:workerSlotCount(), 0, "warm selection starts no compiler worker")
+  local jobKey = "map:60"
+  pool:request({
+    versionId = "heartgold",
+    generationId = generationId,
+    epoch = worker.liveEpoch,
+    kind = "map",
+    key = "60",
+    jobKey = jobKey,
+    priority = 0,
+    sizeClass = "normal",
+    dependencies = {},
+    payload = { mapId = 60 },
+  })
+  pool:update()
+  local ownedWorker = assert(pool.workers[1], "genuine demand starts an owned compiler worker")
+  local borrowerId = ownedWorker.id
+  local dispatched = assert(ownedWorker.input:pop(), "the owned worker receives the demanded job")
+  Assert.equal(pool:status(jobKey), "running", "the demanded job occupies its owned worker")
+  pool.resultChannel:push({
+    status = "source-needed",
+    workerId = borrowerId,
+    epoch = worker.liveEpoch,
+    generationId = generationId,
+    jobKey = jobKey,
+  })
+  pool:update()
+  local sourceSupply = assert(ownedWorker.input:pop(), "the pool answers its borrower with the shared source")
+  Assert.equal(sourceSupply.kind, "source-supplied", "the demand receives its source through the worker protocol")
+  Assert.isTrue(sourceSupply.romByteData == rig.buffer, "the borrower receives the identical offered buffer")
+  Assert.isTrue(pool.sourceBorrowers[borrowerId] == true, "the pool records its real borrower")
+  pool.resultChannel:push({
+    workerId = borrowerId,
+    epoch = worker.liveEpoch,
+    generationId = generationId,
+    kind = dispatched.kind,
+    key = dispatched.key,
+    jobKey = jobKey,
+    dispatchId = dispatched.dispatchId,
+    status = "failed",
+    error = "borrowed-view fixture settled",
+  })
+  pool:update()
+  Assert.isNil(ownedWorker.slot, "the demanded job settles before the completion observation")
+  Assert.equal(pool:activityState(), "idle", "the owned borrower is idle before completion releases the hold")
   completedSession(worker, generationId)
   local stepOk, stepErr = pcall(function()
     worker:step()
@@ -1803,7 +1876,7 @@ function T.completed_generation_idles_without_polling_and_honors_borrowed_views(
   Assert.notNil(retained, "the borrowed buffer stays valid through its close handshake")
   local retainedBuffer = type(retained) == "table" and retained.byteData or retained
   Assert.isTrue(retainedBuffer == rig.buffer, "the borrowed view still pins the identical buffer")
-  local closeMessage = pool.workers[1].input:pop()
+  local closeMessage = ownedWorker.input:pop()
   Assert.notNil(closeMessage, "the release asks its borrower to close")
   Assert.equal(closeMessage.kind, "close-context", "the borrower closes through its exact protocol")
   local closeToken = assert(closeMessage.closeToken, "the close carries its token")
@@ -2366,9 +2439,7 @@ local function snapshotDrive(options)
           marker = root .. "-ready",
           ownedRoots = { root },
           sharedPaths = {},
-          entries = {
-            { path = path, data = assert(hostLove.data.newByteData(bytes)), size = #bytes },
-          },
+          entries = { cutEntry(job, path, bytes) },
         })
         answered = answered + 1
       end
@@ -2504,11 +2575,11 @@ function T.one_captured_snapshot_and_one_pending_indication_keep_persistence_hon
     for path, expected in pairs(drive.authoredPaths) do
       authored = authored + 1
       local entry = assert(captured[path], "the cut carries every committed payload it covers: " .. path)
-      Assert.equal(entry.data:getString(), expected, "the cut carries the committed bytes unchanged: " .. path)
+      Assert.equal(logicalBytes(entry), expected, "the cut carries the committed bytes unchanged: " .. path)
     end
     Assert.isTrue(authored >= 3, "the cut covers the committed artifacts of its own sequence")
     Assert.equal(
-      captured[coverage.path] and captured[coverage.path].data:getString(),
+      captured[coverage.path] and logicalBytes(captured[coverage.path]),
       coverage.text,
       "the cut keeps the bytes it hydrated unchanged"
     )

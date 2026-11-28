@@ -210,6 +210,27 @@ function CompilerWorker.execute(job, context)
   return ArtifactJobs.execute(job, context)
 end
 
+---@param entries table<string, unknown>[]
+---@param generationId string
+---@return ResidentCache.BatchEntry[]
+local function packEntries(entries, generationId)
+  local packed = {}
+  for position, entry in ipairs(entries) do
+    local member = ResidentCache.pack(entry.data, entry.path)
+    packed[position] = {
+      path = entry.path,
+      sourceId = "base:" .. generationId,
+      contentId = generationId .. "\0" .. entry.path,
+      size = member.size,
+      method = member.method,
+      body = member.body,
+      unsignedCrc32 = member.unsignedCrc32,
+      compressedSha256 = member.compressedSha256,
+    }
+  end
+  return packed
+end
+
 ---@param resultChannel table<string, function>
 ---@param workerId integer
 ---@param job table<string, unknown> channel job carrying the controller identity
@@ -251,10 +272,16 @@ local function pushCompletion(
   if artifactResult ~= nil then
     local sealed = artifactResult.sealed
     if sealed ~= nil then
-      packet.marker = sealed.marker
-      packet.ownedRoots = sealed.ownedRoots
-      packet.sharedPaths = sealed.sharedPaths
-      packet.entries = sealed.entries
+      local packedOk, packed = pcall(packEntries, sealed.entries, job.generationId)
+      if not packedOk then
+        packet.status = "failed"
+        packet.error = "member packing failed: " .. tostring(packed)
+      else
+        packet.marker = sealed.marker
+        packet.ownedRoots = sealed.ownedRoots
+        packet.sharedPaths = sealed.sharedPaths
+        packet.entries = packed
+      end
     else
       packet.marker = artifactResult.marker
       packet.ownedRoots = artifactResult.ownedRoots

@@ -43,13 +43,7 @@ end
 local function residentProvider()
   local cache = AudioFixture.residentCache(cryBundle())
   return AudioAssetProvider.new(cache, {
-    acquireSource = function(reference)
-      local lease = { value = reference.data }
-      function lease:release()
-        self.value = nil
-      end
-      return lease
-    end,
+    acquireSource = AudioFixture.acquireSource(),
   })
 end
 

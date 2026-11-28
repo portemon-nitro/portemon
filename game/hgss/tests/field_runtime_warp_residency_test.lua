@@ -575,7 +575,15 @@ function T.failed_staged_warp_cancels_only_staged_image_leases()
     graphics = fakeSceneGraphics(currentMeshes),
     imageAssets = pool,
     acquireSource = function(reference)
-      return { value = reference.data, release = function() end }
+      local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+      return {
+        value = data,
+        release = function()
+          if reference.method == 8 then
+            data:release()
+          end
+        end,
+      }
     end,
   })
   Assert.equal(pool.uploads, 1, "the current scene borrows its texture from the shared owner")
@@ -608,7 +616,15 @@ function T.failed_staged_warp_cancels_only_staged_image_leases()
       graphics = fakeSceneGraphics(),
       imageAssets = pool,
       acquireSource = function(reference)
-        return { value = reference.data, release = function() end }
+        local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+        return {
+          value = data,
+          release = function()
+            if reference.method == 8 then
+              data:release()
+            end
+          end,
+        }
       end,
     })
   local okScene = pcall(function()

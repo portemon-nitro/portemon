@@ -13,6 +13,7 @@
 -- process lifetime.
 
 local Assert = require("tests.support.Assert")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 local Errors = require("libs.errors.src.Errors")
 local AudioCache = require("libs.assets.src.audio.AudioCache")
 local AudioFixture = require("tests.support.AudioFixture")
@@ -36,15 +37,7 @@ end
 ---@param cacheFs CacheFs
 ---@return { acquireSource: fun(reference: table): table }
 local function sourceAcquirer(cacheFs)
-  return {
-    acquireSource = function(reference)
-      local lease = { value = reference.data }
-      function lease:release()
-        self.value = nil
-      end
-      return lease
-    end,
-  }
+  return { acquireSource = AudioFixture.acquireSource() }
 end
 
 ---@param bundle AudioFixture.Bundle?
@@ -244,26 +237,7 @@ end
 -- logical path the provider resolves already lives in one immutable store, so
 -- PCM acquisition can borrow the exact Data the store owns.
 local function residentAudioCache(bundle)
-  local version = "heartgold"
-  local sourceId = "base:audio-fixture"
-  local physical = AudioFixture.readyCache(bundle)
-  local files = assert(physical.backend.files, "the audio fixture writes through a FakeCache backend")
-  local prefix = version .. "/"
-  local entries = {}
-  for fullPath, value in pairs(files) do
-    local text = type(value) == "string" and value or value:getString()
-    local path = fullPath:sub(#prefix + 1)
-    entries[#entries + 1] = {
-      path = path,
-      data = assert(love.data.newByteData(text)),
-      size = #text,
-      sourceId = sourceId,
-      contentId = version .. "\0" .. path,
-    }
-  end
-  local store = ResidentCache.new(version, sourceId)
-  store:commit(store:prepare(entries))
-  return CacheFs.fromStore(store), store
+  return AudioFixture.residentCache(bundle)
 end
 
 -- The production provider over its selected queue: sample acquisition borrows
@@ -556,7 +530,134 @@ function T.package_prediction_schedules_sources_and_adopts_them_without_a_pcm_co
   )
 end
 
--- Base resident samples need no read, lease, or preparation: prediction stays
+-- Compressed base PCM is a source like a package PCM: background prediction
+-- and required bank admission use the shared queue, native materialization
+-- reaches the mixer as the exact logical frames, and every source/voice hold
+-- returns once. Required readiness is also observed deterministically while
+-- the source interests are still pending.
+function T.compressed_bank_sources_stage_in_background_and_gate_required_audio()
+  local AudioCache = require("libs.assets.src.audio.AudioCache")
+  local VoiceMixer = require("libs.nds.src.nitro.sound.VoiceMixer")
+  local bundle = AudioFixture.bundle()
+  local key = AudioFixture.key(1)
+  local frames = 4096
+  bundle.samples[key] = string.rep(AudioFixture.pcm16le({ 1000 }), frames)
+  bundle.sampleMetadata[key] = AudioFixture.sampleMetadata(key, { frames = frames, loopEnabled = false })
+  local physical = AudioFixture.readyCache(bundle)
+  local assets = {}
+  local function collect(relative)
+    for _, name in ipairs(physical:getDirectoryItems(relative)) do
+      local path = relative == "" and name or relative .. "/" .. name
+      local info = physical:getInfo(path)
+      if info.type == "directory" then
+        collect(path)
+      elseif info.type == "file" then
+        assets[path] = assert(physical:read(path))
+      end
+    end
+  end
+  collect("")
+  local cache, store = CompressedCacheFixture.resident("heartgold", assets, { [AudioCache.samplePath(key)] = 8 })
+  local sampleRef = assert(cache:resolveAsset(AudioCache.samplePath(key)), "the compressed PCM member resolves")
+  Assert.equal(sampleRef.method, 8, "the repeated PCM fixture is DEFLATE")
+  Assert.isTrue(sampleRef.body:getSize() < sampleRef.size, "the PCM body is smaller than its logical frames")
+
+  local decoded = ResidentAssetCache.new({
+    idleByteLimit = 0,
+    release = function(value)
+      value:release()
+    end,
+  })
+  local queue = AssetPreparationQueue.new(cache, { decoded = decoded })
+  local requests = {}
+  local realRequest = queue.request
+  local realDispatch = queue._dispatch
+  queue._dispatch = function() end
+  function queue:request(kind, path, priority)
+    requests[#requests + 1] = { kind = kind, path = path, priority = priority }
+    return realRequest(self, kind, path, priority)
+  end
+  local provider = AudioAssetProvider.new(cache, {
+    acquireSource = function(reference)
+      return queue:acquireSource(reference)
+    end,
+    assetPreparation = queue,
+  })
+  local ok, err = xpcall(function()
+    Assert.equal(provider:prewarmBankBackground(12), 2, "compressed bank prediction enrolls its full sample closure")
+    Assert.equal(#requests, 1, "only the compressed sample needs background source work")
+    for _, request in ipairs(requests) do
+      Assert.equal(request.kind, "source", "audio prediction uses the existing source stage")
+      Assert.equal(request.priority, "prefetch", "background preparation stays speculative")
+      Assert.equal(request.path, AudioCache.samplePath(key), "the STORE sibling uses its direct borrow instead")
+    end
+    Assert.equal(provider:prewarmBankBackground(12), 2, "repeated prediction keeps the same key count")
+    Assert.equal(#requests, 1, "repeated prediction does not duplicate source interests")
+
+    local ready, failure = provider:requireBankSources(12)
+    Assert.isTrue(ready == nil or ready == false, "required audio never claims readiness before its sources settle")
+    Assert.isNil(failure, "a pending source stage has no terminal failure")
+    Assert.equal(#requests, 1, "required admission joins or promotes the background interest")
+    queue._dispatch = realDispatch
+    queue:setWorkerSlots(1)
+    local deadline = love.timer.getTime() + 20
+    while ready ~= true and love.timer.getTime() < deadline do
+      love.timer.sleep(0.002)
+      ready, failure = provider:requireBankSources(12)
+    end
+    Assert.isTrue(ready == true, "required bank becomes ready only after native sources are held")
+    Assert.isNil(failure, "settled required sources report no failure")
+    Assert.equal(#requests, 1, "required admission still owns one read for the compressed sample")
+
+    local lease = provider:acquireSample(key)
+    local sample = assert(lease.value, "the compressed sample acquisition succeeds")
+    Assert.equal(sample.pcm.frames, frames, "the provider sees logical frame count")
+    Assert.equal(sample.pcm:read(0), 1000, "the provider sees exact logical PCM")
+    Assert.equal(sample.pcm:read(frames - 1), 1000, "the final logical frame survives materialization")
+    local mixer = VoiceMixer.new({ sampleRate = 16756991 })
+    local voice = assert(mixer:noteOn({
+      generator = { kind = "sample", sample = key },
+      sampleLease = lease,
+      pcm = sample.pcm,
+      baseTimer = sample.metadata.baseTimer,
+      loop = sample.metadata.loop,
+      loopEnabled = false,
+      key = 60,
+      originalKey = 60,
+      velocity = 127,
+      trackVolume = 127,
+      expression = 127,
+      envelope = { attack = 127, decay = 127, sustain = 127, release = 127 },
+      sequenceVolume = 127,
+      pan = 0,
+      channelMask = 0xFFFF,
+      trackPriority = 64,
+      channelPriority = 64,
+    }), "the materialized sample starts a real mixer voice")
+    mixer:controlStep()
+    Assert.deepEqual(mixer:render(2), { 1000, 0, 1000, 0 }, "audio timing and sample identity are unchanged")
+    mixer:stopVoice(voice)
+    Assert.isNil(lease.value, "physical voice death returns its sample acquisition")
+    local released = provider:releaseBankSources(12)
+    Assert.isTrue(released == 1 or released == 2, "battle admission returns every retained required source hold")
+    Assert.equal(provider:releaseBankSources(12), 0, "required holds return exactly once")
+    provider:dispose()
+    queue:release()
+    decoded:trim()
+    Assert.equal(decoded:stats().pinnedBytes, 0, "no compressed source or voice lease survives teardown")
+    Assert.equal(decoded:stats().idleBytes, 0, "materialized source bytes obey the existing zero idle budget")
+  end, debug.traceback)
+  pcall(provider.dispose, provider)
+  pcall(queue.release, queue)
+  queue._dispatch = realDispatch
+  store:close()
+  sampleRef.body:release()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- STORE base resident samples need no read, lease, or preparation: prediction stays
 -- the metadata-only no-op it was before selected sources existed.
 function T.base_resident_prediction_stays_a_no_op()
   local bundle = AudioFixture.bundle()
@@ -688,6 +789,51 @@ function T.required_bank_sources_gate_music_start_until_selected_bytes_are_held(
   Assert.isNil(failure, "resident readiness carries no terminal cause")
   Assert.equal(#residentQueue.requests, 0, "base resident samples schedule no source read")
   resident:dispose()
+end
+
+-- An explicit synchronous source acquirer remains a complete required-source
+-- boundary when no background queue is bound. Its retained leases gate music
+-- exactly like queue holds and return on release or a later partial failure.
+function T.required_bank_sources_use_an_explicit_synchronous_acquirer_without_a_queue()
+  local bundle = AudioFixture.bundle()
+  local cache = selectedSampleCache(bundle)
+  local api, acquired = recordingAcquirer(cache)
+  local p = AudioAssetProvider.new(cache, { acquireSource = api.acquireSource })
+  local ready, failure = p:requireBankSources(12)
+  Assert.equal(ready, true, "the explicit acquirer settles every required selected source")
+  Assert.isNil(failure, "settled synchronous holds carry no failure")
+  Assert.equal(#acquired, 2, "each selected closure member is acquired once")
+  Assert.equal(p:releaseBankSources(12), 2, "release returns every synchronous hold")
+  for _, record in ipairs(acquired) do
+    Assert.isNil(record.lease.value, "each returned synchronous hold clears its bytes")
+  end
+  Assert.equal(p:releaseBankSources(12), 0, "synchronous holds return exactly once")
+  p:dispose()
+
+  local calls, releases = 0, 0
+  local failing = AudioAssetProvider.new(cache, {
+    acquireSource = function()
+      calls = calls + 1
+      if calls == 2 then
+        error("injected second source failure", 0)
+      end
+      local lease = { value = "selected-bytes" }
+      function lease:release()
+        self.value = nil
+        releases = releases + 1
+      end
+      return lease
+    end,
+  })
+  ready, failure = failing:requireBankSources(12)
+  Assert.isNil(ready, "a partial synchronous acquisition never reports ready")
+  Assert.isTrue(
+    type(failure) == "string" and tostring(failure):find("injected second source failure", 1, true) ~= nil,
+    "the terminal acquisition failure keeps its cause"
+  )
+  Assert.equal(releases, 1, "the earlier synchronous hold returns when a later acquisition fails")
+  Assert.equal(failing:releaseBankSources(12), 0, "failure leaves no second hold to release")
+  failing:dispose()
 end
 
 return { tests = T }

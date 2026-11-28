@@ -8,6 +8,7 @@
 -- involved.
 
 local Assert = require("tests.support.Assert")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 local Errors = require("libs.errors.src.Errors")
 local ModPackageFixture = require("tests.support.ModPackageFixture")
 local StorageErrors = require("libs.storage.src.errors")
@@ -18,6 +19,7 @@ local VERSION = "modpack-selection"
 local IDENTITY = { versionId = VERSION, assetRevision = 19, scriptApi = 1 }
 local REPLACED = "data/generated/acceptance/replaced.lua"
 local BASE_ONLY = "data/generated/acceptance/base-only.lua"
+local PACKAGE_ONLY = "data/generated/acceptance/package-only.lua"
 
 -- The App-private ordered selection owner. Resolved per test so a missing
 -- implementation fails the behavior it owns instead of the suite load.
@@ -120,6 +122,83 @@ function T.later_packages_win_at_equal_paths_and_no_payload_is_read_at_selection
       set:close()
     end)
   end, debug.traceback)
+  reset()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- Logical identity is independent of physical representation: DEFLATE and
+-- STORE base members keep their paths, sizes, content ids and Lua bytes, the
+-- last selected package still wins, and a malformed winner never falls back
+-- to the valid compressed base or leaks package members into its snapshot.
+function T.compressed_base_keeps_logical_identity_and_selected_package_winners()
+  reset()
+  local baseSource = "return { owner = 'compressed-base' }\n" .. string.rep("-- compressed identity padding\n", 64)
+  local base, store = CompressedCacheFixture.resident(VERSION, {
+    [REPLACED] = baseSource,
+    [BASE_ONLY] = "return { owner = 'stored-base' }\n",
+  }, { [REPLACED] = 8, [BASE_ONLY] = 0 })
+  local compressed = assert(base:resolveAsset(REPLACED), "the compressed base member resolves")
+  local stored = assert(base:resolveAsset(BASE_ONLY), "the STORE base member resolves")
+  Assert.equal(compressed.method, 8, "the replaced base fixture is DEFLATE")
+  Assert.equal(stored.method, 0, "the base-only fixture is STORE")
+  Assert.isTrue(compressed.body:getSize() < compressed.size, "compressed body length is not logical size")
+  Assert.equal(base:getInfo(REPLACED).size, #baseSource, "metadata keeps logical size")
+  Assert.equal(base:read(REPLACED), baseSource, "text read returns logical bytes")
+  Assert.equal(assert(base:loadLua(REPLACED)).owner, "compressed-base", "Lua loading uses logical bytes")
+  Assert.isTrue(base:readData(BASE_ONLY) == stored.body, "STORE logical read borrows the body")
+
+  local activeSet
+  local ok, err = xpcall(function()
+    writePackage("one.zip", "first", {
+      [REPLACED] = "return { owner = 'first-package' }\n",
+      [PACKAGE_ONLY] = "return { packageOnly = true }\n",
+    })
+    writePackage("two.zip", "second", { [REPLACED] = "return { owner = 'second-package' }\n" })
+    ModPackageFixture.writeConfig(VERSION, { "one.zip", "two.zip" })
+    local set = openSelection(41)
+    activeSet = set
+    local selected = base:withPackages(set)
+    local winner = assert(selected:resolveAsset(REPLACED), "the selected path resolves")
+    Assert.notNil(winner.physicalPath, "the winner remains a physical package reference")
+    Assert.isNil(winner.body, "a package winner is not a resident base body")
+    Assert.equal(assert(selected:loadLua(REPLACED)).owner, "second-package", "the last package supplies the logical Lua bytes")
+    Assert.isTrue(selected:resolveAsset(BASE_ONLY) == stored, "an unselected path keeps the exact STORE base reference")
+    Assert.equal(assert(selected:loadLua(BASE_ONLY)).owner, "stored-base", "base fallthrough keeps logical identity")
+    Assert.notNil(selected:resolveAsset(PACKAGE_ONLY), "a package-only logical path is visible in the selection")
+    Assert.isNil(store:resolveAsset(PACKAGE_ONLY), "package bytes are never merged into the base store")
+    Assert.equal(#store:paths(""), 2, "the base snapshot still has only its own two members")
+    set:close()
+    activeSet = nil
+
+    ModPackageFixture.writeConfig(VERSION, { "two.zip", "one.zip" })
+    local reversed = openSelection(42)
+    activeSet = reversed
+    local reversedReader = base:withPackages(reversed)
+    Assert.equal(assert(reversedReader:loadLua(REPLACED)).owner, "first-package", "reversing package order reverses the winner")
+    reversed:close()
+    activeSet = nil
+
+    writePackage("broken.zip", "broken", { [REPLACED] = "return { owner = " })
+    ModPackageFixture.writeConfig(VERSION, { "broken.zip" })
+    local brokenSet = openSelection(43)
+    activeSet = brokenSet
+    local brokenReader = base:withPackages(brokenSet)
+    local brokenValue, brokenError = brokenReader:loadLua(REPLACED)
+    Assert.isNil(brokenValue, "a malformed winning package publishes no Lua value")
+    Assert.isTrue(Errors.is(brokenError), "the selected package parse failure is typed")
+    Assert.equal(brokenError --[[@as Errors.Error]].code, StorageErrors.CACHE_LUA_PARSE_FAILED, "the failure stays at the selected source")
+    Assert.equal(base:read(REPLACED), baseSource, "the valid base remains unchanged but is not substituted")
+    brokenSet:close()
+    activeSet = nil
+  end, debug.traceback)
+  if activeSet ~= nil then
+    pcall(activeSet.close, activeSet)
+  end
+  store:close()
+  compressed.body:release()
+  stored.body:release()
   reset()
   if not ok then
     error(err, 0)

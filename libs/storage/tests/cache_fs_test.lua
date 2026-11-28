@@ -17,6 +17,18 @@ end
 
 local T = {}
 
+local function releaseIfLive(data)
+  local live = pcall(data.getSize, data)
+  if live then
+    data:release()
+  end
+  return live
+end
+
+local function assertReleased(data, label)
+  Assert.isFalse(releaseIfLive(data), label .. " must release its native Data")
+end
+
 function T.prefix_reflects_version()
   Assert.equal(cache("heartgold"):prefix(), "heartgold/")
   Assert.equal(cache("soulsilver"):prefix(), "soulsilver/")
@@ -341,8 +353,8 @@ end
 -- A backend-reported failure (falsy return, not a raise) must abort the
 -- publish; publication can never report success when a rename failed.
 
--- A resident reader adapts one epoch's compact bytes: it lends the committed
--- Data buffers, reads small metadata as text, evaluates generated Lua and
+-- A resident reader adapts one epoch's compact member bodies: it materializes
+-- logical bytes on demand, reads small metadata as text, evaluates generated Lua and
 -- script modules through the shared confined loader, and refuses every
 -- mutation because the resident corpus is immutable.
 function T.resident_reader_serves_committed_bytes_and_refuses_mutation()
@@ -350,21 +362,22 @@ function T.resident_reader_serves_committed_bytes_and_refuses_mutation()
   local text = "assets/generated/field/30/atlas.png"
   local lua = "data/generated/field/30/scene.lua"
   local luaSource = "return { mapId = 30 }"
+  local function residentEntry(path, bytes)
+    local packed = ResidentCache.pack(assert(love.data.newByteData(bytes)), path)
+    return {
+      path = path,
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
+      sourceId = "base:probe",
+      contentId = "probe\0" .. path,
+    }
+  end
   store:commit(store:prepare({
-    {
-      path = text,
-      data = assert(love.data.newByteData("PNGDATA")),
-      size = 7,
-      sourceId = "base:probe",
-      contentId = "probe\0" .. text,
-    },
-    {
-      path = lua,
-      data = assert(love.data.newByteData(luaSource)),
-      size = #luaSource,
-      sourceId = "base:probe",
-      contentId = "probe\0" .. lua,
-    },
+    residentEntry(text, "PNGDATA"),
+    residentEntry(lua, luaSource),
   }))
   local reader = CacheFs.fromStore(store)
   Assert.isTrue(reader:isResident(), "the reader knows it owns no host path")
@@ -390,6 +403,71 @@ function T.resident_reader_serves_committed_bytes_and_refuses_mutation()
 
   store:close()
   Assert.isNil(reader:read(text), "a revoked view serves nothing new")
+end
+
+function T.resident_text_consumers_release_only_materialized_data()
+  local sourceId = "base:text-lifetime"
+  local store = ResidentCache.new("heartgold", sourceId)
+  local scenePath = "data/generated/field/30/scene.lua"
+  local modulePath = "data/generated/field/30/script.lua"
+  local brokenPath = "data/generated/field/30/broken.lua"
+  local storePath = "assets/generated/field/30/atlas.png"
+  local sceneSource = "return { mapId = 30 }\n--" .. string.rep("compressible padding ", 200)
+  local moduleSource = "return { script = true }\n--" .. string.rep("module padding ", 200)
+  local entries = {}
+  for _, item in ipairs({
+    { path = scenePath, source = sceneSource },
+    { path = modulePath, source = moduleSource },
+    { path = brokenPath, source = "return {\n--" .. string.rep("broken padding ", 200) },
+    { path = storePath, source = "PNGDATA" },
+  }) do
+    local logical = assert(love.data.newByteData(item.source))
+    local packed = ResidentCache.pack(logical, item.path)
+    entries[#entries + 1] = {
+      path = item.path,
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
+      sourceId = sourceId,
+      contentId = "text-lifetime\0" .. item.path,
+    }
+    if packed.method == 8 then
+      logical:release()
+    end
+  end
+  store:commit(store:prepare(entries))
+  local reader = CacheFs.fromStore(store)
+  local realDecompress = love.data.decompress
+  local materialized = {}
+  love.data.decompress = function(...)
+    local data = realDecompress(...)
+    materialized[#materialized + 1] = data
+    return data
+  end
+  local ok, failure = xpcall(function()
+    Assert.equal(reader:read(scenePath), sceneSource, "text conversion preserves every logical byte")
+    assertReleased(materialized[1], "resident read")
+    Assert.equal(assert(reader:loadLua(modulePath)).script, true, "generated Lua still evaluates")
+    assertReleased(materialized[2], "resident loadLua")
+    local broken, err = reader:loadLua(brokenPath)
+    Assert.isNil(broken)
+    Assert.equal(assert(err).code, StorageErrors.CACHE_LUA_PARSE_FAILED, "parse failures keep their typed error")
+    assertReleased(materialized[3], "failed resident loadLua")
+    local borrowed = assert(reader:readData(storePath))
+    Assert.isTrue(borrowed == store:resolveAsset(storePath).body, "STORE reads still borrow body identity")
+    Assert.equal(borrowed:getString(), "PNGDATA", "the borrowed STORE body remains live")
+    Assert.equal(#materialized, 3, "only DEFLATE consumers allocate logical Data")
+  end, debug.traceback)
+  love.data.decompress = realDecompress
+  for _, data in ipairs(materialized) do
+    releaseIfLive(data)
+  end
+  store:close()
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 -- The physical root stores the logical bytes verbatim. A large compressible
@@ -419,7 +497,7 @@ end
 ---@param sourceId string
 ---@return table
 local function packageSet(members, sourceId)
-  local reads = { payload = 0 }
+  local reads = { payload = 0, data = {} }
   local set = { reads = reads }
   function set:resolveAsset(path)
     local bytes = members[path]
@@ -447,7 +525,9 @@ local function packageSet(members, sourceId)
   function set:readData(reference)
     reads.payload = reads.payload + 1
     local bytes = assert(members[reference.path], "a selected read must name an indexed member")
-    return assert(love.data.newByteData(bytes))
+    local data = assert(love.data.newByteData(bytes))
+    reads.data[#reads.data + 1] = data
+    return data
   end
   function set:close()
     set.closed = true
@@ -465,10 +545,14 @@ function T.selected_overlay_serves_one_winner_and_borrows_base_bytes()
   local replacedLua = "data/generated/field/30/collision.lua"
   local replacedAsset = "assets/generated/field/30/atlas.png"
   local function baseEntry(path, text)
+    local packed = ResidentCache.pack(assert(love.data.newByteData(text)), path)
     return {
       path = path,
-      data = assert(love.data.newByteData(text)),
-      size = #text,
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
       sourceId = "base:overlay",
       contentId = "overlay\0" .. path,
     }
@@ -491,7 +575,7 @@ function T.selected_overlay_serves_one_winner_and_borrows_base_bytes()
     "an unselected path borrows the base entry itself, never a copy"
   )
   local winner = assert(selected:resolveAsset(replacedAsset), "a selected path resolves to its winner")
-  Assert.isNil(winner.data, "the winner is a disk source, not resident bytes")
+  Assert.isNil(winner.body, "the winner is a disk source, not a resident body")
   Assert.equal(winner.contentId, "package:overlay\0" .. replacedAsset, "the winner keeps its source identity")
   Assert.equal(selected:read(replacedAsset), "PACKAGE-PNG", "a convenience read selects the winner")
   Assert.equal(packages.reads.payload, 1, "selecting the winner reads exactly one package payload")
@@ -530,6 +614,50 @@ function T.selected_overlay_serves_one_winner_and_borrows_base_bytes()
   end
   store:close()
   Assert.isNil(selected:resolveAsset(baseOnly), "a retired base entry is no longer served")
+end
+
+function T.selected_text_consumers_release_package_data_on_success_and_failure()
+  local store = ResidentCache.new("heartgold", "base:selected-lifetime")
+  local base = CacheFs.fromStore(store)
+  local luaPath = "data/generated/field/30/selected.lua"
+  local source = "return { selected = true }\n--" .. string.rep("package padding ", 200)
+  local packages = packageSet({ [luaPath] = source }, "package:selected-lifetime")
+  local selected = base:withPackages(packages)
+  local native = assert(love.data.newByteData(source))
+  local ok, failure = xpcall(function()
+    Assert.equal(selected:read(luaPath), source, "selected text keeps the package winner's exact bytes")
+    assertReleased(packages.reads.data[1], "selected read")
+    Assert.equal(assert(selected:loadLua(luaPath)).selected, true, "selected Lua still evaluates")
+    assertReleased(packages.reads.data[2], "selected loadLua")
+    Assert.equal(assert(selected:loadModule(luaPath)).selected, true, "selected modules still evaluate")
+    assertReleased(packages.reads.data[3], "selected loadModule")
+
+    local proxy = { releases = 0 }
+    function proxy:getString()
+      error("injected text conversion failure", 0)
+    end
+    function proxy:release()
+      self.releases = self.releases + 1
+      native:release()
+    end
+    packages.readData = function()
+      return proxy
+    end
+    local conversionFailure = Assert.throws(function()
+      selected:read(luaPath)
+    end)
+    Assert.isTrue(tostring(conversionFailure):find("injected text conversion failure", 1, true) ~= nil)
+    Assert.equal(proxy.releases, 1, "failed text conversion releases package Data exactly once")
+    assertReleased(native, "failed selected conversion")
+  end, debug.traceback)
+  for _, data in ipairs(packages.reads.data) do
+    releaseIfLive(data)
+  end
+  releaseIfLive(native)
+  store:close()
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 return { tests = T }

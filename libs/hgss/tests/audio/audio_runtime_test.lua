@@ -15,11 +15,7 @@ local function residentCache()
 end
 
 local function acquireSource(reference)
-  local lease = { value = reference.data }
-  function lease:release()
-    self.value = nil
-  end
-  return lease
+  return AudioFixture.acquireSource()(reference)
 end
 
 function T.composes_the_semantic_facade_and_pcm_renderer_without_love_output()

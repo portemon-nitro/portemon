@@ -114,8 +114,12 @@ is decompressed or loaded at start-up, and no payload is loaded because the
 manifest lists it:
 
 - A logical path a package names is read from that package the first time a
-  consumer needs it, and the bytes are then retained through the same shared
-  residency budget the base cache uses, until nothing holds them.
+  consumer needs it, and the bytes are then retained through the shared
+  materialized-source residency budget until nothing holds them. The installed
+  base corpus is different: it permanently retains only each member's final
+  compressed body and materializes logical bytes on demand. A compressed base
+  graphical or audio member uses the same background source stage as a package
+  member; a STORE base member is borrowed directly.
 - Extra members the manifest does not list are invisible; they are never used
   and cannot add executable code.
 - Logical paths no package names keep coming from the installed base cache,

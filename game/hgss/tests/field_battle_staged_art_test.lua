@@ -153,6 +153,9 @@ end
 ---@return table<string, unknown> recording pool
 local function envelopeFor(staged, headless, battleMenus, monIconProvider)
   local cacheFs = { versionId = "staged-art-probe" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return staged
@@ -322,6 +325,9 @@ function T.trainer_sequence_drawable_resolves_its_exact_staged_image()
   local record = ManifestFixture.trainerPictureRecord(selector)
   local staged = stagedManifest()
   local cacheFs = { versionId = "staged-art-leaf-probe" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return staged
@@ -425,6 +431,9 @@ function T.evolution_particle_drawable_resolves_without_core_sections_and_throug
   -- the staged leaf texture through the pool-backed drawables.
   local record = ManifestFixture.evolutionRecord()
   local cacheFs = { versionId = "staged-art-evolution-probe" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return manifest
@@ -521,6 +530,9 @@ end
 ---@return table<string, unknown> counting cache double
 local function countingCacheFs(manifest, record, poison)
   local cacheFs = { versionId = "exact-demand-probe", reads = {} }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return manifest
@@ -725,6 +737,9 @@ function T.battle_detail_icons_resolve_through_their_staged_manifests()
   local statusVisual = { image = ART .. "party-status-poison.png", width = 24, height = 8 }
   local partyManifest = { visuals = { status = { poison = statusVisual } } }
   local cacheFs = { versionId = "staged-art-detail-icons-probe" }
+  function cacheFs:resolveAsset()
+    return nil
+  end
   function cacheFs:loadLua(path)
     if path == BattlePresentationCache.manifestPath() then
       return manifest

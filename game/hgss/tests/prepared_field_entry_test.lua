@@ -211,7 +211,15 @@ local function fakeQueue(log)
     log[#log + 1] = "queue"
   end
   function queue:acquireSource(reference)
-    return { value = reference.data, release = function() end }
+    local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+    return {
+      value = data,
+      release = function()
+        if reference.method == 8 then
+          data:release()
+        end
+      end,
+    }
   end
   return queue
 end
@@ -239,7 +247,15 @@ local function stagedEntry(log, hostScript, extra)
     assetRuntime = assetRuntime,
     sceneLoader = sceneLoader,
     acquireSource = function(reference)
-      return { value = reference.data, release = function() end }
+      local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+      return {
+        value = data,
+        release = function()
+          if reference.method == 8 then
+            data:release()
+          end
+        end,
+      }
     end,
   }
   if extra ~= nil then

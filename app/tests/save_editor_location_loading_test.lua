@@ -504,10 +504,24 @@ local function buildRealOutdoorService(hooks)
   function cacheFs:read(_)
     return collisionBytes
   end
+  local collisionPath = "data/generated/field/collision/staged.g4collision"
+  local collisionPacked = require("libs.storage.src.ResidentCache").pack(
+    assert(love.data.newByteData(collisionBytes)),
+    collisionPath
+  )
   -- Runtime collision loads borrow the resident reference for their cell
   -- bytes; the staged fixture answers its own collision payload.
   function cacheFs:resolveAsset(_)
-    return { data = assert(love.data.newByteData(collisionBytes)) }
+    return {
+      path = collisionPath,
+      sourceId = "base:save-editor-staged",
+      contentId = "save-editor-staged\0" .. collisionPath,
+      size = collisionPacked.size,
+      method = collisionPacked.method,
+      body = collisionPacked.body,
+      unsignedCrc32 = collisionPacked.unsignedCrc32,
+      compressedSha256 = collisionPacked.compressedSha256,
+    }
   end
   local function alwaysReady()
     return true
@@ -528,7 +542,15 @@ local function buildRealOutdoorService(hooks)
     },
     savedObjects = { actors = {} },
     acquireSource = function(reference)
-      return { value = reference.data, release = function() end }
+      local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+      return {
+        value = data,
+        release = function()
+          if reference.method == 8 then
+            data:release()
+          end
+        end,
+      }
     end,
   })
   local trackedLoader = service.loader

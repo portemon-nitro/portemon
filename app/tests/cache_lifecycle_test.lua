@@ -2843,8 +2843,12 @@ function T.selected_consumers_share_the_installed_view_and_first_play_is_an_inst
       )
       Assert.isFalse(rewritesPhysical(installed), "the installed view is not a physical generated root")
       local asset = assert(installed:resolveAsset(scenePath), "the installed bytes are readable at once")
-      Assert.equal(asset.data:getString(), sceneText, "the installed view lends the captured bytes")
-      Assert.isTrue(installed:readData(scenePath) == asset.data, "readData borrows the same bytes")
+      local logical = require("libs.storage.src.ResidentCache").readBlob(asset)
+      Assert.equal(logical:getString(), sceneText, "the installed view materializes the captured bytes")
+      if asset.method == 8 then
+        logical:release()
+      end
+      Assert.isTrue(installed:resolveAsset(scenePath).body == asset.body, "readData keeps the immutable member body")
       App._launchGameWithProvisioner(VERSION, { kind = "continue", saveId = "fixture" })
       Assert.equal(#context.games, 1, "the menu route launches one retail entry")
       Assert.isTrue(
