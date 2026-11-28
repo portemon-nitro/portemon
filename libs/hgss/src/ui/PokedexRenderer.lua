@@ -217,16 +217,22 @@ vec4 effect(vec4 color, Image tex, vec2 uv, vec2 screenCoords) {
       float secondPri = 255.0;
       vec3 secondObjBytes = fadedObjShared;
       bool objBelow = objAllowed && objPri > bgPri;
+      bool secondIsObj = false;
       if (objBelow) {
         secondPri = objPri;
         secondLayer = 4.0;
+        secondIsObj = true;
       }
       for (int layer = 0; layer < 4; layer++) {
         if (float(layer) != bgLayer && layers[layer].a > 0.003
             && (pris[layer] > bgPri || (pris[layer] == bgPri && float(layer) > bgLayer))) {
-          if (pris[layer] < secondPri || (pris[layer] == secondPri && float(layer) < secondLayer)) {
+          // An eligible OBJ below the foremost BG wins ties against BG:
+          // only a strictly nearer BG may displace it. Among BG
+          // candidates the nearer priority wins, ties to the lower layer.
+          if (pris[layer] < secondPri || (!secondIsObj && pris[layer] == secondPri && float(layer) < secondLayer)) {
             secondPri = pris[layer];
             secondLayer = float(layer);
+            secondIsObj = false;
           }
         }
       }
@@ -246,12 +252,9 @@ vec4 effect(vec4 color, Image tex, vec2 uv, vec2 screenCoords) {
       }
       // Blending two BGs uses the shared coefficients; an OBJ second
       // target blends through the same pair only when both planes opt
-      // in, otherwise the foremost BG stays opaque.
-      if (underBit > 3.5) {
-        if (bitSelected(u_secondBits, 4.0) > 0.5) {
-          outBytes = blendPixels(bgColor, underBytes, eva, evb);
-        }
-      } else if (bitSelected(u_secondBits, underBit) > 0.5) {
+      // in, otherwise the foremost BG stays opaque. The backdrop bit
+      // selects exactly like any other plane bit.
+      if (bitSelected(u_secondBits, underBit) > 0.5) {
         outBytes = blendPixels(bgColor, underBytes, eva, evb);
       }
     }
@@ -686,10 +689,32 @@ end
 -- surfaces; a fill paints one deliberate rectangle; a text command paints
 -- compact glyphs on the color surface only, riding the fill beneath it.
 -- `priority` is the source OAM priority (0 foremost) and `order` the
--- collection sequence, which follows the deterministic template, part, and
--- intent order of the pass that submitted it. `clip` optionally bounds the
+-- draw-local collection sequence, which follows the deterministic template,
+-- part, and intent order of the pass that submitted it. Static sprites emit
+-- before live subjects, icons, and portraits, so cross-family ties resolve
+-- by this deterministic collection order; only the static subset follows
+-- manifest OAM order and no claim is made that this matches retail OAM
+-- across families without source task evidence. `clip` optionally bounds the
 -- command to its caller scissor. `bare` fills paint color only, like the
 -- slider tracks and selection rings that never carried metadata.
+-- Resolves the effective OAM priority behind one placed part: an explicit
+-- intent override wins where the source task overrides it, otherwise the
+-- authored per-part priority stands, falling back to the enclosing
+-- template/binding priority only when the part carries none.
+---@param templatePriority integer? enclosing sprite/binding priority
+---@param partPriority integer? authored per-part OAM priority
+---@param overridePriority integer? live intent override
+---@return integer effective OAM priority
+local function effectivePartPriority(templatePriority, partPriority, overridePriority)
+  if type(overridePriority) == "number" then
+    return overridePriority
+  end
+  if type(partPriority) == "number" then
+    return partPriority
+  end
+  assert(type(templatePriority) == "number", "placed parts resolve an OAM priority")
+  return templatePriority
+end
 ---@param commands table[] draw-local OBJ command buffer behind one pane
 ---@param cmd table<string, unknown> one fill, part, or text command
 local function submitObjCommand(commands, cmd)
@@ -862,31 +887,31 @@ local function flushObjCommands(graphics, metaShader, commands, surfaces, sorted
   -- protected push and restore every borrowed state even on failure.
   assert(type(graphics.push) == "function", "OBJ flushes preserve their graphics state")
   assert(type(graphics.origin) == "function", "OBJ flushes draw on the identity transform")
-  graphics.push("all")
-  graphics.origin()
-  local color, meta = surfaces[5], surfaces[6]
   assert(type(graphics.setCanvas) == "function", "OBJ flushes target their surfaces")
+  graphics.push("all")
   local outerCanvas = nil
-  if type(graphics.getCanvas) == "function" then
-    outerCanvas = graphics.getCanvas()
-  end
   local previousMode = nil
-  if type(graphics.getBlendMode) == "function" then
-    previousMode = { graphics.getBlendMode() }
-  end
-  if type(graphics.setBlendMode) == "function" then
-    graphics.setBlendMode("alpha")
-  end
-  if type(graphics.setColor) == "function" then
-    graphics.setColor(1, 1, 1, 1)
-  end
-  if type(graphics.setShader) == "function" then
-    graphics.setShader()
-  end
-  if type(graphics.setScissor) == "function" then
-    graphics.setScissor()
-  end
   local ok, err = pcall(function()
+    graphics.origin()
+    local color, meta = surfaces[5], surfaces[6]
+    if type(graphics.getCanvas) == "function" then
+      outerCanvas = graphics.getCanvas()
+    end
+    if type(graphics.getBlendMode) == "function" then
+      previousMode = { graphics.getBlendMode() }
+    end
+    if type(graphics.setBlendMode) == "function" then
+      graphics.setBlendMode("alpha")
+    end
+    if type(graphics.setColor) == "function" then
+      graphics.setColor(1, 1, 1, 1)
+    end
+    if type(graphics.setShader) == "function" then
+      graphics.setShader()
+    end
+    if type(graphics.setScissor) == "function" then
+      graphics.setScissor()
+    end
     graphics.setCanvas(color.canvas)
     for _, cmd in ipairs(commands) do
       withCommandClip(graphics, cmd.clip, function()
@@ -925,11 +950,17 @@ local function flushObjCommands(graphics, metaShader, commands, surfaces, sorted
       end
     end
   end)
-  if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
-    graphics.setBlendMode(previousMode[1], previousMode[2])
+  pcall(function()
+    if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
+      graphics.setBlendMode(previousMode[1], previousMode[2])
+    end
+    if type(graphics.setCanvas) == "function" then
+      graphics.setCanvas(outerCanvas)
+    end
+  end)
+  if type(graphics.pop) == "function" then
+    graphics.pop()
   end
-  graphics.setCanvas(outerCanvas)
-  graphics.pop()
   if not ok then
     error(err, 0)
   end
@@ -1444,8 +1475,7 @@ end
 ---@param role string manifest page role behind the pane
 ---@param paneId string browser pane identity
 ---@param commands table[] draw-local OBJ command buffer behind one pane
----@param age integer? accepted source age behind animated static sprites
-local function drawPageSprites(assets, role, paneId, commands, age)
+local function drawPageSprites(assets, role, paneId, commands)
   local manifest = assert(assets.manifest, "prepared bundles carry their compiled manifest")
   assert(type(manifest) == "table", "compiled manifests stay records")
   local pages = assert(manifest.pages, "the compiled manifest carries its page roles")
@@ -1466,39 +1496,46 @@ local function drawPageSprites(assets, role, paneId, commands, age)
     local sprite = assert(inventory[key], "the sprite inventory carries " .. tostring(key))
     assert(type(sprite) == "table", "sprite records stay records")
     if (sprite.x ~= 0 or sprite.y ~= 0) and sprite.pane == contentPane then
+      -- Genuinely static art rests on frame 1 until native task evidence
+      -- names a placed subject that animates; age-driven frame selection
+      -- for placed roles stays out until that evidence arrives.
       local animation =
         assert(animations[sprite.animation], "placed sprites resolve their animation: " .. tostring(key))
       assert(type(animation) == "table", "animation records stay records")
       local frames = assert(animation.frames, "placed sprites carry art: " .. tostring(key))
       assert(#frames >= 1, "placed sprites carry art: " .. tostring(key))
-      local tick = type(age) == "number" and age or 0
-      if tick < 0 or tick % 1 ~= 0 then
-        tick = 0
-      end
-      local frameIndex = frameAtOwner(animation, tick)
-      local frameCell = assert(frames[frameIndex], "placed sprites resolve their evidenced frame: " .. tostring(key))
+      local frameIndex = 1
+      local frameCell = assert(frames[frameIndex], "placed sprites resolve their resting frame: " .. tostring(key))
       local cell = assert(cells[frameCell.cell], "placed sprites resolve their evidenced cell: " .. tostring(key))
       assert(type(cell) == "table", "cell records stay records")
       assert(type(cell.parts) == "table", "placed cells carry their parts")
       local resting = assert(prepared[key], "prepared bundles carry sprite parts for placed sprite " .. tostring(key))
       local restingParts = assert(resting[frameIndex], "placed sprites carry their prepared frame: " .. tostring(key))
       assert(#restingParts == #cell.parts, "prepared parts match the evidenced cell: " .. tostring(key))
+      local frameRecord = assert(frames[frameIndex], "placed sprites resolve their frame record: " .. tostring(key))
+      local owner = { x = sprite.x, y = sprite.y, pivotX = 0, pivotY = 0 }
+      local cellFrame = {
+        offsetX = frameRecord.offsetX or 0,
+        offsetY = frameRecord.offsetY or 0,
+        rotation = frameRecord.rotation or 0,
+        scaleX = frameRecord.scaleX or 1,
+        scaleY = frameRecord.scaleY or 1,
+      }
       for index, part in ipairs(cell.parts) do
         assert(type(part) == "table", "cell parts stay records")
         local source = assert(part.source, "placed parts carry their source viewport")
         local entry = assert(restingParts[index], "prepared parts cover the evidenced cell: " .. tostring(key))
         local viewport = assert(entry.quad, "prepared parts carry their viewport: " .. tostring(key))
         local handle = assert(entry.handle, "prepared parts carry their chrome handle: " .. tostring(key))
-        local effectivePriority = sprite.priority
-        if type(part.priority) == "number" then
-          effectivePriority = part.priority
-        end
+        local effectivePriority = effectivePartPriority(sprite.priority, part.priority, nil)
         local cmd = {
           kind = "part",
           handle = handle,
           quad = viewport,
-          x = sprite.x + part.x,
-          y = sprite.y + part.y,
+          x = part.x,
+          y = part.y,
+          owner = owner,
+          frame = cellFrame,
           blendClass = 0,
           priority = effectivePriority,
         }
@@ -1625,13 +1662,7 @@ local function drawDynamicSprites(assets, view, role, paneId, commands)
           local viewport = assert(entry.quad, "prepared parts carry their viewport")
           local handle = assert(entry.handle, "prepared parts carry their chrome handle")
           local source = assert(part.source, "drawn parts carry their source viewport")
-          local effectivePriority = overridePriority
-          if effectivePriority == nil and type(part.priority) == "number" then
-            effectivePriority = part.priority
-          end
-          if effectivePriority == nil then
-            effectivePriority = binding.priority
-          end
+          local effectivePriority = effectivePartPriority(binding.priority, part.priority, overridePriority)
           local cmd = {
             kind = "part",
             handle = handle,
@@ -2826,14 +2857,13 @@ local function runCompactPasses(graphics, assets, view, role, paneId, surfaces, 
   end
 end
 
--- Native search-retract cell layers on the controls pane: the successful
--- search snapshots MAIN BG0/BG2 into BgCellManager cells 9/10 and slides
--- them up one tile row per accepted update over a cleared plane
--- (erase-to-blank behind the moving cell, never the settled copy
--- underneath). The SUB pair (cells 11/12) stays under the retract clip
--- window, so only the MAIN pair replays here; the information clip
--- already gates the top pane.
-local RETRACT_CELL_LAYERS = { 0, 2 }
+-- Native search-retract cell layers: the successful search snapshots MAIN
+-- BG0/BG2 into BgCellManager cells 9/10 and SUB BG1/BG2 into cells 11/12,
+-- then slides all four up one tile row per accepted update over a cleared
+-- plane (erase-to-blank behind the moving cells, never the settled copy
+-- underneath). Controls replays MAIN layers 0/2; information replays its
+-- SUB pair so upper and lower pixels move together under one progress value.
+local RETRACT_CELL_LAYERS = { controls = { 0, 2 }, information = { 2, 3 } }
 
 -- Resolves the active retract displacement in native pixels: the single
 -- published offset over the already-composed layers, never a generated
@@ -2861,9 +2891,10 @@ end
 ---@param assets table<string, unknown> prepared bundle with chrome, fonts, messages, and the manifest
 ---@param view table<string, unknown> detached projection carrying the published offset
 ---@param role string manifest page role behind the pane
+---@param paneId string browser pane identity behind the retract layers
 ---@param surfaces table[] six realized serial surfaces in compositor order
 ---@param dy integer vertical retract displacement in native pixels
-local function drawRetractCells(graphics, assets, view, role, surfaces, dy)
+local function drawRetractCells(graphics, assets, view, role, paneId, surfaces, dy)
   local manifest = assert(assets.manifest, "prepared bundles carry their compiled manifest")
   local pages = assert(manifest.pages, "the compiled manifest carries its page roles")
   local page = assert(pages[role], "the compiled manifest carries the drawn page role " .. tostring(role))
@@ -2872,6 +2903,11 @@ local function drawRetractCells(graphics, assets, view, role, surfaces, dy)
   local messages = assert(assets.messages, "prepared bundles carry their messages")
   assert(type(messages) == "table", "prepared messages stay records")
   local byWindow = textByWindow(messages)
+  local layers = RETRACT_CELL_LAYERS[paneId] or RETRACT_CELL_LAYERS.controls
+  local layerSet = {}
+  for _, layer in ipairs(layers) do
+    layerSet[layer] = true
+  end
   withClip(
     graphics,
     { x = 0, y = 0, width = PokedexRenderer.SURFACE_WIDTH, height = PokedexRenderer.SURFACE_HEIGHT },
@@ -2883,14 +2919,18 @@ local function drawRetractCells(graphics, assets, view, role, surfaces, dy)
       if type(graphics.setBlendMode) == "function" then
         graphics.setBlendMode("replace")
       end
-      for _, layer in ipairs(RETRACT_CELL_LAYERS) do
+      for _, layer in ipairs(layers) do
         clearSurface(graphics, assert(surfaces[layer + 1], "retract cells address their serial surface"))
       end
       local backgrounds = page.backgrounds
-      local entries = type(backgrounds) == "table" and backgrounds.controls or nil
+      local contentPane = paneId
+      if paneId == "registration" then
+        contentPane = "information"
+      end
+      local entries = type(backgrounds) == "table" and backgrounds[contentPane] or nil
       if type(entries) == "table" then
         for _, entry in ipairs(entries) do
-          if entry.layer == 0 or entry.layer == 2 then
+          if layerSet[entry.layer] == true then
             local drawn = entry
             local variant = backgroundVariantFor(view, role, entry)
             if variant ~= nil then
@@ -2907,7 +2947,7 @@ local function drawRetractCells(graphics, assets, view, role, surfaces, dy)
         -- exactly like the row-scrolled entry windows do.
         for _, key in ipairs(keys) do
           local window = assert(inventory[key], "the window inventory carries " .. tostring(key))
-          if window.pane == "controls" and (window.layer == 0 or window.layer == 2) then
+          if window.pane == contentPane and layerSet[window.layer] == true then
             local text = byWindow[window.textRole or key]
             if text ~= nil then
               assert(type(text) == "string", "prepared window strings stay strings")
@@ -3014,11 +3054,7 @@ local function runSerialPasses(graphics, assets, view, role, paneId, surfaces, c
     local manifestPages = assert(manifest.pages, "the compiled manifest carries its page roles")
     local page = assert(manifestPages[role], "the compiled manifest carries the drawn page role " .. tostring(role))
     if not hideSprites then
-      local spriteAge = 0
-      if type(view) == "table" and type(view.visual) == "table" and type(view.visual.spriteTick) == "number" then
-        spriteAge = view.visual.spriteTick
-      end
-      drawPageSprites(assets, role, paneId, commands, spriteAge)
+      drawPageSprites(assets, role, paneId, commands)
       drawDynamicSprites(assets, view, role, paneId, commands)
     end
     if paneId == "controls" then
@@ -3037,18 +3073,38 @@ local function runSerialPasses(graphics, assets, view, role, paneId, surfaces, c
         local record = type(flashes) == "table" and flashes[visual.flash.target] or nil
         if type(record) == "table" then
           local chrome = assert(assets.chrome, "prepared bundles carry their chrome handles")
+          -- Staged flash patches are full-plane compositions: paint at
+          -- the native origin under the destination clip with replacement
+          -- semantics (including transparent texels), never composited at
+          -- the clip origin.
           withClip(graphics, { x = record.x, y = record.y, width = record.width, height = record.height }, function()
-            drawBackgroundEntry(graphics, chrome, record, surfaces, 0)
+            local handle =
+              assert(chrome[record.chrome], "prepared bundles carry flash chrome " .. tostring(record.chrome))
+            local surface = assert(surfaces[record.layer + 1], "flash patches address their serial surface")
+            local previousMode = nil
+            if type(graphics.getBlendMode) == "function" then
+              previousMode = { graphics.getBlendMode() }
+            end
+            if type(graphics.setBlendMode) == "function" then
+              graphics.setBlendMode("replace")
+            end
+            graphics.setCanvas(surface.canvas)
+            drawSampled(graphics, handle, nil, 0, 0)
+            if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
+              graphics.setBlendMode(previousMode[1], previousMode[2])
+            end
           end)
         end
       end
-      -- The successful search retract slides its snapshotted MAIN layers
-      -- up over a cleared plane: rasterize the published cells on their
-      -- native layers with replacement semantics once the base settled
-      -- pass is down, leaving no settled copy underneath.
+      -- The successful search retract slides its snapshotted MAIN and SUB
+      -- cells up over cleared planes: rasterize the published cells on
+      -- their native layers with replacement semantics once the base
+      -- settled pass is down, leaving no settled copy underneath. Both
+      -- panes share one progress value so upper and lower pixels move
+      -- together.
       local retractDy = retractCellOffset(view)
       if retractDy ~= nil then
-        drawRetractCells(graphics, assets, view, role, surfaces, retractDy)
+        drawRetractCells(graphics, assets, view, role, paneId, surfaces, retractDy)
       end
     elseif paneId == "information" then
       if role == "entry.size" then
@@ -3061,6 +3117,10 @@ local function runSerialPasses(graphics, assets, view, role, paneId, surfaces, c
         if type(pictures) == "table" and not hideSprites then
           drawInformationPictures(pictures, role, commands)
         end
+      end
+      local retractDy = retractCellOffset(view)
+      if retractDy ~= nil then
+        drawRetractCells(graphics, assets, view, role, paneId, surfaces, retractDy)
       end
     end
     graphics.setCanvas(previous)
@@ -3298,53 +3358,75 @@ function PokedexRenderer:drawRegistration(prepared, plan)
         assert(type(graphics.push) == "function", "registration passes preserve their graphics state")
         assert(type(graphics.origin) == "function", "registration passes draw on the identity transform")
         graphics.push("all")
-        graphics.origin()
-        if view.banner == 7 then
-          local page = assert(manifest.pages.registration, "the manifest carries the registration page")
-          local flash = assert(page.bannerFlash, "the registration page carries its banner strip")
-          local chrome = assert(assets.chrome, "prepared bundles carry their chrome handles")
-          local handle = assert(chrome[flash.chrome], "prepared bundles carry the banner strip")
-          local surface = assert(surfaces[flash.layer + 1], "the banner strip names a serial surface")
-          graphics.setCanvas(surface.canvas)
-          local previousMode = nil
-          if type(graphics.getBlendMode) == "function" then
-            previousMode = { graphics.getBlendMode() }
+        local innerOk, innerErr = pcall(function()
+          graphics.origin()
+          if type(graphics.setColor) == "function" then
+            graphics.setColor(1, 1, 1, 1)
+          end
+          if type(graphics.setShader) == "function" then
+            graphics.setShader()
+          end
+          if type(graphics.setScissor) == "function" then
+            graphics.setScissor()
           end
           if type(graphics.setBlendMode) == "function" then
-            graphics.setBlendMode("replace")
+            graphics.setBlendMode("alpha")
           end
-          drawSampled(graphics, handle, nil, flash.x, flash.y)
-          if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
-            graphics.setBlendMode(previousMode[1], previousMode[2])
+          if view.banner == 7 then
+            local page = assert(manifest.pages.registration, "the manifest carries the registration page")
+            local flash = assert(page.bannerFlash, "the registration page carries its banner strip")
+            local chrome = assert(assets.chrome, "prepared bundles carry their chrome handles")
+            local handle = assert(chrome[flash.chrome], "prepared bundles carry the banner strip")
+            local surface = assert(surfaces[flash.layer + 1], "the banner strip names a serial surface")
+            graphics.setCanvas(surface.canvas)
+            local previousMode = nil
+            if type(graphics.getBlendMode) == "function" then
+              previousMode = { graphics.getBlendMode() }
+            end
+            if type(graphics.setBlendMode) == "function" then
+              graphics.setBlendMode("replace")
+            end
+            drawSampled(graphics, handle, nil, flash.x, flash.y)
+            if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
+              graphics.setBlendMode(previousMode[1], previousMode[2])
+            end
           end
-        end
-        -- The captured specimen rides BG0 at its source center, never
-        -- the OBJ pair: hiding the popup sprites at departure retires
-        -- the anchored emblem while the centered picture stays. The
-        -- picture fades only on its own coefficient.
-        do
-          local pictures = assets.pictures
-          assert(type(pictures) == "table", "prepared card bundles carry their pictures")
-          local card = assert(pictures.registration, "prepared card bundles carry their captured picture")
-          assert(type(card) == "table", "prepared card slots stay records")
-          local bg0 = assert(surfaces[1], "the registration picture rides BG0")
-          graphics.setCanvas(bg0.canvas)
-          local rectX = pictureX - PokedexRenderer.REGISTRATION_PICTURE_SIZE / 2
-          local rectY = PokedexRenderer.REGISTRATION_PICTURE_Y
-          local spinda = card.spinda
-          if type(spinda) == "table" and spinda.canvas ~= nil then
-            assert(type(graphics.setColor) == "function", "registration draws reset their tint")
-            assert(type(graphics.draw) == "function", "registration draws its captured picture")
-            graphics.setColor(1, 1, 1, 1)
-            graphics.draw(spinda.canvas, rectX, rectY)
-          else
-            local handle = assert(card.handle, "prepared card slots carry their handle")
-            drawSampled(graphics, handle, card.quad, rectX, rectY)
+          -- The captured specimen rides BG0 at its source center, never
+          -- the OBJ pair: hiding the popup sprites at departure retires
+          -- the anchored emblem while the centered picture stays. The
+          -- picture fades only on its own coefficient.
+          do
+            local pictures = assets.pictures
+            assert(type(pictures) == "table", "prepared card bundles carry their pictures")
+            local card = assert(pictures.registration, "prepared card bundles carry their captured picture")
+            assert(type(card) == "table", "prepared card slots stay records")
+            local bg0 = assert(surfaces[1], "the registration picture rides BG0")
+            graphics.setCanvas(bg0.canvas)
+            local rectX = pictureX - PokedexRenderer.REGISTRATION_PICTURE_SIZE / 2
+            local rectY = PokedexRenderer.REGISTRATION_PICTURE_Y
+            local spinda = card.spinda
+            if type(spinda) == "table" and spinda.canvas ~= nil then
+              assert(type(graphics.setColor) == "function", "registration draws reset their tint")
+              assert(type(graphics.draw) == "function", "registration draws its captured picture")
+              graphics.setColor(1, 1, 1, 1)
+              graphics.draw(spinda.canvas, rectX, rectY)
+            else
+              local handle = assert(card.handle, "prepared card slots carry their handle")
+              drawSampled(graphics, handle, card.quad, rectX, rectY)
+            end
           end
-        end
-        graphics.setCanvas(outerCanvas)
+          graphics.setCanvas(outerCanvas)
+        end)
+        pcall(function()
+          if type(graphics.setCanvas) == "function" then
+            graphics.setCanvas(outerCanvas)
+          end
+        end)
         if type(graphics.pop) == "function" then
           graphics.pop()
+        end
+        if not innerOk then
+          error(innerErr, 0)
         end
         -- The serial banner and picture passes above leave the caller
         -- target bound: sampling a surface while it is bound for writing

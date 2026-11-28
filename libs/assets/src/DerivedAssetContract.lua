@@ -750,10 +750,18 @@ DerivedAssetContract.pokegear = {
 -- (bgCells) is absent; the search retract replays its composed layers
 -- through one published offset. A stale v6 cache without these records
 -- must fail readiness.
+-- pokedex schema 8: MAIN BG1 bottom buttons use NCGR4+NSCR69 and entry
+-- tabs use NCGR4+NSCR11 composed at tile y20 (never tile-0 fills), flash
+-- patches stage the exact source cells with bank-mutated rows, the flash
+-- cache identity covers the full composition plus mutated rows, staged
+-- roles carry their bank/row suffix, and the renderer paints full-plane
+-- patches at the native origin under the destination clip with
+-- replacement semantics. A stale v7 cache without these records must
+-- fail readiness.
 DerivedAssetContract.pokedex = {
   cacheFormat = "pokedex-cache-v1",
   catalogSchema = "g4-pokedex-catalog-v2",
-  schema = "g4-pokedex-assets-v7",
+  schema = "g4-pokedex-assets-v8",
 }
 
 -- The Easy Chat family carries the semantic word data catalog (dictionary

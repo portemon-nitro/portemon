@@ -52,6 +52,7 @@ local PokedexSize = require("game.hgss.src.pokedex.PokedexSize")
 ---@field _held { left: boolean, right: boolean, touch: boolean } last held snapshot
 ---@field _transition { phase: string, tick: integer, ticks?: integer, inTicks?: integer, kind?: string, targetPage?: integer, targetCursor?: integer, direction?: integer, step?: integer, apply?: fun() } named visual phase and tick
 ---@field _flash { id: string, tick: integer }? pressed-control flash and tick
+---@field _pendingEditor string? criterion awaiting its editor after the criteria flash
 local PokedexController = {}
 PokedexController.__index = PokedexController
 
@@ -309,6 +310,7 @@ function PokedexController.new(args)
     _held = { left = false, right = false, touch = false },
     _transition = { phase = "rest", tick = 0 },
     _flash = nil,
+    _pendingEditor = nil,
   }, PokedexController)
   local revision = tryDex(dex, "revision")
   if type(revision) == "number" then
@@ -1295,11 +1297,21 @@ function PokedexController:_advancePhases()
     end
   end
   -- Pressed-control flashes and entry fades are pure visual ticks:
-  -- they never advance the demand key, only the published fields.
+  -- they never advance the demand key, only the published fields. A
+  -- pending criterion editor commits only after its criteria flash
+  -- completes, so the old menu stays visible through the native flash
+  -- interval instead of swapping to the editor under the flash.
   if self._flash ~= nil then
     self._flash.tick = self._flash.tick + 1
     if self._flash.tick >= PokedexController.FLASH_TICKS then
+      local pending = self._pendingEditor
       self._flash = nil
+      if pending ~= nil then
+        self._pendingEditor = nil
+        self._search:openEditor(pending)
+        self:_startEntryFade()
+        self:_bumpKey()
+      end
     end
   end
   local visual = self._transition
@@ -1943,8 +1955,9 @@ function PokedexController:_confirmSearchFocus()
   end
   self:_emitSound("SEQ_SE_GS_ZKN04")
   self:_startFlash("search-option:" .. name)
-  self._search:openEditor(name)
-  self:_startEntryFade()
+  -- Hold the criteria page through the native flash interval: the editor
+  -- opens when the flash completes in the tick handler.
+  self._pendingEditor = name
   self:_bumpKey()
 end
 
@@ -1973,7 +1986,7 @@ function PokedexController:_handleSearch(event)
         self._searchMenu.node = node
         self._searchMenu.column = node
         self._searchMenu.returnInput = nil
-        self._search:openEditor(event.value)
+        self._pendingEditor = event.value
         self:_bumpKey()
       end
     end
@@ -3408,8 +3421,20 @@ end
 ---@param listText table<string, unknown> bound list caption ids
 ---@param language string cycled entry language key
 local function appendListInfo(controller, slots, listText, language)
+  -- Slot validity, not species presence, drives the INFO label: an unseen
+  -- hole inside the extent keeps the native INFO label, while slots beyond
+  -- the extent clear it. During a page turn the selected-name window hides.
+  local detailVariant = controller:_detailVariant(controller._selection)
+  if detailVariant == "empty" then
+    return
+  end
+  if controller._transition.phase == "turn" then
+    appendUiSlot(slots, "grid.info-label", listText.info, controller._nativeLanguage)
+    return
+  end
   local selection = controller._selection
   if type(selection.species) ~= "string" then
+    appendUiSlot(slots, "grid.info-label", listText.info, controller._nativeLanguage)
     return
   end
   appendUiSlot(slots, "grid.info-label", listText.info, controller._nativeLanguage)
@@ -3532,8 +3557,10 @@ function PokedexController:_textSlots()
     appendCompactListActions(self, slots)
     appendCompactClose(self, slots)
     -- The leading return slot shows the criteria recap the species
-    -- highlight replaces: same staged values in the summary rects.
-    if self._selection.species == nil then
+    -- highlight replaces: gated by the projected summary state, never by
+    -- bare species absence, so a nil-species beyond-result slot cannot leak
+    -- summary text.
+    if self:_detailVariant(self._selection) == "summary" then
       local summaryText = searchTextBindings(self)
       local summaryLanguage = self._nativeLanguage
       for _, name in ipairs(SEARCH_CRITERIA) do
@@ -3907,16 +3934,23 @@ local function projectGridObjects(self, objects, pageKey)
   local function ageOf(key, choice)
     return self:_trackObjectAge(pageKey, key, choice)
   end
-  local cursor = self._cursor
-  emitIntent(
-    objects,
-    "cursor",
-    "active",
-    "controls",
-    48 + 40 * (cursor % 5),
-    24 + 40 * math.floor(cursor / 5),
-    ageOf("cursor", "active")
-  )
+  -- During a page turn the native hides the cursor, language indicators
+  -- and selected-name window, animates the appropriate arrow, and moves
+  -- the scrollbar on each of the 15 updates. Only the number/icon ring
+  -- tracks the sliding content; overlays snap at the commit boundary.
+  local turning = self._transition.phase == "turn"
+  if not turning then
+    local cursor = self._cursor
+    emitIntent(
+      objects,
+      "cursor",
+      "active",
+      "controls",
+      48 + 40 * (cursor % 5),
+      24 + 40 * math.floor(cursor / 5),
+      ageOf("cursor", "active")
+    )
+  end
   local lastPage = self:_gridLastPage()
   local length = self:_sparseLength()
   if self._page == "results" then
@@ -3929,6 +3963,16 @@ local function projectGridObjects(self, objects, pageKey)
   emitIntent(objects, "arrow-down", downChoice, "controls", 242, 140, ageOf("arrow-down", downChoice))
   local bucket = bucketIndex(PokedexController.SCROLL_THRESHOLDS, length)
   local scroll = self:_scrollbar(length, lastPage, self._pageIndex)
+  if turning and type(self._transition.targetPage) == "number" and type(self._transition.tick) == "number" then
+    local targetScroll = self:_scrollbar(length, lastPage, self._transition.targetPage)
+    local tick = math.max(0, math.min(15, self._transition.tick))
+    scroll = {
+      length = scroll.length,
+      position = scroll.position + math.floor((targetScroll.position - scroll.position) * tick / 15 + 0.5),
+      top = scroll.top,
+      bottom = scroll.bottom,
+    }
+  end
   emitIntent(
     objects,
     "scrollbar",
@@ -3939,14 +3983,16 @@ local function projectGridObjects(self, objects, pageKey)
     ageOf("scrollbar", "size" .. (bucket - 1))
   )
   local selection = self:_selectionView()
-  if self._nationalUnlocked == true then
+  if self._nationalUnlocked == true and not turning then
     local x = self._mode == "johto" and 144 or 112
     emitIntent(objects, "dex-mode", "shown", "controls", x, 128, ageOf("dex-mode", "shown"))
   end
-  if selection.species == nil and self:_isSearchReturnSlot() ~= true then
+  -- Placeholder only for valid unseen holes inside the extent; slots
+  -- beyond the extent use the empty end with no placeholder art.
+  if selection.species == nil and self:_isSearchReturnSlot() ~= true and selection.detailVariant ~= "empty" then
     emitIntent(objects, "placeholder", "shown", "information", 48, 72, ageOf("placeholder", "shown"))
   end
-  if type(selection.species) == "string" and tryDex(self._dex, "hasInternationalDex") == true then
+  if type(selection.species) == "string" and not turning and tryDex(self._dex, "hasInternationalDex") == true then
     local languages = tryDex(self._dex, "caughtLanguages", selection.species)
     local foreign = false
     if type(languages) == "table" then

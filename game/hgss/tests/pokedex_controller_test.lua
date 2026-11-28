@@ -143,6 +143,12 @@ end
 ---@param events table semantic batch applied with matching readiness
 local function press(controller, events)
   tick(controller, events)
+  -- The criteria flash holds the root for four ticks before the editor
+  -- opens; complete the pending handoff so editor assertions observe the
+  -- settled editor instead of the flashing root.
+  if type(controller) == "table" and controller._pendingEditor ~= nil then
+    idle(controller, 4)
+  end
 end
 
 -- Marker sprite choices carry the silhouette plus the row's source palette
@@ -478,10 +484,8 @@ function T.empty_results_retract_before_accepting_fresh_edges()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
-  press(controller, {
-    { type = "activate", action = "criterion", value = "letter" },
-    { type = "activate", action = "editor-choice", value = "Z" },
-  })
+  press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  press(controller, { { type = "activate", action = "editor-choice", value = "Z" } })
   idle(controller, 5)
   press(controller, { { type = "activate", action = "editor-ok" } })
   idle(controller, 5)
@@ -681,10 +685,8 @@ end
 local function reachEmptyWait(controller)
   openGrid(controller)
   press(controller, { { type = "y" } })
-  press(controller, {
-    { type = "activate", action = "criterion", value = "letter" },
-    { type = "activate", action = "editor-choice", value = "Z" },
-  })
+  press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  press(controller, { { type = "activate", action = "editor-choice", value = "Z" } })
   idle(controller, 5)
   press(controller, { { type = "activate", action = "editor-ok" } })
   idle(controller, 5)
@@ -1106,8 +1108,8 @@ function T.search_reset_restores_criteria_without_leaving_search()
   local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
   openGrid(controller)
   press(controller, { { type = "y" } })
+  press(controller, { { type = "activate", action = "criterion", value = "letter" } })
   press(controller, {
-    { type = "activate", action = "criterion", value = "letter" },
     { type = "activate", action = "editor-choice", value = "C" },
     { type = "activate", action = "editor-ok" },
   })
@@ -1181,8 +1183,8 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   Assert.isNil(controller:view().search.criteria.shape, "the last shape choice clears the filter")
   -- The search still runs through the unchanged evaluator for a staged letter.
   press(controller, { { type = "activate", action = "search-reset" } })
+  press(controller, { { type = "activate", action = "criterion", value = "letter" } })
   press(controller, {
-    { type = "activate", action = "criterion", value = "letter" },
     { type = "activate", action = "editor-choice", value = "C" },
     { type = "activate", action = "editor-ok" },
   })

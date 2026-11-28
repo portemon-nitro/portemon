@@ -2696,7 +2696,7 @@ local function snapshotCompletionViews(self)
   -- the gated child view above.
   local completionPrompt = nil
   if self._completion ~= nil and self._outcomeDone and self._completion.stage == "question" then
-    local gated = self._cardFade ~= nil and self._cardFade > 0 and self:_postCatchSpecimenActive()
+    local gated = self:_postCatchSpecimenActive() and not self:_captureHandoffSettled()
     if not gated then
       completionPrompt = completionQuestionText(
         self._manifest,
@@ -2971,6 +2971,30 @@ function BattleScreenState:_snapshot(borrowStatic)
     compositor.battlefieldFade = { color = { r = 0, g = 0, b = 0 }, amount = fadeAmount }
     sceneAnimation = copy
   end
+  -- The incoming specimen scene retires the old battle records: explicit
+  -- conditionals (never `cond and nil or fallback`, which cannot suppress
+  -- a non-nil fallback in Lua) so no retired raster/trainer/intro leaks
+  -- through the centered portrait.
+  local retiredBackground = nil
+  if not nicknameIncoming then
+    retiredBackground = self._scene:hasBackground() and self._scene:backgroundRaster() or nil
+  end
+  local retiredIntro = nil
+  if not nicknameIncoming then
+    retiredIntro = self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil)
+  end
+  local retiredPlayerTrainer = nil
+  if not nicknameIncoming and type(latest) == "table" then
+    retiredPlayerTrainer = latest.playerTrainer
+  end
+  local retiredFoeTrainers = nil
+  if not nicknameIncoming and type(latest) == "table" then
+    retiredFoeTrainers = latest.foeTrainers
+  end
+  local retiredLevelStats = nil
+  if not nicknameIncoming then
+    retiredLevelStats = levelUpStats
+  end
   -- The incoming specimen scene owns its prompt: the retired battle
   -- narration never leaks through the centered portrait. The notice
   -- still wins, but the old timeline message drops once the replacement
@@ -3015,8 +3039,7 @@ function BattleScreenState:_snapshot(borrowStatic)
     -- specimen while the fade runs. The replacement waits for the
     -- outgoing old-battle fade; the fade itself runs during both
     -- phases so the old battle fades out before the specimen fades in.
-    backgroundRaster = nicknameIncoming and nil
-      or (self._scene:hasBackground() and self._scene:backgroundRaster() or nil),
+    backgroundRaster = retiredBackground,
     nicknameScene = nicknameIncoming == true,
     -- The specimen scene carries no live battle primitives: the old
     -- effect, particle, terrain, and opening actors retire with the
@@ -3051,15 +3074,14 @@ function BattleScreenState:_snapshot(borrowStatic)
     -- While the encounter fade runs, draws sample the faded intro upload
     -- instead of the static lease; the upload names the same published
     -- frame as this snapshot, and release falls back to the lease.
-    introScene = nicknameIncoming and nil
-      or (self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil)),
+    introScene = retiredIntro,
     terrainSprites = nicknameIncoming and {} or terrainSpritesView,
-    playerTrainer = nicknameIncoming and nil or (type(latest) == "table" and latest.playerTrainer or nil),
-    foeTrainers = nicknameIncoming and nil or (type(latest) == "table" and latest.foeTrainers or nil),
+    playerTrainer = retiredPlayerTrainer,
+    foeTrainers = retiredFoeTrainers,
     -- The specimen scene owns its own prompt: the retired battle
     -- narration and level-up window never leak through the centered
     -- portrait during the outgoing/restored fade.
-    levelUpStats = nicknameIncoming and nil or levelUpStats,
+    levelUpStats = retiredLevelStats,
     menuLayers = {
       command = self._manifest.menus.command.screens,
       moves = self._manifest.menus.moves.screens,
@@ -4022,6 +4044,18 @@ function BattleScreenState:_postCatchSpecimenActive()
   return completion ~= nil and completion.kind == "capture_nickname" and self._outcomeDone == true
 end
 
+-- Whether the capture handoff settled: the outgoing fade climbed to black,
+-- the hold armed, and the restored fade fell back to zero. A nil card fade
+-- counts as settled; otherwise the prompt and controls derive from this
+-- phase, never from raw coefficient positivity.
+---@return boolean settled true once the outgoing/hold/restored sequence completed
+function BattleScreenState:_captureHandoffSettled()
+  if self._cardFade == nil then
+    return true
+  end
+  return self._restoredFadeArmed == true and self._cardFade == 0
+end
+
 -- Whether the incoming specimen replacement paints yet: the outgoing
 -- battle stays visible while its fade climbs to black, then the black
 -- specimen scene replaces it for the hold and restored fade. First
@@ -4050,9 +4084,9 @@ function BattleScreenState:_completionChildView(current)
   end
   if completion.stage == "question" then
     -- The native prompt waits for the restored fade: hide the Yes/No
-    -- rows and question text while the outgoing/restored coefficients
-    -- run, instead of publishing a visible prompt behind an input shield.
-    if self._cardFade ~= nil and self._cardFade > 0 and self:_postCatchSpecimenActive() then
+    -- rows and question text until the handoff phase settles, instead of
+    -- publishing a visible prompt behind an input shield.
+    if self:_postCatchSpecimenActive() and not self:_captureHandoffSettled() then
       return current
     end
     local view = {
@@ -8903,18 +8937,25 @@ function BattleScreenState:updateFixed(dt)
     and self._mode ~= "failed"
     and self:_completionQuestionActive()
   then
-    if self._cardFade < 16 and not self._restoredFadeArmed then
-      self._cardFade = math.min(16, self._cardFade + sourceTicks)
-      if self._cardFade >= 16 then
+    -- Advance one accepted source tick at a time, including ticks that
+    -- cross the outgoing/hold/restored edges, so batched and single-step
+    -- hosts agree. Zero-tick polls never arm the hold.
+    for _ = 1, sourceTicks do
+      if self._cardFade < 16 and not self._restoredFadeArmed then
+        self._cardFade = self._cardFade + 1
+        if self._cardFade >= 16 then
+          self._cardFade = 16
+          self._cardFadeSub = 0
+        end
+      elseif not self._restoredFadeArmed then
+        self._restoredFadeArmed = true
         self._cardFadeSub = 0
-      end
-    elseif not self._restoredFadeArmed then
-      self._restoredFadeArmed = true
-    else
-      self._cardFadeSub = self._cardFadeSub + sourceTicks
-      while self._cardFadeSub >= 4 do
-        self._cardFadeSub = self._cardFadeSub - 4
-        self._cardFade = math.max(0, self._cardFade - 1)
+      else
+        self._cardFadeSub = self._cardFadeSub + 1
+        while self._cardFadeSub >= 4 do
+          self._cardFadeSub = self._cardFadeSub - 4
+          self._cardFade = math.max(0, self._cardFade - 1)
+        end
       end
     end
   end

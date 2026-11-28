@@ -432,6 +432,11 @@ end
 ---@param events table fixed-tick batch for the controller
 local function press(controller, events)
   controller:updateFixed(events, { readyKey = controller:view().key })
+  if type(controller) == "table" and controller._pendingEditor ~= nil then
+    for _ = 1, 4 do
+      controller:updateFixed({}, { readyKey = controller:view().key })
+    end
+  end
 end
 
 ---@param controller table live browser controller under test
@@ -1552,9 +1557,12 @@ local function referenceComposite(surfaces, backdrop, priorities, blend, bgFade,
         return fr, fg, fb
       end
       if selected(secondBits, 5) then
-        return blendByteOracle(fr, backdrop.r, blend.eva, blend.evb),
-          blendByteOracle(fg, backdrop.g, blend.eva, blend.evb),
-          blendByteOracle(fb, backdrop.b, blend.eva, blend.evb)
+        local br = fadeByte(backdrop.r, bgFade.target.r, bgFade.coeff)
+        local bg_ = fadeByte(backdrop.g, bgFade.target.g, bgFade.coeff)
+        local bb = fadeByte(backdrop.b, bgFade.target.b, bgFade.coeff)
+        return blendByteOracle(fr, br, blend.eva, blend.evb),
+          blendByteOracle(fg, bg_, blend.eva, blend.evb),
+          blendByteOracle(fb, bb, blend.eva, blend.evb)
       end
       return fr, fg, fb
     else
@@ -1589,9 +1597,9 @@ local function referenceComposite(surfaces, backdrop, priorities, blend, bgFade,
       end
       if secondKind == "obj" then
         if selected(secondBits, 4) then
-          local sr = fadeByte(or_, bgFade.target.r, bgFade.coeff)
-          local sg = fadeByte(og, bgFade.target.g, bgFade.coeff)
-          local sb = fadeByte(ob, bgFade.target.b, bgFade.coeff)
+          local sr = fadeByte(or_, objFade.target.r, objFade.coeff)
+          local sg = fadeByte(og, objFade.target.g, objFade.coeff)
+          local sb = fadeByte(ob, objFade.target.b, objFade.coeff)
           return blendByteOracle(fr, sr, blend.eva, blend.evb),
             blendByteOracle(fg, sg, blend.eva, blend.evb),
             blendByteOracle(fb, sb, blend.eva, blend.evb)
@@ -1611,9 +1619,12 @@ local function referenceComposite(surfaces, backdrop, priorities, blend, bgFade,
         return fr, fg, fb
       end
       if selected(secondBits, 5) then
-        return blendByteOracle(fr, backdrop.r, blend.eva, blend.evb),
-          blendByteOracle(fg, backdrop.g, blend.eva, blend.evb),
-          blendByteOracle(fb, backdrop.b, blend.eva, blend.evb)
+        local br = fadeByte(backdrop.r, bgFade.target.r, bgFade.coeff)
+        local bg_ = fadeByte(backdrop.g, bgFade.target.g, bgFade.coeff)
+        local bb = fadeByte(backdrop.b, bgFade.target.b, bgFade.coeff)
+        return blendByteOracle(fr, br, blend.eva, blend.evb),
+          blendByteOracle(fg, bg_, blend.eva, blend.evb),
+          blendByteOracle(fb, bb, blend.eva, blend.evb)
       end
       return fr, fg, fb
     end
@@ -4085,15 +4096,18 @@ function T.prepared_page_sprites_draw_without_realizing_new_objects(scope)
         for _, entry in ipairs(placed) do
           local animation =
             assert(rig.manifest.animations[entry.record.animation], entry.role .. " resolves its animation")
-          local cell = assert(rig.manifest.cells[animation.frames[1].cell], entry.role .. " resolves its resting cell")
+          local frame = assert(animation.frames[1], entry.role .. " resolves its resting frame")
+          local cell = assert(rig.manifest.cells[frame.cell], entry.role .. " resolves its resting cell")
           local part = assert(cell.parts[1], entry.role .. " carries its first part")
           local baseData = chromeData(part.chrome)
           local dx, dy = opaqueOffset(baseData, part.source.x, part.source.y, part.source.width, part.source.height)
           local er, eg, eb = pixel(baseData, part.source.x + dx, part.source.y + dy)
+          local frameOx = type(frame.offsetX) == "number" and frame.offsetX or 0
+          local frameOy = type(frame.offsetY) == "number" and frame.offsetY or 0
           assertPixel(
             data,
-            controlsPane.origin.x + entry.record.x + part.x + dx,
-            controlsPane.origin.y + entry.record.y + part.y + dy,
+            controlsPane.origin.x + entry.record.x + frameOx + part.x + dx,
+            controlsPane.origin.y + entry.record.y + frameOy + part.y + dy,
             er,
             eg,
             eb,
@@ -4114,9 +4128,12 @@ function T.prepared_page_sprites_draw_without_realizing_new_objects(scope)
       assert(banner ~= nil, "the card places its banner emblem")
       local bannerAnimation =
         assert(rig.manifest.animations[banner.record.animation], banner.role .. " resolves its animation")
+      local bannerFrame = assert(bannerAnimation.frames[1], banner.role .. " resolves its resting frame")
       local bannerCell =
-        assert(rig.manifest.cells[bannerAnimation.frames[1].cell], banner.role .. " resolves its resting cell")
+        assert(rig.manifest.cells[bannerFrame.cell], banner.role .. " resolves its resting cell")
       local bannerPart = assert(bannerCell.parts[1], banner.role .. " carries its first part")
+      local bannerFrameOx = type(bannerFrame.offsetX) == "number" and bannerFrame.offsetX or 0
+      local bannerFrameOy = type(bannerFrame.offsetY) == "number" and bannerFrame.offsetY or 0
       local bannerEntry = assert(rig.manifest.chrome[bannerPart.chrome], "the manifest stages " .. bannerPart.chrome)
       local bannerData = decodePage(rig.cacheFs, bannerEntry.path)
       local bannerDx, bannerDy = opaqueOffset(
@@ -4137,8 +4154,8 @@ function T.prepared_page_sprites_draw_without_realizing_new_objects(scope)
       local function checkCardArt(data)
         assertPixel(
           data,
-          banner.record.x + bannerPart.x + bannerDx,
-          banner.record.y + bannerPart.y + bannerDy,
+          banner.record.x + bannerFrameOx + bannerPart.x + bannerDx,
+          banner.record.y + bannerFrameOy + bannerPart.y + bannerDy,
           ber,
           beg,
           beb,

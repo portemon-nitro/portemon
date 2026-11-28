@@ -116,7 +116,7 @@ local function fixtureManifest(catalog)
   local pictures = { backYOffset = {} }
   pictures.backYOffset[MonCache.portraitSelector("custom.alpha", 0, "male", false, "back")] = 4
   return {
-    schema = "g4-pokedex-assets-v7",
+    schema = "g4-pokedex-assets-v8",
     versionId = "heartgold",
     fonts = { body = 0, header = 4 },
     pages = pages,
