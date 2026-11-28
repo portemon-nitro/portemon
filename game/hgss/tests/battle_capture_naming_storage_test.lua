@@ -415,8 +415,14 @@ local function driveToNicknameQuestion(rig, budget)
     rig.pump(1)
     ackNarration(rig)
     local completion = rig.screen:status().completion
+    -- The native prompt waits for the restored fade: the stage opens
+    -- before the rows do, so hold until the Yes/No rows are actually
+    -- offered (fade complete) instead of answering behind the fade.
     if type(completion) == "table" and completion.stage == "question" then
-      return completion
+      local fade = rig.screen._cardFade
+      if fade == nil or fade == 0 then
+        return completion
+      end
     end
   end
   local screen = rig.screen:status()
@@ -471,7 +477,11 @@ function T.nickname_question_centers_caught_specimen_over_black()
   local main = type(animation) == "table" and animation.main or nil
   local compositor = type(main) == "table" and main.compositor or nil
   local fade = type(compositor) == "table" and compositor.battlefieldFade or nil
-  Assert.isTrue(type(fade) == "table" and fade.amount == 16, "the nickname scene fades the battlefield to black")
+  -- The outgoing/restored fade completes before the prompt appears:
+  -- the question arrives on a settled black specimen scene, not mid-fade.
+  Assert.isTrue(type(fade) == "table" and fade.amount == 0, "the nickname prompt arrives after the fade")
+  Assert.isTrue(snapshot.backgroundRaster == nil, "the retired battle raster stays retired")
+  Assert.isTrue(snapshot.nicknameScene == true, "the specimen scene replaces the battle main")
   -- Scene replacement: exactly one visible specimen owns the main
   -- scene; the old player, donor foe, shadows, and HUD retire with
   -- the battle main instead of lingering behind the question.
