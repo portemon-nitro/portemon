@@ -41,7 +41,9 @@ function T.independent_map_jobs_overlap_on_bounded_batch_workers(romFs, versionI
     versionId = versionId,
     mode = "batch",
   })
+  Assert.equal(pool:workerSlotCount(), 0, "a real compiler pool constructs no VM before demand")
   pool:selectGeneration(identity, 1)
+  Assert.equal(pool:workerSlotCount(), 0, "hydrating a warm selection starts no compiler VM")
 
   -- The prepared scope is this test's starting cut: hydrate the one snapshot
   -- exactly as a selection does, so every dependency a job declares is already
@@ -117,7 +119,16 @@ function T.independent_map_jobs_overlap_on_bounded_batch_workers(romFs, versionI
   -- parallel placement with identical output.
   Assert.equal(#workerIds, 2, "both maps report their worker")
   Assert.isTrue(workerIds[1] ~= workerIds[2], "the independent maps overlap on distinct workers")
+  local deadline = os.clock() + 5
+  while pool:workerSlotCount() > 0 and os.clock() < deadline do
+    pool:update()
+    if pool:workerSlotCount() > 0 then
+      love.timer.sleep(0.001)
+    end
+  end
+  Assert.equal(pool:workerSlotCount(), 0, "settled real compiler threads stop and join")
   pool:shutdown()
+  Assert.equal(pool:workerSlotCount(), 0, "shutdown retains no joined real worker records")
   Assert.isTrue(romFs ~= nil, "the ROM suite keeps the source handle alive")
 end
 

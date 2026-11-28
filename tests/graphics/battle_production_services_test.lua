@@ -257,6 +257,18 @@ local function buildPort(envelope, descriptor)
   return envelope:factory()(descriptor)
 end
 
+-- The test owns request observations at the production service seam; the
+-- envelope itself carries only current launch state.
+local function recordPreparationDemands(envelope)
+  local demands = {}
+  local prepare = envelope._services.prepare
+  function envelope._services.prepare(demand)
+    demands[#demands + 1] = demand
+    return prepare(demand)
+  end
+  return demands
+end
+
 -- The selected-game leaf demand host behind the staged launches: strict
 -- C01 selector validation answering ready with every demand recorded.
 -- The suite's prepared cache stages the named leaf receipts, so ready
@@ -285,6 +297,10 @@ local function readyLeafHost()
   end
   function derived.requestBattleEvolution(urgency)
     host.asks[#host.asks + 1] = { kind = "battle-evolution", selector = "global", urgency = urgency }
+    return true, nil
+  end
+  function derived.requestAudioBank(bankId, urgency)
+    host.asks[#host.asks + 1] = { kind = "audio-bank", selector = bankId, urgency = urgency }
     return true, nil
   end
   host.derivedAssets = derived
@@ -330,8 +346,6 @@ local function stagedPortraitSelector(cacheFs, species, facing)
   local portraits =
     assert(cacheFs:loadLua(MonCache.portraitManifestPath()), "the staged cache carries its portrait manifest")
   local entries = assert(portraits.entries, "the staged cache plans its portrait entries")
-  local markers =
-    assert(cacheFs:loadLua(MonCache.indexPath()), "the staged cache carries its mon page markers").portraitPages
   local fallback = nil
   local keys = {}
   for selector in pairs(entries) do
@@ -341,12 +355,14 @@ local function stagedPortraitSelector(cacheFs, species, facing)
   for _, selector in ipairs(keys) do
     local entry = entries[selector]
     local isBack = selector:sub(-5) == "/back"
+    local pageId = type(entry) == "table" and entry.pageId or nil
+    local marker = type(pageId) == "number" and cacheFs:read(MonCache.portraitPageMarkerPath(pageId)) or nil
     if
       selector:sub(1, #species + 1) == species .. "/"
       and ((facing == "back") == isBack)
-      and type(entry) == "table"
-      and type(entry.pageId) == "number"
-      and MonCache.isPageReady(cacheFs, "portraits", entry.pageId, markers[entry.pageId + 1])
+      and type(pageId) == "number"
+      and type(marker) == "string"
+      and MonCache.isPageReady(cacheFs, "portraits", pageId, marker)
     then
       if selector:find("/male/plain", 1, true) ~= nil then
         return selector
@@ -457,6 +473,9 @@ local function driveToEnter(envelope, port, launchId, versionId)
     ticks = ticks + 1
     if port.enter({ launchId = launchId, kind = "wild", encounterPaletteRestoreType = "wild" }) then
       return
+    end
+    if love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.001)
     end
   end
   local screen = envelope:liveScreen()
@@ -633,6 +652,7 @@ function T.presented_launch_renders_real_staged_frames(scope, context)
       imagePool = images,
     })
     local launchId = "battle-production"
+    local demands = recordPreparationDemands(envelope)
     local host = stubHost()
     local port = buildPort(envelope, {
       launchId = launchId,
@@ -643,7 +663,6 @@ function T.presented_launch_renders_real_staged_frames(scope, context)
     local canvas = scope:own(love.graphics.newCanvas(256, 192, { format = "rgba8", readable = true }))
     love.graphics.setCanvas(canvas)
     driveToEnter(envelope, port, launchId, versionId)
-    local demands = envelope:preparedDemands()
     Assert.isTrue(#demands >= 1, versionId .. " prepares its exact launch demand")
     local first = demands[1]
     Assert.deepEqual(first.scenes, { SCENE_KEY }, versionId .. " demands exactly its staged scene")
@@ -663,7 +682,7 @@ function T.presented_launch_renders_real_staged_frames(scope, context)
       foeFront = stagedPortraitSelector(cacheFs, FOE_SPECIES, "front"),
     }
     driveToCommand(envelope, port, launchId, versionId, portraits)
-    local grown = envelope:preparedDemands()
+    local grown = demands
     local pages, cries = {}, {}
     for _, demand in ipairs(grown) do
       for _, page in ipairs(demand.pages or {}) do
@@ -858,6 +877,7 @@ function T.cold_global_and_scene_build_one_verified_screen(scope, context)
         imagePool = images,
       })
       local launchId = "battle-cold-global"
+      local demands = recordPreparationDemands(envelope)
       local port = buildPort(envelope, {
         launchId = launchId,
         kind = "wild",
@@ -901,7 +921,6 @@ function T.cold_global_and_scene_build_one_verified_screen(scope, context)
           and constructions[1].manifest.verified == true,
         versionId .. " backs its screen with the staged global"
       )
-      local demands = envelope:preparedDemands()
       Assert.isTrue(#demands >= 1, versionId .. " prepares its exact launch demand")
       Assert.deepEqual(demands[1].scenes, { SCENE_KEY }, versionId .. " demands exactly its staged scene")
       local carriesWild = false
@@ -1550,8 +1569,10 @@ suite.metadata.derivedAssets = {
   "battle-scene:general/grass/day",
   "battle-trainer-picture:back-PKMN_TRAINER_ETHAN",
   "battle-ball:POKE_BALL",
+  "audio-bank:152",
   "field-font:global",
   "field-ui:global",
+  "move-icons:global",
   "mon-portrait-page:34",
   "mon-portrait-page:164",
 }

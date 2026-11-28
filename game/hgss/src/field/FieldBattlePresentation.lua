@@ -52,7 +52,7 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 ---@field _warmBg3Key string? scene key behind the staged speculative BG3 source values
 ---@field _warmBg3 table<string, unknown>? staged speculative BG3 characters/map/palette source values by exact scene
 ---@field _warmFailure string? last attributable idle warmup diagnostic, never raised into field update
----@field _manifestDocs table<string, table<string, unknown>> parsed staged documents by cache-relative path
+---@field _manifestDocs table<string, table<string, unknown>> parsed core presentation manifest, portrait manifest, and audio index for the envelope lifetime
 ---@field _launchManifest table<string, unknown>? shallow per-launch battle view over the verified core
 ---@field _portraitSources table<string, table<string, unknown>>? per-selector immutable CPU portrait sources behind single sidecar reads
 ---@field _launchLeafRecords { trainerPictures: table<string, table<string, unknown>>, battleBalls: table<string, table<string, unknown>>, evolution: table<string, unknown>? } per-launch staged leaf entries, released with the launch
@@ -61,7 +61,6 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 ---@field _manifest table<string, unknown> staged or planning presentation manifest
 ---@field _services table<string, unknown> cache-backed preparation services carrying prepare/drawable/release
 ---@field _paletteOwner table<string, unknown>? battle-local indexed palette sampler owner behind launch uploads
----@field _preparedDemands table<integer, table<string, unknown>> exact launch demands requested, in order
 ---@field _launchId string? active launch identity, nil outside launches
 ---@field _descriptor table<string, unknown>? active launch descriptor from the runtime
 ---@field _battleSpeed integer admitted presentation speed factor behind the launch, 1 outside launches
@@ -258,19 +257,21 @@ local WARM_PINNED_KEYS = {
   ["shadow"] = true,
 }
 
--- Parses one staged Lua document once per envelope lifetime: manifests
--- never change under a live envelope, so repeat launches share the
--- single parse instead of re-reading and re-compiling the same chunk
--- on every preparation round. Missing documents stay uncached and keep
--- retrying instead of pinning an absence. The global core path always
--- answers the single verified core once the envelope verified it,
+-- Parses the three fixed immutable staged documents once per envelope
+-- lifetime: the core presentation manifest, portrait manifest, and audio
+-- index never change under a live envelope. Missing documents stay uncached
+-- and keep retrying instead of pinning an absence. The global core path
+-- always answers the single verified core once the envelope verified it,
 -- without another disk read or validation.
 ---@param envelope FieldBattlePresentation
 ---@param path string cache-relative Lua document path
 ---@return table<string, unknown>? parsed document, nil when the document is missing
 ---@return unknown? failure load failure behind a missing document, nil otherwise
 local function stagedDoc(envelope, path)
-  local cached = envelope._manifestDocs[path]
+  local memoized = path == BattlePresentationCache.manifestPath()
+    or path == MonCache.portraitManifestPath()
+    or path == AudioCache.indexPath()
+  local cached = memoized and envelope._manifestDocs[path] or nil
   if cached ~= nil then
     return cached
   end
@@ -285,7 +286,9 @@ local function stagedDoc(envelope, path)
   if type(doc) ~= "table" then
     return nil, failure
   end
-  envelope._manifestDocs[path] = doc
+  if memoized then
+    envelope._manifestDocs[path] = doc
+  end
   return doc
 end
 
@@ -1105,7 +1108,6 @@ function FieldBattlePresentation.new(opts)
     _summary = opts.summary,
     _overrides = opts.overrides or {},
     _manifest = loadManifest(opts.cacheFs),
-    _preparedDemands = {},
     _launchId = nil,
     _descriptor = nil,
     _battleSpeed = 1,
@@ -2568,7 +2570,6 @@ function FieldBattlePresentation:_preparationServices()
     if type(demand) ~= "table" then
       return nil, "battle demands arrive as records"
     end
-    envelope._preparedDemands[#envelope._preparedDemands + 1] = demand
     -- The verified core gates every launch demand: repeat preparation
     -- shares the single verified parse while a pending global worker
     -- holds the launch and a terminal core failure names its cause.
@@ -3944,11 +3945,6 @@ function FieldBattlePresentation:_preparationServices()
     end
   end
   return services
-end
-
----@return table<integer, table<string, unknown>> exact launch demands requested, in order
-function FieldBattlePresentation:preparedDemands()
-  return self._preparedDemands
 end
 
 -- Advances idle speculation for one predicted scene without blocking the
@@ -6174,6 +6170,7 @@ function FieldBattlePresentation:dispose()
   self._warmBg3 = nil
   self._warmFailure = nil
   self:_dropLaunch()
+  self._manifestDocs = {}
   local owner = self._paletteOwner
   if owner ~= nil then
     self._paletteOwner = nil

@@ -16,6 +16,7 @@ local Sdat = require("libs.nds.src.nitro.sound.Sdat")
 local SdatFixture = require("tests.support.SdatFixture")
 local SseqFixture = require("tests.support.SseqFixture")
 local SbnkFixture = require("tests.support.SbnkFixture")
+local Swar = require("libs.nds.src.nitro.sound.Swar")
 local SwarFixture = require("tests.support.SwarFixture")
 local Swav = require("libs.nds.src.nitro.sound.Swav")
 local Hashing = require("romdump.src.digest.Hashing")
@@ -255,6 +256,39 @@ local function directPcmArchive(instruments)
   return SdatFixture.build(spec)
 end
 
+-- Two independent bank closures reference the same SWAR member repeatedly.
+-- Their source plans stay session-immutable while decoded wave ownership is
+-- deliberately observable at the existing decoder boundary.
+local function sharedWaveArchive()
+  local spec = {
+    sequences = {
+      [0] = { bankId = 0, volume = 120, channelPriority = 127, playerPriority = 64, playerId = 0 },
+      [1] = { bankId = 1, volume = 100, channelPriority = 64, playerPriority = 64, playerId = 1 },
+    },
+    banks = {
+      [0] = { waveArchives = { 0, 0xFFFF, 0xFFFF, 0xFFFF } },
+      [1] = { waveArchives = { 0, 0xFFFF, 0xFFFF, 0xFFFF } },
+    },
+    waveArchives = { [0] = {} },
+    players = { [0] = { maxSequences = 2, channelMask = 0xC000, heapSize = 0x5E88 } },
+    extraFiles = 0,
+  }
+  local bank = SbnkFixture.build({
+    { type = 1, param = PCM_A },
+    { type = 1, param = PCM_A },
+    { type = 1, param = PCM_A },
+  })
+  local _, layout = SdatFixture.build(spec)
+  spec.payloads = {
+    [layout.fileIds.sequences[0]] = SseqFixture.build({ { op = "fin" } }),
+    [layout.fileIds.sequences[1]] = SseqFixture.build({ { op = "fin" } }),
+    [layout.fileIds.banks[0]] = bank,
+    [layout.fileIds.banks[1]] = bank,
+    [layout.fileIds.waveArchives[0]] = SwarFixture.build({ pcm8Member() }),
+  }
+  return SdatFixture.build(spec)
+end
+
 local function assertUnsupportedDirectPcm(bytes)
   local bundle, err = AudioCompiler.compile(fakeRomFs(bytes))
   Assert.isNil(bundle, "DIRECTPCM must not compile as a SWAR sample")
@@ -263,6 +297,87 @@ local function assertUnsupportedDirectPcm(bytes)
   Assert.equal(err.code, "SBNK_UNSUPPORTED_INSTRUMENT")
   Assert.equal(err.context.bankId, 0)
   Assert.equal(err.context.type, 4)
+end
+
+-- Session source plans are reused, but decoded SWAR/PCM state belongs to one
+-- bank attempt. Repeated references decode once inside a bank; the next bank
+-- decodes independently, and a failed decode leaves no memo for its retry.
+function T.session_wave_reuse_is_bank_local_across_success_failure_and_retry()
+  local bytes = sharedWaveArchive()
+  local romFs = fakeRomFs(bytes)
+  local sourceReads = 0
+  local realRead = romFs.readSourcePath
+  romFs.readSourcePath = function(self, path)
+    sourceReads = sourceReads + 1
+    return realRead(self, path)
+  end
+  local identity = assert(AudioCompiler.soundIdentity(romFs))
+  sourceReads = 0
+  local realSwarDecode, realSwavDecode = Swar.decode, Swav.decode
+  local swarDecodes, waveDecodes = 0, 0
+  local failNextWave = false
+  Swar.decode = function(...)
+    swarDecodes = swarDecodes + 1
+    return realSwarDecode(...)
+  end
+  Swav.decode = function(memberBytes, label)
+    waveDecodes = waveDecodes + 1
+    if failNextWave then
+      failNextWave = false
+      return nil, Errors.new("SWAV_DECODE_FAILED", "injected wave decode failure", { label = label })
+    end
+    return realSwavDecode(memberBytes, label)
+  end
+  local ok, failure = pcall(function()
+    local session = assert(AudioCompiler.openSession(romFs, identity))
+    local function compile(bankId, staged)
+      local bundle, err = session:compileBank({ bankId = bankId, sequenceIds = { bankId } }, function(key, metadata, pcm)
+        staged[#staged + 1] = { key = key, metadata = metadata, pcm = pcm }
+      end)
+      return bundle, err
+    end
+
+    local firstStaged = {}
+    local first, firstErr = compile(0, firstStaged)
+    Assert.notNil(first, "the first bank compiles: " .. tostring(firstErr and Errors.format(firstErr)))
+    Assert.equal(swarDecodes, 1, "the first bank decodes its SWAR once")
+    Assert.equal(waveDecodes, 1, "repeated references decode the first bank's member once")
+    Assert.equal(#firstStaged, 1, "the first bank emits its unique semantic sample once")
+    Assert.equal(sourceReads, 1, "the session reads the source archive once for both banks")
+
+    failNextWave = true
+    local failedStaged = {}
+    local failedBundle, failedErr = compile(1, failedStaged)
+    Assert.isNil(failedBundle, "the second bank's injected decode failure is observable")
+    Assert.isTrue(Errors.is(failedErr), "the failed bank keeps a structured cause")
+    Assert.equal(failedErr.code, "SWAV_DECODE_FAILED", "the bank failure keeps the decoder cause")
+    Assert.equal(#failedStaged, 0, "a failed bank publishes no partial sample staging")
+    Assert.equal(swarDecodes, 2, "the second bank independently decodes the shared SWAR")
+    Assert.equal(waveDecodes, 2, "the second bank attempts its own member decode instead of reusing the first bank")
+
+    local retriedStaged = {}
+    local retried, retryErr = compile(1, retriedStaged)
+    Assert.notNil(retried, "the failed bank retries successfully: " .. tostring(retryErr and Errors.format(retryErr)))
+    Assert.equal(swarDecodes, 3, "retry owns a fresh bank SWAR memo")
+    Assert.equal(waveDecodes, 3, "retry decodes again because the failed attempt retained no PCM memo")
+    Assert.equal(#retriedStaged, 1, "the retried bank emits its unique sample once")
+    Assert.equal(sourceReads, 1, "success, failure, and retry keep the parsed session source view")
+
+    local expectedPcm = assert(realSwavDecode(pcm8Member(), "expected").pcm16le)
+    Assert.equal(firstStaged[1].key, PCM8_KEY, "the first bank keeps the semantic sample key")
+    Assert.equal(retriedStaged[1].key, firstStaged[1].key, "independent banks emit the same content key")
+    Assert.equal(firstStaged[1].pcm, expectedPcm, "the first bank emits the exact PCM bytes")
+    Assert.equal(retriedStaged[1].pcm, firstStaged[1].pcm, "the retried bank emits identical PCM bytes")
+    Assert.deepEqual(firstStaged[1].metadata, retriedStaged[1].metadata, "playback metadata is identical across banks")
+    Assert.deepEqual(first.sampleMetadata, retried.sampleMetadata, "each returned bank carries the same complete metadata")
+    Assert.equal(first.bank.instruments[0].voice.generator.sample, PCM8_KEY)
+    Assert.equal(retried.bank.instruments[2].voice.generator.sample, PCM8_KEY)
+    session:close()
+  end)
+  Swar.decode, Swav.decode = realSwarDecode, realSwavDecode
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 function T.rejects_directpcm_before_wave_resolution()

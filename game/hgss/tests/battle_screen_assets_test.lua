@@ -1909,6 +1909,27 @@ function T.opening_demand_names_only_visible_battlers_then_grows_on_switch()
   local graphics = FakeGraphics.new()
   local envelope = demandEnvelope(cache, host, graphics)
   local services = envelope:_preparationServices()
+  local prepared = {}
+  local demandObjects = setmetatable({}, { __mode = "v" })
+  local demandCount = 0
+  local basePrepare = services.prepare
+  function services.prepare(demand)
+    demandCount = demandCount + 1
+    demandObjects[demandCount] = demand
+    local pages = {}
+    for _, page in ipairs(demand.pages or {}) do
+      pages[#pages + 1] = page
+    end
+    prepared[demandCount] = { pages = pages }
+    return basePrepare(demand)
+  end
+  local function assertNoRetainedDemands()
+    collectgarbage("collect")
+    collectgarbage("collect")
+    for index = 1, demandCount do
+      Assert.isNil(demandObjects[index], "completed preparation poll " .. index .. " leaves no demand record")
+    end
+  end
   local launchId = "launch-visible-demand"
   local screen = demandScreen(launchId, services)
   local port = screen:presentationPort()
@@ -1926,12 +1947,12 @@ function T.opening_demand_names_only_visible_battlers_then_grows_on_switch()
   port.present({ launchId = launchId, packetId = 1, events = {}, before = openingAfter(), after = openingAfter() })
   local opening = pumpScreen(screen, 400)
   Assert.isTrue(opening.mode ~= "failed", "the opening runs: " .. tostring(opening.error))
-  local prepared = envelope:preparedDemands()
   Assert.isTrue(demandHasPage(prepared, leadBack), "the opening demands the exact active lead back selector")
   Assert.isTrue(demandHasPage(prepared, foeFront), "the opening demands the exact revealed foe selector")
   Assert.isFalse(demandHasPage(prepared, reserveBack), "the benched reserve stays undemanded before its switch")
   Assert.isFalse(demandHasShorthand(prepared), "no demand falls back to a shorthand key")
   Assert.isFalse(askedPageSet(host)[11], "the opening never requests the benched reserve page")
+  assertNoRetainedDemands()
   local switchedAfter = {
     own = {
       demandBattler(1, 1, false, "EEVEE", "LEADA", leadBack),
@@ -1959,12 +1980,14 @@ function T.opening_demand_names_only_visible_battlers_then_grows_on_switch()
   local switched = pumpScreen(screen, 400)
   Assert.isTrue(switched.mode ~= "failed", "the switch runs: " .. tostring(switched.error))
   Assert.isTrue(
-    demandHasPage(envelope:preparedDemands(), reserveBack),
+    demandHasPage(prepared, reserveBack),
     "the switch demands the exact incoming reserve selector"
   )
   Assert.isTrue(askedPageSet(host)[11], "the switch enqueues the added reserve page")
+  assertNoRetainedDemands()
   screen:dispose()
   envelope:dispose()
+  assertNoRetainedDemands()
 end
 
 -- A terminal page build fails the launch once with its exact cause and

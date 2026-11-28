@@ -1,11 +1,11 @@
--- Runs fixed producer jobs inside one persistent worker VM.
--- Each job carries its explicit source version, generation, epoch, and
--- dispatch identity. The worker builds one closed dependency view per job
--- from the committed entries the controller sends, compiles that job into a
--- private in-memory artifact, and returns its immutable output entries; it
--- never opens a generated filesystem and never decides readiness. Transient
--- geometry scratch is released at map job boundaries. The VM persists across
--- jobs: large compilations never retire it.
+-- Runs fixed producer jobs inside one worker VM until the controller
+-- requests a clean stop. Each job carries its explicit source version,
+-- generation, epoch, and dispatch identity. The worker builds one closed
+-- dependency view per job from the committed entries the controller sends,
+-- compiles that job into a private in-memory artifact, and returns its
+-- immutable output entries; it never opens a generated filesystem and never
+-- decides readiness. Transient geometry scratch is released at map job
+-- boundaries. Context resources close before the VM exits.
 
 local CacheFs = require("libs.storage.src.CacheFs")
 local Errors = require("libs.errors.src.Errors")
@@ -490,12 +490,7 @@ function CompilerWorker.run(workerId, inputChannel, resultChannel)
       end
     end
   end
-  ArtifactJobs.closeSessions(context)
-  if context.romFs ~= nil then
-    local romFs = context.romFs
-    context.romFs = nil
-    romFs:close()
-  end
+  closeContext(context)
 end
 
 return CompilerWorker

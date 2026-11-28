@@ -12,15 +12,14 @@
 -- a placeholder). Catalog planning (plan) enumerates the deterministic
 -- per-bank closures without lowering sequences or decoding waves, and
 -- a retained worker-generation session (openSession) acquires the archive
--- once and compiles every bank of its generation through that one view,
--- and one-bank streaming compilation (compileBank) owns exactly one used bank,
+-- once and compiles every bank of its generation through that one view.
+-- One-bank streaming compilation (compileBank) owns exactly one used bank,
 -- the used sequences naming it, and their referenced sample closure: its PCM
 -- streams through the caller sink and the returned bundle holds keys and
--- metadata, never retained PCM. A session additionally retains one
--- source-keyed decoded-wave table, so a wave shared by several bank jobs of
--- the same generation decodes once while every job still streams its own
--- sample output. Pure domain module; the marker and hashes are computed
--- through the injectable sha1hex/hashLua helpers like the other compilers.
+-- metadata, never retained PCM. Each bank compilation owns its decoded-wave
+-- memo, so independent bank jobs never retain decoded samples across one
+-- another. Pure domain module; the marker and hashes are computed through
+-- the injectable sha1hex/hashLua helpers like the other compilers.
 
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
@@ -171,39 +170,32 @@ local function voiceFromLeaf(leaf, waveCache, bankId, waveArchives)
   return voice
 end
 
--- Wave resolution for one bank job over the generation-scoped decoded-wave
--- table: maps an instrument's swar slot through the bank record's
--- wave-archive slots to the SDAT wave archives, decodes each referenced
--- member at most once per worker generation, and streams this job's
--- referenced samples through its own sink. The sink consumes the bytes
--- synchronously; the generation table keeps the owned PCM and normalized
--- playback metadata and never a sink.
+-- Wave resolution for one bank compilation: maps an instrument's swar slot
+-- through the bank record's wave-archive slots to the SDAT wave archives,
+-- decodes each referenced member at most once within this bank, and streams
+-- this bank's referenced samples through its own sink. The sink consumes the
+-- bytes synchronously; the bank-local maps keep owned PCM and normalized
+-- playback metadata only until compilation returns.
 local WaveCache = {}
 WaveCache.__index = WaveCache
 
----@class AudioCompiler.WaveReuse
----@field swars table<integer, table<string, unknown>>
----@field decoded table<string, { key: string, metadata: table<string, unknown>, pcm16le: string }>
-
 ---@param sdat table<string, unknown>
 ---@param sampleSink AudioCompiler.SampleSink
----@param reuse AudioCompiler.WaveReuse? generation-scoped table to borrow; a job without a session owns its own
 ---@return table<string, unknown>
-function WaveCache.new(sdat, sampleSink, reuse)
+function WaveCache.new(sdat, sampleSink)
   assert(type(sampleSink) == "function", "streaming wave resolution requires a sample sink")
-  reuse = reuse or { swars = {}, decoded = {} }
   return setmetatable({
     sdat = sdat,
     sampleSink = sampleSink,
-    swars = reuse.swars,
-    decoded = reuse.decoded,
+    swars = {},
+    decoded = {},
     emitted = {},
     sampleMetadata = {},
   }, WaveCache)
 end
 
--- The decoded SWAR for a wave-archive id, decoded once per borrowing wave
--- table. Always returns a usable archive or raises.
+-- The decoded SWAR for a wave-archive id, decoded once per bank compilation.
+-- Always returns a usable archive or raises.
 ---@param waveId integer
 ---@param bankId integer
 ---@param slot integer
@@ -291,8 +283,8 @@ function WaveCache:resolve(bankId, waveArchives, slot, member)
     wave = assert(wave)
     local key =
       AudioCompiler.sampleKey(wave.pcm16le, wave.baseTimer, wave.loopEnabled, wave.loop.startFrame, wave.loop.endFrame)
-    -- The entry is owned and immutable: its PCM bytes and metadata never
-    -- change, so any later bank job can stream the same sample.
+    -- The entry is owned and immutable for this bank compilation: its PCM
+    -- bytes and metadata never change, so repeated references can reuse it.
     entry = { key = key, metadata = playbackMetadata(key, wave), pcm16le = wave.pcm16le }
     self.decoded[sourceKey] = entry
   end
@@ -630,17 +622,15 @@ end
 -- retained worker-generation session: the archive view, its symbols, and
 -- the verified source identity are already in hand, so compiling another
 -- closure performs no further source read, archive open, or identity hash.
--- The optional generation-scoped wave table supplies already decoded source
--- waves; without it the call owns one for its single closure. Either way
--- decoded PCM never enters the returned bundle.
+-- Each call constructs one bank-local decoded-wave memo; decoded PCM never
+-- enters the returned bundle.
 ---@param sdat table<string, unknown>
 ---@param symbols table<string, table<string, unknown>>
 ---@param identity AudioCompiler.SoundIdentity
 ---@param bankPlan AudioCompiler.BankPlan
 ---@param sampleSink AudioCompiler.SampleSink
----@param reuse AudioCompiler.WaveReuse?
 ---@return AudioCompiler.BankBundle
-local function compileBankAgainst(sdat, symbols, identity, bankPlan, sampleSink, reuse)
+local function compileBankAgainst(sdat, symbols, identity, bankPlan, sampleSink)
   local ownedPlan = checkBankPlan(bankPlan)
   assert(type(sampleSink) == "function", "one-bank compilation requires a sample sink")
   local ok, bank, sequences, sampleMetadata = pcall(function()
@@ -658,7 +648,7 @@ local function compileBankAgainst(sdat, symbols, identity, bankPlan, sampleSink,
         )
       end
     end
-    local cache = WaveCache.new(sdat, sampleSink, reuse)
+    local cache = WaveCache.new(sdat, sampleSink)
     local compiledBank = compileBankRecord(sdat, symbols, ownedPlan.bankId, record, cache)
     local compiledSequences = {}
     for _, sequenceId in ipairs(ownedPlan.sequenceIds) do
@@ -714,11 +704,11 @@ end
 
 -- One immutable archive session for a worker source generation: a single
 -- source read, a single archive open, and a single identity hash serve
--- every bank compiled through it, and one source-keyed decoded-wave table
--- serves every bank job of that generation. The ROM identity rejects before
--- any acquisition; the archive digest and file identity verify against the
--- bytes in hand. Closing drops the retained view, the lookup, and every
--- decoded wave; use after close refuses.
+-- every bank compiled through it. Each bank job owns a fresh decoded-wave
+-- memo while reusing the parsed archive and symbol lookup. The ROM identity
+-- rejects before any acquisition; the archive digest and file identity verify
+-- against the bytes in hand. Closing drops the retained view and lookup; use
+-- after close refuses.
 local function _openSession(romFs, expectedIdentity)
   local expected = checkExpectedIdentity(expectedIdentity)
   assert(
@@ -748,12 +738,11 @@ local function _openSession(romFs, expectedIdentity)
   local liveSdat = sdat
   ---@type table<string, table<string, unknown>>?
   local liveSymbols = symbols
-  local waveReuse = { swars = {}, decoded = {} } ---@type AudioCompiler.WaveReuse
   local closed = false
-  -- One compiled closure against the adopted view and the generation's
-  -- decoded-wave table; the session closes over both, never a sink.
+  -- Every compilation closes over the adopted source view, never a bank memo
+  -- or a sink retained from an earlier job.
   local function compileAdopted(bankPlan, sampleSink)
-    return compileBankAgainst(assert(liveSdat), assert(liveSymbols), identity, bankPlan, sampleSink, waveReuse)
+    return compileBankAgainst(assert(liveSdat), assert(liveSymbols), identity, bankPlan, sampleSink)
   end
   local session = {}
   function session:compileBank(bankPlan, sampleSink)
@@ -773,8 +762,6 @@ local function _openSession(romFs, expectedIdentity)
     closed = true
     liveSdat = nil
     liveSymbols = nil
-    waveReuse.swars = {}
-    waveReuse.decoded = {}
   end
   return session
 end
@@ -939,9 +926,9 @@ end
 -- never a rederived identity). Exactly one source read, archive open, and
 -- identity hash serve every bank compiled through the session; warm reuse
 -- opens nothing further. A mismatched identity opens no session. The
--- session owns archive bytes, the parsed view, the symbol lookup, and the
--- decoded-wave table for its generation; each bank job still streams its
--- own referenced samples through its own sink.
+-- session owns archive bytes, the parsed view, and the symbol lookup for
+-- its generation; each bank job creates a fresh decoded-wave memo and still
+-- streams its own referenced samples through its own sink.
 ---@param romFs table<string, unknown>
 ---@param expectedIdentity AudioCompiler.SoundIdentity
 ---@return AudioCompiler.Session?|nil

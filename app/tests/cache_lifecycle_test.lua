@@ -1070,7 +1070,7 @@ end
 
 ---@return table controlled thread/channel host with dispatch traffic logs
 local function newControlledThreadHost()
-  local host = { dispatched = {}, channels = {}, threads = {}, demandCalls = 0 }
+  local host = { dispatched = {}, channels = {}, threads = {}, inputs = {}, demandCalls = 0 }
   ---@return table fresh channel with traffic logging
   local function newChannel()
     local values = {}
@@ -1078,6 +1078,9 @@ local function newControlledThreadHost()
     function channel:push(value)
       values[#values + 1] = value
       channel.log[#channel.log + 1] = value
+      if type(value) == "table" and value.kind == "stop" and channel.thread ~= nil then
+        channel.thread.alive = false
+      end
       if type(value) == "table" and value.jobKey ~= nil and value.status == nil then
         host.dispatched[#host.dispatched + 1] = value
       end
@@ -1101,11 +1104,15 @@ local function newControlledThreadHost()
   end
   local function spawnThread()
     local thread = { starts = 0, waits = 0, alive = true, threadError = nil }
-    function thread:start()
+    function thread:start(_, workerId)
       self.starts = self.starts + 1
+      self.workerId = workerId
+      host.channels[#host.channels].thread = thread
+      host.inputs[workerId] = host.channels[#host.channels]
     end
     function thread:wait()
       self.waits = self.waits + 1
+      self.alive = false
     end
     function thread:getError()
       return self.threadError
