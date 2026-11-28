@@ -3774,6 +3774,93 @@ function T.grid_page_turn_steps_vertically_with_wrapped_rows_and_first_seen_icon
   controller:dispose()
 end
 
+-- Backward page turns rebind recycled rows to the preceding entries:
+-- page 1 to page 0 wraps the bottom row to the top with entries 10..14,
+-- never the stale 40..44 identities it carried before the wrap.
+function T.grid_page_turn_rebinds_recycled_rows_to_destination_identities()
+  local PokedexController = requirePresent("backward page turn identities")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  for _, key in ipairs(PokedexDexFixture.DISPLAY_ORDER) do
+    observe(owner, monCatalog, { species = key, personality = 0 })
+  end
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  press(controller, { { type = "r" } })
+  for _ = 1, 20 do
+    tick(controller, {})
+    if controller:view().grid.page == 1 then
+      break
+    end
+  end
+  Assert.equal(controller:view().grid.page, 1, "the forward turn commits page one")
+  press(controller, { { type = "l" } })
+  local moved = nil
+  for _ = 1, 20 do
+    tick(controller, {})
+    local view = controller:view()
+    if view.grid.page == 1 and view.grid.turn ~= nil and view.grid.turn.tick >= 1 then
+      moved = view
+      break
+    end
+  end
+  moved = assert(moved, "the backward turn exposes its first wrapped frame")
+  local slots = assert(moved.grid.nativeSlots, "the backward turn projects its slots")
+  local topRow = {}
+  for _, slot in ipairs(slots) do
+    if slot.y == -8 then
+      topRow[#topRow + 1] = slot
+    end
+  end
+  Assert.equal(#topRow, 5, "the first backward step recycles exactly one row to the top")
+  table.sort(topRow, function(left, right)
+    return left.x < right.x
+  end)
+  for position, slot in ipairs(topRow) do
+    local entry = assert(slot.entry, "recycled slots carry their rebound entry")
+    Assert.equal(entry.index, 10 + position - 1, "recycled row rebinds to entries 10..14")
+    Assert.isTrue(type(entry.dexNumber) == "number", "recycled entries keep their numbers")
+  end
+  controller:dispose()
+end
+
+-- Sparse lists keep unseen holes on the normal details background with
+-- numbers, while slots past the highest seen entry use the empty end
+-- background with no numbers.
+function T.sparse_list_distinguishes_unseen_holes_from_beyond_extent()
+  local PokedexController = requirePresent("sparse list validity")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  observe(owner, monCatalog, { species = "GASTRODON", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  local view = controller:view()
+  local buffer = assert(view.grid.buffers[1], "the grid publishes its buffer")
+  local length = 0
+  for _, key in ipairs(PokedexDexFixture.DISPLAY_ORDER) do
+    if key == "GASTRODON" then
+      length = 12
+    end
+  end
+  Assert.isTrue(length > 0, "the fixture orders GASTRODON inside the sparse extent")
+  local hole = nil
+  local beyond = nil
+  for _, entry in ipairs(buffer.entries) do
+    if entry.index == 1 and entry.species == nil then
+      hole = entry
+    end
+    if entry.index == length + 5 then
+      beyond = entry
+    end
+  end
+  hole = assert(hole, "an unseen hole inside the extent keeps its slot")
+  Assert.isTrue(type(hole.dexNumber) == "number", "unseen holes keep their numbers")
+  beyond = assert(beyond, "a slot past the extent keeps its slot")
+  Assert.isTrue(beyond.dexNumber == nil, "slots past the extent carry no numbers")
+  controller:dispose()
+end
+
 -- The browser names the detail variant behind every list selection and
 -- hides protected art off the native entry: foreign-language selections
 -- resolve the foreign background without the native-only type, footprint
@@ -3857,8 +3944,8 @@ function T.pressed_feedback_publishes_source_cell_motion_and_palette_flash_state
     if view.page == "search" and view.search ~= nil and view.search.feedback ~= nil then
       if view.search.feedback.phase == "move" then
         total = total + 1
-        local bgCells = assert(view.visual.bgCells, "the summary move projects its source cells")
-        cells[#cells + 1] = bgCells
+        local retract = assert(view.visual.retract, "the summary move projects its retract offset")
+        cells[#cells + 1] = retract.dy
         if view.visual.informationClip == true then
           clipped = clipped + 1
         end
@@ -3867,17 +3954,14 @@ function T.pressed_feedback_publishes_source_cell_motion_and_palette_flash_state
   end
   Assert.equal(total, 24, "the successful summary retracts for exactly twenty-four source steps")
   Assert.equal(clipped, 24, "the temporary clip covers the whole retract interval")
-  Assert.isTrue(#cells > 1, "the retract exposes consecutive cell projections")
+  Assert.isTrue(#cells > 1, "the retract exposes consecutive offset projections")
   local moved = false
   for index = 2, #cells do
-    for id, cell in pairs(cells[index]) do
-      local before = cells[index - 1][id]
-      if before ~= nil and (cell.x ~= before.x or cell.y ~= before.y) then
-        moved = true
-      end
+    if cells[index] ~= cells[index - 1] then
+      moved = true
     end
   end
-  Assert.isTrue(moved, "summary cells travel one tile row per source update")
+  Assert.isTrue(moved, "the retract offset travels one tile row per source update")
   local landed = controller:view()
   Assert.equal(landed.page, "results", "the retract commits the result grid")
   Assert.isTrue(

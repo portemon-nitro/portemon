@@ -1881,71 +1881,14 @@ local function checkPages(manifest)
       end
     end
     -- Finite browser-variant records stay strictly validated without
-    -- becoming mandatory: mutable BG cells name their unique cell, pane,
-    -- layer, chrome/variant refs and pixel rect; flash regions name
-    -- their action, pane, layer, exact rect and optional cell; priority
-    -- variants name their state with full dense per-pane 0..3 vectors.
-    -- Every chrome reference must resolve; registration keeps these
-    -- arrays empty.
+    -- becoming mandatory: flash regions name their action, pane, layer,
+    -- exact rect and optional cell; priority variants name their state
+    -- with full dense per-pane 0..3 vectors. Every chrome reference must
+    -- resolve. The search retract replays its existing composed layers
+    -- through a single published offset and carries no generated cell
+    -- inventory; pages must not publish bgCells.
     if page.bgCells ~= nil then
-      if type(page.bgCells) ~= "table" then
-        return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCells stay an ordered list", { role = role })
-      end
-      local seenCell = {}
-      for _, cell in ipairs(page.bgCells) do
-        if type(cell) ~= "table" then
-          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCell is not a record", { role = role })
-        end
-        if type(cell.id) ~= "string" or cell.id == "" or seenCell[cell.id] then
-          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCell names no unique id", { role = role })
-        end
-        seenCell[cell.id] = true
-        if cell.pane ~= "information" and cell.pane ~= "controls" then
-          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCell names an unknown pane", { role = role })
-        end
-        if not isInteger(cell.layer) or cell.layer < 0 or cell.layer > 3 then
-          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCell names an invalid layer", { role = role })
-        end
-        if type(cell.chrome) ~= "string" or manifest.chrome[cell.chrome] == nil then
-          return fail(
-            PokedexAssetSchema.ERROR.DANGLING_REFERENCE,
-            "page bgCell references unknown chrome",
-            { role = role }
-          )
-        end
-        if cell.variants ~= nil then
-          if type(cell.variants) ~= "table" then
-            return fail(
-              PokedexAssetSchema.ERROR.SHAPE_INVALID,
-              "page bgCell variants stay a semantic map",
-              { role = role }
-            )
-          end
-          for state, chromeRole in pairs(cell.variants) do
-            if type(state) ~= "string" or state == "" then
-              return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCell variant names no state", { role = role })
-            end
-            if type(chromeRole) ~= "string" or manifest.chrome[chromeRole] == nil then
-              return fail(
-                PokedexAssetSchema.ERROR.DANGLING_REFERENCE,
-                "page bgCell variant references unknown chrome",
-                { role = role, state = state }
-              )
-            end
-          end
-        end
-        for _, field in ipairs({ "x", "y", "width", "height" }) do
-          if not isInteger(cell[field]) then
-            return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCell carries invalid geometry", { role = role })
-          end
-        end
-        if cell.width <= 0 or cell.height <= 0 then
-          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCell carries an empty rect", { role = role })
-        end
-        if cell.clip ~= nil and type(cell.clip) ~= "table" then
-          return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCell clip stays a record", { role = role })
-        end
-      end
+      return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "page bgCells are retired", { role = role })
     end
     if page.bgFlashes ~= nil then
       if type(page.bgFlashes) ~= "table" then

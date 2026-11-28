@@ -181,35 +181,46 @@ vec4 effect(vec4 color, Image tex, vec2 uv, vec2 screenCoords) {
     && pane.x >= u_winRect.x && pane.x <= u_winRect.z
     && pane.y >= u_winRect.y && pane.y < u_winRect.w;
   bool objAllowed = objPresent > 0.5 && !insideWindow;
-  float eva = u_blend.x;
-  float evb = u_blend.y;
+  // Published coefficients share the CPU clamp contract: saturate to
+  // the native 0..16 range so the GPU and reference arithmetic agree.
+  float eva = clamp(u_blend.x, 0.0, 16.0);
+  float evb = clamp(u_blend.y, 0.0, 16.0);
+  vec3 fadedObjShared = fadeColor(objBytes, u_objFadeTarget, u_objFadeCoeff);
   vec3 outBytes = bgColor;
   float outAlpha = 1.0;
   if (objAllowed && objPri <= bgPri) {
-    vec3 fadedObj = fadeColor(objBytes, u_objFadeTarget, u_objFadeCoeff);
+    vec3 fadedObj = fadedObjShared;
     // The blend pair is the foremost pixel and the immediately
     // underlying visible pixel only: never a deeper layer past the
-    // winner, and never another OBJ.
+    // winner, and never another OBJ. A semi-transparent OBJ forces
+    // first-target eligibility but never bypasses second-target
+    // eligibility and never invents its own coefficients.
     float secondBit = 5.0;
     vec3 secondBytes = fadedBackdrop;
     if (bgLayer >= 0.0) {
       secondBit = bgLayer;
       secondBytes = bgColor;
     }
-    if (bitSelected(u_firstBits, 4.0) > 0.5 && bitSelected(u_secondBits, secondBit) > 0.5) {
+    bool objFirst = bitSelected(u_firstBits, 4.0) > 0.5 || objClass > 0.5;
+    if (objFirst && bitSelected(u_secondBits, secondBit) > 0.5) {
       outBytes = blendPixels(fadedObj, secondBytes, eva, evb);
-    } else if (objClass > 0.5) {
-      outBytes = blendPixels(fadedObj, outBytes, 6.0, 10.0);
     } else {
       outBytes = fadedObj;
     }
   } else if (bgLayer >= 0.0) {
     if (bitSelected(u_firstBits, bgLayer) > 0.5) {
-      // The immediately underlying visible pixel: the visible BG plane
+      // The immediately underlying visible pixel: the winning OBJ just
+      // below the foremost BG when it exists, else the visible BG plane
       // ranked just below the winner, else the backdrop. No scanning
       // past the blocking winner.
       float secondLayer = -1.0;
       float secondPri = 255.0;
+      vec3 secondObjBytes = fadedObjShared;
+      bool objBelow = objAllowed && objPri > bgPri;
+      if (objBelow) {
+        secondPri = objPri;
+        secondLayer = 4.0;
+      }
       for (int layer = 0; layer < 4; layer++) {
         if (float(layer) != bgLayer && layers[layer].a > 0.003
             && (pris[layer] > bgPri || (pris[layer] == bgPri && float(layer) > bgLayer))) {
@@ -222,13 +233,25 @@ vec4 effect(vec4 color, Image tex, vec2 uv, vec2 screenCoords) {
       vec3 underBytes = fadedBackdrop;
       float underBit = 5.0;
       if (secondLayer >= 0.0) {
-        underBit = secondLayer;
-        if (secondLayer < 0.5) { underBytes = faded0; }
-        else if (secondLayer < 1.5) { underBytes = faded1; }
-        else if (secondLayer < 2.5) { underBytes = faded2; }
-        else { underBytes = faded3; }
+        if (secondLayer > 3.5) {
+          underBit = 4.0;
+          underBytes = secondObjBytes;
+        } else {
+          underBit = secondLayer;
+          if (secondLayer < 0.5) { underBytes = faded0; }
+          else if (secondLayer < 1.5) { underBytes = faded1; }
+          else if (secondLayer < 2.5) { underBytes = faded2; }
+          else { underBytes = faded3; }
+        }
       }
-      if (bitSelected(u_secondBits, underBit) > 0.5) {
+      // Blending two BGs uses the shared coefficients; an OBJ second
+      // target blends through the same pair only when both planes opt
+      // in, otherwise the foremost BG stays opaque.
+      if (underBit > 3.5) {
+        if (bitSelected(u_secondBits, 4.0) > 0.5) {
+          outBytes = blendPixels(bgColor, underBytes, eva, evb);
+        }
+      } else if (bitSelected(u_secondBits, underBit) > 0.5) {
         outBytes = blendPixels(bgColor, underBytes, eva, evb);
       }
     }
@@ -347,7 +370,7 @@ function PokedexRenderer.fadeByte(source5, target5, coefficient)
 end
 
 -- Maps a blend target name to its composite bit: bg0..bg3 read bits 0..3,
--- the top OBJ reads bit 4, and the C01 backdrop reads bit 5.
+-- the top OBJ reads bit 4, and the opaque backdrop reads bit 5.
 ---@param name string semantic blend target
 ---@return integer composite bit
 local function targetBit(name)
@@ -455,7 +478,7 @@ function PokedexRenderer.paneBlendOf(view, paneId)
 end
 
 -- Resolves the authored per-pane backdrop from the compiled page record:
--- the exact C01 color behind every plane, before fades apply.
+-- the exact opaque backdrop color behind every plane, before fades apply.
 ---@param manifest table<string, unknown> compiled presentation manifest
 ---@param role string manifest page role
 ---@param paneId string browser pane identity
@@ -691,35 +714,40 @@ local function withPartPlacement(graphics, cmd, body)
   end
   assert(type(graphics.push) == "function", "placed parts preserve their graphics state")
   graphics.push("all")
-  if owner ~= nil then
-    assert(type(graphics.translate) == "function", "placed parts translate to their origin")
-    graphics.translate(owner.x, owner.y)
-    graphics.translate(owner.pivotX, owner.pivotY)
-    if owner.rotation ~= nil then
-      assert(type(graphics.rotate) == "function", "rotated parts declare rotation")
-      graphics.rotate(owner.rotation)
+  local ok, err = pcall(function()
+    if owner ~= nil then
+      assert(type(graphics.translate) == "function", "placed parts translate to their origin")
+      graphics.translate(owner.x, owner.y)
+      graphics.translate(owner.pivotX, owner.pivotY)
+      if owner.rotation ~= nil then
+        assert(type(graphics.rotate) == "function", "rotated parts declare rotation")
+        graphics.rotate(owner.rotation)
+      end
+      if owner.scale ~= nil then
+        assert(type(graphics.scale) == "function", "scaled parts declare scale")
+        graphics.scale(owner.scale, owner.scale)
+      end
+      graphics.translate(-owner.pivotX, -owner.pivotY)
     end
-    if owner.scale ~= nil then
-      assert(type(graphics.scale) == "function", "scaled parts declare scale")
-      graphics.scale(owner.scale, owner.scale)
+    if frame ~= nil then
+      assert(type(graphics.translate) == "function", "framed parts translate to their cell")
+      graphics.translate(frame.offsetX, frame.offsetY)
+      if frame.rotation ~= 0 then
+        assert(type(graphics.rotate) == "function", "framed parts rotate with their cell")
+        graphics.rotate(frame.rotation)
+      end
+      if frame.scaleX ~= 1 or frame.scaleY ~= 1 then
+        assert(type(graphics.scale) == "function", "framed parts scale with their cell")
+        graphics.scale(frame.scaleX, frame.scaleY)
+      end
     end
-    graphics.translate(-owner.pivotX, -owner.pivotY)
-  end
-  if frame ~= nil then
-    assert(type(graphics.translate) == "function", "framed parts translate to their cell")
-    graphics.translate(frame.offsetX, frame.offsetY)
-    if frame.rotation ~= 0 then
-      assert(type(graphics.rotate) == "function", "framed parts rotate with their cell")
-      graphics.rotate(frame.rotation)
-    end
-    if frame.scaleX ~= 1 or frame.scaleY ~= 1 then
-      assert(type(graphics.scale) == "function", "framed parts scale with their cell")
-      graphics.scale(frame.scaleX, frame.scaleY)
-    end
-  end
-  body()
+    body()
+  end)
   if type(graphics.pop) == "function" then
     graphics.pop()
+  end
+  if not ok then
+    error(err, 0)
   end
 end
 
@@ -829,6 +857,13 @@ local function flushObjCommands(graphics, metaShader, commands, surfaces, sorted
       return left.order > right.order
     end)
   end
+  -- The flush owns its native raster scope: callers may carry a scaled
+  -- or translated transform, so establish the identity origin behind a
+  -- protected push and restore every borrowed state even on failure.
+  assert(type(graphics.push) == "function", "OBJ flushes preserve their graphics state")
+  assert(type(graphics.origin) == "function", "OBJ flushes draw on the identity transform")
+  graphics.push("all")
+  graphics.origin()
   local color, meta = surfaces[5], surfaces[6]
   assert(type(graphics.setCanvas) == "function", "OBJ flushes target their surfaces")
   local outerCanvas = nil
@@ -841,6 +876,15 @@ local function flushObjCommands(graphics, metaShader, commands, surfaces, sorted
   end
   if type(graphics.setBlendMode) == "function" then
     graphics.setBlendMode("alpha")
+  end
+  if type(graphics.setColor) == "function" then
+    graphics.setColor(1, 1, 1, 1)
+  end
+  if type(graphics.setShader) == "function" then
+    graphics.setShader()
+  end
+  if type(graphics.setScissor) == "function" then
+    graphics.setScissor()
   end
   local ok, err = pcall(function()
     graphics.setCanvas(color.canvas)
@@ -885,6 +929,7 @@ local function flushObjCommands(graphics, metaShader, commands, surfaces, sorted
     graphics.setBlendMode(previousMode[1], previousMode[2])
   end
   graphics.setCanvas(outerCanvas)
+  graphics.pop()
   if not ok then
     error(err, 0)
   end
@@ -1323,84 +1368,6 @@ local function drawListNumbers(graphics, assets, view, role, paneId, surfaces)
   end)
 end
 
--- Collects the page-local placed sprites as OBJ commands: records
--- anchored off the unplaced origin sentinel paint their animation's
--- resting frame at the authored center with per-part flips. Static
--- resting cells keep their authored placement; the flush resolves the
--- winning contributor and its alpha-tested coverage. Records without an
--- authored anchor stay uncollected: state-driven art (cursors, arrows,
--- scrollbars, tab cursors, digits, type/footprint/mon-picture art,
--- language icons) has no static placement and must never pile at the
--- origin. Native panes only; the compact reflow keeps its own chrome
--- scheme and draws no page sprites.
----@param assets table<string, unknown> prepared bundle with chrome and the manifest
----@param role string manifest page role behind the pane
----@param paneId string browser pane identity
----@param commands table[] draw-local OBJ command buffer behind one pane
-local function drawPageSprites(assets, role, paneId, commands)
-  local manifest = assert(assets.manifest, "prepared bundles carry their compiled manifest")
-  assert(type(manifest) == "table", "compiled manifests stay records")
-  local pages = assert(manifest.pages, "the compiled manifest carries its page roles")
-  local page = assert(pages[role], "the compiled manifest carries the drawn page role " .. tostring(role))
-  local contentPane = paneId
-  if paneId == "registration" then
-    contentPane = "information"
-  end
-  local keys = page.sprites
-  if type(keys) ~= "table" then
-    return
-  end
-  local inventory = assert(manifest.sprites, "the compiled manifest carries its sprite inventory")
-  local animations = assert(manifest.animations, "the compiled manifest carries its animations")
-  local cells = assert(manifest.cells, "the compiled manifest carries its cells")
-  local prepared = assert(assets.spriteParts, "prepared bundles carry their sprite parts")
-  for _, key in ipairs(keys) do
-    local sprite = assert(inventory[key], "the sprite inventory carries " .. tostring(key))
-    assert(type(sprite) == "table", "sprite records stay records")
-    if (sprite.x ~= 0 or sprite.y ~= 0) and sprite.pane == contentPane then
-      local animation =
-        assert(animations[sprite.animation], "placed sprites resolve their animation: " .. tostring(key))
-      assert(type(animation) == "table", "animation records stay records")
-      local frames = assert(animation.frames, "placed sprites carry art: " .. tostring(key))
-      assert(#frames >= 1, "placed sprites carry art: " .. tostring(key))
-      local cell = assert(cells[frames[1].cell], "placed sprites resolve their resting cell: " .. tostring(key))
-      assert(type(cell) == "table", "cell records stay records")
-      assert(type(cell.parts) == "table", "placed cells carry their parts")
-      local resting = assert(prepared[key], "prepared bundles carry sprite parts for placed sprite " .. tostring(key))
-      local restingParts = assert(resting[1], "placed sprites carry their prepared resting frame: " .. tostring(key))
-      assert(#restingParts == #cell.parts, "prepared parts match the resting cell: " .. tostring(key))
-      for index, part in ipairs(cell.parts) do
-        assert(type(part) == "table", "cell parts stay records")
-        local source = assert(part.source, "placed parts carry their source viewport")
-        local entry = assert(restingParts[index], "prepared parts cover the resting cell: " .. tostring(key))
-        local viewport = assert(entry.quad, "prepared parts carry their viewport: " .. tostring(key))
-        local handle = assert(entry.handle, "prepared parts carry their chrome handle: " .. tostring(key))
-        local cmd = {
-          kind = "part",
-          handle = handle,
-          quad = viewport,
-          x = sprite.x + part.x,
-          y = sprite.y + part.y,
-          blendClass = 0,
-          priority = sprite.priority,
-        }
-        if part.flipX == true or part.flipY == true then
-          local sx, sy, ox, oy = 1, 1, 0, 0
-          if part.flipX == true then
-            sx, ox = -1, source.width
-          end
-          if part.flipY == true then
-            sy, oy = -1, source.height
-          end
-          cmd.hasExtra = true
-          cmd.r, cmd.sx, cmd.sy, cmd.ox, cmd.oy = 0, sx, sy, ox, oy
-        end
-        submitObjCommand(commands, cmd)
-      end
-    end
-  end
-end
-
 -- Selects the visible animation frame for an accepted source age: a
 -- single frame stays put, a one-shot rests on its last frame, and a
 -- loop runs its prefix once before cycling from the authored loop
@@ -1459,6 +1426,97 @@ local function frameAtOwner(animation, age)
     elapsed = elapsed - duration
   end
   return #frames
+end
+
+-- Collects the page-local placed sprites as OBJ commands: records
+-- anchored off the unplaced origin sentinel paint their evidenced
+-- animation frame at the authored center with per-part flips, sharing
+-- the live transform path. Effective priority is the authored per-part
+-- priority (the source OAM priority), falling back to the enclosing
+-- sprite template only when the part carries none; collection follows
+-- the manifest OAM order so equal-priority ties resolve deterministically.
+-- Records without an authored anchor stay uncollected: state-driven art
+-- (cursors, arrows, scrollbars, tab cursors, digits, type/footprint/
+-- mon-picture art, language icons) has no static placement and must never
+-- pile at the origin. Native panes only; the compact reflow keeps its own
+-- chrome scheme and draws no page sprites.
+---@param assets table<string, unknown> prepared bundle with chrome and the manifest
+---@param role string manifest page role behind the pane
+---@param paneId string browser pane identity
+---@param commands table[] draw-local OBJ command buffer behind one pane
+---@param age integer? accepted source age behind animated static sprites
+local function drawPageSprites(assets, role, paneId, commands, age)
+  local manifest = assert(assets.manifest, "prepared bundles carry their compiled manifest")
+  assert(type(manifest) == "table", "compiled manifests stay records")
+  local pages = assert(manifest.pages, "the compiled manifest carries its page roles")
+  local page = assert(pages[role], "the compiled manifest carries the drawn page role " .. tostring(role))
+  local contentPane = paneId
+  if paneId == "registration" then
+    contentPane = "information"
+  end
+  local keys = page.sprites
+  if type(keys) ~= "table" then
+    return
+  end
+  local inventory = assert(manifest.sprites, "the compiled manifest carries its sprite inventory")
+  local animations = assert(manifest.animations, "the compiled manifest carries its animations")
+  local cells = assert(manifest.cells, "the compiled manifest carries its cells")
+  local prepared = assert(assets.spriteParts, "prepared bundles carry their sprite parts")
+  for _, key in ipairs(keys) do
+    local sprite = assert(inventory[key], "the sprite inventory carries " .. tostring(key))
+    assert(type(sprite) == "table", "sprite records stay records")
+    if (sprite.x ~= 0 or sprite.y ~= 0) and sprite.pane == contentPane then
+      local animation =
+        assert(animations[sprite.animation], "placed sprites resolve their animation: " .. tostring(key))
+      assert(type(animation) == "table", "animation records stay records")
+      local frames = assert(animation.frames, "placed sprites carry art: " .. tostring(key))
+      assert(#frames >= 1, "placed sprites carry art: " .. tostring(key))
+      local tick = type(age) == "number" and age or 0
+      if tick < 0 or tick % 1 ~= 0 then
+        tick = 0
+      end
+      local frameIndex = frameAtOwner(animation, tick)
+      local frameCell = assert(frames[frameIndex], "placed sprites resolve their evidenced frame: " .. tostring(key))
+      local cell = assert(cells[frameCell.cell], "placed sprites resolve their evidenced cell: " .. tostring(key))
+      assert(type(cell) == "table", "cell records stay records")
+      assert(type(cell.parts) == "table", "placed cells carry their parts")
+      local resting = assert(prepared[key], "prepared bundles carry sprite parts for placed sprite " .. tostring(key))
+      local restingParts = assert(resting[frameIndex], "placed sprites carry their prepared frame: " .. tostring(key))
+      assert(#restingParts == #cell.parts, "prepared parts match the evidenced cell: " .. tostring(key))
+      for index, part in ipairs(cell.parts) do
+        assert(type(part) == "table", "cell parts stay records")
+        local source = assert(part.source, "placed parts carry their source viewport")
+        local entry = assert(restingParts[index], "prepared parts cover the evidenced cell: " .. tostring(key))
+        local viewport = assert(entry.quad, "prepared parts carry their viewport: " .. tostring(key))
+        local handle = assert(entry.handle, "prepared parts carry their chrome handle: " .. tostring(key))
+        local effectivePriority = sprite.priority
+        if type(part.priority) == "number" then
+          effectivePriority = part.priority
+        end
+        local cmd = {
+          kind = "part",
+          handle = handle,
+          quad = viewport,
+          x = sprite.x + part.x,
+          y = sprite.y + part.y,
+          blendClass = 0,
+          priority = effectivePriority,
+        }
+        if part.flipX == true or part.flipY == true then
+          local sx, sy, ox, oy = 1, 1, 0, 0
+          if part.flipX == true then
+            sx, ox = -1, source.width
+          end
+          if part.flipY == true then
+            sy, oy = -1, source.height
+          end
+          cmd.hasExtra = true
+          cmd.r, cmd.sx, cmd.sy, cmd.ox, cmd.oy = 0, sx, sy, ox, oy
+        end
+        submitObjCommand(commands, cmd)
+      end
+    end
+  end
 end
 
 -- Collects the detached live sprite intents as OBJ commands: each visible
@@ -1557,13 +1615,23 @@ local function drawDynamicSprites(assets, view, role, paneId, commands)
         }
         -- Area markers blink through their source translucency; every
         -- other live subject covers opaquely like its static anchor.
+        -- The task override wins where the source task overrides it;
+        -- otherwise the authored per-part OAM priority stands, falling
+        -- back to the binding template only when the part carries none.
         local blendClass = subject == "marker" and 1 or 0
-        local objPriority = type(intent.priority) == "number" and intent.priority or binding.priority
+        local overridePriority = type(intent.priority) == "number" and intent.priority or nil
         for index, part in ipairs(cell.parts) do
           local entry = assert(frameParts[index], "prepared parts cover the drawn cell")
           local viewport = assert(entry.quad, "prepared parts carry their viewport")
           local handle = assert(entry.handle, "prepared parts carry their chrome handle")
           local source = assert(part.source, "drawn parts carry their source viewport")
+          local effectivePriority = overridePriority
+          if effectivePriority == nil and type(part.priority) == "number" then
+            effectivePriority = part.priority
+          end
+          if effectivePriority == nil then
+            effectivePriority = binding.priority
+          end
           local cmd = {
             kind = "part",
             handle = handle,
@@ -1573,7 +1641,7 @@ local function drawDynamicSprites(assets, view, role, paneId, commands)
             owner = owner,
             frame = cellFrame,
             blendClass = blendClass,
-            priority = objPriority,
+            priority = effectivePriority,
           }
           if entry.flipX == true or entry.flipY == true then
             local sx, sy, ox, oy = 1, 1, 0, 0
@@ -2767,36 +2835,31 @@ end
 -- already gates the top pane.
 local RETRACT_CELL_LAYERS = { 0, 2 }
 
--- Resolves the active retract displacement in native pixels: every
--- published summary cell travels together, so the first visible one
--- names the shared row offset behind the pass.
----@param view table<string, unknown> detached projection carrying the published cells
+-- Resolves the active retract displacement in native pixels: the single
+-- published offset over the already-composed layers, never a generated
+-- cell inventory.
+---@param view table<string, unknown> detached projection carrying the published offset
 ---@return integer? vertical displacement in native pixels, nil while settled
 local function retractCellOffset(view)
   local visual = type(view) == "table" and view.visual or nil
   if type(visual) ~= "table" then
     return nil
   end
-  local bgCells = visual.bgCells
-  if type(bgCells) ~= "table" then
-    return nil
-  end
-  for _, cell in pairs(bgCells) do
-    if type(cell) == "table" and cell.visible ~= false and type(cell.y) == "number" and cell.y % 1 == 0 then
-      return cell.y
-    end
+  local retract = visual.retract
+  if type(retract) == "table" and type(retract.dy) == "number" and retract.dy % 1 == 0 then
+    return retract.dy
   end
   return nil
 end
 
--- Rasterizes the active retract cells on their native BG layers: clears
--- the cell planes (no settled copy underneath), then replays the pane's
--- own layer backgrounds and messaged windows displaced by the published
--- row offset with replacement semantics under the native pane clip,
--- mirroring the pressed-control flash patch path.
+-- Rasterizes the active retract on its native BG layers: clears the
+-- planes (no settled copy underneath), then replays the pane's own layer
+-- backgrounds and messaged windows displaced by the published row offset
+-- with replacement semantics under the native pane clip, mirroring the
+-- pressed-control flash patch path.
 ---@param graphics table<string, unknown> host graphics namespace
 ---@param assets table<string, unknown> prepared bundle with chrome, fonts, messages, and the manifest
----@param view table<string, unknown> detached projection carrying the published cells
+---@param view table<string, unknown> detached projection carrying the published offset
 ---@param role string manifest page role behind the pane
 ---@param surfaces table[] six realized serial surfaces in compositor order
 ---@param dy integer vertical retract displacement in native pixels
@@ -2951,7 +3014,11 @@ local function runSerialPasses(graphics, assets, view, role, paneId, surfaces, c
     local manifestPages = assert(manifest.pages, "the compiled manifest carries its page roles")
     local page = assert(manifestPages[role], "the compiled manifest carries the drawn page role " .. tostring(role))
     if not hideSprites then
-      drawPageSprites(assets, role, paneId, commands)
+      local spriteAge = 0
+      if type(view) == "table" and type(view.visual) == "table" and type(view.visual.spriteTick) == "number" then
+        spriteAge = view.visual.spriteTick
+      end
+      drawPageSprites(assets, role, paneId, commands, spriteAge)
       drawDynamicSprites(assets, view, role, paneId, commands)
     end
     if paneId == "controls" then

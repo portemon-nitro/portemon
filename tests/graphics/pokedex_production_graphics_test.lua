@@ -1486,7 +1486,7 @@ end
 -- Rebuilds the final composite for one pane from the six serial
 -- surfaces, independently of the renderer shader code.
 ---@param surfaces table[] six composed serial surface buffers in compositor order
----@param backdrop { r: integer, g: integer, b: integer } opaque C01 cover color bytes
+---@param backdrop { r: integer, g: integer, b: integer } opaque backdrop cover color bytes
 ---@param priorities number[] four BG layer priorities
 ---@param blend { first: string[], second: string[], eva: integer, evb: integer } published pane blend policy
 ---@param bgFade { target: { r: integer, g: integer, b: integer }, coeff: integer } BG fade
@@ -1536,62 +1536,84 @@ local function referenceComposite(surfaces, backdrop, priorities, blend, bgFade,
     local fr = fadeByte(or_, objFade.target.r, objFade.coeff)
     local fg = fadeByte(og, objFade.target.g, objFade.coeff)
     local fb = fadeByte(ob, objFade.target.b, objFade.coeff)
-    if selected(firstBits, 4) then
-      local sr, sg, sb, haveSecond = 0, 0, 0, false
-      for layer = 1, 4 do
-        if not haveSecond and selected(secondBits, layer - 1) then
-          local lr, lg, lb, la = pixel(surfaces[layer], x, y)
-          if la > 0 then
-            sr, sg, sb, haveSecond = lr, lg, lb, true
-          end
+    if selected(firstBits, 4) or objClass > 0 then
+      -- Immediate underlying only: the winning BG or the backdrop.
+      -- A semi-transparent class never bypasses second eligibility.
+      if bgLayer >= 0 then
+        if selected(secondBits, bgLayer - 1) then
+          local sr, sg, sb, _ = pixel(surfaces[bgLayer], x, y)
+          sr = fadeByte(sr, bgFade.target.r, bgFade.coeff)
+          sg = fadeByte(sg, bgFade.target.g, bgFade.coeff)
+          sb = fadeByte(sb, bgFade.target.b, bgFade.coeff)
+          return blendByteOracle(fr, sr, blend.eva, blend.evb),
+            blendByteOracle(fg, sg, blend.eva, blend.evb),
+            blendByteOracle(fb, sb, blend.eva, blend.evb)
         end
+        return fr, fg, fb
       end
-      if not haveSecond and selected(secondBits, 5) then
-        sr, sg, sb, haveSecond = backdrop.r, backdrop.g, backdrop.b, true
-      end
-      if haveSecond then
-        return blendByteOracle(fr, sr, blend.eva, blend.evb),
-          blendByteOracle(fg, sg, blend.eva, blend.evb),
-          blendByteOracle(fb, sb, blend.eva, blend.evb)
+      if selected(secondBits, 5) then
+        return blendByteOracle(fr, backdrop.r, blend.eva, blend.evb),
+          blendByteOracle(fg, backdrop.g, blend.eva, blend.evb),
+          blendByteOracle(fb, backdrop.b, blend.eva, blend.evb)
       end
       return fr, fg, fb
-    elseif objClass > 0 then
-      return blendByteOracle(fr, outR, 6, 10), blendByteOracle(fg, outG, 6, 10), blendByteOracle(fb, outB, 6, 10)
     else
       return fr, fg, fb
     end
   elseif bgLayer >= 0 then
-    local firstLayer = -1
-    for layer = 1, 4 do
-      if firstLayer < 0 and selected(firstBits, layer - 1) then
-        local _, _, _, la = pixel(surfaces[layer], x, y)
-        if la > 0 then
-          firstLayer = layer
-        end
-      end
-    end
-    if firstLayer >= 0 then
-      local fr, fg, fb, _ = pixel(surfaces[firstLayer], x, y)
+    -- Winner-only first target: blend only when the foremost BG opts in.
+    -- The second is the immediate underlying pixel (OBJ just below when
+    -- present, else the next visible BG, else the backdrop).
+    if selected(firstBits, bgLayer - 1) then
+      local fr, fg, fb, _ = pixel(surfaces[bgLayer], x, y)
       fr = fadeByte(fr, bgFade.target.r, bgFade.coeff)
       fg = fadeByte(fg, bgFade.target.g, bgFade.coeff)
       fb = fadeByte(fb, bgFade.target.b, bgFade.coeff)
-      local secondLayer = -1
+      local objBelow = objPresent and not inside and objPri > bgPri
+      local secondPri, secondKind, secondLayer = 255, "backdrop", -1
+      if objBelow then
+        secondPri, secondKind = objPri, "obj"
+      end
       for layer = 1, 4 do
-        if layer ~= firstLayer and secondLayer < 0 and selected(secondBits, layer - 1) then
+        if layer ~= bgLayer then
           local _, _, _, la = pixel(surfaces[layer], x, y)
           if la > 0 then
-            secondLayer = layer
+            local pri = priorities[layer]
+            if pri > bgPri or (pri == bgPri and layer > bgLayer) then
+              if pri < secondPri then
+                secondPri, secondKind, secondLayer = pri, "bg", layer
+              end
+            end
           end
         end
       end
-      if secondLayer >= 0 then
-        local sr, sg, sb, _ = pixel(surfaces[secondLayer], x, y)
-        sr = fadeByte(sr, bgFade.target.r, bgFade.coeff)
-        sg = fadeByte(sg, bgFade.target.g, bgFade.coeff)
-        sb = fadeByte(sb, bgFade.target.b, bgFade.coeff)
-        return blendByteOracle(fr, sr, blend.eva, blend.evb),
-          blendByteOracle(fg, sg, blend.eva, blend.evb),
-          blendByteOracle(fb, sb, blend.eva, blend.evb)
+      if secondKind == "obj" then
+        if selected(secondBits, 4) then
+          local sr = fadeByte(or_, bgFade.target.r, bgFade.coeff)
+          local sg = fadeByte(og, bgFade.target.g, bgFade.coeff)
+          local sb = fadeByte(ob, bgFade.target.b, bgFade.coeff)
+          return blendByteOracle(fr, sr, blend.eva, blend.evb),
+            blendByteOracle(fg, sg, blend.eva, blend.evb),
+            blendByteOracle(fb, sb, blend.eva, blend.evb)
+        end
+        return fr, fg, fb
+      end
+      if secondKind == "bg" then
+        if selected(secondBits, secondLayer - 1) then
+          local sr, sg, sb, _ = pixel(surfaces[secondLayer], x, y)
+          sr = fadeByte(sr, bgFade.target.r, bgFade.coeff)
+          sg = fadeByte(sg, bgFade.target.g, bgFade.coeff)
+          sb = fadeByte(sb, bgFade.target.b, bgFade.coeff)
+          return blendByteOracle(fr, sr, blend.eva, blend.evb),
+            blendByteOracle(fg, sg, blend.eva, blend.evb),
+            blendByteOracle(fb, sb, blend.eva, blend.evb)
+        end
+        return fr, fg, fb
+      end
+      if selected(secondBits, 5) then
+        return blendByteOracle(fr, backdrop.r, blend.eva, blend.evb),
+          blendByteOracle(fg, backdrop.g, blend.eva, blend.evb),
+          blendByteOracle(fb, backdrop.b, blend.eva, blend.evb)
       end
       return fr, fg, fb
     end
@@ -4539,10 +4561,7 @@ function T.caught_results_paint_their_prepared_mark(scope)
     end
     local detailBg = assert(layer3, "the results information pane stages its entry background")
     local br, bgc, bb = pixel(detailBg.data, mark.x + part.x + dx, mark.y + part.y + dy)
-    Assert.isTrue(
-      br ~= er or bgc ~= eg or bb ~= eb,
-      "the entry background differs from the mark ink at the probe"
-    )
+    Assert.isTrue(br ~= er or bgc ~= eg or bb ~= eb, "the entry background differs from the mark ink at the probe")
     assertPixel(
       data,
       infoPane.origin.x + mark.x + part.x + dx,
@@ -5591,8 +5610,8 @@ function T.search_retract_rasterizes_its_moving_cells_without_a_settled_copy(sco
     end
     local settledView, _, settledPlan, settledData = drawCurrent()
     Assert.isTrue(
-      settledView.visual == nil or settledView.visual.bgCells == nil,
-      "the settled criteria publishes no retract cells"
+      settledView.visual == nil or settledView.visual.retract == nil,
+      "the settled criteria publishes no retract offset"
     )
     local settledPlacement = placementOf(settledPlan, "controls")
     press(controller, { { type = "activate", action = "search-run" } })
@@ -5606,7 +5625,7 @@ function T.search_retract_rasterizes_its_moving_cells_without_a_settled_copy(sco
         and type(feedback) == "table"
         and feedback.phase == "move"
         and type(view.visual) == "table"
-        and type(view.visual.bgCells) == "table"
+        and type(view.visual.retract) == "table"
         and (feedback.bodyTick or 0) >= 3
       then
         movedView = view
@@ -5617,32 +5636,23 @@ function T.search_retract_rasterizes_its_moving_cells_without_a_settled_copy(sco
       end
     end
     movedView = assert(movedView, "the successful search retracts through a cell move")
-    local dy = nil
-    for _, cell in pairs(assert(movedView.visual.bgCells, "the move publishes its source cells")) do
-      if type(cell) == "table" and type(cell.y) == "number" then
-        dy = cell.y
-        break
-      end
-    end
+    local retract = assert(movedView.visual.retract, "the move publishes its retract offset")
+    local dy = assert(retract.dy, "the retract carries its row displacement")
     Assert.isTrue(type(dy) == "number" and dy < 0 and dy % 8 == 0, "the move displaces whole tile rows up")
     Assert.isTrue(dy >= -160, "the probe runs before the retract commits")
     local movedFeedback = movedView.search ~= nil and movedView.search.feedback or nil
     local movedTick = type(movedFeedback) == "table" and movedFeedback.bodyTick or nil
-    Assert.equal(dy, -8 * assert(movedTick, "the move exposes its source tick"), "the rasterized rows follow the published cell offset")
+    Assert.equal(
+      dy,
+      -8 * assert(movedTick, "the move exposes its source tick"),
+      "the rasterized rows follow the published retract offset"
+    )
     local freshView, movedBundle, movedPlan, movedData = drawCurrent()
     movedView = freshView
     local movedAssets = assert(movedBundle, "the moved frame prepares its bundle")
     local movedPlacement = placementOf(movedPlan, "controls")
-    Assert.equal(
-      movedPlacement.origin.x,
-      settledPlacement.origin.x,
-      "the retract keeps its controls placement"
-    )
-    Assert.equal(
-      movedPlacement.origin.y,
-      settledPlacement.origin.y,
-      "the retract keeps its controls rows"
-    )
+    Assert.equal(movedPlacement.origin.x, settledPlacement.origin.x, "the retract keeps its controls placement")
+    Assert.equal(movedPlacement.origin.y, settledPlacement.origin.y, "the retract keeps its controls rows")
     local origin = settledPlacement.origin
     local layers = bgLayersFor(rig.cacheFs, rig.manifest, "search.criteria", "controls")
     local priorities = Renderer.layerPrioritiesOf(rig.manifest, "search.criteria", "controls")
@@ -5655,7 +5665,8 @@ function T.search_retract_rasterizes_its_moving_cells_without_a_settled_copy(sco
       local win = assert(rig.manifest.windows[item.key], "messaged windows stay authored")
       if win.pane == "controls" then
         exclusions[#exclusions + 1] = item.rect
-        exclusions[#exclusions + 1] = { x = item.rect.x, y = item.rect.y + dy, width = item.rect.width, height = item.rect.height }
+        exclusions[#exclusions + 1] =
+          { x = item.rect.x, y = item.rect.y + dy, width = item.rect.width, height = item.rect.height }
       end
     end
     for _, rect in ipairs(dynamicExclusions(settledView, movedAssets, "search.criteria", "controls")) do

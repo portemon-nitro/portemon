@@ -2691,14 +2691,19 @@ local function snapshotCompletionViews(self)
     end
   end
   -- While the nickname question waits for its answer, the prompt names
-  -- the decision instead of the settled terminal cue behind it.
+  -- the decision instead of the settled terminal cue behind it. The
+  -- prompt stays hidden until the restored fade completes, matching
+  -- the gated child view above.
   local completionPrompt = nil
   if self._completion ~= nil and self._outcomeDone and self._completion.stage == "question" then
-    completionPrompt = completionQuestionText(
-      self._manifest,
-      self._monCatalog,
-      self._completion.subject --[[@as table<string, unknown>]]
-    )
+    local gated = self._cardFade ~= nil and self._cardFade > 0 and self:_postCatchSpecimenActive()
+    if not gated then
+      completionPrompt = completionQuestionText(
+        self._manifest,
+        self._monCatalog,
+        self._completion.subject --[[@as table<string, unknown>]]
+      )
+    end
   end
   local buttonFeedback = nil
   local armed = self._armed
@@ -2958,7 +2963,13 @@ function BattleScreenState:_snapshot(borrowStatic)
     menuPulse = self._menuPulseBlend,
     battlers = battlers,
     bgScroll = self._scene:scroll(),
-    backgroundRaster = self._scene:hasBackground() and self._scene:backgroundRaster() or nil,
+    -- The nickname specimen scene replaces the battle main: no retired
+    -- background raster, terrain, trainer, HUD, or effects leak through
+    -- the centered portrait. The renderer paints black behind the single
+    -- specimen while the fade runs.
+    backgroundRaster = nicknameActive and nil
+      or (self._scene:hasBackground() and self._scene:backgroundRaster() or nil),
+    nicknameScene = nicknameActive == true,
     -- The specimen scene carries no live battle primitives: the old
     -- effect, particle, terrain, and opening actors retire with the
     -- battle main instead of lingering under the centered portrait.
@@ -2992,10 +3003,11 @@ function BattleScreenState:_snapshot(borrowStatic)
     -- While the encounter fade runs, draws sample the faded intro upload
     -- instead of the static lease; the upload names the same published
     -- frame as this snapshot, and release falls back to the lease.
-    introScene = self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil),
+    introScene = nicknameActive and nil
+      or (self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil)),
     terrainSprites = nicknameActive and {} or terrainSpritesView,
-    playerTrainer = type(latest) == "table" and latest.playerTrainer or nil,
-    foeTrainers = type(latest) == "table" and latest.foeTrainers or nil,
+    playerTrainer = nicknameActive and nil or (type(latest) == "table" and latest.playerTrainer or nil),
+    foeTrainers = nicknameActive and nil or (type(latest) == "table" and latest.foeTrainers or nil),
     levelUpStats = levelUpStats,
     menuLayers = {
       command = self._manifest.menus.command.screens,
@@ -3538,8 +3550,15 @@ function BattleScreenState:openCompletion(intent)
     -- paint over the parent's Yes/No controls while input falls
     -- through to the completion. The battlefield stays black through
     -- the nickname fade; the centered specimen handoff stays a
-    -- follow-up (repeat catches already enter this scene with no card).
+    -- follow-up. Repeat catches enter with no card, so start their
+    -- outgoing fade from lit here; first catches already banked black
+    -- through the card announcement.
     self:_disposeRegistrationChild()
+    if self._cardFade == nil then
+      self._cardFade = 0
+      self._restoredFadeArmed = false
+      self._cardFadeSub = 0
+    end
   end
   self:_invalidatePublishedView()
   return true
@@ -3958,6 +3977,12 @@ function BattleScreenState:_completionChildView(current)
     return self:_evolutionLane():view()
   end
   if completion.stage == "question" then
+    -- The native prompt waits for the restored fade: hide the Yes/No
+    -- rows and question text while the outgoing/restored coefficients
+    -- run, instead of publishing a visible prompt behind an input shield.
+    if self._cardFade ~= nil and self._cardFade > 0 and self:_postCatchSpecimenActive() then
+      return current
+    end
     local view = {
       kind = "naming",
       purpose = "nickname",
@@ -8793,21 +8818,25 @@ function BattleScreenState:updateFixed(dt)
     self:_disposeRegistrationChild()
   end
   self:_drainCompletion()
-  -- The restored scene fades back in only after a card retires: catches
-  -- without a card keep the immediate black scene and prompt, while a
-  -- retired card steps its black cover down one coefficient per four
-  -- source ticks before the nickname question accepts answers.
+  -- One explicit nickname phase per accepted source tick with shared
+  -- outgoing/restored semantics: repeat catches fade the retired battle
+  -- out to black, hold one black frame, then fade the centered specimen
+  -- scene back in one coefficient per four source ticks. First catches
+  -- already banked black through the card announcement, so they hold
+  -- and fade in directly. The prompt stays hidden until the fade
+  -- reaches zero; input follows the same gate.
   if
     self._registrationChild == nil
     and self._cardFade ~= nil
     and self._mode ~= "failed"
     and self:_completionQuestionActive()
   then
-    -- Hold the black handoff frame for one tick so the restored scene
-    -- starts from black; only then step the incoming fade one
-    -- coefficient per four source ticks, so the question stays gated
-    -- well past the first visible fade.
-    if not self._restoredFadeArmed then
+    if self._cardFade < 16 and not self._restoredFadeArmed then
+      self._cardFade = math.min(16, self._cardFade + sourceTicks)
+      if self._cardFade >= 16 then
+        self._cardFadeSub = 0
+      end
+    elseif not self._restoredFadeArmed then
       self._restoredFadeArmed = true
     else
       self._cardFadeSub = self._cardFadeSub + sourceTicks

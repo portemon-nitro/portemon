@@ -1017,8 +1017,18 @@ local function _compile(romFs, versionId, catalog, sink)
         backgroundRecord.variants.national = chromeRole
       end
       if entry.screen ~= nil and entry.screenPatch ~= nil then
-        local patchRole = "bg-" .. pageSlug(role) .. "-" .. entry.pane .. "-l" .. entry.layer .. "-single"
-        stageVariantImage(patchRole, entry.char, entry.screenPatch, entry.palette)
+        -- Single-form variant keeps the full base plane with the exact
+        -- native patch rect (NSCR100 at tile 16,16 size 16x4 over NSCR95)
+        -- composed through the shared cell path, not a standalone screen.
+        local patchRole = composedCellRole(
+          role,
+          entry.pane,
+          entry.layer,
+          entry.char,
+          entry.screen,
+          entry.palette,
+          { { screen = entry.screenPatch, x = 16, y = 16 } }
+        )
         backgroundRecord.variants = backgroundRecord.variants or {}
         backgroundRecord.variants.single = patchRole
       end
@@ -1209,9 +1219,9 @@ local function _compile(romFs, versionId, catalog, sink)
       -- the summary parks SUB2 behind the summary text, the entry detail
       -- parks SUB3 behind it. Other pages keep the empty map.
       priorityVariants = pagePriorityVariants(role, densePriorities),
-      -- Browser state records land here only with producer-staged art;
-      -- the registration popup keeps them empty.
-      bgCells = {},
+      -- Palette-flash patches land here only with producer-staged art;
+      -- the search retract replays its existing composed layers through
+      -- a single published offset instead of a generated cell inventory.
       bgFlashes = bgFlashes,
       cells = pageCells,
       sprites = pageSprites,

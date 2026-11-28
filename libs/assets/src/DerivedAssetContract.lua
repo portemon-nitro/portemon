@@ -739,16 +739,18 @@ DerivedAssetContract.pokegear = {
 -- priorities, every window carries source-resolved print geometry and
 -- palette bytes, and every footprint carries its native center anchor,
 -- so a stale pre-change cache without those records must fail readiness.
--- pokedex schema 5: every list page binds explicit native, foreign, and
+-- pokedex schema 6: every list page binds explicit native, foreign, and
 -- empty detail variants plus the results summary/detail priority switch,
 -- the area page binds the national-unlock variant, the forms page binds
--- the single-observed-form patch, and pages may carry finite moving-cell
--- (bgCells), palette-flash (bgFlashes), and priority-variant records, so
--- a stale v4 cache without those records must fail readiness.
+-- the composed single-observed-form patch (base plus exact NSCR100 rect),
+-- and pages carry palette-flash (bgFlashes) and priority-variant records.
+-- The retired generated cell inventory (bgCells) is absent; the search
+-- retract replays its composed layers through one published offset. A
+-- stale v5 cache without these records must fail readiness.
 DerivedAssetContract.pokedex = {
   cacheFormat = "pokedex-cache-v1",
   catalogSchema = "g4-pokedex-catalog-v2",
-  schema = "g4-pokedex-assets-v5",
+  schema = "g4-pokedex-assets-v6",
 }
 
 -- The Easy Chat family carries the semantic word data catalog (dictionary

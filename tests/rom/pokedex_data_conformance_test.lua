@@ -1426,12 +1426,33 @@ function T.details_backgrounds_bind_native_foreign_empty_and_summary_states(romF
     return roles
   end
   local gridRoles = boundRoles("grid", "information", 3)
+  local seenGrid = {}
+  for _, role in ipairs(gridRoles) do
+    seenGrid[role] = true
+  end
+  local distinctGrid = 0
+  for _ in pairs(seenGrid) do
+    distinctGrid = distinctGrid + 1
+  end
   Assert.isTrue(
-    #gridRoles >= 3,
-    versionId .. " binds distinct native, foreign, and empty details roles, found " .. #gridRoles
+    distinctGrid >= 3,
+    versionId .. " binds distinct native, foreign, and empty details roles, found " .. distinctGrid
   )
-  local resultsRoles = boundRoles("results", "information", 3)
-  Assert.isTrue(#resultsRoles >= 3, versionId .. " binds distinct summary and detail roles, found " .. #resultsRoles)
+  -- Results share the list detail backgrounds; the return-slot summary is
+  -- window content on the shared chrome, not a distinct BG role. Assert
+  -- the bound windows and priority switch instead of a role count.
+  local resultsPage = assert(manifest.pages.results, versionId .. " carries the results page")
+  local resultWindows = assert(resultsPage.windows, versionId .. " carries the results windows")
+  local windowSet = {}
+  for _, key in ipairs(resultWindows) do
+    windowSet[key] = true
+  end
+  Assert.isTrue(
+    windowSet["search.summary-caption-order"] == true,
+    versionId .. " binds the return-slot summary captions"
+  )
+  Assert.isTrue(windowSet["search.summary-value-order"] == true, versionId .. " binds the return-slot summary values")
+  Assert.isTrue(windowSet["grid.selected-number"] == true, versionId .. " binds the detail number window")
   local results = assert(manifest.pages.results, versionId .. " carries the results page")
   local priorityVariants = assert(results.priorityVariants, versionId .. " carries the results priority variants")
   local function informationVector(state)

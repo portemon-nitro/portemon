@@ -612,12 +612,18 @@ end
 ---@return { firstIndex: integer, yOffset: integer, entries: { index: integer, dexNumber: integer?, species: string?, seen: boolean, caught: boolean, returnToSearch: boolean }[] } detached grid buffer of thirty semantic entries
 function PokedexController:_gridBufferAt(pageIndex)
   local order = self:_activeOrder()
+  local length = self:_sparseLength()
   local firstIndex = pageIndex * PokedexController.RESULT_SLOTS
   local entries = {}
   for position = 1, 30 do
     local global = firstIndex + position - 1
     local key = order[global + 1]
-    if type(key) == "string" and tryDex(self._dex, "isSeen", key) == true then
+    -- Numbers exist only inside the sparse visible extent; beyond the
+    -- highest seen entry there is no number even when the order still
+    -- names an unseen key. Holes inside keep their number.
+    if global >= length then
+      entries[#entries + 1] = { index = global, seen = false, caught = false, returnToSearch = false }
+    elseif type(key) == "string" and tryDex(self._dex, "isSeen", key) == true then
       entries[#entries + 1] = {
         index = global,
         dexNumber = global + 1,
@@ -776,6 +782,27 @@ function PokedexController:_gridSlotSpecies(global)
     return key
   end
   return nil
+end
+
+---@param global integer zero-based grid slot
+---@return boolean valid true while the slot lies inside the sparse visible extent
+function PokedexController:_isValidGridSlot(global)
+  if type(global) ~= "number" or global < 0 or global % 1 ~= 0 then
+    return false
+  end
+  return global < self:_sparseLength()
+end
+
+---@param global integer zero-based results slot
+---@return boolean valid true while the slot names the return panel or a result row
+function PokedexController:_isValidResultsSlot(global)
+  if type(global) ~= "number" or global < 0 or global % 1 ~= 0 then
+    return false
+  end
+  if global == 0 then
+    return true
+  end
+  return global >= 1 and global <= #self._results
 end
 
 function PokedexController:_refreshGridSelection()
@@ -4370,14 +4397,34 @@ local function projectEntryObjects(self, objects, pageKey)
   end
 end
 
----@param buffer table<string, unknown>? staged grid or results buffer with thirty entries
----@param tick integer? accepted turn steps behind the projection, nil while settled
+---@param buffer table<string, unknown> source buffer behind the turn
+---@param tick integer? accepted turn tick behind the row position
 ---@param direction integer? turn direction, 1 for the next page, -1 for the previous
+---@param destBuffer table<string, unknown>? destination buffer behind recycled rows
 ---@return { x: integer, y: integer, entry: table<string, unknown>? }[] thirty native slot records
-function PokedexController:_nativeSlots(buffer, tick, direction)
+function PokedexController:_nativeSlots(buffer, tick, direction, destBuffer)
   local entries = {}
   if type(buffer) == "table" and type(buffer.entries) == "table" then
     entries = buffer.entries
+  end
+  local sourceFirst = 0
+  if type(buffer) == "table" and type(buffer.firstIndex) == "number" then
+    sourceFirst = buffer.firstIndex
+  end
+  local byIndex = {}
+  for _, entry in ipairs(entries) do
+    if type(entry) == "table" and type(entry.index) == "number" then
+      byIndex[entry.index] = entry
+    end
+  end
+  if type(destBuffer) == "table" and type(destBuffer.entries) == "table" then
+    for _, entry in
+      ipairs(destBuffer.entries --[[@as table[] ]])
+    do
+      if type(entry) == "table" and type(entry.index) == "number" and byIndex[entry.index] == nil then
+        byIndex[entry.index] = entry
+      end
+    end
   end
   local steps = 0
   if type(tick) == "number" and tick > 0 then
@@ -4390,14 +4437,32 @@ function PokedexController:_nativeSlots(buffer, tick, direction)
     local row = math.floor((index - 1) / 5)
     local x = 48 + 40 * column
     local y = 24 + 40 * row
+    -- Native page turns recycle the 30-slot ring: a row scrolling past
+    -- the edge rebinds to the preceding/succeeding entries, not the stale
+    -- identities it carried. Track wraps so the wrapped row resolves to
+    -- its destination global (source row +/- one full ring of 30).
+    local wraps = 0
     for _ = 1, steps do
       if backward then
-        y = ((y + 8 + 16) % 240) - 16
+        local next = ((y + 8 + 16) % 240) - 16
+        if next > y and y >= 200 then
+          wraps = wraps - 1
+        end
+        y = next
       else
-        y = ((y - 8 + 16) % 240) - 16
+        local next = ((y - 8 + 16) % 240) - 16
+        if next > y and y <= 0 then
+          wraps = wraps + 1
+        end
+        y = next
       end
     end
-    slots[index] = { x = x, y = y, entry = entries[index] }
+    local global = sourceFirst + (index - 1) + wraps * 30
+    local entry = byIndex[global]
+    if entry == nil then
+      entry = entries[index]
+    end
+    slots[index] = { x = x, y = y, entry = entry }
   end
   return slots
 end
@@ -4408,8 +4473,22 @@ function PokedexController:_detailVariant(selection)
   if self._page == "results" and self._pageIndex == 0 and self._cursor == 0 then
     return "summary"
   end
-  if type(selection.species) ~= "string" then
+  -- Validity follows the absolute list extent, knowledge stays
+  -- independent: an unseen hole inside the sparse list keeps the normal
+  -- details background, only slots beyond the extent use the empty end.
+  local valid = true
+  if self._page == "grid" then
+    local global = self._pageIndex * PokedexController.RESULT_SLOTS + self._cursor
+    valid = self:_isValidGridSlot(global)
+  elseif self._page == "results" then
+    local global = self._pageIndex * PokedexController.RESULT_SLOTS + self._cursor
+    valid = self:_isValidResultsSlot(global)
+  end
+  if valid ~= true then
     return "empty"
+  end
+  if type(selection.species) ~= "string" then
+    return "native"
   end
   if selection.language ~= self._nativeLanguage then
     return "foreign"
@@ -4423,15 +4502,13 @@ function PokedexController:view()
   local caught = tryDex(self._dex, "countCaught", self._mode)
   local feedback = self._feedback
   local informationClip = type(feedback) == "table" and feedback.phase == "move" or false
-  -- The successful search retract carries the source summary cells one
-  -- tile row per accepted update: a finite semantic cell state the
-  -- renderer consumes, never a whole-pane translation.
-  local bgCells = nil
+  -- The successful search retract slides its already-composed MAIN layers
+  -- up one tile row per accepted update while the information clip gates
+  -- OBJ: a single published offset over the existing composition,
+  -- never a generated cell inventory.
+  local retract = nil
   if type(feedback) == "table" and feedback.phase == "move" then
-    bgCells = {}
-    for _, id in ipairs({ "summary-9", "summary-10", "summary-11", "summary-12" }) do
-      bgCells[id] = { visible = true, x = 0, y = -8 * feedback.tick, variant = "normal" }
-    end
+    retract = { tick = feedback.tick, dy = -8 * feedback.tick }
   end
   -- The results priority switch follows the same slot state: the search
   -- summary parks SUB2 behind the summary text, the entry detail parks
@@ -4460,7 +4537,7 @@ function PokedexController:view()
       barOffset = 0,
       paletteFades = self:_paletteFades(),
       informationClip = informationClip,
-      bgCells = bgCells,
+      retract = retract,
       priorityVariant = priorityVariant,
       blend = self:_blendView(),
       flash = self:_flashView(),
@@ -4491,7 +4568,7 @@ function PokedexController:view()
       lastPage = self:_gridLastPage(),
       cursor = self._cursor,
       buffers = buffers,
-      nativeSlots = self:_nativeSlots(buffers[1], turnTick, turnDirection),
+      nativeSlots = self:_nativeSlots(buffers[1], turnTick, turnDirection, buffers[2]),
       scrollbar = self:_scrollbar(self:_sparseLength(), self:_gridLastPage(), self._pageIndex),
       turn = turn,
     }
@@ -4534,7 +4611,7 @@ function PokedexController:view()
       lastPage = self:_resultsLastPage(),
       cursor = self._cursor,
       buffers = buffers,
-      nativeSlots = self:_nativeSlots(buffers[1], turnTick, turnDirection),
+      nativeSlots = self:_nativeSlots(buffers[1], turnTick, turnDirection, buffers[2]),
       scrollbar = self:_scrollbar(#self._results + 1, self:_resultsLastPage(), self._pageIndex),
       turn = turn,
     }

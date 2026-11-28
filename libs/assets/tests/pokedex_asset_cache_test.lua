@@ -232,7 +232,7 @@ local function fixtureManifest(catalog)
   local pictures = { backYOffset = {} }
   pictures.backYOffset[MonCache.portraitSelector("custom.alpha", 0, "male", false, "back")] = 4
   return {
-    schema = "g4-pokedex-assets-v5",
+    schema = "g4-pokedex-assets-v6",
     versionId = "heartgold",
     fonts = { body = 0, header = 4 },
     pages = pages,
@@ -381,7 +381,7 @@ function T.separate_data_and_presentation_scopes_publish_and_read_independently(
   local PokedexCacheWriter, PokedexCache, DerivedAssetContract = requireProduction()
   Assert.deepEqual(
     DerivedAssetContract.pokedex,
-    { cacheFormat = "pokedex-cache-v1", catalogSchema = "g4-pokedex-catalog-v2", schema = "g4-pokedex-assets-v5" },
+    { cacheFormat = "pokedex-cache-v1", catalogSchema = "g4-pokedex-catalog-v2", schema = "g4-pokedex-assets-v6" },
     "the contract names the exact pokedex family identities"
   )
   Assert.equal(PokedexCache.dir(), "data/generated/pokedex", "the pokedex data directory is stable")
@@ -436,7 +436,7 @@ function T.separate_data_and_presentation_scopes_publish_and_read_independently(
   )
   Assert.equal(
     PokedexCache.loadManifest(cacheFs).schema,
-    "g4-pokedex-assets-v5",
+    "g4-pokedex-assets-v6",
     "the loaded manifest keeps its schema identity"
   )
 end
@@ -807,7 +807,7 @@ function T.presentation_schema_carries_the_browser_variant_revision()
   local _, _, DerivedAssetContract = requireProduction()
   Assert.equal(
     DerivedAssetContract.pokedex.schema,
-    "g4-pokedex-assets-v5",
+    "g4-pokedex-assets-v6",
     "the contract names the browser-variant presentation schema"
   )
   Assert.equal(
@@ -823,7 +823,7 @@ function T.presentation_schema_carries_the_browser_variant_revision()
   local PokedexAssetSchema = assert(require("libs.assets.src.PokedexAssetSchema"))
   local catalog = fixtureCatalog()
   local manifest = fixtureManifest(catalog)
-  manifest.schema = "g4-pokedex-assets-v5"
+  manifest.schema = "g4-pokedex-assets-v6"
   Assert.notNil(PokedexAssetSchema.validateManifest(manifest, catalog), "a v5-stamped manifest validates structurally")
 end
 
