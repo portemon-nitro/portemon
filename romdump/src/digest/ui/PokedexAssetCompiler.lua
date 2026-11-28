@@ -1051,7 +1051,13 @@ local function _compile(romFs, versionId, catalog, sink)
       if type(spec.layer) ~= "number" or spec.layer < 0 or spec.layer > 3 then
         error("pokedex flash patch names an invalid BG layer: " .. role, 0)
       end
-      local patchKey = spec.char .. ":" .. spec.screen .. ":" .. spec.palette .. ":flash" .. tostring(spec.flashBank)
+      local patchKey = spec.char
+        .. ":"
+        .. tostring(spec.screen)
+        .. ":"
+        .. spec.palette
+        .. ":flash"
+        .. tostring(spec.flashBank)
       local patchRole = flashPatchRoles[patchKey]
       if patchRole == nil then
         patchRole = "bg-" .. pageSlug(role) .. "-" .. spec.pane .. "-l" .. spec.layer .. "-flash"
@@ -1059,25 +1065,43 @@ local function _compile(romFs, versionId, catalog, sink)
         if flashChar == nil or flashChar.depth ~= 3 then
           error("pokedex flash patch references an unusable character member: " .. role, 0)
         end
-        local flashScreen = screensByMember[spec.screen]
-        if flashScreen == nil then
-          error("pokedex flash patch references an unknown screen member: " .. role, 0)
-        end
         local flashPalette = palettes[spec.palette]
         if flashPalette == nil then
           error("pokedex flash patch references an unknown palette member: " .. role, 0)
         end
-        local rowPalette = {}
-        for _, tileRow in ipairs(spec.bankRows or {}) do
-          if type(tileRow) ~= "number" or tileRow < 0 or tileRow >= math.floor(flashScreen.height / 8) then
-            error("pokedex flash patch names a tile row outside its screen: " .. role, 0)
+        if spec.screen == nil then
+          -- Fill-layer flash (MAIN BG1 button/tab rects over cleared
+          -- tilemaps): stage the tile-0 fill in the flash bank so the
+          -- renderer clip shows the bank-swapped rect.
+          if type(spec.flashBank) ~= "number" or spec.flashBank < 0 or spec.flashBank % 1 ~= 0 then
+            error("pokedex fill flash names no palette bank: " .. role, 0)
           end
-          rowPalette[tileRow] = spec.flashBank
+          local bankColors = {}
+          for index = 1, 16 do
+            local color = flashPalette[spec.flashBank * 16 + index]
+            if color == nil then
+              error("pokedex fill flash bank exceeds its palette: " .. role, 0)
+            end
+            bankColors[index] = color
+          end
+          stageImage(patchRole, renderTileFill(flashChar.tiles:sub(1, 32), bankColors))
+        else
+          local flashScreen = screensByMember[spec.screen]
+          if flashScreen == nil then
+            error("pokedex flash patch references an unknown screen member: " .. role, 0)
+          end
+          local rowPalette = {}
+          for _, tileRow in ipairs(spec.bankRows or {}) do
+            if type(tileRow) ~= "number" or tileRow < 0 or tileRow >= math.floor(flashScreen.height / 8) then
+              error("pokedex flash patch names a tile row outside its screen: " .. role, 0)
+            end
+            rowPalette[tileRow] = spec.flashBank
+          end
+          stageImage(
+            patchRole,
+            renderScreenMap(flashChar.tiles, flashChar.tileCount, flashPalette, flashScreen, patchRole, rowPalette)
+          )
         end
-        stageImage(
-          patchRole,
-          renderScreenMap(flashChar.tiles, flashChar.tileCount, flashPalette, flashScreen, patchRole, rowPalette)
-        )
         flashPatchRoles[patchKey] = patchRole
       end
       for _, field in ipairs({ "x", "y", "width", "height" }) do
