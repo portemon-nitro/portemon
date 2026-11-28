@@ -3795,16 +3795,10 @@ function T.grid_page_turn_rebinds_recycled_rows_to_destination_identities()
   end
   Assert.equal(controller:view().grid.page, 1, "the forward turn commits page one")
   press(controller, { { type = "l" } })
-  local moved = nil
-  for _ = 1, 20 do
-    tick(controller, {})
-    local view = controller:view()
-    if view.grid.page == 1 and view.grid.turn ~= nil and view.grid.turn.tick >= 1 then
-      moved = view
-      break
-    end
-  end
-  moved = assert(moved, "the backward turn exposes its first wrapped frame")
+  tick(controller, {})
+  local moved = controller:view()
+  assert(moved.grid.page == 1, "the backward turn holds its source page")
+  assert(moved.grid.turn ~= nil, "the backward turn exposes its first wrapped frame")
   local slots = assert(moved.grid.nativeSlots, "the backward turn projects its slots")
   local topRow = {}
   for _, slot in ipairs(slots) do

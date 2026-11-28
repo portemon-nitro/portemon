@@ -4445,7 +4445,7 @@ function PokedexController:_nativeSlots(buffer, tick, direction, destBuffer)
     for _ = 1, steps do
       if backward then
         local next = ((y + 8 + 16) % 240) - 16
-        if next > y and y >= 200 then
+        if next < y and y >= 200 then
           wraps = wraps - 1
         end
         y = next
