@@ -5799,27 +5799,36 @@ function T.pressed_search_control_keeps_its_tile_pattern_instead_of_white_cover(
     press(controller, { { type = "y" } })
     idle(controller, 20)
     Assert.equal(controller:view().page, "search", "the search criteria open before the flash")
+    local function drawView(view)
+      local demand = browserDemandFor(Renderer, view)
+      seedPortraits(pool, rig.cacheFs, rig.monCatalog, demand, true)
+      local lease = rig.owner:acquire({ purpose = "browser" })
+      local assets = prepareReady(rig, lease, demand)
+      local measurement = measurementFor("dualDisplay")
+      local plan = resolvePlan(Interface.browser(), measurement, planViewOf(view))
+      local data = drawPlan(
+        scope,
+        plan,
+        { graphics = love.graphics, renderer = assets.renderer },
+        preparedBrowserView(view, assets),
+        measurement.width,
+        measurement.height
+      )
+      local placement = placementOf(plan, "controls")
+      lease:release()
+      return data, placement
+    end
+    local baseData, basePlacement = drawView(controller:view())
     press(controller, { { type = "activate", action = "search-reset" } })
     Assert.isTrue(controller:view().visual.flash.active, "the pressed reset control raises its flash")
     local view = controller:view()
-    local demand = browserDemandFor(Renderer, view)
-    seedPortraits(pool, rig.cacheFs, rig.monCatalog, demand, true)
-    local lease = rig.owner:acquire({ purpose = "browser" })
-    local assets = prepareReady(rig, lease, demand)
-    local measurement = measurementFor("dualDisplay")
-    local plan = resolvePlan(Interface.browser(), measurement, planViewOf(view))
-    local data = drawPlan(
-      scope,
-      plan,
-      { graphics = love.graphics, renderer = assets.renderer },
-      preparedBrowserView(view, assets),
-      measurement.width,
-      measurement.height
-    )
-    lease:release()
-    local placement = placementOf(plan, "controls")
+    local data, placement = drawView(view)
+    Assert.equal(placement.origin.x, basePlacement.origin.x, "the flash keeps its controls placement")
+    Assert.equal(placement.origin.y, basePlacement.origin.y, "the flash keeps its controls rows")
     local colors = {}
     local distinct = 0
+    local changed = 0
+    local outsideSame = true
     for y = 160, 191 do
       for x = 0, 79 do
         local r, g, b = pixel(data, placement.origin.x + x, placement.origin.y + y)
@@ -5828,9 +5837,44 @@ function T.pressed_search_control_keeps_its_tile_pattern_instead_of_white_cover(
           colors[key] = true
           distinct = distinct + 1
         end
+        local br, bg, bb = pixel(baseData, basePlacement.origin.x + x, basePlacement.origin.y + y)
+        if r ~= br or g ~= bg or b ~= bb then
+          changed = changed + 1
+        end
+      end
+    end
+    -- Pixels outside the native button rect stay identical while the
+    -- flash runs: the bank mutation never leaks past its tile rect.
+    for _, probe in ipairs({ { x = 81, y = 160 }, { x = 0, y = 159 }, { x = 0, y = 192 - 1 + 1 } }) do
+      if probe.y >= 0 and probe.y < 192 then
+        local r, g, b = pixel(data, placement.origin.x + probe.x, placement.origin.y + probe.y)
+        local br, bg, bb = pixel(baseData, basePlacement.origin.x + probe.x, basePlacement.origin.y + probe.y)
+        if r ~= br or g ~= bg or b ~= bb then
+          outsideSame = false
+        end
       end
     end
     Assert.isTrue(distinct > 4, "the flashed reset button keeps its tile pattern with " .. distinct .. " inks")
+    Assert.isTrue(changed > 0, "the flash visibly changes its native rect against the base art")
+    Assert.isTrue(outsideSame, "the flash leaves pixels outside its rect unchanged")
+    idle(controller, 6)
+    Assert.isTrue(controller:view().visual.flash.active ~= true, "the flash retires after its ticks")
+    local restoredData, restoredPlacement = drawView(controller:view())
+    local restoredSame = true
+    for y = 160, 191 do
+      for x = 0, 79 do
+        local r, g, b = pixel(restoredData, restoredPlacement.origin.x + x, restoredPlacement.origin.y + y)
+        local br, bg, bb = pixel(baseData, basePlacement.origin.x + x, basePlacement.origin.y + y)
+        if r ~= br or g ~= bg or b ~= bb then
+          restoredSame = false
+          break
+        end
+      end
+      if not restoredSame then
+        break
+      end
+    end
+    Assert.isTrue(restoredSame, "the retired flash restores the exact base art")
     controller:dispose()
     rig.owner:release()
     Assert.equal(pool:stats().outstandingLeases, 0, "the journey returns every borrowed interest")
