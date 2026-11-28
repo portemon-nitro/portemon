@@ -859,6 +859,8 @@ end
 
 -- Lance's departure publishes the Dragonite model and prepared 2D trainer/
 -- flyer resources. Every image belongs to the effect bundle's texture root.
+-- Sequences 1 and 3 are required states of one sprite; each frame owns its
+-- own duration so the runtime clock cannot drift from a parallel array.
 ---@param definition table<string, unknown>
 ---@param kind string
 ---@return boolean
@@ -866,17 +868,11 @@ local function validLanceDepartureDefinition(definition, kind)
   if type(definition) ~= "table" or type(definition.model) ~= "table" or type(definition.clipIds) ~= "table" then
     return false
   end
-  if #definition.clipIds == 0 or type(definition.trainer) ~= "table" or type(definition.trainer.frames) ~= "table" then
-    return false
-  end
-  if type(definition.trainerFrameDurations) ~= "table" or type(definition.flyer) ~= "table" then
-    return false
-  end
-  if #definition.trainer.frames == 0 or #definition.trainer.frames ~= #definition.trainerFrameDurations then
+  if #definition.clipIds == 0 or type(definition.trainerSequences) ~= "table" or type(definition.flyer) ~= "table" then
     return false
   end
   local texturePath = "^assets/generated/field/effects/textures/([0-9a-f]+)%.png$"
-  local function validImage(image, duration)
+  local function validFrame(image)
     return type(image) == "table"
       and type(image.path) == "string"
       and image.path:match(texturePath) ~= nil
@@ -886,10 +882,36 @@ local function validLanceDepartureDefinition(definition, kind)
       and image.height > 0
       and finiteNumber(image.offsetX)
       and finiteNumber(image.offsetY)
-      and (duration == nil or (finiteNumber(duration) and duration >= 0 and duration % 1 == 0))
+      and finiteNumber(image.duration)
+      and image.duration >= 0
+      and image.duration % 1 == 0
   end
-  for index, frame in ipairs(definition.trainer.frames) do
-    if not validImage(frame, definition.trainerFrameDurations[index]) then
+  local function validSequence(record)
+    if type(record) ~= "table" or type(record.frames) ~= "table" or #record.frames == 0 then
+      return false
+    end
+    if record.playMode ~= nil and record.playMode ~= "forward" and record.playMode ~= "forward_loop" then
+      return false
+    end
+    if record.loopStartFrameIdx ~= nil then
+      if
+        not finiteNumber(record.loopStartFrameIdx)
+        or record.loopStartFrameIdx < 0
+        or record.loopStartFrameIdx % 1 ~= 0
+        or record.loopStartFrameIdx >= #record.frames
+      then
+        return false
+      end
+    end
+    for _, frame in ipairs(record.frames) do
+      if not validFrame(frame) then
+        return false
+      end
+    end
+    return true
+  end
+  for _, sequence in ipairs({ 1, 3 }) do
+    if not validSequence(definition.trainerSequences[sequence]) then
       return false
     end
   end
@@ -899,7 +921,16 @@ local function validLanceDepartureDefinition(definition, kind)
     end
   end
   assert(kind ~= nil, "Lance departure validation names its kind")
-  return validImage(definition.flyer, nil)
+  local flyer = definition.flyer
+  return type(flyer) == "table"
+    and type(flyer.path) == "string"
+    and flyer.path:match(texturePath) ~= nil
+    and finiteNumber(flyer.width)
+    and flyer.width > 0
+    and finiteNumber(flyer.height)
+    and flyer.height > 0
+    and finiteNumber(flyer.offsetX)
+    and finiteNumber(flyer.offsetY)
 end
 
 -- The Arceus montage: the source's closed timeline, its own layers and one
@@ -1261,9 +1292,15 @@ function FieldEffectAssetCache.isReady(cacheFs, expectedMarker)
       end
     end
     if kind == "lance_departure" then
-      for _, frame in ipairs(definition.trainer.frames) do
-        if not cacheFs:exists(frame.path) then
+      for _, sequence in ipairs({ 1, 3 }) do
+        local record = type(definition.trainerSequences) == "table" and definition.trainerSequences[sequence]
+        if type(record) ~= "table" or type(record.frames) ~= "table" or #record.frames == 0 then
           return false
+        end
+        for _, frame in ipairs(record.frames) do
+          if type(frame) ~= "table" or not cacheFs:exists(frame.path) then
+            return false
+          end
         end
       end
       if not cacheFs:exists(definition.flyer.path) then

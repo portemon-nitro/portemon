@@ -41,6 +41,9 @@ local function warpsDouble()
     beginFlyWarp = function(self)
       calls.fly = (calls.fly or 0) + 1
     end,
+    beginTeleportWarp = function(self)
+      calls.teleport = (calls.teleport or 0) + 1
+    end,
     startWarp = function(self, target)
       calls.start = calls.start + 1
       self.started = target
@@ -176,6 +179,22 @@ function T.beginning_a_teleport_rewrites_the_special_spawn_after_the_warp_starts
   Assert.equal(#written, 1, "the special spawn is rewritten exactly once")
   Assert.equal(written[1].map, "MAP_NEW_BARK", "the rewritten record is the cited special spawn")
   Assert.equal(written[1].direction, "south", "special spawn records always face south")
+end
+
+function T.teleport_marks_its_own_roamer_form_while_dig_stays_ordinary()
+  local teleWarps, teleCalls = warpsDouble()
+  local teleWorld = worldWith(teleWarps, {
+    destinationFor = function()
+      return { map = "MAP_ROUTE_46", fieldX = 628, fieldZ = 329 }
+    end,
+    specialFor = function()
+      return { map = "MAP_NEW_BARK", fieldX = 695, fieldZ = 397, warpId = -1, direction = "south" }
+    end,
+  }, { setSpecialSpawn = function() end })
+  local teleDestination = teleWorld:planReturn("teleport", contextWith(), travelWith(nil))
+  teleWorld:beginReturnWarp({ kind = "teleport", destination = teleDestination })
+  Assert.equal(teleCalls.teleport, 1, "teleport marks its own transition form")
+  Assert.isNil(teleCalls.fly, "teleport never marks the fly form")
 end
 
 function T.plan_return_teleport_with_an_uncited_spawn_fails_loudly()

@@ -55,13 +55,6 @@ local function copyVector(vector)
   return { x = vector.x, y = vector.y, z = vector.z }
 end
 
-local function checkDurations(durations)
-  assert(type(durations) == "table" and #durations > 0, "trainer animation needs its frame durations")
-  for _, duration in ipairs(durations) do
-    assert(type(duration) == "number" and duration >= 0 and duration % 1 == 0, "trainer frame duration is invalid")
-  end
-end
-
 local function trainerBase(screenOffset)
   return {
     x = LanceDepartureEffect.TRAINER_ORIGIN_X + screenOffset.x,
@@ -79,8 +72,7 @@ end
 ---@class LanceDepartureEffect.Options
 ---@field model table<string, unknown> presented model handle
 ---@field clipIds string[] source Dragonite animation clip ids (joint first, color second)
----@field trainerFrameDurations integer[] source trainer sequence-1 frame durations
----@field trainerSequences table<integer, integer[]>? native seq -> frame durations (1 and 3)
+---@field trainerSequences table<integer, { frames: { duration: integer }[], playMode: string?, loopStartFrameIdx: integer? }> native seq -> recorded frames (1 and 3 required)
 ---@field screenOffset { x: number, z: number }? source object offset from the player
 ---@field onDispose (fun())? releases the presentation's prepared sprite resources
 
@@ -95,31 +87,49 @@ end
 ---@field private _flyTransfer { active: boolean, ready: boolean, ticks: integer }
 ---@field private _trainer { visible: boolean, sequence: integer, frame: integer, elapsed: integer, x: number, y: number, scale: number, rotation: number }
 ---@field private _trainerSequences table<integer, integer[]>
+---@field private _trainerPlayback table<integer, { playMode: string, loopStart: integer }>
 ---@field private _screenOffset { x: number, z: number }
 ---@field private _onDispose (fun())?
 ---@field private _disposed boolean
 ---@field private _flyer table<string, unknown>?
+---@param options LanceDepartureEffect.Options
+---@return LanceDepartureEffect
 function LanceDepartureEffect.new(options)
   assert(type(options) == "table" and options.model, "the departure effect needs its model handle")
   assert(type(options.clipIds) == "table" and #options.clipIds > 0, "the departure effect needs its model clips")
-  assert(
-    type(options.trainerFrameDurations) == "table" and #options.trainerFrameDurations > 0,
-    "the departure effect needs its trainer animation"
-  )
-  checkDurations(options.trainerFrameDurations)
-  local sequences = {}
-  sequences[LanceDepartureEffect.TRAINER_SWOOP_SEQUENCE] = options.trainerFrameDurations
-  if type(options.trainerSequences) == "table" then
-    for seq, durations in pairs(options.trainerSequences) do
-      assert(type(seq) == "number" and seq % 1 == 0, "trainer sequence id is invalid")
-      -- A sequence the ROM decodes as empty carries no frames to publish;
-      -- the leaf keeps the swoop sequence so the pickup switch stays a
-      -- fallback instead of a construction fault.
-      if type(durations) == "table" and #durations > 0 then
-        checkDurations(durations)
-        sequences[seq] = durations
-      end
+  -- The single authoritative trainer contract: sequences 1 and 3 are required
+  -- states of one sprite, each frame owning its duration. Both the presented
+  -- and headless compositions forward the generated record unchanged, so no
+  -- parallel duration array or legacy fallback can drift between compositions.
+  local raw = options.trainerSequences
+  assert(type(raw) == "table", "the departure effect needs its trainer sequences")
+  local sequences, playback = {}, {}
+  for _, seq in ipairs({ LanceDepartureEffect.TRAINER_SWOOP_SEQUENCE, LanceDepartureEffect.TRAINER_PICKUP_SEQUENCE }) do
+    local record = raw[seq]
+    assert(type(record) == "table", "the departure is missing trainer sequence " .. seq)
+    local frames = record.frames
+    assert(type(frames) == "table" and #frames > 0, "trainer sequence " .. seq .. " needs its frames")
+    local durations = {}
+    for index, frame in ipairs(frames) do
+      local duration = type(frame) == "table" and frame.duration or frame
+      assert(
+        type(duration) == "number" and duration >= 0 and duration % 1 == 0,
+        "trainer sequence " .. seq .. " frame " .. index .. " duration is invalid"
+      )
+      durations[#durations + 1] = duration
     end
+    local playMode = record.playMode or "forward_loop"
+    assert(
+      playMode == "forward" or playMode == "forward_loop",
+      "trainer sequence " .. seq .. " play mode is unsupported: " .. tostring(playMode)
+    )
+    local loopStart = record.loopStartFrameIdx or 0
+    assert(
+      type(loopStart) == "number" and loopStart % 1 == 0 and loopStart >= 0 and loopStart < #durations,
+      "trainer sequence " .. seq .. " loop start is invalid"
+    )
+    sequences[seq] = durations
+    playback[seq] = { playMode = playMode, loopStart = loopStart + 1 }
   end
   local screenOffset = options.screenOffset or { x = 0, z = 0 }
   assert(type(screenOffset.x) == "number" and type(screenOffset.z) == "number", "departure screen offset is invalid")
@@ -144,6 +154,7 @@ function LanceDepartureEffect.new(options)
       rotation = 0,
     },
     _trainerSequences = sequences,
+    _trainerPlayback = playback,
     _screenOffset = screenOffset,
     _onDispose = options.onDispose,
     _disposed = false,
@@ -169,14 +180,12 @@ function LanceDepartureEffect:createTrainer()
 end
 
 -- Switch the trainer sprite to a source animation sequence, restarting its
--- frame clock exactly like Sprite_SetAnimCtrlSeq.
+-- frame clock exactly like Sprite_SetAnimCtrlSeq. The requested sequence
+-- must be one of the published source sequences; there is no fallback
+-- image or clock.
 ---@param sequence integer native trainer animation sequence
 function LanceDepartureEffect:setTrainerSequence(sequence)
-  local durations = self._trainerSequences[sequence]
-  if durations == nil then
-    durations = self._trainerSequences[LanceDepartureEffect.TRAINER_SWOOP_SEQUENCE]
-  end
-  assert(durations ~= nil, "the departure owns no trainer animation")
+  assert(self._trainerSequences[sequence] ~= nil, "the departure owns no trainer sequence " .. tostring(sequence))
   self._trainer.sequence = sequence
   self._trainer.frame = 1
   self._trainer.elapsed = 0
@@ -239,7 +248,6 @@ function LanceDepartureEffect:createFlyer()
     y = base.y,
     visible = false,
     trainerOffsetY = 0,
-    timer = 0,
   }
 end
 
@@ -258,7 +266,6 @@ function LanceDepartureEffect:startPickup()
   flyer.angle = 225
   flyer.rotation = 315
   flyer.scale = 1.25
-  flyer.timer = 0
   flyer.x = base.x + math.cos(radians(315)) * flyer.distance
   flyer.y = base.y + math.sin(radians(225)) * flyer.distance
   flyer.visible = true
@@ -277,18 +284,25 @@ end
 
 local function currentTrainerDurations(effect)
   local durations = effect._trainerSequences[effect._trainer.sequence]
-  if durations == nil then
-    durations = effect._trainerSequences[LanceDepartureEffect.TRAINER_SWOOP_SEQUENCE]
-  end
-  return assert(durations, "the departure owns no trainer animation")
+  return assert(durations, "the departure owns no trainer sequence " .. tostring(effect._trainer.sequence))
 end
 
+local function currentTrainerPlayback(effect)
+  local playback = effect._trainerPlayback[effect._trainer.sequence]
+  return assert(playback, "the departure owns no trainer sequence " .. tostring(effect._trainer.sequence))
+end
+
+-- Source NNS G2D playback: forward plays once and holds its last frame,
+-- forward_loop wraps to the recorded loop start. Stock sequences 1 and 3 are
+-- single-frame forward play from loop start 0, so both readings coincide;
+-- multi-frame fixtures exercise the loop path explicitly.
 local function advanceTrainer(effect)
   local trainer = effect._trainer
   if not trainer.visible then
     return
   end
   local durations = currentTrainerDurations(effect)
+  local playback = currentTrainerPlayback(effect)
   trainer.elapsed = trainer.elapsed + 1
   local advanced = 0
   while true do
@@ -301,7 +315,16 @@ local function advanceTrainer(effect)
     else
       trainer.elapsed = 0
     end
-    trainer.frame = trainer.frame % #durations + 1
+    if trainer.frame >= #durations then
+      if playback.playMode == "forward" then
+        trainer.frame = #durations
+        trainer.elapsed = 0
+        return
+      end
+      trainer.frame = playback.loopStart
+    else
+      trainer.frame = trainer.frame + 1
+    end
     advanced = advanced + 1
     assert(advanced <= #durations, "trainer animation has no positive frame duration")
   end
@@ -365,9 +388,7 @@ local function advanceFlyer(effect)
     -- The trainer grows toward 1.25 during the swoop (native +0x80/tick).
     local trainer = effect._trainer
     trainer.scale = math.min(1.25, trainer.scale + 1 / 32)
-    flyer.timer = flyer.timer + 1
     if flyer.distance == 0 then
-      flyer.timer = 0
       flyer.phase = "pickup"
     end
     return

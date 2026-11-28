@@ -128,8 +128,10 @@ local function cacheWithIndexSchema(schema)
         return {
           model = staticModel("field-effect:lance-departure"),
           clipIds = { "lance.departure.joint" },
-          trainer = { frames = { {} } },
-          trainerFrameDurations = { 1 },
+          trainerSequences = {
+            [1] = { frames = { {} } },
+            [3] = { frames = { {} } },
+          },
           flyer = {},
         }
       end

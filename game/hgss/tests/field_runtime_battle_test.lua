@@ -2729,9 +2729,11 @@ function T.field_tick_keeps_battle_gate_positions()
 end
 
 -- A committed step that resolved an encounter tile consults the source roamer
--- gate: a slot standing on the player's map replaces the ordinary table
--- encounter with the roaming method and names its record, while a slot on
--- another route leaves the ordinary attempt untouched and draws nothing.
+-- gate after the tile rolls: the attempt names the ordinary table method
+-- with the raw map identity for the gate, while a slot on another route
+-- leaves the ordinary attempt untouched. The gate's draws live in the
+-- service stream after the tile opportunity, so the pre-attempt path draws
+-- nothing here.
 function T.committed_steps_meet_the_standing_roamer_through_the_source_gate()
   local EncounterFixture = require("libs.hgss.tests.encounter_fixture")
   local RoamerState = EncounterFixture.requirePresent(
@@ -2769,22 +2771,24 @@ function T.committed_steps_meet_the_standing_roamer_through_the_source_gate()
     })
     return runtime, captured, stream
   end
-  local runtime, captured, stream = stepRuntime(11, { 9 })
+  local runtime, captured, stream = stepRuntime(11, {})
   runtime:_consumeCommittedStep()
-  local context = assert(captured(), "the committed step attempts with the roaming method")
-  Assert.equal(context.method, "roamer", "a standing roamer replaces the ordinary table encounter")
-  Assert.equal(context.modifiers.roamerKey, "roamer-eevee", "the attempt names the standing record")
-  Assert.equal(context.modifiers.tileMethod, "grass", "the resolved tile method still stages its rate")
+  local context = assert(captured(), "the committed step attempts with the ordinary method and a roamer gate")
+  Assert.equal(context.method, "grass", "the attempt keeps the resolved tile method for source-order rolls")
+  Assert.equal(context.modifiers.roamerMapId, 11, "the attempt names the raw map identity for the gate")
+  Assert.isNil(context.modifiers.roamerKey, "the pre-attempt path preselects no roamer key")
+  Assert.isNil(context.modifiers.tileMethod, "the unified attempt stages no separate roaming tile method")
   Assert.equal(context.mapId, 11, "the attempt keeps the encounter table member identity")
-  Assert.equal(stream.calls, 1, "the meeting consumes exactly the source gate draw")
-  -- Route locality: the same walk meets nothing while no slot stands here.
+  Assert.equal(stream.calls, 0, "the gate draws in the service stream after the tile rolls, not here")
+  -- Route locality: the same walk still names its map for the gate; the
+  -- service draws nothing for a map with no standing roamer, and the
+  -- pre-attempt path draws nothing either.
   local elsewhere, elsewhereCaptured, quiet = stepRuntime(22, {})
   elsewhere:_consumeCommittedStep()
   local ordinary = assert(elsewhereCaptured(), "the committed step still attempts its own table")
   Assert.equal(ordinary.method, "grass", "a roamer on another route leaves the ordinary encounter")
-  Assert.isNil(ordinary.modifiers.roamerKey, "a roamer on another route is never met")
-  Assert.isNil(ordinary.modifiers.tileMethod, "the ordinary attempt stages no roaming tile method")
-  Assert.equal(quiet.calls, 0, "route locality draws nothing")
+  Assert.equal(ordinary.modifiers.roamerMapId, 11, "the gate still names the player's map; the service selects nothing")
+  Assert.equal(quiet.calls, 0, "route locality draws nothing pre-attempt")
 end
 
 -- Admission carries the borrowed record into the staged launch: the request
@@ -2829,6 +2833,7 @@ function T.roaming_launches_stage_the_borrowed_record()
   Assert.equal(spec.key, "roamer-eevee", "the settlement names the borrowed record")
   Assert.equal(spec.expectedRevision, 0, "the settlement carries the launch revision")
   Assert.equal(spec.details.location, 11, "the settlement keeps the route the player met it on")
+  Assert.isTrue(launched.request.roamerBattle == true, "a roaming launch names its decision identity")
   -- An ordinary admission stages no roamer settlement at all.
   launches = {}
   runtime:_admitStepEncounter({
@@ -2837,6 +2842,7 @@ function T.roaming_launches_stage_the_borrowed_record()
     environment = { weather = "none" },
   }, "grass", nil)
   Assert.isNil(assert(launches[1]).request.roamer, "an ordinary wild launch stages no roamer settlement")
+  Assert.isNil(assert(launches[1]).request.roamerBattle, "an ordinary wild launch stages no roamer decision")
 end
 
 -- The settled battle publishes one lifecycle word in the same publication
@@ -2934,9 +2940,10 @@ function T.a_standing_roamer_launches_its_borrowed_identity()
     species = refs.species,
     maps = refs.maps,
   })
-  -- Gate 1 passes the 1-in-2 refusal; the movement and opportunity rolls
-  -- both open on zero, so nothing else is drawn before the borrow.
-  local stream = rawTokens({ 1, 0, 0 })
+  -- The movement and opportunity rolls both open on zero, then gate 1
+  -- passes the 1-in-2 refusal: source order is tile opportunity, roamer
+  -- gate, ordinary slot.
+  local stream = rawTokens({ 0, 0, 1 })
   local runtime = fakeRuntime({
     cacheFs = cacheFs,
     monCatalog = CatalogFixture.makeCatalog(),
@@ -3000,7 +3007,7 @@ function T.a_standing_roamer_launches_its_borrowed_identity()
   Assert.equal(mon.personality, stored.personality, "encounter construction borrows the stored identity")
   Assert.equal(mon.condition.currentHp, 12, "encounter construction borrows the stored hit points")
   Assert.deepEqual(mon.condition.effects, { { key = "burn" } }, "encounter construction borrows the stored status")
-  Assert.equal(stream.calls, 3, "the meeting draws only the source gate and the two tile rolls")
+  Assert.equal(stream.calls, 3, "the meeting draws the two tile rolls then the source gate")
   local launched = assert(launches[1], "the roaming encounter reaches the presented launch")
   Assert.equal(launched.request.roamer.key, "roamer-eevee", "the launch names the exact standing record")
   Assert.equal(launched.request.roamer.expectedRevision, 0, "the launch carries the record revision")

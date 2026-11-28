@@ -44,13 +44,34 @@ local function modelHandle()
   end
 end
 
+-- Each generated frame owns its duration; the leaf derives the frame clock
+-- from the frames so no parallel array can drift between compositions.
+---@param durations integer[]
+---@return table[] frames carrying their durations
+local function framesFor(durations)
+  local frames = {}
+  for _, duration in ipairs(durations) do
+    frames[#frames + 1] = { duration = duration }
+  end
+  return frames
+end
+
+---@param swoop integer[]
+---@param pickup integer[]
+---@return table sequences 1 and 3 in generated record shape
+local function sequencesFor(swoop, pickup)
+  return {
+    [1] = { frames = framesFor(swoop), playMode = "forward_loop", loopStartFrameIdx = 0 },
+    [3] = { frames = framesFor(pickup), playMode = "forward_loop", loopStartFrameIdx = 0 },
+  }
+end
+
 function T.resource_readiness_and_flyer_status_come_from_the_effect_owner()
   local model, counts = modelHandle()
   local effect = LanceDepartureEffect.new({
     model = model,
     clipIds = { "joint", "color" },
-    trainerFrameDurations = { 1, 1 },
-    trainerSequences = { [1] = { 1, 1 }, [3] = { 2, 2 } },
+    trainerSequences = sequencesFor({ 1, 1 }, { 2, 2 }),
   })
   Assert.isFalse(effect:spritesReady(), "sprite transfer starts cold")
   effect:loadSpriteGraphics()
@@ -129,7 +150,7 @@ function T.origins_use_the_trainer_offset_for_zero_and_asymmetric_inputs()
     return LanceDepartureEffect.new({
       model = model,
       clipIds = { "joint" },
-      trainerFrameDurations = { 1 },
+      trainerSequences = sequencesFor({ 1 }, { 1 }),
       screenOffset = offset,
     })
   end
@@ -160,6 +181,55 @@ function T.origins_use_the_trainer_offset_for_zero_and_asymmetric_inputs()
   offset:createFlyer()
   Assert.equal(offset:snapshot().flyer.x, 144, "the flyer origin carries the Lance offset")
   Assert.equal(offset:snapshot().flyer.y, 72, "the flyer origin carries the Lance offset")
+end
+
+-- The pickup sequence owns its own frame clock: after the switch the trainer
+-- advances on sequence 3's durations, not sequence 1's. The two sequences
+-- deliberately differ so a label-only assertion cannot pass.
+function T.pickup_advances_on_its_own_frame_clock()
+  local model = modelHandle()
+  local effect = LanceDepartureEffect.new({
+    model = model,
+    clipIds = { "joint" },
+    trainerSequences = sequencesFor({ 1, 1 }, { 3, 3 }),
+  })
+  effect:loadSpriteGraphics()
+  effect:updateFixed()
+  effect:createTrainer()
+  -- The swoop clock advances every tick: one update moves to frame 2.
+  effect:updateFixed()
+  Assert.equal(effect:snapshot().trainer.frame, 2, "the swoop uses its own fast clock")
+  effect:setTrainerSequence(3)
+  Assert.equal(effect:trainerSequence(), 3, "the pickup selects native sequence 3")
+  Assert.equal(effect:snapshot().trainer.frame, 1, "the switch restarts the frame clock")
+  -- Sequence 3 holds each frame for 3 ticks: two updates stay on frame 1.
+  effect:updateFixed()
+  effect:updateFixed()
+  Assert.equal(effect:snapshot().trainer.frame, 1, "the pickup uses its own slow clock")
+  effect:updateFixed()
+  Assert.equal(effect:snapshot().trainer.frame, 2, "the pickup advances on its own durations")
+end
+
+function T.missing_or_unknown_trainer_sequences_are_construction_faults()
+  local model = modelHandle()
+  local missing = {
+    [1] = { frames = framesFor({ 1 }), playMode = "forward_loop", loopStartFrameIdx = 0 },
+  }
+  local ok, err = pcall(LanceDepartureEffect.new, {
+    model = model,
+    clipIds = { "joint" },
+    trainerSequences = missing,
+  })
+  Assert.isFalse(ok, "a missing pickup sequence faults instead of falling back")
+  Assert.notNil(tostring(err):find("sequence 3", 1, true), "the fault names the missing sequence")
+  local effect = LanceDepartureEffect.new({
+    model = model,
+    clipIds = { "joint" },
+    trainerSequences = sequencesFor({ 1 }, { 1 }),
+  })
+  local switched, switchErr = pcall(effect.setTrainerSequence, effect, 5)
+  Assert.isFalse(switched, "an unknown sequence faults instead of reusing sequence 1")
+  Assert.notNil(tostring(switchErr):find("sequence 5", 1, true), "the fault names the unknown sequence")
 end
 
 return { tests = T }

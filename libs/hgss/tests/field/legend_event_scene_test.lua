@@ -97,11 +97,26 @@ local function lanceModelHandle()
   return model
 end
 
+-- Generated record shape: each required sequence carries frames that own
+-- their durations. The two sequences deliberately differ so a label-only
+-- assertion cannot pass for the pickup clock.
+---@param durations integer[]
+---@return table[]
+local function trainerFramesFor(durations)
+  local frames = {}
+  for _, duration in ipairs(durations) do
+    frames[#frames + 1] = { duration = duration }
+  end
+  return frames
+end
+
 local function lanceDefinition()
   return {
     clipIds = { "joint", "color" },
-    trainerFrameDurations = { 1, 1 },
-    trainerSequences = { [1] = { 1, 1 }, [3] = { 2, 2 } },
+    trainerSequences = {
+      [1] = { frames = trainerFramesFor({ 1, 1 }), playMode = "forward_loop", loopStartFrameIdx = 0 },
+      [3] = { frames = trainerFramesFor({ 3, 3 }), playMode = "forward_loop", loopStartFrameIdx = 0 },
+    },
   }
 end
 
@@ -195,11 +210,13 @@ end
 local function lanceScene()
   local definition = lanceDefinition()
   return sceneWith({ lance_departure = definition }, {
+    -- The composed factory forwards the generated record unchanged, exactly
+    -- like the production headless factory, so the scene proves the real
+    -- contract instead of a hand-shaped duration map.
     departureFactory = function()
       return LanceDepartureEffect.new({
         model = lanceModelHandle(),
         clipIds = definition.clipIds,
-        trainerFrameDurations = definition.trainerFrameDurations,
         trainerSequences = definition.trainerSequences,
         screenOffset = { x = 2, z = 4 },
       })
@@ -503,7 +520,7 @@ function T.lance_departure_runs_the_fly_with_object_steps_and_clears_offsets()
   Assert.isTrue(sawModel, "the Dragonite model effect is actually presented")
   Assert.isTrue(sawFlyer, "the flyer effect is actually presented")
   Assert.isTrue(actors.hidden["map:88:object:10"], "the source Dragonite object yields to the model effect")
-  Assert.isTrue(actors.hidden["map:88:object:8"], "the departing Lance yields at pickup setup")
+  Assert.isTrue(actors.hidden["map:88:object:8"], "the departing Lance yields at the pickup event")
   Assert.equal(actors.offsets["map:88:object:8"].y, 0, "completion leaves no actor offset")
   Assert.equal(actors.offsets["map:88:object:10"].y, 0, "completion leaves no Dragonite offset")
 end
@@ -517,7 +534,6 @@ function T.lance_departure_offsets_from_the_departing_trainer_not_the_dragonite(
       return LanceDepartureEffect.new({
         model = lanceModelHandle(),
         clipIds = definition.clipIds,
-        trainerFrameDurations = definition.trainerFrameDurations,
         trainerSequences = definition.trainerSequences,
         screenOffset = LanceDepartureEffect.screenOffsetFor(positions.player, positions.lance),
       })
@@ -566,12 +582,99 @@ function T.a_cancelled_departure_restores_both_actor_offsets()
     end
   end
   Assert.isTrue(actors.hidden.dragonite, "the model effect owns the hidden source object before cancel")
-  Assert.isTrue(actors.hidden.lance, "the pickup setup owns the hidden Lance before cancel")
+  Assert.isTrue(actors.hidden.lance, "the pickup event owns the hidden Lance before cancel")
   scene:cancel("cancelled")
   Assert.isFalse(actors.hidden.dragonite, "cancellation restores the source object")
   Assert.isFalse(actors.hidden.lance, "cancellation restores Lance when the scene hid him")
   Assert.equal(actors.offsets.lance.y, 0, "the cancelled take-off returns Lance to his tile")
   Assert.equal(actors.offsets.dragonite.y, 0, "the cancelled take-off returns the Dragonite to its tile")
+end
+
+-- Source boundary: CutInFlyer_PickUpTrainer hides the departing trainer at
+-- status 3, not at swoop setup (status 1). The scene keeps Lance visible
+-- through the swoop and camera zoom-in, then hides him together with the
+-- fly sound and zoom-back on the first status-3 poll.
+function T.lance_hides_at_first_status_3_not_at_swoop_setup()
+  local scene, audio, actors = lanceScene()
+  actors.ids[8] = "lance"
+  actors.ids[10] = "dragonite"
+  scene:begin("lance_departure", { first = 8, second = 10 })
+  local sawSwoopVisible, hidAtPickup, soundAtPickup = false, false, false
+  for _ = 1, 200 do
+    scene:updatePresentation()
+    scene:step()
+    local departure = scene:presentation().departure
+    if departure ~= nil and departure.trainer.visible and departure.trainer.sequence == 1 and departure.flyer ~= nil and departure.flyer.visible then
+      sawSwoopVisible = sawSwoopVisible or not actors.hidden.lance
+      Assert.isTrue(not actors.hidden.lance, "Lance stays visible through status 1")
+    end
+    if departure ~= nil and departure.trainer.sequence == 3 then
+      hidAtPickup = actors.hidden.lance == true
+      soundAtPickup = audio.played[#audio.played] == LegendEventScene.LANCE_FLY_SOUND
+      break
+    end
+    if not scene:isRunning() then
+      break
+    end
+  end
+  Assert.isTrue(sawSwoopVisible, "the swoop runs with Lance still visible")
+  Assert.isTrue(hidAtPickup, "the scene hides Lance on first status 3")
+  Assert.isTrue(soundAtPickup, "the fly sound starts with the pickup, not the swoop")
+end
+
+-- The composed scene carries the pickup's own frame clock: sequence 3 holds
+-- each frame for 3 ticks while sequence 1 would advance every tick.
+function T.scene_pickup_advances_on_sequence_3_durations()
+  local scene, _, actors = lanceScene()
+  actors.ids[8] = "lance"
+  actors.ids[10] = "dragonite"
+  scene:begin("lance_departure", { first = 8, second = 10 })
+  local firstPickupFrame = nil
+  for _ = 1, 200 do
+    scene:updatePresentation()
+    scene:step()
+    local departure = scene:presentation().departure
+    if departure ~= nil and departure.trainer.sequence == 3 then
+      firstPickupFrame = departure.trainer.frame
+      Assert.equal(firstPickupFrame, 1, "the pickup restarts the frame clock")
+      break
+    end
+  end
+  Assert.notNil(firstPickupFrame, "the scene reaches the pickup sequence")
+  for _ = 1, 2 do
+    scene:updatePresentation()
+    scene:step()
+    Assert.equal(
+      scene:presentation().departure.trainer.frame,
+      1,
+      "sequence 3 holds its frame while sequence 1 would advance"
+    )
+  end
+  scene:updatePresentation()
+  scene:step()
+  Assert.equal(scene:presentation().departure.trainer.frame, 2, "the pickup advances on its own durations")
+end
+
+-- Cancellation before the pickup must not restore an actor the scene never
+-- hid; cancellation after the pickup restores both scene-owned hides.
+function T.cancel_before_pickup_leaves_lance_visible()
+  local scene, _, actors = lanceScene()
+  actors.ids[8] = "lance"
+  actors.ids[10] = "dragonite"
+  scene:begin("lance_departure", { first = 8, second = 10 })
+  for _ = 1, 200 do
+    scene:updatePresentation()
+    scene:step()
+    local departure = scene:presentation().departure
+    if departure ~= nil and departure.trainer.sequence == 1 and departure.flyer ~= nil and departure.flyer.visible then
+      break
+    end
+  end
+  Assert.isTrue(not actors.hidden.lance, "Lance is still visible at swoop setup")
+  Assert.isTrue(actors.hidden.dragonite, "the Dragonite is already scene-hidden")
+  scene:cancel("cancelled")
+  Assert.isTrue(not actors.hidden.lance, "cancellation shows no actor the scene never hid")
+  Assert.isTrue(not actors.hidden.dragonite, "cancellation restores the scene-hidden Dragonite")
 end
 
 function T.the_unown_circle_waits_its_two_source_intervals_between_white_fades()

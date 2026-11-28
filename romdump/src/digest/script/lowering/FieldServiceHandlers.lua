@@ -1072,10 +1072,12 @@ end
 -- ScrCmd_SetObjectFacingAndUpdateDraw reads both operands through ScriptGetVar.
 -- The actor manager's facing is the orientation its draw path samples every
 -- frame, so the facing write is also the source command's immediate draw
--- refresh; no separate draw request exists.
+-- refresh; no separate draw request exists. This is the live-object
+-- operation, distinct from the event-default writer: it requires an active
+-- object and never stages a future default.
 function FieldServiceHandlers.setObjectFacingAndUpdateDraw(ins)
   return {
-    op = "set_object_facing",
+    op = "set_object_facing_draw",
     actor = Operands.actorRef(ins.operands[1]),
     direction = Operands.directionRef(ins.operands[2]),
   }

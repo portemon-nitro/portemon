@@ -1940,31 +1940,30 @@ local function handleSetObjectPosition(node, run)
   return Runtime.OUTCOME_CONTINUE
 end
 
--- Source SetObjectFacing (341) and SetObjectFacingAndUpdateDraw (344) share
--- this handler: the actor manager's facing is the orientation its draw path
--- samples every frame, so the facing write already updates the drawn
--- orientation in the same tick. There is no separate draw request to perform.
--- Source SetObjectFacing writes the map object's default facing
--- (Field_SetEventDefaultDirection): a live object turns at once, and an object
--- the field has not created yet takes the default when it is created. An
--- identity the target map does not declare faults like the source assertion.
+-- Source SetObjectFacing (341) writes the map object's default facing
+-- (Field_SetEventDefaultDirection): the event template, never the live
+-- actor. Source SetObjectFacingAndUpdateDraw (344) gets the active object,
+-- asserts it exists, and updates its current facing/draw. The two share one
+-- handler dispatched on the node operation so the module stays under the
+-- local limit: the default writer never turns a live actor early, and the
+-- immediate writer never stages a future default.
 local function handleSetObjectFacing(node, run)
   local semantics = semanticsFor(run)
   local direction = semantics.decodeDirection(semantics.evaluateValue(node.direction, run), run)
-  local actorId = semantics.findActor(node.actor, run)
-  if actorId ~= nil and run.services.actors:exists(actorId) then
+  if node.op == "set_object_facing_draw" then
+    local actorId = semantics.requireActor(node.actor, run)
     run.services.actors:setFacing(actorId, direction)
     return Runtime.OUTCOME_CONTINUE
   end
-  if type(node.actor) == "table" and node.actor.mapIndex ~= nil then
-    local mapIndex = semantics.evaluateMapIndex(node.actor, run)
-    if run.services.actors:setEventDefaultFacing(mapIndex, direction) then
-      return Runtime.OUTCOME_CONTINUE
-    end
+  local mapIndex = semantics.evaluateMapIndex(node.actor, run)
+  if run.services.actors:setEventDefaultFacing(mapIndex, direction) then
+    return Runtime.OUTCOME_CONTINUE
   end
-  local liveActorId = semantics.requireActor(node.actor, run)
-  run.services.actors:setFacing(liveActorId, direction)
-  return Runtime.OUTCOME_CONTINUE
+  Errors.raise(
+    ScriptErrors.SCRIPT_ACTOR_NOT_FOUND,
+    "map object index " .. tostring(mapIndex) .. " does not resolve in the current map",
+    { scriptId = run.instance.scriptId, mapIndex = mapIndex }
+  )
 end
 
 -- Source ChangeObjectMovement (109) reinitializes the object's own movement
@@ -2294,20 +2293,15 @@ local function handleSetObjectMovementType(node, run)
     run.services.actors:setMovementType(actorId, node.movementType)
     return Runtime.OUTCOME_CONTINUE
   end
-  local actorId = semantics.findActor(node.actor, run)
-  if actorId ~= nil and run.services.actors:exists(actorId) then
-    run.services.actors:setMovementType(actorId, node.movementType)
+  local mapIndex = semantics.evaluateMapIndex(node.actor, run)
+  if run.services.actors:setEventDefaultMovementType(mapIndex, node.movementType) then
     return Runtime.OUTCOME_CONTINUE
   end
-  if type(node.actor) == "table" and node.actor.mapIndex ~= nil then
-    local mapIndex = semantics.evaluateMapIndex(node.actor, run)
-    if run.services.actors:setEventDefaultMovementType(mapIndex, node.movementType) then
-      return Runtime.OUTCOME_CONTINUE
-    end
-  end
-  local liveActorId = semantics.requireActor(node.actor, run)
-  run.services.actors:setMovementType(liveActorId, node.movementType)
-  return Runtime.OUTCOME_CONTINUE
+  Errors.raise(
+    ScriptErrors.SCRIPT_ACTOR_NOT_FOUND,
+    "map object index " .. tostring(mapIndex) .. " does not resolve in the current map",
+    { scriptId = run.instance.scriptId, mapIndex = mapIndex }
+  )
 end
 
 local function handleGetPlayerCoords(node, run)
@@ -4202,6 +4196,7 @@ do
 end
 HANDLERS.set_object_position = handleSetObjectPosition
 HANDLERS.set_object_facing = handleSetObjectFacing
+HANDLERS.set_object_facing_draw = handleSetObjectFacing
 HANDLERS.set_object_movement_type = handleSetObjectMovementType
 HANDLERS.get_player_coords = handleGetPlayerCoords
 HANDLERS.get_object_coords = handleGetObjectCoords

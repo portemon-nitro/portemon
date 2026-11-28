@@ -1225,6 +1225,8 @@ end
 
 local function movePersonFacing(ins)
   -- ScrCmd_MovePersonFacing reads objectId, x, y, z, direction.
+  -- The live compound positioning operation: both steps require the active
+  -- object, never the event template.
   local actor = actorRef(ins.operands[1])
   return {
     steps = {
@@ -1236,7 +1238,7 @@ local function movePersonFacing(ins)
         fieldZ = Operands.varRef(ins.operands[4]),
       },
       {
-        op = "set_object_facing",
+        op = "set_object_facing_draw",
         actor = actor,
         direction = directionRef(ins.operands[5]),
       },

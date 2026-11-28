@@ -177,8 +177,10 @@ local function installStoryEffectCompilerMock()
       definitions.lance_departure = {
         model = descriptor("lance_departure"),
         clipIds = { "lance.departure.joint" },
-        trainer = { frames = { {} } },
-        trainerFrameDurations = { 1 },
+        trainerSequences = {
+          [1] = { frames = { {} } },
+          [3] = { frames = { {} } },
+        },
         flyer = {},
       }
       memberHashes[#memberHashes + 1] = { memberId = 950, sha1 = "lance-departure-source" }

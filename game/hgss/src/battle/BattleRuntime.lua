@@ -85,6 +85,7 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 ---@field dex table<string, unknown>? live dex knowledge staging sightings and catches
 ---@field stats table<string, unknown>? live game stats staging unique registrations and score
 ---@field roamer table<string, unknown>? roamer battle record with its owner, key, and revision
+---@field roamerBattle boolean? explicit roaming decision identity behind the foe escape policy
 ---@field player table<string, unknown>? player money facts with their validation context
 ---@field pokegear table<string, unknown>? companion savings owner with its state, borrowed for Mom settlement
 ---@field captures table<integer, table<string, unknown>>? battle capture results in committer shape
@@ -101,6 +102,7 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 ---@field _dex table<string, unknown>?
 ---@field _stats table<string, unknown>?
 ---@field _roamer table<string, unknown>?
+---@field _roamerBattle boolean?
 ---@field _player table<string, unknown>?
 ---@field _pokegear table<string, unknown>?
 ---@field _captures table<integer, table<string, unknown>>?
@@ -491,6 +493,7 @@ function BattleRuntime.new(args)
     _dex = args.dex,
     _stats = args.stats,
     _roamer = args.roamer,
+    _roamerBattle = args.roamerBattle == true,
     _player = args.player,
     _pokegear = args.pokegear,
     _captures = args.captures ~= nil and copyValue(args.captures) or nil,
@@ -582,6 +585,15 @@ function BattleRuntime:_answerOwned(request)
   local session = assert(self._session, "owned replies answer a live session")
   if request.controller == BattleRuntime.WILD_CONTROLLER then
     assert(type(session.withDecisionStream) == "function", "owned replies draw from the session stream")
+    -- A roaming wild launch carries its own decision identity beside the
+    -- settlement payload: the foe attempts flight (the source roaming
+    -- escape action), never an ordinary strike. Ordinary wild launches
+    -- keep the strike policy.
+    if self._roamerBattle == true then
+      return session:withDecisionStream(request, function(stream)
+        return HgssOpponentControllers.roamer(request, session:view(request.controller), stream)
+      end)
+    end
     return session:withDecisionStream(request, function(stream)
       return HgssOpponentControllers.wild(request, session:view(request.controller), stream)
     end)

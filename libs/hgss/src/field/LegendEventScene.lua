@@ -32,8 +32,7 @@ local AnimationPlayer = require("libs.hgss.src.presentation.AnimationPlayer")
 ---@field models table<string, unknown>[]? the source models keyed by source slot
 ---@field machineModelMemberId integer? the placed machine the hall-of-fame balls anchor on
 ---@field clipIds string[]? the Lance departure's Dragonite clip ids
----@field trainerFrameDurations integer[]? the Lance departure's trainer frame durations
----@field trainerSequences table<integer, integer[]>? the Lance departure's native trainer sequences by sequence id
+---@field trainerSequences table<integer, { frames: table[], playMode: string?, loopStartFrameIdx: integer? }>? the Lance departure's required trainer sequences (1 and 3)
 ---@field ballAnimationFrameCount integer? the ball clip's source frame count
 ---@field ballPositions { role: string, offset: { x: number, y: number, z: number } }[]? one source ball offset per party slot
 ---@field sound string?
@@ -108,9 +107,7 @@ LegendEventScene.ARCEUS_OBJECT_TICKS = 150
 -- StepWaitBeforePickUp returns TRUE on every invocation, so its 20-count busy
 -- loop and the CreateFlyer/StartFlyerPickUp fall through in the same native
 -- task invocation; the port therefore creates the flyer immediately once fly
--- graphics are ready instead of waiting 20 field ticks. The constant below
--- preserves the source counter value for reference only.
-LegendEventScene.LANCE_PICKUP_WAIT_TICKS = 20
+-- graphics are ready instead of waiting 20 field ticks.
 LegendEventScene.LANCE_FLY_SOUND = "SEQ_SE_DP_FW019"
 
 -- src/application/arceus_cinematic.c::enum ArceusScriptCmdId. The timeline is a
@@ -446,8 +443,9 @@ local function headlessDeparture(definition, positions)
   return LanceDepartureEffect.new({
     model = handle,
     clipIds = assert(definition.clipIds),
-    trainerFrameDurations = assert(definition.trainerFrameDurations),
-    trainerSequences = definition.trainerSequences,
+    -- The headless composition forwards the generated record unchanged so
+    -- it owns the same logical sequence data as the presented factory.
+    trainerSequences = assert(definition.trainerSequences),
     screenOffset = LanceDepartureEffect.screenOffsetFor(assert(positions.player), assert(positions.lance)),
   })
 end
@@ -854,14 +852,13 @@ end
 ---@private
 ---@return table<string, unknown>? the live field camera, nil when the composition provides none
 function LegendEventScene:_lanceLiveCamera()
-  if self._cameraOf ~= nil then
-    local ok, camera = pcall(self._cameraOf)
-    if ok and camera ~= nil then
-      return camera
-    end
+  -- The presented composition installs currentMechanismCamera; a headless
+  -- composition installs no accessor (or one returning nil). Programming
+  -- errors propagate instead of masquerading as missing graphics.
+  if self._cameraOf == nil then
     return nil
   end
-  return nil
+  return self._cameraOf()
 end
 
 ---@private
@@ -943,14 +940,12 @@ function LegendEventScene:_stepLanceDeparture(active)
     end
     -- Native StepWaitFlyGraphics returns TRUE and StepWaitBeforePickUp keeps
     -- returning TRUE while its 20-count busy loop runs, so graphics
-    -- readiness, flyer creation, pickup setup and the first fly-away poll all
-    -- fall through in the same invocation. The port creates and starts the
-    -- pickup immediately, hides the departing map Lance at pickup setup and
-    -- starts the source camera zoom.
+    -- readiness, flyer creation and pickup setup fall through in the same
+    -- invocation. The port creates and starts the pickup immediately and
+    -- starts the source camera zoom; the world actor stays visible until the
+    -- flyer's own pickup event (status 3, CutInFlyer_PickUpTrainer).
     departure:createFlyer()
     departure:startPickup()
-    self._actors:hide(active.lance)
-    active.lanceHiddenByScene = true
     self:_lanceStartZoom(active)
     active.phase = "wait_fly_away"
     return "wait"
@@ -958,6 +953,13 @@ function LegendEventScene:_stepLanceDeparture(active)
   if phase == "wait_fly_away" then
     if departure:flyerStatus() ~= 3 then
       return "wait"
+    end
+    -- CutInFlyer_PickUpTrainer hides the departing trainer (FieldMoveCutIn
+    -- field_move_cut_in_effects.c:622-625) and starts the zoom-back and fly
+    -- sound together with the away motion.
+    if not active.lanceHiddenByScene then
+      self._actors:hide(active.lance)
+      active.lanceHiddenByScene = true
     end
     self._audio:play(LegendEventScene.LANCE_FLY_SOUND)
     self:_lanceZoomBack(active)

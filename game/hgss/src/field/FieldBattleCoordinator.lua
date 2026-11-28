@@ -354,9 +354,14 @@ function FieldBattleCoordinator:startBattle(args)
   -- A roaming wild launch settles its borrowed record through the same
   -- staged commit: the admission names the record and its revision, and the
   -- runtime decides the source outcome and stages the settled battle health
-  -- beside every other owner.
+  -- beside every other owner. The decision identity rides beside the
+  -- settlement payload so the foe's escape policy never infers from species
+  -- or receipt contents.
   if type(request.roamer) == "table" then
     battleArgs.roamer = request.roamer
+  end
+  if request.roamerBattle == true then
+    battleArgs.roamerBattle = true
   end
   local battle = BattleRuntime.new(battleArgs)
   self.battleRuntime = battle

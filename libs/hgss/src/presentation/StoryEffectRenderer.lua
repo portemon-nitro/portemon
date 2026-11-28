@@ -589,18 +589,21 @@ function StoryEffectRenderer:newLanceDeparture(definition, positions)
     end
     return realized
   end
+  -- One authoritative sequence contract: the generated record carries both
+  -- required sequences, each frame owning its duration. The renderer
+  -- realizes GPU images per sequence and forwards the same record to the
+  -- leaf, which derives its own frame clock; there is no second logical
+  -- contract to drift.
+  ---@type table<integer, { frames: { duration: integer }[], playMode: string?, loopStartFrameIdx: integer? }>
   local sequences = definition.trainerSequences
+  assert(type(sequences) == "table", "the departure carries its trainer sequences")
   local trainerBySequence = {}
-  local trainerDurations = {}
-  if type(sequences) == "table" then
-    for sequence, entry in pairs(sequences) do
-      trainerBySequence[sequence] = realize(assert(entry.frames))
-      trainerDurations[sequence] = assert(entry.durations)
-    end
-    assert(trainerBySequence[1] ~= nil, "the departure carries trainer sequence 1")
-  else
-    trainerBySequence[1] = realize(assert(definition.trainer.frames))
-    trainerDurations[1] = assert(definition.trainerFrameDurations)
+  for _, sequence in ipairs({ 1, 3 }) do
+    local entry = sequences[sequence]
+    assert(type(entry) == "table", "the departure carries trainer sequence " .. sequence)
+    local frames = entry.frames
+    assert(type(frames) == "table", "trainer sequence frames are required")
+    trainerBySequence[sequence] = realize(frames)
   end
   local flyerFrame = assert(definition.flyer)
   local flyer = {
@@ -621,8 +624,7 @@ function StoryEffectRenderer:newLanceDeparture(definition, positions)
   return LanceDepartureEffect.new({
     model = model,
     clipIds = assert(definition.clipIds),
-    trainerFrameDurations = assert(trainerDurations[1]),
-    trainerSequences = trainerDurations,
+    trainerSequences = sequences,
     screenOffset = LanceDepartureEffect.screenOffsetFor(assert(positions.player), assert(positions.lance)),
     onDispose = releaseDeparture,
   })
@@ -684,9 +686,12 @@ function StoryEffectRenderer:drawLanceDeparture(status, viewport)
     )
   end
   local trainerPlacement = assert(status.trainer, "the departure snapshot carries its trainer")
-  local trainerFrames = resources.trainerBySequence ~= nil
-      and resources.trainerBySequence[trainerPlacement.sequence or 1]
-    or resources.trainer
+  -- The selected source sequence owns the draw: sequence 3 never renders
+  -- sequence 1's pixels and no fallback clock stands in.
+  local selected = assert(trainerPlacement.sequence, "the trainer snapshot carries its sequence")
+  assert(resources.trainerBySequence ~= nil, "the departure owns its trainer sequences")
+  local trainerFrames =
+    assert(resources.trainerBySequence[selected], "the departure draws its selected trainer sequence")
   draw(trainerFrames[assert(trainerPlacement.frame)], trainerPlacement)
   if status.flyer ~= nil then
     draw(resources.flyer, status.flyer)

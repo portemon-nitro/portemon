@@ -366,6 +366,43 @@ function HgssRoamerState:stepEncounterKey(mapId, rng)
   return chosen.key --[[@as string]]
 end
 
+-- field/encounter_check.c::getRandomActiveRoamerInCurrMap through the
+-- staged encounter stream: the same gate and uniform pick as the step
+-- gate, but drawn from the encounter opportunity stream after the tile
+-- rolls, so the world generator advances in source order. Labels name
+-- the draws for the trace.
+---@param mapId integer the player's map identity
+---@param stream { nextU16: fun(self: table<string, unknown>, label: string?, cause: table<string, unknown>?): integer } labeled encounter stream
+---@param cause table<string, unknown>? draw cause carried by the stream
+---@return string? the standing roamer's record key, nil when none is met
+function HgssRoamerState:opportunityKey(mapId, stream, cause)
+  if type(mapId) ~= "number" or mapId % 1 ~= 0 then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "roamer encounters name the player's map", { mapId = mapId })
+  end
+  if type(stream) ~= "table" or type(stream.nextU16) ~= "function" then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "roamer opportunity draws from the labeled stream", {})
+  end
+  local standing = {}
+  for _, record in ipairs(self._records) do
+    assert(type(record) == "table", "the roamer index carries its records")
+    if record.lifecycle == "roaming" and record.location == mapId then
+      standing[#standing + 1] = record
+    end
+  end
+  if #standing == 0 then
+    return nil
+  end
+  if stream:nextU16("roamer_gate", cause) % 2 == 0 then
+    return nil
+  end
+  local chosen = standing[1]
+  if #standing > 1 then
+    chosen = assert(standing[stream:nextU16("roamer_pick", cause) % #standing + 1], "the standing pick stays in range")
+  end
+  assert(type(chosen) == "table", "the gate answers a standing record")
+  return chosen.key --[[@as string]]
+end
+
 ---@param record table<string, unknown>
 ---@param details table<string, unknown>
 local function applyBattleResult(record, details)
@@ -647,19 +684,54 @@ function HgssRoamerState:randomizeLocations(rng)
   end
 end
 
+-- field_move_cut_in_effects.c::Roamers_RelocateFromMap: every active slot
+-- standing on the player's current map picks a fresh in-region route,
+-- excluding the player's previous location and its own route. Terminal
+-- slots never move and draw nothing, and off-route slots stay put.
+---@param mapId integer the player's current map identity
+---@param rng { nextRaw: fun(self: table<string, unknown>): integer } world random stream
+function HgssRoamerState:relocateFromMap(mapId, rng)
+  if type(mapId) ~= "number" or mapId % 1 ~= 0 then
+    Errors.raise("ENCOUNTER_INVALID_INPUT", "roamer relocation names the player's map", { mapId = mapId })
+  end
+  local slots = assert(self._nativeSlots, "roamer relocation requires the source roamer graph")
+  ---@cast slots -nil
+  assert(type(slots) == "table", "roamer relocation reads the source slots")
+  for _, fact in ipairs(slots) do
+    assert(type(fact) == "table", "the source graph carries its slots")
+    local record = self._records[
+      self._index[
+        fact.key --[[@as string]]
+      ] or 0
+    ]
+    if type(record) == "table" and record.lifecycle == "roaming" and record.location == mapId then
+      assert(type(record) == "table", "relocating slots own their record")
+      local native = record.native
+      assert(type(native) == "table", "native roamer records carry their metadata")
+      local chosen = self:_chooseRandom(fact, native.routeIndex --[[@as integer]], rng)
+      setRoute(record, chosen)
+      record.location = self:_routeMap(chosen)
+      record.revision = record.revision --[[@as integer]] + 1
+    end
+  end
+end
+
 -- Records one transition's player location: the destination becomes the
 -- current entry and the map the player left the previous one. Connections
 -- and ordinary warps record the source's roamer location identity (no
--- location for a map outside the route graph); an explicit fly warp records
--- the raw destination and departure identities.
----@param kind string connection, ordinary or fly
+-- location for a map outside the route graph); explicit fly and teleport
+-- warps record the raw destination and departure identities.
+---@param kind string connection, ordinary, fly or teleport
 ---@param mapId integer destination map identity
 ---@param leftMapId integer map identity the player left
 function HgssRoamerState:notePlayerLocation(kind, mapId, leftMapId)
-  assert(kind == "connection" or kind == "ordinary" or kind == "fly", "roamer transitions name their form")
+  assert(
+    kind == "connection" or kind == "ordinary" or kind == "fly" or kind == "teleport",
+    "roamer transitions name their form"
+  )
   assert(type(mapId) == "number" and type(leftMapId) == "number", "roamer transitions name both maps")
   local entered, left
-  if kind == "fly" then
+  if kind == "fly" or kind == "teleport" then
     entered = mapId
     left = leftMapId
   else

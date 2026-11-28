@@ -446,4 +446,35 @@ function T.a_defeated_source_slot_is_recreated_in_place_by_the_league_ending()
   end, "ENCOUNTER_INVALID_INPUT")
 end
 
+function T.post_battle_relocation_moves_only_active_slots_on_the_met_route()
+  local Roamers = Fixture.requirePresent(ROAMER_MODULE, "post-battle route relocation")
+  local native, mapIdBySymbol, refs = nativeGraph()
+  local state = Roamers.new({ records = {}, species = refs.species, maps = refs.maps, native = native, mapIdBySymbol = mapIdBySymbol })
+  state:createNativeSlot(0, function(fact)
+    return Fixture.mon(fact.species, fact.level, 10)
+  end, rawStream({ 0 }))
+  state:createNativeSlot(1, function(fact)
+    return Fixture.mon(fact.species, fact.level, 11)
+  end, rawStream({ 0 }))
+  state:createNativeSlot(2, function(fact)
+    return Fixture.mon(fact.species, fact.level, 12)
+  end, rawStream({ 1 }))
+  state:createNativeSlot(3, function(fact)
+    return Fixture.mon(fact.species, fact.level, 13)
+  end, rawStream({ 0 }))
+  state:prepareResult("native.three", "captured", 0, {})
+  -- Slots zero and one stand on route zero (map 11); slot two stands on
+  -- route one (map 12); slot three is caught on map 11 and never moves.
+  local rng, draws = rawStream({ 1, 1 })
+  state:relocateFromMap(11, rng)
+  Assert.equal(draws(), 2, "only the two active slots on the met route draw")
+  local captured = state:capture().roamers
+  Assert.equal(captured["native.zero"].location, 12, "the first co-located slot relocates")
+  Assert.equal(captured["native.one"].location, 12, "the second co-located slot relocates")
+  Assert.equal(captured["native.two"].location, 12, "an off-route slot stays put")
+  Assert.equal(captured["native.three"].location, 11, "a caught slot stays put")
+  Assert.equal(captured["native.zero"].revision, 1, "relocation advances the revision")
+  Assert.equal(captured["native.three"].revision, 1, "capture still owns its own revision")
+end
+
 return { tests = T }

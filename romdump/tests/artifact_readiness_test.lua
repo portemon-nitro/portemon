@@ -1289,12 +1289,22 @@ local function publishEffectFamily(cache)
   bundle.effects.lance_departure = {
     model = dynamicModel("field-effect:lance-departure"),
     clipIds = { "lance.departure.joint" },
-    trainer = {
-      frames = {
-        { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 },
+    trainerSequences = {
+      [1] = {
+        frames = {
+          { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 },
+        },
+        playMode = "forward",
+        loopStartFrameIdx = 0,
+      },
+      [3] = {
+        frames = {
+          { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 },
+        },
+        playMode = "forward",
+        loopStartFrameIdx = 0,
       },
     },
-    trainerFrameDurations = { 1 },
     flyer = { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -32 },
   }
   bundle.textures["a1a1a1"] = { data = PngEncoder.encode(8, 8, string.rep("\0", 8 * 8 * 4)) }

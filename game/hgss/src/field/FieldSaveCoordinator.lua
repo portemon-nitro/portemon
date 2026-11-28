@@ -157,6 +157,18 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
   if rocket ~= nil and not rocket:isStableForSave() then
     return nil, "Save deferred: a Rocket hideout effect is active"
   end
+  -- A running legend scene owns presented models, a screen cover and a
+  -- child-script handoff: capture while it runs would describe a field
+  -- whose scene has not returned control. The scene's own predicate owns
+  -- this boundary; settled scenes capture normally. The ending's own
+  -- detached checkpoint bypasses this gate like it bypasses the League
+  -- ownership gate.
+  if endingOwner ~= true then
+    local legend = runtime.legendEventScene
+    if legend ~= nil and legend.isStableForSave ~= nil and not legend:isStableForSave() then
+      return nil, "Save deferred: a legend event scene is active"
+    end
+  end
   if not canCapture(runtime.session, allowMenu == true) then
     return nil, "Save deferred: movement, transition, map entry, or modal state is active"
   end

@@ -1075,7 +1075,7 @@ local function checkFieldPrimitive(ins, step)
     return nil
   end
   if opcode == 344 then
-    if step.op ~= "set_object_facing" then
+    if step.op ~= "set_object_facing_draw" then
       return "opcode 344 facing refresh changed by translation"
     end
     if not actorReferenceMatches(ins.operands[1].raw, step.actor) then

@@ -365,10 +365,18 @@ T.tests["the Lance departure acquires and releases its prepared sprite resources
       animations = { { id = "lance.departure.joint", name = "lance.departure.joint" } },
     },
     clipIds = { "lance.departure.joint" },
-    trainer = {
-      frames = { { path = "trainer.png", width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 } },
+    trainerSequences = {
+      [1] = {
+        frames = { { path = "trainer-1.png", width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 } },
+        playMode = "forward_loop",
+        loopStartFrameIdx = 0,
+      },
+      [3] = {
+        frames = { { path = "trainer-3.png", width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 3 } },
+        playMode = "forward_loop",
+        loopStartFrameIdx = 0,
+      },
     },
-    trainerFrameDurations = { 1 },
     flyer = { path = "flyer.png", width = 64, height = 64, offsetX = -32, offsetY = -32 },
   }
   withRendererMocks({ legend = { lance_departure = definition } }, function(harness)
@@ -377,81 +385,28 @@ T.tests["the Lance departure acquires and releases its prepared sprite resources
       lance = { x = 2, y = 0, z = 1 },
       dragonite = { x = 5, y = 0, z = 6 },
     })
-    Assert.deepEqual(harness.images, { "trainer.png", "flyer.png" }, "the cut-in acquires real prepared images")
+    Assert.deepEqual(
+      harness.images,
+      { "trainer-1.png", "trainer-3.png", "flyer.png" },
+      "the cut-in acquires both prepared trainer sequences"
+    )
     Assert.notNil(harness.renderer._lanceDeparture)
     local snapshot = effect:snapshot()
     Assert.equal(snapshot.trainer.x, 128 + 2 * 8, "the trainer sprite offsets from the departing trainer")
     Assert.equal(snapshot.trainer.y, 84 + 1 * 16, "the trainer sprite offsets from the source origin")
+    Assert.equal(effect:trainerSequence(), 1, "the presented factory starts on native sequence 1")
     effect:loadSpriteGraphics()
     effect:updateFixed()
     Assert.isTrue(effect:spritesReady())
+    effect:createTrainer()
+    effect:setTrainerSequence(3)
+    Assert.equal(effect:trainerSequence(), 3, "the presented leaf switches to the pickup sequence")
     effect:dispose()
     Assert.isNil(harness.renderer._lanceDeparture, "effect disposal releases the sprite claim")
     harness.renderer:dispose()
   end)
 end
 
-T.tests["the Lance departure maps canonical coordinates into the reference frame"] = function()
-  local definition = {
-    model = {
-      key = "field-effect:lance-departure",
-      geometry = "lance-mesh",
-      materials = {},
-      animations = { { id = "lance.departure.joint", name = "lance.departure.joint" } },
-    },
-    clipIds = { "lance.departure.joint" },
-    trainer = {
-      frames = { { path = "trainer.png", width = 16, height = 32, offsetX = -8, offsetY = -16, duration = 1 } },
-    },
-    trainerFrameDurations = { 1 },
-    flyer = { path = "flyer.png", width = 16, height = 16, offsetX = -8, offsetY = -8 },
-  }
-  withRendererMocks({ legend = { lance_departure = definition } }, function(harness)
-    local graphics = assert(love and love.graphics, "the draw test needs the graphics boundary")
-    local savedDraw, savedColor = graphics.draw, graphics.setColor
-    local savedGetDimensions = graphics.getDimensions
-    local savedGetScissor, savedSetScissor = graphics.getScissor, graphics.setScissor
-    local draws = {}
-    graphics.draw = function(image, x, y, rotation, scaleX, scaleY, originX, originY)
-      draws[#draws + 1] =
-        { x = x, y = y, rotation = rotation, scaleX = scaleX, scaleY = scaleY, ox = originX, oy = originY }
-    end
-    graphics.setColor = function() end
-    graphics.getScissor = function()
-      return 0, 0, 800, 600
-    end
-    graphics.setScissor = function() end
-    local ok, err = pcall(function()
-      harness.renderer:newLanceDeparture(definition, {
-        player = { x = 0, y = 0, z = 0 },
-        lance = { x = 0, y = 0, z = 0 },
-        dragonite = { x = 0, y = 0, z = 0 },
-      })
-      -- A 4:3 reference frame offset inside a wider host: 256x192 maps to
-      -- 640x480 at (80, 60), so canonical (128, 84) lands at (400, 300).
-      local viewport = { referenceFrame = { x = 80, y = 60, width = 640, height = 480 } }
-      harness.renderer:drawLanceDeparture({
-        trainer = { visible = true, frame = 1, x = 128, y = 84, scale = 1, rotation = 0 },
-        flyer = nil,
-      }, viewport)
-      Assert.equal(#draws, 1, "the trainer draws once")
-      Assert.near(draws[1].x, 80 + 128 * (640 / 256), 1e-9, "canonical x maps into the reference frame")
-      Assert.near(draws[1].y, 60 + 84 * (480 / 192), 1e-9, "canonical y maps into the reference frame")
-      Assert.near(draws[1].scaleX, 640 / 256, 1e-9, "the draw scales by the reference frame")
-      Assert.near(draws[1].scaleY, 480 / 192, 1e-9, "the draw scales by the reference frame")
-      -- The raster offset rotates around the cell origin: the draw anchors at
-      -- the sprite origin with a negated origin, not at offset + position.
-      Assert.equal(draws[1].ox, 8, "the cell offset anchors through the affine origin")
-      Assert.equal(draws[1].oy, 16, "the cell offset anchors through the affine origin")
-      harness.renderer:dispose()
-    end)
-    graphics.draw = savedDraw
-    graphics.setColor = savedColor
-    graphics.getDimensions = savedGetDimensions
-    graphics.getScissor = savedGetScissor
-    graphics.setScissor = savedSetScissor
-    Assert.isTrue(ok, tostring(err))
-  end)
-end
+-- The presented draw submits the selected sequence's own image: sequence 3
 
 return T

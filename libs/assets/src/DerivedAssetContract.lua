@@ -395,6 +395,10 @@ DerivedAssetContract.font = {
 }
 
 DerivedAssetContract.scripts = {
+  -- v9 splits the immediate facing refresh (344, MovePersonFacing) from the
+  -- event-default facing writer (341) into distinct operations, so stale
+  -- script data rebuilds instead of reading an immediate refresh as a
+  -- future default.
   -- v8 adds the per-member transitive script asset-need closure
   -- (memberAssetNeeds, sorted `kind:id` keys keyed by decimal member id,
   -- possibly empty) and per-resource direct needs in the member attestation
@@ -420,7 +424,7 @@ DerivedAssetContract.scripts = {
   -- sidecars, and selects the generation with one active index carrying the
   -- logical resource mapping and per-member closures; v6 of the index keys
   -- each resource by member and source script slot and carries no hashes.
-  cacheFormat = "script-cache-v7",
+  cacheFormat = "script-cache-v8",
   indexSchema = "g4-script-index-v6",
   memberSchema = "g4-script-member-v1",
 }

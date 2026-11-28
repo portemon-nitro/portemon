@@ -1308,10 +1308,20 @@ local function compileLanceDeparture(romFs, meshes, textures, memberHashes)
   local trainerAnimation = read(trainer.animationMemberId, G2dDecoder.decodeAnimation, "trainer animation")
   -- FieldMoveCutIn_StepCreateFlyTrainerSprite selects native animation
   -- sequence 1 (the second sequence) and CutInFlyer_PickUpTrainer switches
-  -- to sequence 3 (the fourth); Lua arrays are one-based.
+  -- to sequence 3 (the fourth); Lua arrays are one-based. Both sequences are
+  -- required states of the same sprite (field_move_cut_in.c:386-400): the
+  -- native command unconditionally selects sequence 3, so an absent pickup
+  -- sequence faults with source attribution instead of guessing.
+  -- Each published frame owns its own duration; the runtime derives the
+  -- frame clock from the frames so no parallel duration array can drift.
+  -- Source playback metadata travels with the sequence: stock data decodes
+  -- both sequences as single-frame forward play from loop start 0.
   local function compileTrainerSequence(nativeSequence)
-    local sequence = assert(trainerAnimation.anims[nativeSequence + 1], "the departure trainer animation is missing")
-    local frames, durations = {}, {}
+    local sequence = assert(
+      trainerAnimation.anims[nativeSequence + 1],
+      "the departure trainer animation is missing sequence " .. nativeSequence
+    )
+    local frames = {}
     for index, frame in ipairs(sequence.frames) do
       local image = G2dRasterizer.renderAnimationFrame(
         trainerChars,
@@ -1321,17 +1331,23 @@ local function compileLanceDeparture(romFs, meshes, textures, memberHashes)
         index,
         { asset = source.spriteArchive, member = trainer.animationMemberId, role = "departure trainer" }
       )
+      assert(
+        type(frame.duration) == "number" and frame.duration >= 0 and frame.duration % 1 == 0,
+        "the departure trainer frame duration is invalid for sequence " .. nativeSequence
+      )
       frames[#frames + 1] = publish(image, frame.duration)
-      durations[#durations + 1] = frame.duration
     end
-    return frames, durations
+    assert(#frames > 0, "the departure trainer animation is missing sequence " .. nativeSequence)
+    return {
+      frames = frames,
+      playMode = sequence.playMode,
+      loopStartFrameIdx = sequence.loopStartFrameIdx,
+    }
   end
-  local trainerFrames, trainerFrameDurations = compileTrainerSequence(1)
-  local pickupFrames, pickupDurations = {}, {}
-  local pickupAnim = trainerAnimation.anims[4]
-  if pickupAnim ~= nil then
-    pickupFrames, pickupDurations = compileTrainerSequence(3)
-  end
+  local sequences = {
+    [1] = compileTrainerSequence(1),
+    [3] = compileTrainerSequence(3),
+  }
 
   local flyer = source.flyer
   local flyerChars = read(flyer.charMemberId, G2dDecoder.decodeChar, "flyer characters")
@@ -1345,17 +1361,9 @@ local function compileLanceDeparture(romFs, meshes, textures, memberHashes)
   )
   local flyerFrame = publish(flyerImage, 1)
   flyerFrame.duration = nil
-  local sequences = {
-    [1] = { frames = trainerFrames, durations = trainerFrameDurations },
-  }
-  if #pickupFrames > 0 and #pickupDurations > 0 then
-    sequences[3] = { frames = pickupFrames, durations = pickupDurations }
-  end
   return {
     model = model,
     clipIds = clipIds,
-    trainer = { frames = trainerFrames },
-    trainerFrameDurations = trainerFrameDurations,
     trainerSequences = sequences,
     flyer = flyerFrame,
   }

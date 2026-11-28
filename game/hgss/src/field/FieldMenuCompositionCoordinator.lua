@@ -599,13 +599,18 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
   end
   -- The source fly warp is marked on the runtime before the lane warp
   -- starts, so the world-swap commit randomizes the roamers and records the
-  -- raw arrival and departure identities.
+  -- raw arrival and departure identities. Teleport marks its own form for
+  -- the same randomization with its source identity preserved.
   local function beginFlyWarp()
     runtime:beginFlyWarp()
+  end
+  local function beginTeleportWarp()
+    runtime:beginTeleportWarp()
   end
   local warps = {
     startWarp = startLaneWarp,
     beginFlyWarp = beginFlyWarp,
+    beginTeleportWarp = beginTeleportWarp,
     warpDone = laneWarpDone,
     pendingError = lanePendingError,
     placement = placeLaneWarp,

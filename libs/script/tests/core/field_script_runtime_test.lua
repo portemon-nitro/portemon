@@ -1255,4 +1255,163 @@ function T.trainer_movement_commands_read_the_script_context_and_named_actor()
   Assert.equal(calls[2].actor, "map:80:object:5")
 end
 
+function T.default_facing_writes_the_event_template_without_touching_live_actors()
+  local calls = {}
+  local run = runState({
+    actors = {
+      exists = function(_, _)
+        error("default facing must not probe live actors", 0)
+      end,
+      setFacing = function()
+        error("default facing must not turn a live actor", 0)
+      end,
+      setEventDefaultFacing = function(_, mapIndex, direction)
+        calls[#calls + 1] = { mapIndex = mapIndex, direction = direction }
+        return true
+      end,
+    },
+  }, {})
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.decodeDirection = function(value)
+    return value
+  end
+  run.semantics.evaluateMapIndex = function(ref)
+    Assert.equal(ref.mapIndex, 5, "the default write resolves its numeric event identity")
+    return 5
+  end
+  local outcome = Runtime.executeNode({
+    op = "set_object_facing",
+    actor = { ref = "actor", mapIndex = 5 },
+    direction = "north",
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE)
+  Assert.equal(#calls, 1, "the default write reaches the event template")
+  Assert.equal(calls[1].direction, "north")
+end
+
+function T.immediate_facing_requires_a_live_actor_and_leaves_the_template_alone()
+  local turned = {}
+  local run = runState({
+    actors = {
+      exists = function(_, actorId)
+        return actorId == "map:61:object:5"
+      end,
+      setFacing = function(_, actorId, direction)
+        turned[#turned + 1] = { actorId = actorId, direction = direction }
+      end,
+      setEventDefaultFacing = function()
+        error("immediate facing must not write the event template", 0)
+      end,
+      actorIdForMapIndex = function(_, mapIndex)
+        if mapIndex == 5 then
+          return "map:61:object:5"
+        end
+        return nil
+      end,
+    },
+  }, {})
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.decodeDirection = function(value)
+    return value
+  end
+  run.semantics.requireActor = function(ref)
+    Assert.deepEqual(ref, { ref = "actor", mapIndex = 5 })
+    return "map:61:object:5"
+  end
+  local outcome = Runtime.executeNode({
+    op = "set_object_facing_draw",
+    actor = { ref = "actor", mapIndex = 5 },
+    direction = "east",
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE)
+  Assert.equal(#turned, 1, "the immediate write turns the live actor")
+  Assert.equal(turned[1].direction, "east")
+end
+
+function T.immediate_facing_on_an_absent_object_faults_without_staging_a_default()
+  local run = runState({
+    actors = {
+      setEventDefaultFacing = function()
+        error("an absent immediate target must not stage a default", 0)
+      end,
+    },
+  }, {})
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.decodeDirection = function(value)
+    return value
+  end
+  run.semantics.requireActor = function(_)
+    error({ code = "SCRIPT_ACTOR_NOT_FOUND" }, 0)
+  end
+  local err = Assert.throws(function()
+    Runtime.executeNode({
+      op = "set_object_facing_draw",
+      actor = { ref = "actor", mapIndex = 9 },
+      direction = "south",
+    }, run)
+  end)
+  Assert.equal(err.code, "SCRIPT_ACTOR_NOT_FOUND")
+end
+
+function T.default_movement_writes_the_event_template_without_touching_live_actors()
+  local calls = {}
+  local run = runState({
+    actors = {
+      exists = function()
+        error("default movement must not probe live actors", 0)
+      end,
+      setMovementType = function()
+        error("default movement must not reinitialize a live actor", 0)
+      end,
+      setEventDefaultMovementType = function(_, mapIndex, movementType)
+        calls[#calls + 1] = { mapIndex = mapIndex, movementType = movementType }
+        return true
+      end,
+    },
+  }, {})
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.evaluateMapIndex = function(ref)
+    Assert.equal(ref.mapIndex, 7)
+    return 7
+  end
+  local outcome = Runtime.executeNode({
+    op = "set_object_movement_type",
+    actor = { ref = "actor", mapIndex = 7 },
+    movementType = "spin",
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE)
+  Assert.equal(#calls, 1, "the default movement reaches the event template")
+end
+
+function T.change_movement_on_an_absent_object_is_a_noop()
+  local run = runState({
+    actors = {
+      exists = function()
+        return false
+      end,
+      setMovementType = function()
+        error("an absent change target must not reinitialize", 0)
+      end,
+    },
+  }, {})
+  run.semantics.findActor = function(_)
+    return nil
+  end
+  local outcome = Runtime.executeNode({
+    op = "set_object_movement_type",
+    actor = { ref = "actor", mapIndex = 9 },
+    movementType = "walk_around",
+    changeMovement = true,
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE, "source 109 keeps its native absent-object no-op")
+end
+
 return { tests = T }

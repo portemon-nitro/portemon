@@ -1645,4 +1645,120 @@ function T.sweet_scent_inherits_slot_coercion()
   })
 end
 
+function T.unified_step_gate_selects_roamer_after_the_tile_rolls()
+  local Roamers = Fixture.requirePresent(ROAMER_MODULE, "unified roamer gate reads the roamer owner")
+  local refs = Fixture.refs()
+  local stored = Fixture.roamerMon()
+  local host = service({
+    roamers = Roamers.new({
+      records = { Fixture.roamerRecord(stored, 11, "roaming", 0) },
+      species = refs.species,
+      maps = refs.maps,
+    }),
+  })
+  Fixture.pastGrace(host)
+  -- Seed 0 passes movement (roll 0) and the table rate, then gate 1 passes
+  -- the 1-in-2 refusal for the single standing slot. No ordinary slot,
+  -- level, or generation draws follow a selected roamer.
+  local context = Fixture.context({ mapId = 13, method = "grass", lead = leadTotodile() })
+  context.modifiers = Fixture.modifiers({ roamerMapId = 11 })
+  local stream = Fixture.spyStream(0)
+  -- Force the gate to pass: the spy stream answers sequential draws from
+  -- its seed; the first two open the tile opportunity, the third must be
+  -- odd. Seed 0 gives movement 0, opportunity 74, gate 597? Instead drive
+  -- with explicit labels via a stub stream.
+  local calls = {}
+  local draws = { movement = 0, opportunity = 0, roamer_gate = 1 }
+  local stub = {
+    nextU16 = function(_, label)
+      calls[#calls + 1] = label
+      local value = draws[label]
+      assert(value ~= nil, "unexpected draw " .. tostring(label))
+      return value
+    end,
+  }
+  local result = attemptResult(host, context, stub)
+  Assert.equal(result.kind, "prepared")
+  Assert.equal(result.reason, "roamer")
+  Assert.equal(result.roamerKey, "roamer-eevee", "the unified gate names its record")
+  Assert.equal(result.encounter.roamerKey, "roamer-eevee")
+  Assert.deepEqual(calls, { "movement", "opportunity", "roamer_gate" }, "tile rolls precede the roamer gate")
+end
+
+function T.unified_step_gate_repel_suppression_ends_the_attempt()
+  local Roamers = Fixture.requirePresent(ROAMER_MODULE, "repel-suppressed roamers end the attempt")
+  local refs = Fixture.refs()
+  local stored = Fixture.roamerMon()
+  local host = service({
+    roamers = Roamers.new({
+      records = { Fixture.roamerRecord(stored, 11, "roaming", 0) },
+      species = refs.species,
+      maps = refs.maps,
+    }),
+  })
+  Fixture.pastGrace(host)
+  local context = Fixture.context({ mapId = 13, method = "grass", lead = leadTotodile() })
+  -- The stored roamer is level 20; a level-30 lead with repel armed
+  -- suppresses it. No ordinary slot follows a suppressed roamer.
+  context.modifiers = Fixture.modifiers({ roamerMapId = 11, repel = true, repelSteps = 5 })
+  local calls = {}
+  local stub = {
+    nextU16 = function(_, label)
+      calls[#calls + 1] = label
+      if label == "movement" or label == "opportunity" then
+        return 0
+      end
+      if label == "roamer_gate" then
+        return 1
+      end
+      error("suppressed roamers draw no ordinary slot: " .. tostring(label), 0)
+    end,
+  }
+  -- Lead TOTODILE level 10 vs roamer level 20: roamer is higher, so repel
+  -- does NOT suppress. Use a low roamer instead: recreate with level 5.
+  local low = Fixture.mon("EEVEE", 5, 99)
+  local lowHost = service({
+    roamers = Roamers.new({
+      records = { Fixture.roamerRecord(low, 11, "roaming", 0) },
+      species = refs.species,
+      maps = refs.maps,
+    }),
+  })
+  Fixture.pastGrace(lowHost)
+  local result = attemptResult(lowHost, context, stub)
+  Assert.equal(result.kind, "none")
+  Assert.equal(result.reason, "repel", "a suppressed roamer ends the attempt with no fallback")
+  Assert.deepEqual(calls, { "movement", "opportunity", "roamer_gate" })
+end
+
+function T.unified_sweet_scent_selects_roamer_without_rate_or_repel()
+  local Roamers = Fixture.requirePresent(ROAMER_MODULE, "forced scent roamer gate")
+  local refs = Fixture.refs()
+  local stored = Fixture.roamerMon()
+  local host = service({
+    roamers = Roamers.new({
+      records = { Fixture.roamerRecord(stored, 11, "roaming", 0) },
+      species = refs.species,
+      maps = refs.maps,
+    }),
+  })
+  local context = Fixture.context({ mapId = 13, method = "grass", movement = "field_move", lead = leadTotodile() })
+  context.modifiers = Fixture.modifiers({ sweetScent = true, roamerMapId = 11, repel = true, repelSteps = 5 })
+  local calls = {}
+  local stub = {
+    nextU16 = function(_, label)
+      calls[#calls + 1] = label
+      if label == "roamer_gate" then
+        return 1
+      end
+      error("sweet scent stages no tile rolls: " .. tostring(label), 0)
+    end,
+  }
+  local result = attemptResult(host, context, stub)
+  Assert.equal(result.kind, "prepared")
+  Assert.equal(result.reason, "roamer", "forced scent meets the standing roamer")
+  Assert.equal(result.roamerKey, "roamer-eevee")
+  Assert.deepEqual(calls, { "roamer_gate" }, "sweet scent draws only its roamer gate")
+end
+
 return { tests = T }

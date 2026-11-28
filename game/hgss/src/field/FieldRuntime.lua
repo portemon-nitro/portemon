@@ -5005,13 +5005,21 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
     self.battleCoordinator:adoptCommittedPlayerMoney(launch, receipt)
   end
   -- A committed roaming battle publishes its lifecycle word in this same
-  -- publication step: 0 roaming, 1 caught, 2 defeated. A rejected or stale
+  -- publication step: 0 while roaming, 1 caught and 2 defeated. A rejected or stale
   -- outcome never returns a receipt, so it reaches no variable and leaves the
   -- stored record on its last known-good state.
   local settledRoamer = receipt.roamer
   if type(settledRoamer) == "table" then
     self:_publishRoamerStatus(settledRoamer --[[@as table<string, unknown>]])
   end
+  -- The native post-wild-battle step relocates active slots standing on the
+  -- player's current map, before reveal and before a new field capture is
+  -- possible. A roaming battle always relocates its co-located peers; an
+  -- ordinary wild battle takes the source 30% gate. Trainer battles never
+  -- move roamers. Exactly one relocation runs per accepted battle: the
+  -- lifecycle disposes the battle after this step, so duplicate receipt
+  -- polls cannot move twice.
+  self:_relocateRoamersAfterBattle(launch, receipt)
   return {
     result = result,
     sourceResult = sourceResult,
@@ -5067,7 +5075,7 @@ function FieldRuntime:publishRoamerTransition(form, sourceMapId, destinationMapI
   roamers:notePlayerLocation(form, destinationMapId, sourceMapId)
   if form == "connection" then
     roamers:updateOnConnectionEntry(rng)
-  elseif form == "fly" then
+  elseif form == "fly" or form == "teleport" then
     roamers:randomizeLocations(rng)
   end
 end
@@ -5104,6 +5112,52 @@ function FieldRuntime:_publishRoamerStatus(record)
   end
   local world = assert(self.scripts and self.scripts.worldState, "roamer status publishes through the script world")
   world:setVar(variable, status)
+end
+
+-- The source post-wild-battle relocation (field_move_cut_in_effects.c::
+-- Roamers_UpdateAfterBattle): a roaming battle relocates every active slot
+-- on the player's current map, and an ordinary wild battle takes the
+-- source 30% gate for the same relocation. The world RNG is the one shared
+-- generator, drawn at this native boundary before reveal.
+---@param launch table<string, unknown>? the accepted field launch, when present
+---@param receipt table<string, unknown> the committed outcome receipt
+function FieldRuntime:_relocateRoamersAfterBattle(launch, receipt)
+  local roamers = self.roamerState
+  if type(roamers) ~= "table" or type(roamers.relocateFromMap) ~= "function" then
+    return
+  end
+  local isRoamerBattle = type(receipt.roamer) == "table"
+  local isWildBattle = false
+  if launch ~= nil and type(launch.request) == "table" then
+    isWildBattle = launch.request.kind == "wild"
+  end
+  if not isRoamerBattle and not isWildBattle then
+    return
+  end
+  local session = self.session
+  local map = session ~= nil and session.currentMap or nil
+  local mapId = type(map) == "table" and map.mapId or nil
+  if type(mapId) ~= "number" then
+    return
+  end
+  local scripts = self.scripts
+  local rng = scripts ~= nil and scripts.worldState ~= nil and scripts.worldState.rng or nil
+  if type(rng) ~= "table" then
+    return
+  end
+  if isRoamerBattle then
+    roamers:relocateFromMap(mapId, rng)
+    return
+  end
+  -- Ordinary wild battles consume the source relocation gate draw: a value
+  -- below 30 in 100 relocates the co-located slots.
+  local raw = rng.nextRaw
+  if type(raw) ~= "function" then
+    return
+  end
+  if (raw(rng) % 100) < 30 then
+    roamers:relocateFromMap(mapId, rng)
+  end
 end
 
 -- Materializes one native roamer's identity through the ordinary static
@@ -5152,6 +5206,14 @@ end
 function FieldRuntime:beginFlyWarp()
   assert(self.pendingWarpForm == nil, "a field warp already names its source form")
   self.pendingWarpForm = "fly"
+end
+
+-- The source teleport return warp randomizes every active roamer like fly,
+-- with its own transition identity so return moves stay distinguishable
+-- from ordinary warps and from Dig, which moves nothing.
+function FieldRuntime:beginTeleportWarp()
+  assert(self.pendingWarpForm == nil, "a field warp already names its source form")
+  self.pendingWarpForm = "teleport"
 end
 
 -- Composes the concrete encounter service over a compiled encounter
@@ -5584,15 +5646,14 @@ function FieldRuntime:_consumeCommittedStep()
   end
   local arrival = self:arrivalBehavior(map, self.player)
   local leadFacts = self:_encounterLeadFacts()
-  -- The source roamer gate (field_roamer.c::getRandomActiveRoamerInCurrMap)
-  -- meets the roaming slots standing on the player's map once the step
-  -- resolved an encounter tile: a met slot replaces the ordinary table
-  -- encounter with its own borrowed identity, so the attempt names the roaming
-  -- method and the record key while the resolved land or water method still
-  -- stages the tile rate. The service owns the tile rolls, so the gate's own
-  -- draws precede them here instead of following them natively.
-  local roamerKey = self:_stepRoamerKey()
-  local attemptMethod = method
+  -- The source roamer gate meets the roaming slots standing on the player's
+  -- map after the tile rolls: the service owns the gate's draws from the
+  -- same stream, so the world generator advances in source order (tile
+  -- opportunity, then roamer gate, then ordinary slot). The attempt names
+  -- the resolved land or water method with the raw map identity for the
+  -- gate; a selected roamer replaces the ordinary table encounter with its
+  -- borrowed identity, and a repel-suppressed roamer ends the attempt.
+  local rawMapId = map.mapId --[[@as integer]]
   local modifiers = {
     radio = self:_currentRadioEffect(),
     swarm = self:_stepSwarmActive(),
@@ -5605,16 +5666,12 @@ function FieldRuntime:_consumeCommittedStep()
     leadNature = leadFacts.leadNature,
     leadGender = leadFacts.leadGender,
     followActive = self:_isFollowActive(leadFacts.firstAlive ~= nil),
+    roamerMapId = rawMapId,
   }
-  if roamerKey ~= nil then
-    attemptMethod = "roamer"
-    modifiers.roamerKey = roamerKey
-    modifiers.tileMethod = method
-  end
   local result = self:attemptEncounter({
     eventId = session.tick,
     mapId = memberId,
-    method = attemptMethod,
+    method = method,
     movement = "step",
     modifiers = modifiers,
     lead = leadFacts.lead,
@@ -5628,6 +5685,13 @@ function FieldRuntime:_consumeCommittedStep()
   end
   if not self.battleCoordinator:hasPresentationFactory() then
     return
+  end
+  local roamerKey = result.roamerKey
+  if type(result.encounter) == "table" and result.encounter.roamerKey ~= nil then
+    roamerKey = result.encounter.roamerKey
+  end
+  if roamerKey ~= nil then
+    assert(type(roamerKey) == "string", "roamer encounters name their record key")
   end
   self:_admitStepEncounter(result.encounter --[[@as table<string, unknown>]], method, roamerKey)
 end
@@ -5669,29 +5733,6 @@ function FieldRuntime:_settleEggHatchClaim()
   end
   daycare:finishHatch()
   daycare:releaseHatch()
-end
-
--- The source roamer step gate: a committed step that already resolved an
--- encounter tile asks the roamer owner which roaming slot stands on the
--- player's map. The owner consumes the source's refusal draw and, with
--- several candidates, its uniform pick; a map without a standing roamer
--- draws nothing. Inert without the roamer owner.
----@return string? the roaming record key this step meets
-function FieldRuntime:_stepRoamerKey()
-  local roamers = self.roamerState
-  local session = self.session
-  if type(roamers) ~= "table" or type(roamers.stepEncounterKey) ~= "function" or session == nil then
-    return nil
-  end
-  local map = session.currentMap
-  if type(map) ~= "table" or type(map.mapId) ~= "number" then
-    return nil
-  end
-  local mapId = map.mapId --[[@as integer]]
-  local scripts = self.scripts
-  local rng = scripts ~= nil and scripts.worldState ~= nil and scripts.worldState.rng or nil
-  assert(type(rng) == "table", "roamer encounters draw from the world random stream")
-  return roamers:stepEncounterKey(mapId, rng)
 end
 
 -- The launch details that identify one prepared wild encounter to the
@@ -5771,7 +5812,8 @@ end
 -- (land or surf), nothing where the tile carries none. The scent always
 -- draws an encounter from a table with a rate. Unlike rock smash and
 -- headbutt, the scripted check applies the live swarm and radio-sound
--- replacements, matching the native land/surf generation paths.
+-- replacements, matching the native land/surf generation paths. The forced
+-- land/surf check includes the same roamer gate (no rate roll, no repel).
 ---@return table<string, unknown>? attempt result, nil when the tile allows no encounter
 function FieldRuntime:attemptSweetScentEncounter()
   local session = assert(self.session, "sweet scent requires the field session")
@@ -5779,10 +5821,12 @@ function FieldRuntime:attemptSweetScentEncounter()
   if method == nil then
     return nil
   end
+  local map = session.currentMap --[[@as table<string, unknown>]]
   return self:attemptFieldMoveEncounter(method, {
     sweetScent = true,
     radio = self:_currentRadioEffect(),
     swarm = self:_stepSwarmActive(),
+    roamerMapId = map.mapId,
   })
 end
 
@@ -5857,6 +5901,7 @@ function FieldRuntime:_admitStepEncounter(encounter, method, roamerKey)
   local request = { id = launchId, kind = "wild", payload = details }
   if roamerKey ~= nil then
     request.roamer = self:_roamerBattleSpec(roamerKey)
+    request.roamerBattle = true
   end
   self.battleCoordinator:clearReceipt()
   self.battleCoordinator:launchPresentedBattle(launchId, request, method)

@@ -941,4 +941,37 @@ function T.tutorial_captures_stage_no_dex_registration()
   battle:dispose()
 end
 
+function T.roaming_foe_flees_instead_of_striking()
+  local BattleRuntime = requirePresent(RUNTIME_MODULE, "application battle lifetime with consequence staging")
+  local ScenarioFactory = requirePresent(SCENARIO_FACTORY_MODULE, "field sources mapped to one detached scenario")
+  local party = newPartyOwner()
+  local roamer = newRoamerOwner()
+  local standin = foeRecord("EEVEE", 14, 0x90A4E001, 20)
+  local launch =
+    { id = "launch-roamer-flees", kind = "wild", payload = { species = "EEVEE", level = 14, mon = standin } }
+  local scenario = ScenarioFactory.fromEncounter(launch.payload, {
+    party = party,
+    player = {
+      trainerId = 99,
+      trainerName = "MINT",
+      language = "french",
+      trainerClassKey = "PKMN_TRAINER_ETHAN",
+      metBill = false,
+    },
+  })
+  local battle = BattleRuntime.new({
+    request = launch,
+    scenario = scenario,
+    party = party,
+    roamer = { owner = roamer, key = "roamer-eevee", expectedRevision = 0, details = { location = 11 } },
+    roamerBattle = true,
+  })
+  driveToSettlement(battle, scenario)
+  Assert.equal(battle:status().phase, "complete", "the roaming battle settles")
+  local receipt = assert(battle:status().outcomeReceipt, "completion carries its commit receipt")
+  Assert.isTrue(receipt.committed, "the roamer batch commits")
+  Assert.equal(receipt.roamer.lifecycle, "roaming", "a fled roamer stays roaming")
+  battle:dispose()
+end
+
 return { tests = T }

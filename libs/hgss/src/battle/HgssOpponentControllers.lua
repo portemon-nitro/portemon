@@ -1,7 +1,10 @@
--- Wild and scripted opponent controllers. Wild fighters follow the native
--- roaming policy rather than the trainer policy: every owned actor strikes
--- with its leading move through the shared reply shape, and the move slot
--- replays exactly for a fixed seed. Scripted and tutorial fighters replay
+-- Wild and scripted opponent controllers. Wild fighters strike with their
+-- leading move through the shared reply shape, and the move slot replays
+-- exactly for a fixed seed. Roaming wild fighters follow the native roaming
+-- policy instead: every owned actor attempts flight (the source
+-- AI_ROAMING_POKEMON escape action), never a strike; trapping is answered
+-- by the battle execution (a held escape fails without fleeing), and the
+-- ordinary wild policy stays untouched. Scripted and tutorial fighters replay
 -- only their listed actions in order, consuming one entry per owned
 -- request without touching random state; an exhausted list or absent script
 -- context fails instead of guessing. Both answer through the same reply
@@ -84,6 +87,31 @@ function HgssOpponentControllers.wild(request, view, rng)
       actor = actor,
       kind = "attack",
       payload = { moveSlot = draw % slots, target = { kind = "position", position = target } },
+    }
+  end
+  return {
+    requestId = request.requestId,
+    epoch = request.epoch,
+    controller = request.controller,
+    choices = choices,
+  }
+end
+
+---@param request table<string, unknown> pending decision request owned by this controller
+---@param view table<string, unknown> controller observation for this request
+---@param rng table<string, unknown> battle stream owned by the caller
+---@return table<string, unknown> reply in the shared decision shape
+function HgssOpponentControllers.roamer(request, view, rng)
+  assertRequest(request)
+  assert(type(view) == "table", "roamer selection reads its controller observation")
+  assert(type(rng) == "table" and type(rng.nextU16) == "function", "roamer selection draws from the battle stream")
+  local choices = {}
+  for _, actor in ipairs(request.actors) do
+    assert(type(actor) == "table", "replies answer actor records")
+    choices[#choices + 1] = {
+      actor = actor,
+      kind = "run",
+      payload = {},
     }
   end
   return {

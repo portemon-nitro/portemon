@@ -86,13 +86,14 @@ local function ambientHeader(raw6, ids)
   return record(1, 0, 0, 0, 0x0000, raw6, 1, ids)
 end
 
-function T.each_source_id_slot_remains_a_distinct_record()
+function T.each_source_id_slot_remains_a_distinct_clip()
   local result = compile(ambientHeader(2, { 1, 2 }), 119, { 1, 2 }, function()
     return AnimationFixture.jntFull()
   end)
-  Assert.equal(#result.records, 2, "source record slots stay distinct")
-  Assert.equal(result.records[1].clips[1], result.clips[1])
-  Assert.equal(result.records[2].clips[1], result.clips[2])
+  Assert.equal(#result.clips, 2, "both source slots compile")
+  Assert.isTrue(result.clips[1] ~= result.clips[2], "source slots stay independently addressable")
+  Assert.equal(result.clips[1].source.memberId, 1, "slot order follows the source ids")
+  Assert.equal(result.clips[2].source.memberId, 2, "slot order follows the source ids")
 end
 
 function T.every_clip_of_an_ambient_policy_record_is_an_ambient_loop()

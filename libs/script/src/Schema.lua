@@ -923,6 +923,12 @@ Schema.OPERATIONS = {
       direction = { type = "direction_or_value", required = true },
     },
   },
+  set_object_facing_draw = {
+    fields = {
+      actor = { type = "actor", required = true },
+      direction = { type = "direction_or_value", required = true },
+    },
+  },
   set_object_movement_type = {
     fields = {
       actor = { type = "actor", required = true },

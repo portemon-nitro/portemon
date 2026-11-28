@@ -421,17 +421,22 @@ local function hallOfFameDefinition()
   }
 end
 
+local function lanceDepartureFrame(path, duration)
+  return { path = path or MONTAGE_TEXTURE, width = 64, height = 64, offsetX = -32, offsetY = -64, duration = duration or 1 }
+end
+
 local function lanceDepartureDefinition()
   local model = validDynamicModel()
   model.key = "field-effect:lance-departure"
   model.animations[1].id = "lance.departure.joint"
   model.animations[1].name = "lance.departure.joint"
-  local frame = { path = MONTAGE_TEXTURE, width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 }
   return {
     model = model,
     clipIds = { "lance.departure.joint" },
-    trainer = { frames = { frame } },
-    trainerFrameDurations = { 1 },
+    trainerSequences = {
+      [1] = { frames = { lanceDepartureFrame(MONTAGE_TEXTURE, 1) }, playMode = "forward", loopStartFrameIdx = 0 },
+      [3] = { frames = { lanceDepartureFrame(MONTAGE_TEXTURE, 1) }, playMode = "forward", loopStartFrameIdx = 0 },
+    },
     flyer = { path = MONTAGE_TEXTURE, width = 64, height = 64, offsetX = -32, offsetY = -32 },
   }
 end
@@ -938,6 +943,56 @@ T.tests["rejects missing trainer reveal"] = function()
     EXPECTED_MARKER
   )
   Assert.isFalse(ready)
+end
+
+-- The departure's two trainer sequences are required states of one sprite:
+-- a missing or malformed pickup sequence never passes the asset gate, and a
+-- PNG referenced only by sequence 3 is still a hard readiness dependency.
+T.tests["rejects lance departure sequences missing or exclusive to sequence 3"] = function()
+  local present = {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }
+  local EXCLUSIVE = "assets/generated/field/effects/textures/aaaaaaaaaaaaaaaa.png"
+  local function definitionWith(mutator)
+    local definition = lanceDepartureDefinition()
+    definition.trainerSequences[3].frames = { lanceDepartureFrame(EXCLUSIVE, 3) }
+    mutator(definition)
+    return definition
+  end
+  local function readyWith(definition, presentOverride)
+    return FieldEffectAssetCache.isReady(
+      cache(validModel(), presentOverride or present, EXPECTED_MARKER, false, false, { lanceDefinition = definition }),
+      EXPECTED_MARKER
+    )
+  end
+  Assert.isFalse(readyWith(definitionWith(function(definition)
+    definition.trainerSequences[3] = nil
+  end)), "a missing pickup sequence is not ready")
+  Assert.isFalse(readyWith(definitionWith(function(definition)
+    definition.trainerSequences[3].frames = {}
+  end)), "an empty pickup sequence is not ready")
+  Assert.isFalse(readyWith(definitionWith(function(definition)
+    definition.trainerSequences[3].frames[1].duration = -1
+  end)), "an invalid pickup duration is not ready")
+  Assert.isFalse(readyWith(definitionWith(function(definition)
+    definition.trainerSequences[3].frames[1].path = "assets/generated/field/effects/textures/zzz.png"
+  end)), "an invalid pickup path is not ready")
+  -- The exclusive PNG exists only for the valid case: without it the bundle
+  -- is not ready even though sequence 1 is complete.
+  Assert.isFalse(
+    readyWith(definitionWith(function() end)),
+    "a pickup PNG absent from the bundle is not ready"
+  )
+  local withExclusive = {}
+  for key, value in pairs(present) do
+    withExclusive[key] = value
+  end
+  withExclusive[EXCLUSIVE] = true
+  local ready, err = readyWith(definitionWith(function() end), withExclusive)
+  Assert.isTrue(ready, "the complete two-sequence bundle is ready: " .. tostring(err))
 end
 
 T.tests["rejects unknown lifecycle mode"] = function()

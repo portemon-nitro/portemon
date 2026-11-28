@@ -705,6 +705,9 @@ end
 function M.setObjectFacing(spec)
   return op("set_object_facing", spec)
 end
+function M.setObjectFacingDraw(spec)
+  return op("set_object_facing_draw", spec)
+end
 function M.setObjectMovementType(spec)
   return op("set_object_movement_type", spec)
 end
