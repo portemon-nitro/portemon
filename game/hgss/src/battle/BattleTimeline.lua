@@ -62,7 +62,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _speciesName (fun(species: string): string?)? borrowed species display-name resolver for tagged narration
 ---@field _itemName (fun(item: string): string?)? borrowed item display-name resolver for use narration
 ---@field _battleItemUse (fun(item: string): table<string, unknown>?)? borrowed generated battle-use facts
----@field _breakoutGrowth table<integer, { tick: integer, rowHeight: integer? }>? breakout-open growth progress by combatant for the queued reveal
+---@field _breakoutGrowth table<integer, { tick: integer, rowHeight: integer?, animStarted: boolean?, fadeDelay: integer? }>? breakout-open growth progress by combatant for the queued reveal
 ---@field _captureBurstPending { ballKey: string, opening: table<string, unknown>? }? deferred capture-open burst close while the target already shrinks
 ---@field _recallOpen { combatant: integer, ballKey: string, opening: table<string, unknown>?, x: integer, y: integer, tick: integer, burstStarted: boolean, animDone: boolean }? mode-5 recall ball occurrence overlapping its withdraw and burst join
 ---@field _ballFadeColor (fun(ballKey: string): integer)? Pokepic palette-fade target of a ball (sBallColors)
@@ -3878,11 +3878,12 @@ CaptureActor.BREAKOUT_OPEN_EVENT_TICK = 8
 CaptureActor.BREAKOUT_OPEN_TICKS = 18
 -- BallThrow_OpenInPlace (mode 5) forces frame 0 after two mode ticks,
 -- frame 2 after two more, creates/starts the generic burst, then
--- forces 2, 1, 0 in successive six-frame holds before waiting for the
--- burst to stop. The recall occurrence ticks 1-4 on frame 0, 5-10 on
--- frame 2, 11-16 on frame 1, and 17+ on frame 0.
+-- forces 2, 1, 0 in successive holds before waiting for the burst to
+-- stop. The recall occurrence ticks 1-4 on frame 0, 5-17 on frame 2
+-- (across the create/start steps and both six-frame holds), 18-23 on
+-- frame 1, and 24+ on frame 0.
 CaptureActor.RECALL_BURST_TICK = 5
-CaptureActor.RECALL_SEQUENCE_TICKS = 22
+CaptureActor.RECALL_SEQUENCE_TICKS = 25
 
 --- Names the tick of the open cue that starts the opening burst:
 --- staged cell durations, exactly like the producer-side burstStartTick
@@ -4323,6 +4324,23 @@ local function translateBrokeFree(self, event)
     local resting = self._captureBall
     self._captureBall = nil
     local sendOutBall = resting ~= nil and resting.ballKey or ballKeyOf(self, target)
+    local sendOutCry = nil
+    local species, form = speciesOf(self, target)
+    if species ~= nil then
+      sendOutCry = cryCue(species, form, true)
+    end
+    -- The breakout occurrence owns the animation-start edge: compute
+    -- the send-out motion facts here so the open cue can start the
+    -- species animation and cry when growth reaches full scale,
+    -- rather than leaving both to the queued reveal tail.
+    local breakoutCryDelay = 8
+    local breakoutMotion = motionFactsFor(self, target)
+    if breakoutMotion ~= nil then
+      breakoutCryDelay = breakoutMotion.cryDelay
+      if breakoutCryDelay == 0 then
+        breakoutCryDelay = 8
+      end
+    end
     if resting ~= nil and sendOutBall ~= nil then
       CaptureActor.ensureStage(self)
       -- The fresh ball opens where the foe send-outs open; the capture
@@ -4346,6 +4364,9 @@ local function translateBrokeFree(self, event)
         x = spot.x,
         y = spot.y,
         opening = self._ballOpening ~= nil and self._ballOpening(sendOutBall) or nil,
+        sendOutCry = sendOutCry,
+        cryDelay = breakoutCryDelay,
+        animationAt = BattleTimeline.BALL_SCALE_TICKS + 1,
       })
     elseif sendOutBall ~= nil then
       enqueueBallSound(self, target)
@@ -4356,33 +4377,6 @@ local function translateBrokeFree(self, event)
         battlerType = battlerTypeOf(self, target),
         duration = 0,
       })
-    end
-    local sendOutCry = nil
-    local species, form = speciesOf(self, target)
-    if species ~= nil then
-      sendOutCry = cryCue(species, form, true)
-    end
-    -- The breakout occurrence owns the animation-start edge: compute
-    -- the send-out motion facts here so the open cue can start the
-    -- species animation and cry when growth reaches full scale,
-    -- rather than leaving both to the queued reveal tail.
-    local breakoutCryDelay = 8
-    local breakoutMotion = motionFactsFor(self, target)
-    if breakoutMotion ~= nil then
-      breakoutCryDelay = breakoutMotion.cryDelay
-      if breakoutCryDelay == 0 then
-        breakoutCryDelay = 8
-      end
-    end
-    if resting ~= nil and sendOutBall ~= nil then
-      -- Attach the cry facts to the already-enqueued open cue so the
-      -- growth edge owns the animation-start below.
-      local openCue = self._queue[#self._queue]
-      if type(openCue) == "table" and openCue.kind == "ball-breakout-open" then
-        openCue.sendOutCry = sendOutCry
-        openCue.cryDelay = breakoutCryDelay
-        openCue.animationAt = BattleTimeline.BALL_SCALE_TICKS + 1
-      end
     end
     enqueueReveal(self, target, nil, sendOutCry, sendOutBall)
   end
@@ -5758,6 +5752,13 @@ function BattleTimeline:_installReveal(id)
     if current ~= nil and type(current.hp) == "number" then
       displayed.hp = current.hp
     end
+    -- One native send-out occurrence owns its animation sequence:
+    -- a breakout reinstall continues the live occurrence instead of
+    -- rebuilding from a missing sequence, so repeated throws at the
+    -- same activation restart monotonically.
+    if current ~= nil and type(current.pictureAnimSeq) == "number" then
+      displayed.pictureAnimSeq = current.pictureAnimSeq
+    end
     self._battlers[id] = displayed
     self._battlers[id].visible = false
     checkSlotClaims(self)
@@ -5953,6 +5954,36 @@ end
 -- Pokepic_SetYOffsetForAffineHeight keeps the picture on its row while it
 -- scales; the send-out measures it by the shadow height, the recall by the
 -- picture height.
+-- Names the breakout palette intensity for one growth tick under the
+-- latched native delay: delay 0 (seal idle at full scale) steps every
+-- update while delay 1 (seal active) holds every other update. The
+-- delay is chosen once at full scale and never changes when the seal
+-- later retires.
+---@param growthTick integer one-based growth tick since the open event
+---@param fadeDelay integer latched native delay (0 fast, 1 slow)
+---@return integer palette intensity from full 16 toward terminal 0
+local function breakoutFadeIntensity(growthTick, fadeDelay)
+  if growthTick <= BattleTimeline.BALL_SCALE_TICKS + 1 then
+    return 16
+  end
+  if fadeDelay == 1 then
+    return math.max(0, 16 - math.floor((growthTick - (BattleTimeline.BALL_SCALE_TICKS + 1)) / 2))
+  end
+  return math.max(0, 16 - (growthTick - (BattleTimeline.BALL_SCALE_TICKS + 1)))
+end
+
+-- Names the reveal duration for one latched breakout delay: the fast
+-- fade completes in the ordinary scale-plus-fade window while the slow
+-- fade needs twice the fade steps after full scale.
+---@param fadeDelay integer latched native delay (0 fast, 1 slow)
+---@return integer reveal duration in source ticks
+local function breakoutRevealDuration(fadeDelay)
+  if fadeDelay == 1 then
+    return BattleTimeline.BALL_SCALE_TICKS + 1 + 32
+  end
+  return BattleTimeline.BALL_SCALE_TICKS + BattleTimeline.BALL_FADE_TICKS
+end
+
 ---@param self BattleTimeline
 ---@param cue table<string, unknown> withdraw or reveal cue carrying its fade color
 ---@param shown table<string, unknown> displayed battler under the poof
@@ -6390,15 +6421,16 @@ function CaptureActor.cellForFrameIndex(cue, ballKey, frameIndex)
 end
 
 -- Names the forced mode-5 frame for one recall tick: 0 through tick 4,
--- 2 for the six-tick hold starting on the burst edge, 1 for the next
--- six, and 0 thereafter while the join waits for the burst to stop.
+-- 2 for the hold starting on the burst edge across the create/start
+-- steps and both six-frame holds, 1 for the next six, and 0 thereafter
+-- while the join waits for the burst to stop.
 ---@param tick integer one-based recall occurrence tick
 ---@return integer zero-based forced animation frame
 function CaptureActor.recallFrameIndex(tick)
-  if tick >= 11 and tick <= 16 then
+  if tick >= 18 and tick <= 23 then
     return 1
   end
-  if tick >= CaptureActor.RECALL_BURST_TICK and tick <= 10 then
+  if tick >= CaptureActor.RECALL_BURST_TICK and tick <= 17 then
     return 2
   end
   return 0
@@ -6843,23 +6875,30 @@ function CaptureActor.tickBallBreakoutOpenCue(self, cue)
     if shown ~= nil and type(attemptColor) == "number" then
       local growthTick = openTick - CaptureActor.BREAKOUT_OPEN_EVENT_TICK + 1
       cue.growthTick = growthTick
+      -- Latch the native palette delay once at full scale from the
+      -- live seal boundary: an idle seal selects the every-update
+      -- fade while an active seal selects the every-other-update fade.
+      -- A later seal retirement never reselects the rate.
+      if cue.breakoutFadeDelay == nil and growthTick >= BattleTimeline.BALL_SCALE_TICKS + 1 then
+        local sealIdle = false
+        if self._particleIdleProbe ~= nil then
+          sealIdle = self._particleIdleProbe() == true
+        end
+        cue.breakoutFadeDelay = sealIdle and 0 or 1
+      end
+      local fadeDelay = cue.breakoutFadeDelay
+      if type(fadeDelay) ~= "number" then
+        fadeDelay = 1
+      end
       local growthCue = {
         elapsed = growthTick,
-        duration = BattleTimeline.BALL_SCALE_TICKS + BattleTimeline.BALL_FADE_TICKS,
+        duration = breakoutRevealDuration(fadeDelay),
         fadeColor = attemptColor,
         rowHeight = cue.growthRowHeight,
       }
       tickBallPoof(self, growthCue, shown, true)
-      -- The native palette fade holds one extra tick once the seal
-      -- retires (delay 1 versus 0 while the seal is still active):
-      -- derive that rate from the live particle boundary instead of a
-      -- fixed shader assumption.
-      local sealIdle = false
-      if self._particleIdleProbe ~= nil then
-        sealIdle = self._particleIdleProbe() == true
-      end
-      if sealIdle and growthTick > BattleTimeline.BALL_SCALE_TICKS + 1 and shown.paletteFade ~= nil then
-        shown.paletteFade.intensity = math.min(16, (shown.paletteFade.intensity or 0) + 1)
+      if shown.paletteFade ~= nil then
+        shown.paletteFade.intensity = breakoutFadeIntensity(growthTick, fadeDelay)
       end
       cue.growthRowHeight = growthCue.rowHeight
       local animationAt = cue.animationAt
@@ -6884,7 +6923,7 @@ function CaptureActor.tickBallBreakoutOpenCue(self, cue)
         tick = growthTick,
         rowHeight = growthCue.rowHeight,
         animStarted = cue.animStarted == true,
-        sendOutCry = nil,
+        fadeDelay = fadeDelay,
       }
     end
   end
@@ -7186,6 +7225,16 @@ local function tickRevealCue(self, cue)
         if progress.rowHeight ~= nil then
           cue.rowHeight = progress.rowHeight
         end
+        if type(progress.fadeDelay) == "number" then
+          cue.breakoutFadeDelay = progress.fadeDelay
+          local slowDuration = breakoutRevealDuration(progress.fadeDelay)
+          if
+            cue.duration --[[@as integer]]
+            < slowDuration
+          then
+            cue.duration = slowDuration
+          end
+        end
         if progress.animStarted == true then
           cue.animStarted = true
           cue.sendOutCry = nil
@@ -7196,6 +7245,9 @@ local function tickRevealCue(self, cue)
       ] = nil
     end
     tickBallPoof(self, cue, shown, true)
+    if type(cue.breakoutFadeDelay) == "number" and shown.paletteFade ~= nil then
+      shown.paletteFade.intensity = breakoutFadeIntensity(cue.elapsed --[[@as integer]], cue.breakoutFadeDelay)
+    end
   end
   -- Send-out animation starts where the source starts it: as the poof
   -- finishes growing (Task_PokemonSlideIn plays the mon animation once

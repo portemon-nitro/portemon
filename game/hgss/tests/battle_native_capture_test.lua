@@ -1369,4 +1369,161 @@ function T.breakout_runs_concurrent_old_and_new_ball_actors()
   Assert.isTrue(battler(timeline:battlers(), 3).visible, "the breakout reveals its target")
 end
 
+-- The breakout palette fade latches its native delay at full scale:
+-- an active seal holds every other update while an idle seal steps
+-- every update, and a later seal retirement never changes the rate.
+function T.breakout_latches_palette_delay_at_full_scale()
+  local function runBreakout(sealIdleAtFull, sealIdleLater)
+    local timeline = BattleTimeline.new({
+      ballFadeColor = function(_)
+        return 21
+      end,
+      faintAppearance = function(_)
+        return { height = 32, shadowHeight = 0 }
+      end,
+      motionFacts = function(_, _)
+        return { totalTicks = 6, cryDelay = 8 }
+      end,
+    })
+    stageBallArt(timeline)
+    timeline:reset(openingView())
+    local packet = {
+      launchId = "capture-breakout-fade",
+      packetId = 1,
+      events = {
+        throwEvent(1),
+        shakeEvent(2, 1),
+        {
+          sequence = 3,
+          kind = "broke_free",
+          cause = { key = "CAPTURE" },
+          audience = "public",
+          actors = { { combatant = 1 } },
+          targets = { { combatant = 3 } },
+          payload = { shakes = 1 },
+          after = { hp = { [1] = 52, [3] = 20 } },
+        },
+      },
+      before = openingView(),
+      after = openingView(),
+      request = nil,
+      result = nil,
+    }
+    Assert.isTrue(timeline:present(packet, { [3] = "Oh no!" }), "the breakout is accepted")
+    -- Early joins drain with an idle seal; the latch input switches
+    -- to the requested full-scale value during growth, then to the
+    -- later value once full scale publishes its first coefficient.
+    local idle = true
+    local latched = false
+    timeline:setParticleIdleProbe(function()
+      return idle
+    end)
+    local intensities = {}
+    local fullSeen = false
+    for _ = 1, 3000 do
+      timeline:update(TICK, function(_)
+        return true
+      end)
+      for _, start in ipairs(timeline:takeBallParticleStarts()) do
+        local _ = start
+      end
+      local target = battler(timeline:battlers(), 3)
+      local active = timeline._active
+      local activeKind = type(active) == "table" and active.kind or "nil"
+      if not fullSeen and activeKind == "ball-breakout-open" and target.affineMode == true and target.paletteFade ~= nil then
+        idle = sealIdleAtFull
+      end
+      if target.affineMode == nil and target.visible == true and target.paletteFade ~= nil then
+        fullSeen = true
+      end
+      if fullSeen and target.paletteFade ~= nil and type(target.paletteFade.intensity) == "number" then
+        intensities[#intensities + 1] = target.paletteFade.intensity
+        if #intensities == 1 and not latched then
+          latched = true
+          idle = sealIdleLater
+        end
+        if #intensities >= 8 then
+          break
+        end
+      end
+      if timeline:settled() then
+        break
+      end
+    end
+    return intensities
+  end
+  local fast = runBreakout(true, true)
+  Assert.isTrue(#fast >= 6, "the fast fade publishes its coefficients")
+  Assert.equal(fast[1], 16, "the fast fade starts at full intensity")
+  Assert.equal(fast[2], 15, "the idle seal steps every update")
+  Assert.equal(fast[3], 14, "the fast fade never holds")
+  local slow = runBreakout(false, true)
+  Assert.isTrue(#slow >= 6, "the slow fade publishes its coefficients")
+  Assert.equal(slow[1], 16, "the slow fade starts at full intensity")
+  Assert.equal(slow[2], 16, "the active seal holds every other update")
+  Assert.equal(slow[3], 15, "the slow fade steps on alternate updates")
+  Assert.equal(slow[4], 15, "the latched slow rate survives seal retirement")
+end
+
+-- Consecutive breakouts at the same opponent restart the cell task
+-- every time: the occurrence sequence stays monotonic instead of
+-- rebuilding from a missing sequence back to the observed one.
+function T.breakout_preserves_animation_sequence_across_repeated_throws()
+  local timeline = BattleTimeline.new({
+    ballFadeColor = function(_)
+      return 21
+    end,
+    faintAppearance = function(_)
+      return { height = 32, shadowHeight = 0 }
+    end,
+    motionFacts = function(_, _)
+      return { totalTicks = 6, cryDelay = 8 }
+    end,
+  })
+  stageBallArt(timeline)
+  timeline:reset(openingView())
+  local driver = driveParticles(timeline)
+  local function brokeFreePacket(id)
+    local base = id * 10
+    local throw = throwEvent(base + 1)
+    throw.sequence = base + 1
+    local shake = shakeEvent(base + 2, 1)
+    shake.sequence = base + 2
+    return {
+      launchId = "capture-breakout-probe",
+      packetId = id,
+      events = {
+        throw,
+        shake,
+        {
+          sequence = base + 3,
+          kind = "broke_free",
+          cause = { key = "CAPTURE" },
+          audience = "public",
+          actors = { { combatant = 1 } },
+          targets = { { combatant = 3 } },
+          payload = { shakes = 1 },
+          after = { hp = { [1] = 52, [3] = 20 } },
+        },
+      },
+      before = openingView(),
+      after = openingView(),
+      request = nil,
+      result = nil,
+    }
+  end
+  Assert.isTrue(timeline:present(brokeFreePacket(1), { [13] = "Oh no!" }), "the first breakout is accepted")
+  drive(timeline, driver, 3000)
+  Assert.isTrue(timeline:settled(), "the first breakout drains")
+  local firstSeq = battler(timeline:battlers(), 3).pictureAnimSeq
+  Assert.notNil(firstSeq, "the first breakout starts the animation")
+  Assert.isTrue(firstSeq >= 1, "the first sequence advances from rest")
+  Assert.isTrue(timeline:present(brokeFreePacket(2), { [23] = "Oh no!" }), "the second breakout is accepted")
+  drive(timeline, driver, 3000)
+  Assert.isTrue(timeline:settled(), "the second breakout drains")
+  local secondSeq = battler(timeline:battlers(), 3).pictureAnimSeq
+  Assert.notNil(secondSeq, "the second breakout starts the animation")
+  Assert.isTrue(secondSeq > firstSeq, "the repeated occurrence restarts instead of replaying the seen sequence")
+end
+
 return { tests = T }

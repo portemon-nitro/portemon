@@ -2057,6 +2057,79 @@ function T.cold_thrown_ball_holds_packet_until_its_event_leaf_stages()
   rig.battle:dispose()
 end
 
+-- A deferred cold packet must not publish its after-state early: the
+-- displayed before-state stays intact while the event leaf stages,
+-- readiness holds, and reconciliation happens only after admission.
+function T.deferred_cold_packet_holds_final_checkpoint_until_admission()
+  local modules = battleScreenModules("deferred checkpoint ordering", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-cold-hold",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  local baseline = screen:_snapshot()
+  local baselineHp = nil
+  for _, battler in ipairs(baseline.battlers) do
+    if battler.combatant == 3 then
+      baselineHp = battler.hp
+    end
+  end
+  Assert.notNil(baselineHp, "the live foe publishes its before-state")
+  Assert.isNil(
+    screen._manifest.battleBalls.entries["ball:GREAT_BALL"],
+    "the attempted ball starts unstaged while the view ball stays ready"
+  )
+  local before = nativeView(20)
+  local after = nativeView(10)
+  Assert.isTrue(baselineHp ~= 10, "the fixture distinguishes the deferred after-state")
+  screen:presentationPort().present({
+    launchId = "launch-screen-cold-hold",
+    packetId = 4244,
+    events = {
+      {
+        sequence = 1,
+        kind = "throw",
+        cause = { key = "CAPTURE" },
+        audience = "public",
+        actors = { { combatant = 1 } },
+        targets = { { combatant = 2 } },
+        payload = { user = 1, ball = "GREAT_BALL", target = 2 },
+      },
+    },
+    before = before,
+    after = after,
+  })
+  for _ = 1, 30 do
+    screen:updateFixed(TICK)
+  end
+  Assert.equal(#screen._deferredPackets, 1, "the cold packet waits on its event leaf")
+  Assert.isNil(screen._pendingFinal, "the deferred packet publishes no final checkpoint")
+  Assert.isFalse(screen:_ready(), "readiness holds while a packet waits")
+  local snapshot = screen:_snapshot()
+  local foeHp = nil
+  for _, battler in ipairs(snapshot.battlers) do
+    if battler.combatant == 3 then
+      foeHp = battler.hp
+    end
+  end
+  Assert.equal(foeHp, baselineHp, "the displayed before-state survives the asset wait")
+  screen._manifest.battleBalls.entries["ball:GREAT_BALL"] = {
+    fadeColor = 7,
+    opening = { frames = { { drawableKey = "ball:GREAT_BALL:open:0", durationTicks = 2 } } },
+    frames = { { drawableKey = "ball:GREAT_BALL:throw:0", durationTicks = 1 } },
+  }
+  for _ = 1, 30 do
+    screen:updateFixed(TICK)
+  end
+  Assert.equal(#screen._deferredPackets, 0, "the staged leaf replays its queued packet")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
 ---@return table detached active own lead record carrying real event-time slot facts
 local function activeLeadRecord()
   local record = nativeOwnRecord()
@@ -2648,6 +2721,68 @@ function T.unmodified_redraws_reuse_their_published_view()
   Assert.deepEqual(slideOffsets(), before, "repeated draws keep the same trainer slide offsets")
   rig.screen._snapshot = original
   rig.screen:dispose()
+  rig.battle:dispose()
+end
+
+-- Repeat catches fade the old battle out before replacing it: the
+-- outgoing phase keeps the retired raster while the incoming specimen
+-- scene waits for black, then replaces the main and suppresses the old
+-- narration. The donor portrait must match the committed subject.
+function T.repeat_catch_fades_outgoing_before_specimen_replacement()
+  local modules = battleScreenModules("repeat catch handoff", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-repeat-handoff",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:1",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 0 },
+  }
+  screen._cardFade = 0
+  screen._restoredFadeArmed = false
+  screen._cardFadeSub = 0
+  Assert.isTrue(screen:_postCatchSpecimenActive(), "the repeat completion owns the specimen phase")
+  Assert.isFalse(screen:_postCatchIncomingActive(), "the outgoing battle fades before replacement")
+  local outgoing = screen:_snapshot()
+  Assert.isFalse(outgoing.nicknameScene == true, "the outgoing phase keeps the old battle")
+  local outgoingPlayer = false
+  for _, battler in ipairs(outgoing.battlers) do
+    if type(battler) == "table" and battler.side == 1 and battler.visible ~= false then
+      outgoingPlayer = true
+    end
+  end
+  Assert.isTrue(outgoingPlayer, "the outgoing fade still shows the live player")
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  Assert.isTrue(screen:_postCatchIncomingActive(), "the black hold replaces with the specimen scene")
+  local incoming = screen:_snapshot()
+  Assert.isTrue(incoming.nicknameScene == true, "the incoming scene replaces the battle main")
+  Assert.isNil(incoming.backgroundRaster, "the retired battle raster stays retired")
+  Assert.isNil(incoming.introScene, "the retired intro scene stays retired")
+  Assert.isTrue(type(incoming.message) ~= "string" or incoming.message == "", "the old narration never leaks through the specimen")
+  Assert.isNil(incoming.levelUpStats, "the old level-up window never leaks through the specimen")
+  local specimen = nil
+  for _, battler in ipairs(incoming.battlers) do
+    if type(battler) == "table" and battler.side ~= 1 and type(battler.portraitSelector) == "string" then
+      specimen = battler
+      break
+    end
+  end
+  Assert.notNil(specimen, "the incoming scene shows the centered specimen")
+  assert(specimen ~= nil, "the specimen exists")
+  Assert.isTrue(
+    (specimen.portraitSelector --[[@as string]]):match("^EEVEE/") ~= nil,
+    "the donor portrait binds the committed EEVEE identity"
+  )
+  screen:dispose()
   rig.battle:dispose()
 end
 

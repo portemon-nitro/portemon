@@ -165,18 +165,15 @@ function T.draw_systems_publish_the_pre_advance_frame()
   Assert.isTrue(#live.emitters[1].particles > 0, "the live simulation advanced once underneath")
 end
 
--- The breakout's mode-1 open plays the generic burst: every emitter of
--- the generic set on its staged delay, never the ball's click-skipping
--- opening burst.
+-- The mode-5 recall timeline already waits for the native frame-2 edge
+-- before requesting its generic burst, so the particle owner starts the
+-- requested effect at once: the timeline owns the five-tick latency,
+-- never the scheduler plus the timeline.
 function T.generic_burst_plays_every_generic_emitter_on_its_delay()
   local owner = BattleBallParticles.new({ splRandomState = { state = 0 } })
   local res = resolver(stagedParticles(), { value = true })
   owner:step({ { effect = "generic-burst", ballKey = "POKE_BALL", x = 129, y = 100 } }, {}, res)
-  for _ = 1, 5 do
-    Assert.equal(#owner:systems(), 0, "the generic burst waits for the mode-1 open")
-    owner:step({}, {}, res)
-  end
-  Assert.equal(#owner:systems(), 1, "the generic burst starts on its staged tick")
+  Assert.equal(#owner:systems(), 1, "the generic burst starts on its timeline edge")
   local ids = {}
   for _, runtime in ipairs(owner:systems()[1].simulation.emitters) do
     ids[#ids + 1] = runtime.id

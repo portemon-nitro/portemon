@@ -3865,6 +3865,98 @@ end
 -- subscript_0011_ThrowBall names the throwing trainer, the target enters
 -- the ball before any shake, shakes print nothing, and a break-out sends
 -- the target back out before its line.
+-- BallThrow_OpenInPlace forces frame 0 through tick 4, frame 2 across
+-- the create/start steps and both six-frame holds (ticks 5-17), frame 1
+-- for ticks 18-23, and frame 0 from tick 24 before completion.
+function T.recall_forces_native_frame_holds_across_create_and_second_hold()
+  local timeline = BattleTimeline.new({ sound = sink().sound })
+  timeline._ballOpening = function(ballKey)
+    return {
+      frames = {
+        { drawableKey = "cell:" .. ballKey .. ":open:0", durationTicks = 2 },
+        { drawableKey = "cell:" .. ballKey .. ":open:1", durationTicks = 2 },
+        { drawableKey = "cell:" .. ballKey .. ":open:2", durationTicks = 2 },
+      },
+    }
+  end
+  local view = openingView()
+  view.own[2] = {
+    combatant = 2,
+    participant = 1,
+    side = 1,
+    controller = "player",
+    active = false,
+    hp = 30,
+    maxHp = 30,
+    species = "EEVEE",
+    form = 0,
+    name = "BENCH",
+    ballKey = "POKE_BALL",
+    level = 20,
+    experience = 8000,
+  }
+  timeline:reset(view)
+  local after = openingView()
+  after.own[2] = view.own[2]
+  local swap = event("switch", { from = 1, to = 2, position = 1 }, { [1] = 52, [3] = 57 })
+  swap.cause = { kind = "switch" }
+  local delivery = packet(1, { swap }, after)
+  delivery.before.own[2] = view.own[2]
+  Assert.isTrue(timeline:present(delivery), "the switch is accepted")
+  -- Drain narration/release cues until the mode-5 recall occurrence stages.
+  for _ = 1, 600 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    timeline:takeBallParticleStarts()
+    if timeline._recallOpen ~= nil then
+      break
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.notNil(timeline._recallOpen, "the recall stages its in-place occurrence")
+  local cellsByTick = {}
+  for _ = 1, 60 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    timeline:takeBallParticleStarts()
+    local recall = timeline._recallOpen
+    if recall == nil then
+      break
+    end
+    local presentation = timeline:openingPresentation()
+    local actor = type(presentation) == "table" and presentation.ballThrow or nil
+    if type(actor) == "table" and actor.visible == true then
+      cellsByTick[recall.tick] = actor.drawableKey
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.equal(
+    cellsByTick[4],
+    "cell:POKE_BALL:open:0",
+    "ticks 1-4 hold frame 0"
+  )
+  Assert.equal(cellsByTick[5], "cell:POKE_BALL:open:2", "the burst edge forces frame 2")
+  Assert.equal(
+    cellsByTick[11],
+    "cell:POKE_BALL:open:2",
+    "frame 2 spans the second six-frame hold"
+  )
+  Assert.equal(
+    cellsByTick[17],
+    "cell:POKE_BALL:open:2",
+    "frame 2 holds through tick 17"
+  )
+  Assert.equal(cellsByTick[18], "cell:POKE_BALL:open:1", "tick 18 forces frame 1")
+  Assert.equal(cellsByTick[23], "cell:POKE_BALL:open:1", "frame 1 holds through tick 23")
+  Assert.equal(cellsByTick[24], "cell:POKE_BALL:open:0", "tick 24 returns to frame 0")
+end
+
 function T.capture_throw_names_the_player_and_hides_the_target_in_the_ball()
   local timeline = BattleTimeline.new({
     itemName = function(_)

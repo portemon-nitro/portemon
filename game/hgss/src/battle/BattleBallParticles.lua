@@ -38,9 +38,11 @@ local RAW_ONE = 4096
 -- start after the darken cue, so the particle system only bridges one
 -- handoff tick.
 local CLICK_START_TICK = 1
--- BallThrow_OpenInPlace creates the generic burst at step 2 and starts
--- it at step 3: five ticks after the open starts.
-local GENERIC_BURST_START_TICK = 5
+-- The mode-5 recall timeline already waits for the native frame-2 edge
+-- before requesting its generic burst, so the particle owner starts the
+-- requested effect at once instead of adding a second delay behind the
+-- same edge.
+local GENERIC_BURST_START_TICK = 0
 
 -- Ticks past an effect's start tick that its textures may still be staging
 -- before the effect is dropped.

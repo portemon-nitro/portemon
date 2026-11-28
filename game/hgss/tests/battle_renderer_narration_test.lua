@@ -265,16 +265,11 @@ function T.capture_fade_projects_native_register_through_production_composition(
     -- A live translucent capture actor owns the register: its
     -- coefficients win over an explicit compositor write and every
     -- native second plane stays eligible with first-target NONE.
-    -- Conflicting ordinary masks ride the composed frame to prove the
-    -- capture branch replaces rather than overlays them.
+    -- The conflicting ordinary system masks ride the composed frame
+    -- to prove the capture branch replaces rather than overlays them.
     local ball = { visible = true, oamMode = "translucent", fadeAlpha = sample.a, fadeBeta = sample.b }
     local conflictingSystem = {
       blend = nil,
-      firstTarget = { world3d = true },
-      secondTarget = { battlefield = true },
-      objTargets = { first = true },
-    }
-    local conflictingCompositor = {
       firstTarget = { world3d = true },
       secondTarget = { battlefield = true },
       objTargets = { first = true },
@@ -285,10 +280,6 @@ function T.capture_fade_projects_native_register_through_production_composition(
       ball,
       conflictingSystem
     )
-    -- Overlay the conflicting compositor masks through a second pass
-    -- by composing with both system and compositor contributions: the
-    -- capture branch must still replace them.
-    local _ = conflictingCompositor
     local blend = assert(frame.animation.blend, "the capture frame carries its blend register")
     Assert.equal(blend.mode, "alpha", "the capture fade blends as translucent OBJ")
     Assert.equal(blend.eva, sample.a, "the capture fade carries native EVA")
