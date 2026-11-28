@@ -34,6 +34,7 @@ local Matrix4 = require("libs.math.src.Matrix4")
 local ModelDefinition = require("libs.hgss.src.presentation.ModelDefinition")
 local ModelInstance = require("libs.hgss.src.presentation.ModelInstance")
 local SceneDescriptor = require("libs.hgss.src.presentation.SceneDescriptor")
+local LanceDepartureEffect = require("libs.hgss.src.presentation.LanceDepartureEffect")
 
 -- One generated definition per source prop: the normalized nitro-dynamic
 -- descriptor its own map's build model compiled.
@@ -94,6 +95,7 @@ local SceneDescriptor = require("libs.hgss.src.presentation.SceneDescriptor")
 ---@field _trap table<string, unknown>?
 ---@field _sceneResources table<string, table<integer, StoryEffectSceneResource>>?
 ---@field _montageImages table<string, unknown>?
+---@field _lanceDeparture table<string, unknown>?
 local StoryEffectRenderer = {}
 StoryEffectRenderer.__index = StoryEffectRenderer
 
@@ -487,6 +489,7 @@ function StoryEffectRenderer:dispose()
   self.traps = {}
   self._trap = nil
   self.overlay = nil
+  self._lanceDeparture = nil
   self._sceneResources = nil
   self._montageImages = nil
   self.resources = nil
@@ -552,6 +555,9 @@ function StoryEffectRenderer:newSceneModel(kind, index, partOverride)
   function handle:play(name, opts)
     return instance:play(name, opts)
   end
+  function handle:stop(play)
+    return instance:stop(play)
+  end
   function handle:updateFixed()
     instance:updateFixed()
   end
@@ -559,6 +565,140 @@ function StoryEffectRenderer:newSceneModel(kind, index, partOverride)
     handle.record = nil
   end
   return handle
+end
+
+-- Claim the source Dragonite model and prepared trainer/flyer sprites for
+-- Lance's departure. The returned effect owns their presentation lifetime and
+-- publishes readiness/status to the script consumer.
+---@param definition table<string, unknown>
+---@param positions table<string, { x: number, y: number, z: number }>
+---@return table<string, unknown>
+function StoryEffectRenderer:newLanceDeparture(definition, positions)
+  assert(self._lanceDeparture == nil, "a Lance departure already owns the cut-in resources")
+  local model = self:newSceneModel("lance_departure", 1, { model = assert(definition.model) })
+  local function realize(frames)
+    local realized = {}
+    for _, frame in ipairs(assert(frames)) do
+      realized[#realized + 1] = {
+        image = self.pool:sharedImage(frame.path, "clamp", "clamp"),
+        width = frame.width,
+        height = frame.height,
+        offsetX = frame.offsetX,
+        offsetY = frame.offsetY,
+      }
+    end
+    return realized
+  end
+  local sequences = definition.trainerSequences
+  local trainerBySequence = {}
+  local trainerDurations = {}
+  if type(sequences) == "table" then
+    for sequence, entry in pairs(sequences) do
+      trainerBySequence[sequence] = realize(assert(entry.frames))
+      trainerDurations[sequence] = assert(entry.durations)
+    end
+    assert(trainerBySequence[1] ~= nil, "the departure carries trainer sequence 1")
+  else
+    trainerBySequence[1] = realize(assert(definition.trainer.frames))
+    trainerDurations[1] = assert(definition.trainerFrameDurations)
+  end
+  local flyerFrame = assert(definition.flyer)
+  local flyer = {
+    image = self.pool:sharedImage(flyerFrame.path, "clamp", "clamp"),
+    width = flyerFrame.width,
+    height = flyerFrame.height,
+    offsetX = flyerFrame.offsetX,
+    offsetY = flyerFrame.offsetY,
+  }
+  local record = { trainerBySequence = trainerBySequence, trainer = trainerBySequence[1], flyer = flyer }
+  self._lanceDeparture = record
+  local renderer = self
+  local function releaseDeparture()
+    if renderer._lanceDeparture == record then
+      renderer._lanceDeparture = nil
+    end
+  end
+  return LanceDepartureEffect.new({
+    model = model,
+    clipIds = assert(definition.clipIds),
+    trainerFrameDurations = assert(trainerDurations[1]),
+    trainerSequences = trainerDurations,
+    screenOffset = LanceDepartureEffect.screenOffsetFor(assert(positions.player), assert(positions.lance)),
+    onDispose = releaseDeparture,
+  })
+end
+
+-- Paint the departure's source 2D sprite layer over the field. The Dragonite
+-- model itself travels through the ordinary world queue. Native 256x192
+-- coordinates map into the field's canonical reference frame; sprite offsets
+-- rotate and scale around the original cell origin instead of the raster
+-- top-left, and the layer clips to that frame per the field presentation
+-- policy.
+---@param status table<string, unknown>
+---@param viewport table<string, unknown>? field viewport carrying the canonical reference frame
+function StoryEffectRenderer:drawLanceDeparture(status, viewport)
+  local resources = self._lanceDeparture
+  if resources == nil then
+    return
+  end
+  local graphics = assert(love and love.graphics, "the Lance departure requires the graphics boundary")
+  local reference = viewport ~= nil and (viewport.referenceFrame or viewport.worldViewport) or nil
+  local originX, originY, scaleX, scaleY = 0, 0, 1, 1
+  if reference ~= nil then
+    assert(
+      type(reference.width) == "number" and type(reference.height) == "number",
+      "the Lance departure needs its reference dimensions"
+    )
+    originX, originY = reference.x or 0, reference.y or 0
+    scaleX, scaleY = reference.width / 256, reference.height / 192
+  else
+    local width, height = graphics.getDimensions()
+    scaleX, scaleY = width / 256, height / 192
+  end
+  local hadScissor = false
+  local previousScissor = nil
+  if reference ~= nil and type(graphics.getScissor) == "function" and type(graphics.setScissor) == "function" then
+    local ok, x, y, w, h = pcall(graphics.getScissor)
+    if ok then
+      previousScissor = { x, y, w, h }
+    end
+    pcall(graphics.setScissor, originX, originY, reference.width, reference.height)
+    hadScissor = true
+  end
+  local function draw(frame, placement)
+    if placement == nil or placement.visible ~= true then
+      return
+    end
+    graphics.setColor(1, 1, 1, 1)
+    local baseX = originX + placement.x * scaleX
+    local baseY = originY + placement.y * scaleY
+    graphics.draw(
+      frame.image,
+      baseX,
+      baseY,
+      math.rad(placement.rotation or 0),
+      (placement.scale or 1) * scaleX,
+      (placement.scale or 1) * scaleY,
+      -(frame.offsetX or 0),
+      -(frame.offsetY or 0)
+    )
+  end
+  local trainerPlacement = assert(status.trainer, "the departure snapshot carries its trainer")
+  local trainerFrames = resources.trainerBySequence ~= nil
+      and resources.trainerBySequence[trainerPlacement.sequence or 1]
+    or resources.trainer
+  draw(trainerFrames[assert(trainerPlacement.frame)], trainerPlacement)
+  if status.flyer ~= nil then
+    draw(resources.flyer, status.flyer)
+  end
+  graphics.setColor(1, 1, 1, 1)
+  if hadScissor then
+    if previousScissor ~= nil then
+      pcall(graphics.setScissor, previousScissor[1], previousScissor[2], previousScissor[3], previousScissor[4])
+    else
+      pcall(graphics.setScissor)
+    end
+  end
 end
 
 -- Claim the Arceus montage's prepared images. The layers are the source's own

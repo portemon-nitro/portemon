@@ -1874,6 +1874,7 @@ function FieldRuntime:_composeFieldServices(boot)
     foregroundScript = currentForegroundScriptId,
     currentScriptBankId = currentScriptBankId,
     anchorOf = propAnchor,
+    cameraOf = currentMechanismCamera,
   })
   self.starterBalls = composeStarterBalls(self)
   self.partySelection = buildPartySelectionHost(self, boot.cacheFs)
@@ -6383,6 +6384,9 @@ function FieldRuntime:_setLiveWeather(runtimeMap, weatherId)
   runtimeMap.effectiveWeatherId = weatherId
   self.lastEffectiveWeatherId = weatherId
   environment.fog = preset
+  if self.gymMechanism ~= nil then
+    self.gymMechanism:applyEnvironment(runtimeMap)
+  end
 end
 
 -- Advance the active map's field lighting from the injected local clock,
