@@ -1988,6 +1988,75 @@ function T.later_ball_selectors_hold_their_cue_until_staged()
   rig.battle:dispose()
 end
 
+-- A cold thrown ball holds its packet until its event-only leaf stages:
+-- the attempted GREAT_BALL never appears in the active views, so the
+-- canonical packet union (views plus throw events) must gate admission.
+-- Warm and cold launches admit identically once the leaf stages, and
+-- the staged opening metadata is required rather than falling back to
+-- an untinted throw cell.
+function T.cold_thrown_ball_holds_packet_until_its_event_leaf_stages()
+  local modules = battleScreenModules("cold thrown ball demand", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-cold-throw",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  Assert.isNil(
+    screen._manifest.battleBalls.entries["ball:GREAT_BALL"],
+    "the attempted ball starts unstaged while the view ball stays ready"
+  )
+  local function throwPacket(packetId)
+    return {
+      launchId = "launch-screen-cold-throw",
+      packetId = packetId,
+      events = {
+        {
+          sequence = 1,
+          kind = "throw",
+          cause = { key = "CAPTURE" },
+          audience = "public",
+          actors = { { combatant = 1 } },
+          targets = { { combatant = 2 } },
+          payload = { user = 1, ball = "GREAT_BALL", target = 2 },
+        },
+      },
+      before = nativeView(20),
+      after = nativeView(20),
+    }
+  end
+  screen:presentationPort().present(throwPacket(4243))
+  for _ = 1, 30 do
+    screen:updateFixed(TICK)
+  end
+  Assert.equal(#screen._deferredPackets, 1, "the cold thrown ball holds its delivering packet")
+  local demandedBall = false
+  for _, demand in ipairs(rig.assets.prepared) do
+    for _, selector in ipairs(demand.battleBalls or {}) do
+      demandedBall = demandedBall or selector == "ball:GREAT_BALL"
+    end
+  end
+  Assert.isTrue(demandedBall, "the event-only ball selector reaches the holder before any dereference")
+  -- Stage the attempted leaf with its authored opening metadata: the
+  -- admission gate replays exactly once and the timeline can resolve
+  -- the opening and fade color instead of falling back.
+  screen._manifest.battleBalls.entries["ball:GREAT_BALL"] = {
+    fadeColor = 7,
+    opening = { frames = { { drawableKey = "ball:GREAT_BALL:open:0", durationTicks = 2 } } },
+    frames = { { drawableKey = "ball:GREAT_BALL:throw:0", durationTicks = 1 } },
+  }
+  for _ = 1, 30 do
+    screen:updateFixed(TICK)
+  end
+  Assert.equal(#screen._deferredPackets, 0, "the staged thrown ball replays its queued packet")
+  Assert.equal(screen:status().mode, "command", "the replayed cold throw keeps the live command")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
 ---@return table detached active own lead record carrying real event-time slot facts
 local function activeLeadRecord()
   local record = nativeOwnRecord()

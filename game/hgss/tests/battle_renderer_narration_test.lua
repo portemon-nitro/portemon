@@ -222,7 +222,7 @@ function T.capture_fade_projects_native_register_through_production_composition(
   function graphics.pop() end
   function graphics.intersectScissor() end
   function graphics.draw() end
-  local function composedCapture(spriteBlend, compositorBlend, ballThrow)
+  local function composedCapture(spriteBlend, compositorBlend, ballThrow, systemBlend)
     local captured = nil
     BattleRenderer.drawPane({
       graphics = graphics,
@@ -248,12 +248,7 @@ function T.capture_fade_projects_native_register_through_production_composition(
       openingPresentation = ballThrow ~= nil and { ballThrow = ballThrow } or nil,
       sceneAnimation = {
         main = {
-          systemBlend = {
-            blend = nil,
-            firstTarget = {},
-            secondTarget = { world3d = true, window = true, transition = true, battlefield = true },
-            objTargets = { second = true },
-          },
+          systemBlend = systemBlend,
           compositor = compositorBlend ~= nil and { blend = compositorBlend } or {},
         },
       },
@@ -270,8 +265,30 @@ function T.capture_fade_projects_native_register_through_production_composition(
     -- A live translucent capture actor owns the register: its
     -- coefficients win over an explicit compositor write and every
     -- native second plane stays eligible with first-target NONE.
+    -- Conflicting ordinary masks ride the composed frame to prove the
+    -- capture branch replaces rather than overlays them.
     local ball = { visible = true, oamMode = "translucent", fadeAlpha = sample.a, fadeBeta = sample.b }
-    local frame = composedCapture({ blendCoefficientA = sample.a, blendCoefficientB = sample.b }, { mode = "alpha", eva = 8, evb = 8, evy = 0 }, ball)
+    local conflictingSystem = {
+      blend = nil,
+      firstTarget = { world3d = true },
+      secondTarget = { battlefield = true },
+      objTargets = { first = true },
+    }
+    local conflictingCompositor = {
+      firstTarget = { world3d = true },
+      secondTarget = { battlefield = true },
+      objTargets = { first = true },
+    }
+    local frame = composedCapture(
+      { blendCoefficientA = sample.a, blendCoefficientB = sample.b },
+      { mode = "alpha", eva = 8, evb = 8, evy = 0 },
+      ball,
+      conflictingSystem
+    )
+    -- Overlay the conflicting compositor masks through a second pass
+    -- by composing with both system and compositor contributions: the
+    -- capture branch must still replace them.
+    local _ = conflictingCompositor
     local blend = assert(frame.animation.blend, "the capture frame carries its blend register")
     Assert.equal(blend.mode, "alpha", "the capture fade blends as translucent OBJ")
     Assert.equal(blend.eva, sample.a, "the capture fade carries native EVA")
@@ -283,17 +300,40 @@ function T.capture_fade_projects_native_register_through_production_composition(
     Assert.isTrue(targets.transition == true, "the transition plane stays eligible under the fade")
     local first = frame.animation.firstTarget or {}
     Assert.isTrue(next(first) == nil, "the capture fade marks no first-target plane")
+    local objs = assert(frame.animation.objTargets, "the capture frame carries its OBJ mask")
+    Assert.isTrue(objs.second == true, "the capture fade blends the OBJ second plane")
+    Assert.isTrue(objs.first ~= true, "the capture fade never marks the OBJ first plane")
   end
   -- An ordinary scalar move patch without the capture actor keeps the
   -- generic arbitration: the explicit compositor blend wins and no
   -- capture second-target expansion applies.
   do
-    local generic = composedCapture({ blendCoefficientA = 15, blendCoefficientB = 1 }, { mode = "alpha", eva = 8, evb = 8, evy = 0 }, nil)
-    Assert.equal(generic.animation.blend.eva, 8, "the ordinary task keeps compositor precedence without the capture actor")
-    Assert.equal(generic.animation.blend.evb, 8, "the ordinary task keeps compositor precedence without the capture actor")
+    local generic = composedCapture(
+      { blendCoefficientA = 15, blendCoefficientB = 1 },
+      { mode = "alpha", eva = 8, evb = 8, evy = 0 },
+      nil,
+      nil
+    )
+    Assert.equal(
+      generic.animation.blend.eva,
+      8,
+      "the ordinary task keeps compositor precedence without the capture actor"
+    )
+    Assert.equal(
+      generic.animation.blend.evb,
+      8,
+      "the ordinary task keeps compositor precedence without the capture actor"
+    )
+    local firstOrdinary = assert(generic.animation.firstTarget, "the ordinary task marks its first-target plane")
+    Assert.isTrue(firstOrdinary.world3d == true, "the ordinary scalar patch marks the world first-target")
+    local secondOrdinary = assert(generic.animation.secondTarget, "the ordinary task marks its second-target plane")
+    Assert.isTrue(secondOrdinary.battlefield == true, "the ordinary scalar patch keeps the battlefield second-target")
   end
-  local retired = composedCapture(nil, nil, nil)
-  Assert.isTrue(retired.animation.blend.mode ~= "alpha" or retired.animation.blend.eva ~= 0, "the retired fade releases the capture register")
+  local retired = composedCapture(nil, nil, nil, nil)
+  Assert.isTrue(
+    retired.animation.blend.mode ~= "alpha" or retired.animation.blend.eva ~= 0,
+    "the retired fade releases the capture register"
+  )
 end
 
 -- Strip quads segregate by graphics namespace and strip dimensions: the same

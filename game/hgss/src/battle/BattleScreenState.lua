@@ -1414,22 +1414,18 @@ function BattleScreenState.new(opts)
     "the battle screen binds its per-launch ball entries for launch " .. opts.launchId
   )
   local function ballFadeColor(ballKey)
-    -- Capture balls thrown from the bag may stage outside the launch's
-    -- active send-out inventory; a missing leaf simply keeps the unfaded
-    -- vanish instead of failing the break-out.
-    local entry = battleBalls["ball:" .. ballKey]
-    if entry == nil then
-      return nil
-    end
-    return entry.fadeColor
+    -- Admission guarantees every demanded ball leaf is staged before
+    -- cue construction, including event-only thrown balls; a missing
+    -- entry here is a programming error, not a valid untinted path.
+    local entry =
+      assert(battleBalls["ball:" .. ballKey], "a demanded ball stages its metadata for launch " .. opts.launchId)
+    return assert(type(entry.fadeColor) == "number" and entry.fadeColor, "a staged ball carries its fade color")
   end
   -- The cue player advances a send-out ball's opening animation by the
   -- staged source durations instead of holding one cell.
   local function ballOpening(ballKey)
-    local entry = battleBalls["ball:" .. ballKey]
-    if entry == nil then
-      return nil
-    end
+    local entry =
+      assert(battleBalls["ball:" .. ballKey], "a demanded ball stages its metadata for launch " .. opts.launchId)
     local opening = assert(entry.opening, "a staged ball carries its opening animation")
     local frames = {}
     for _, frame in ipairs(opening.frames) do
@@ -1440,14 +1436,12 @@ function BattleScreenState.new(opts)
   -- The cue player ticks each thrown ball's own throw animation by its
   -- staged source frame durations.
   local function ballThrow(ballKey)
-    -- Capture balls thrown from the bag may stage outside the active
-    -- battlers' inventory; a missing entry simply keeps the throw cell.
-    local entry = battleBalls["ball:" .. ballKey]
-    if entry == nil then
-      return nil
-    end
+    local entry =
+      assert(battleBalls["ball:" .. ballKey], "a demanded ball stages its metadata for launch " .. opts.launchId)
+    local staged = entry.frames
+    assert(type(staged) == "table", "a staged ball carries its throw animation")
     local frames = {}
-    for _, frame in ipairs(entry.frames) do
+    for _, frame in ipairs(staged) do
       frames[#frames + 1] = { drawableKey = frame.drawableKey, durationTicks = frame.durationTicks }
     end
     return { frames = frames }
@@ -2773,8 +2767,10 @@ function BattleScreenState:_snapshot(borrowStatic)
   -- as the sole main-scene picture with a neutral pose, no shadow,
   -- HUD, or battle effects, instead of appending a copy behind the
   -- still-live player and HUD. Contest/tutorial keep their own paths
-  -- and never enter here.
-  if self._kind == "wild" and self:_completionQuestionActive() then
+  -- and never enter here. The record is built neutral from the
+  -- committed capture identity and its staged front portrait, never by
+  -- copying the live battle battler with a blacklist of pose fields.
+  if self:_postCatchSpecimenActive() then
     local donor = nil
     for _, candidate in ipairs(battlers) do
       if type(candidate) == "table" and candidate.side ~= 1 and type(candidate.portraitSelector) == "string" then
@@ -2782,31 +2778,56 @@ function BattleScreenState:_snapshot(borrowStatic)
         break
       end
     end
-    if donor ~= nil then
-      local specimen = copyValue(donor)
-      specimen.visible = true
-      specimen.vanished = nil
-      specimen.dontDraw = nil
-      specimen.hudVisible = false
-      specimen.active = true
-      specimen.affineMode = nil
-      specimen.affineWidth = nil
-      specimen.affineHeight = nil
-      specimen.paletteFade = nil
-      specimen.motionBlend = nil
-      specimen.pictureVisible = nil
-      specimen.shadowAffine = nil
-      specimen.pictureYOffset = nil
-      specimen.pictureXOffset = nil
-      local sourceHeight = type(specimen.sourceHeight) == "number" and specimen.sourceHeight or 0
-      specimen.sourceHeight = sourceHeight
-      local row = BattleScene.slotRow(specimen, nil, self._manifest.battlefield.slots)
-      specimen.sideType = row.sideType
-      specimen.entryDx = 128 - row.settledX
-      specimen.entryDy = 72 - (row.settledY + sourceHeight)
-      specimen.shakeDx = 0
-      specimen.motionDx = 0
-      specimen.motionDy = 0
+    -- The committed capture subject names the caught identity; the
+    -- staged donor portrait names its front art. Either source alone
+    -- is insufficient, so the scene requires both.
+    local subject = self._completion ~= nil and self._completion.subject or nil
+    local portraitSelector = type(donor) == "table" and donor.portraitSelector or nil
+    if type(subject) == "table" and type(portraitSelector) == "string" and type(donor) == "table" then
+      local donorView = donor --[[@as table<string, unknown>]]
+      local sourceHeight = type(donorView.sourceHeight) == "number" and donorView.sourceHeight or 0
+      local probe = { side = 2, portraitSelector = portraitSelector, sourceHeight = sourceHeight }
+      local row = BattleScene.slotRow(probe, nil, self._manifest.battlefield.slots)
+      local specimen = {
+        portraitSelector = portraitSelector,
+        side = 2,
+        sideType = row.sideType,
+        combatant = type(donorView.combatant) == "number" and donorView.combatant or 3,
+        activation = donorView.activation,
+        sourceHeight = sourceHeight,
+        entryDx = 128 - row.settledX,
+        entryDy = 72 - (row.settledY + sourceHeight),
+        visible = true,
+        hudVisible = false,
+        -- Native repeat catches construct a fresh front-facing Pokepic
+        -- at (128,72) with no inherited battle shadow: suppress the
+        -- shadow three ways so no nonzero species shadow can leak
+        -- through a copied offset, and hold the picture at a neutral
+        -- frame with no lift, travel, affine, tint, or battle motion.
+        shadowVisible = false,
+        shadowSize = 0,
+        shadowHeight = 0,
+        shadowOffsetX = 0,
+        shadowOffsetY = 0,
+        shadowAffine = false,
+        shadowAdjustX = nil,
+        shadowAdjustY = nil,
+        pictureVisible = false,
+        pictureFrame = 0,
+        pictureXOffset = 0,
+        pictureYOffset = 0,
+        motionDx = 0,
+        motionDy = 0,
+        shakeDx = 0,
+        affineMode = nil,
+        affineWidth = nil,
+        affineHeight = nil,
+        paletteFade = nil,
+        motionBlend = nil,
+        scaleX = 1,
+        scaleY = 1,
+        active = true,
+      }
       -- Scene replacement, not an extra foe: the old player, HUD, and
       -- donor records retire with the battle main.
       battlers = { specimen }
@@ -2867,13 +2888,11 @@ function BattleScreenState:_snapshot(borrowStatic)
   -- or retired ball falls back to the ordinary scene blend.
   local spriteBlend = self._scene:blendCoefficients()
   local fadeBall = type(openingPresentation) == "table" and openingPresentation.ballThrow or nil
-  local captureFadeActive = false
   if type(fadeBall) == "table" and fadeBall.visible == true and fadeBall.oamMode == "translucent" then
     local fadeA = fadeBall.fadeAlpha --[[@as integer?]]
     local fadeB = fadeBall.fadeBeta
     if type(fadeA) == "number" and fadeA >= 0 and fadeA <= 16 and type(fadeB) == "number" then
       spriteBlend = { blendCoefficientA = fadeA, blendCoefficientB = fadeB }
-      captureFadeActive = true
     end
   end
   -- The native capture fades the actual battle main to black before
@@ -2886,30 +2905,11 @@ function BattleScreenState:_snapshot(borrowStatic)
   -- longer drives the fade on its own.
   local sceneAnimation = self._scene:animationFrame()
   local registrationActive = self._registrationChild ~= nil and self._registrationComplete ~= true
-  local nicknameActive = self:_completionQuestionActive()
-  -- The native ball enables first-target NONE and second-target
-  -- BG0..BG3/OBJ/BD. Mirror the existing animation-system mask while
-  -- the translucent capture actor owns the register so overlapping
-  -- world3d/window/transition pixels stay eligible instead of
-  -- inheriting a stale battlefield-only mask.
-  if captureFadeActive then
-    local copy = copyValue(sceneAnimation)
-    if type(copy) ~= "table" then
-      copy = {}
-    end
-    local main = copy.main
-    if type(main) ~= "table" then
-      main = {}
-      copy.main = main
-    end
-    main.systemBlend = {
-      blend = nil,
-      firstTarget = {},
-      secondTarget = { world3d = true, window = true, transition = true, battlefield = true },
-      objTargets = { second = true },
-    }
-    sceneAnimation = copy
-  end
+  -- The centered specimen scene holds black from the card handoff
+  -- through the question, the naming child, and the sealed answer
+  -- until the host takes it; gating on the question alone would drop
+  -- the fade during naming and let the old battle reappear.
+  local nicknameActive = self:_postCatchSpecimenActive()
   if registrationActive or nicknameActive then
     local copy = copyValue(sceneAnimation)
     if type(copy) ~= "table" then
@@ -2959,13 +2959,16 @@ function BattleScreenState:_snapshot(borrowStatic)
     battlers = battlers,
     bgScroll = self._scene:scroll(),
     backgroundRaster = self._scene:hasBackground() and self._scene:backgroundRaster() or nil,
-    effectInstances = self._scene:effectViews(),
+    -- The specimen scene carries no live battle primitives: the old
+    -- effect, particle, terrain, and opening actors retire with the
+    -- battle main instead of lingering under the centered portrait.
+    effectInstances = nicknameActive and {} or self._scene:effectViews(),
     -- The compositor paints the published pre-advance draw frames the
     -- native draw phase captured, never the already-advanced live
     -- simulation.
-    moveParticleSystems = self._scene:drawParticleSystems(),
-    encounterParticleSystems = self._encounterParticles:drawSystems(),
-    ballParticleSystems = self._ballParticles:drawSystems(),
+    moveParticleSystems = nicknameActive and {} or self._scene:drawParticleSystems(),
+    encounterParticleSystems = nicknameActive and {} or self._encounterParticles:drawSystems(),
+    ballParticleSystems = nicknameActive and {} or self._ballParticles:drawSystems(),
     -- Detached compositor state behind the typed composition frame:
     -- engine planes, blend/window/brightness writes, mosaic and the
     -- source scanline buffer. Task-owned sprite blend weights ride
@@ -2985,12 +2988,12 @@ function BattleScreenState:_snapshot(borrowStatic)
       player = copyValue(self._manifest.hud.partyGauges[2]),
       enemy = copyValue(self._manifest.hud.partyGauges[1]),
     },
-    openingPresentation = openingPresentation,
+    openingPresentation = nicknameActive and {} or openingPresentation,
     -- While the encounter fade runs, draws sample the faded intro upload
     -- instead of the static lease; the upload names the same published
     -- frame as this snapshot, and release falls back to the lease.
     introScene = self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil),
-    terrainSprites = terrainSpritesView,
+    terrainSprites = nicknameActive and {} or terrainSpritesView,
     playerTrainer = type(latest) == "table" and latest.playerTrainer or nil,
     foeTrainers = type(latest) == "table" and latest.foeTrainers or nil,
     levelUpStats = levelUpStats,
@@ -3915,7 +3918,7 @@ end
 
 ---@return boolean fading true while a retired card still fades its restored scene back in
 function BattleScreenState:_restoredSceneFading()
-  return self._cardFade ~= nil and self._cardFade > 0 and self:_completionQuestionActive()
+  return self._cardFade ~= nil and self._cardFade > 0 and self:_postCatchSpecimenActive()
 end
 
 ---@return boolean active true while the capture-nickname Yes/No question owns the outcome prompt
@@ -3926,6 +3929,22 @@ function BattleScreenState:_completionQuestionActive()
     and completion.stage == "question"
     and self._completionResult == nil
     and self._outcomeDone == true
+end
+
+-- Whether the post-catch specimen scene owns the main picture: a wild
+-- capture-nickname completion with a settled outcome, from the
+-- announcement handoff through the Yes/No question, the naming child,
+-- and the sealed answer until the host takes it. Unlike the question
+-- predicate, the scene persists past question resolution so the old
+-- battle cannot reappear under the announcement, the popup, or the
+-- naming controls. Contest and tutorial never enter here.
+---@return boolean active true while the centered specimen replaces the battle main
+function BattleScreenState:_postCatchSpecimenActive()
+  if self._kind ~= "wild" or self._tutorial then
+    return false
+  end
+  local completion = self._completion
+  return completion ~= nil and completion.kind == "capture_nickname" and self._outcomeDone == true
 end
 
 ---@param current table<string, unknown>? action child view under projection
@@ -4122,6 +4141,48 @@ local function thrownBallSelectors(events)
   return selectors
 end
 
+-- Canonical leaf demands behind one delivery packet: trainer and ball
+-- selectors behind the before/after views plus the event-only thrown
+-- ball keys a capture throw delivers. The thrown ball is a bag item,
+-- so it never appears in the active send-out records and must be
+-- demanded from the events themselves; the readiness predicate must
+-- use this same union or warm and cold launches diverge.
+---@param packet table<string, unknown> detached delivery packet under admission
+---@return string[] sorted semantic trainer selectors behind the packet
+---@return string[] sorted semantic ball selectors behind the packet
+local function packetLeafDemands(packet)
+  local trainers, balls = {}, {} ---@type string[], string[]
+  local seenTrainers, seenBalls = {}, {} ---@type table<string, boolean>, table<string, boolean>
+  if type(packet) == "table" then
+    for _, candidate in ipairs({ packet.before, packet.after }) do
+      if type(candidate) == "table" then
+        local candidateTrainers, candidateBalls = leafSelectorsOf(candidate)
+        for _, selector in ipairs(candidateTrainers) do
+          if not seenTrainers[selector] then
+            seenTrainers[selector] = true
+            trainers[#trainers + 1] = selector
+          end
+        end
+        for _, selector in ipairs(candidateBalls) do
+          if not seenBalls[selector] then
+            seenBalls[selector] = true
+            balls[#balls + 1] = selector
+          end
+        end
+      end
+    end
+    for _, selector in ipairs(thrownBallSelectors(packet.events)) do
+      if not seenBalls[selector] then
+        seenBalls[selector] = true
+        balls[#balls + 1] = selector
+      end
+    end
+  end
+  table.sort(trainers)
+  table.sort(balls)
+  return trainers, balls
+end
+
 -- Whether every trainer and ball leaf behind the candidate views is
 -- already staged in the per-launch entries. Pending entries hold the
 -- delivering packet instead of letting cue construction dereference
@@ -4150,6 +4211,35 @@ function BattleScreenState:_launchLeavesStaged(views)
           return false
         end
       end
+    end
+  end
+  return true
+end
+
+-- Whether every trainer and ball leaf behind one delivery packet is
+-- already staged: the same canonical union the demand uses, including
+-- event-only thrown balls. View-only checks admit cold throws early
+-- and let cue construction dereference missing metadata.
+---@param packet table<string, unknown> detached delivery packet under admission
+---@return boolean staged true once every demanded leaf entry is present
+function BattleScreenState:_packetLeavesStaged(packet)
+  local manifest = self._manifest --[[@as table<string, unknown>]]
+  local trainerSection = type(manifest.trainerPictures) == "table" and manifest.trainerPictures or nil
+  local ballSection = type(manifest.battleBalls) == "table" and manifest.battleBalls or nil
+  local trainerEntries = type(trainerSection) == "table" and trainerSection.entries or nil
+  local ballEntries = type(ballSection) == "table" and ballSection.entries or nil
+  if type(trainerEntries) ~= "table" or type(ballEntries) ~= "table" then
+    return false
+  end
+  local trainers, balls = packetLeafDemands(packet)
+  for _, selector in ipairs(trainers) do
+    if trainerEntries[selector] == nil then
+      return false
+    end
+  end
+  for _, selector in ipairs(balls) do
+    if ballEntries[selector] == nil then
+      return false
     end
   end
   return true
@@ -4263,45 +4353,22 @@ function BattleScreenState:_portPresent(packet)
     authored.after = self:_lessonAuthorView(packet.after)
     packet = authored
   end
-  -- Leaf demand before cue construction: every trainer and ball selector
-  -- behind the delivered views reaches the asset holder first. While any
-  -- entry is still pending the packet waits in the deferred queue
-  -- instead of advancing source cues without their art; the holder (and
-  -- the runtime back-pressure behind it) stays waiting while the next
-  -- update replays the queue in order once the leaves stage.
+  -- Leaf demand before cue construction: the canonical packet union
+  -- (views plus event-only thrown balls) reaches the asset holder
+  -- first. While any entry is still pending the packet waits in the
+  -- deferred queue instead of advancing source cues without their art;
+  -- the holder (and the runtime back-pressure behind it) stays waiting
+  -- while the next update replays the queue in order once the leaves
+  -- stage.
   do
-    local trainers, balls = {}, {} ---@type string[], string[]
-    local seenTrainers, seenBalls = {}, {} ---@type table<string, boolean>, table<string, boolean>
-    for _, candidate in ipairs({ packet.before, packet.after }) do
-      local candidateTrainers, candidateBalls = leafSelectorsOf(candidate)
-      for _, selector in ipairs(candidateTrainers) do
-        if not seenTrainers[selector] then
-          seenTrainers[selector] = true
-          trainers[#trainers + 1] = selector
-        end
-      end
-      for _, selector in ipairs(candidateBalls) do
-        if not seenBalls[selector] then
-          seenBalls[selector] = true
-          balls[#balls + 1] = selector
-        end
-      end
-    end
-    local thrownBalls = thrownBallSelectors(packet.events)
-    for _, selector in ipairs(thrownBalls) do
-      if not seenBalls[selector] then
-        seenBalls[selector] = true
-        balls[#balls + 1] = selector
-      end
-    end
-    table.sort(balls)
+    local trainers, balls = packetLeafDemands(packet)
     if #trainers > 0 then
       self._assets:addTrainerPictures(trainers)
     end
     if #balls > 0 then
       self._assets:addBattleBalls(balls)
     end
-    if not self:_launchLeavesStaged({ packet.before, packet.after }) then
+    if not self:_packetLeavesStaged(packet) then
       if type(packet.after) == "table" then
         self._pendingFinal = copyValue(packet.after)
       end
@@ -8561,9 +8628,11 @@ function BattleScreenState:updateFixed(dt)
   -- Replays leaf-deferred packets in order once their entries stage:
   -- the head waits while its art is still pending, and a processed
   -- head reveals the next packet without advancing source time here.
+  -- The gate uses the same canonical packet union as demand, so an
+  -- event-only thrown ball still holds its packet.
   while #self._deferredPackets > 0 do
     local head = self._deferredPackets[1]
-    if not self:_launchLeavesStaged({ head.before, head.after }) then
+    if not self:_packetLeavesStaged(head) then
       break
     end
     table.remove(self._deferredPackets, 1)

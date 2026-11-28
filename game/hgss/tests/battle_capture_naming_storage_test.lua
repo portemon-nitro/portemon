@@ -487,6 +487,10 @@ function T.nickname_question_centers_caught_specimen_over_black()
     end
   end
   Assert.equal(#visible, 1, "the nickname scene shows exactly one main-scene picture")
+  Assert.equal(#snapshot.effectInstances, 0, "the specimen scene carries no battle effects")
+  Assert.equal(#snapshot.moveParticleSystems, 0, "the specimen scene carries no move particles")
+  Assert.equal(#snapshot.ballParticleSystems, 0, "the specimen scene carries no ball particles")
+  Assert.equal(#snapshot.encounterParticleSystems, 0, "the specimen scene carries no encounter particles")
   local specimen = nil
   for _, battler in ipairs(snapshot.battlers) do
     if
@@ -503,7 +507,9 @@ function T.nickname_question_centers_caught_specimen_over_black()
   assert(specimen ~= nil, "the centered specimen exists")
   Assert.isTrue(specimen.hudVisible == false, "the specimen carries no health box")
   Assert.isTrue(specimen.affineMode == nil, "the specimen stands unscaled")
-  Assert.isTrue(specimen.shadowAffine == nil, "the specimen carries no battle shadow")
+  Assert.isTrue(specimen.shadowVisible == false, "the specimen disables its battle shadow")
+  Assert.isTrue((specimen.shadowSize or 0) == 0, "the specimen carries no shadow size")
+  Assert.isTrue((specimen.shadowHeight or 0) == 0, "the specimen carries no shadow lift")
   Assert.isTrue(specimen.paletteFade == nil, "the specimen carries no battle tint")
   for _, battler in ipairs(snapshot.battlers) do
     if type(battler) == "table" and battler ~= specimen and battler.visible == true then

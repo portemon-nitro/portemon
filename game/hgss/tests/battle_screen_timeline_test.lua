@@ -3691,6 +3691,18 @@ end
 -- for their verified consumer instead of an unused capture-era set.
 function T.recall_wires_mode5_generic_burst_through_its_production_route()
   local timeline = BattleTimeline.new({ sound = sink().sound })
+  -- Staged opening cells make the forced 0/2/1/0 progression
+  -- observable: without the mode-5 track the actor would hold one
+  -- static closed cell through the shrink.
+  timeline._ballOpening = function(ballKey)
+    return {
+      frames = {
+        { drawableKey = "cell:" .. ballKey .. ":open:0", durationTicks = 2 },
+        { drawableKey = "cell:" .. ballKey .. ":open:1", durationTicks = 2 },
+        { drawableKey = "cell:" .. ballKey .. ":open:2", durationTicks = 2 },
+      },
+    }
+  end
   local view = openingView()
   view.own[2] = {
     combatant = 2,
@@ -3737,16 +3749,51 @@ function T.recall_wires_mode5_generic_burst_through_its_production_route()
   end
   Assert.equal(#generics, 1, "the recall starts one mode-5 generic burst")
   Assert.equal(generics[1].ballKey, "POKE_BALL", "the generic burst rides the recalled ball")
-  Assert.isTrue(type(generics[1].x) == "number" and type(generics[1].y) == "number", "the generic burst carries its in-place spot")
+  Assert.isTrue(
+    type(generics[1].x) == "number" and type(generics[1].y) == "number",
+    "the generic burst carries its in-place spot"
+  )
   -- The mode-5 ball actor stages with the burst and stays up through
   -- the shrink: it retires in ball-recall-end after the idle join,
-  -- before the HUD slides and the incoming send-out.
+  -- before the HUD slides and the incoming send-out. The forced cells
+  -- run 0 before the burst edge, 2 across the burst start, then 1 and
+  -- 0, proving the actor is not a static placeholder.
+  local seenCells = {}
   do
     local presentation = timeline:openingPresentation()
     local actor = type(presentation) == "table" and presentation.ballThrow or nil
     Assert.isTrue(type(actor) == "table" and actor.visible == true, "the recall stages its in-place ball actor")
     Assert.equal(actor.selector, "ball:POKE_BALL", "the recall actor rides the recalled ball")
+    seenCells[#seenCells + 1] = actor.drawableKey
   end
+  -- A long generic burst must hold the join: the recall cannot retire
+  -- its actor or admit the send-out while the effect is still live.
+  timeline:setParticleIdleProbe(function()
+    return false
+  end)
+  for _ = 1, 30 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    local presentation = timeline:openingPresentation()
+    local actor = type(presentation) == "table" and presentation.ballThrow or nil
+    if type(actor) == "table" and actor.visible == true then
+      seenCells[#seenCells + 1] = actor.drawableKey
+    end
+    Assert.isTrue(not timeline:settled(), "a live burst holds the recall join")
+  end
+  timeline:setParticleIdleProbe(nil)
+  local sawFrame2, sawFrame1 = false, false
+  for _, cell in ipairs(seenCells) do
+    if cell == "cell:POKE_BALL:open:2" then
+      sawFrame2 = true
+    end
+    if cell == "cell:POKE_BALL:open:1" then
+      sawFrame1 = true
+    end
+  end
+  Assert.isTrue(sawFrame2, "the recall forces frame 2 across the burst edge")
+  Assert.isTrue(sawFrame1, "the recall advances to frame 1 after its six-frame hold")
   for _ = 1, 600 do
     timeline:update(TICK, function(_)
       return true

@@ -1325,34 +1325,30 @@ local function compositionAnimation(view, engine, priorityOverride)
     end
     local spriteBlend = view.spriteBlend --[[@as table<string, unknown>?]]
     if type(spriteBlend) == "table" and type(spriteBlend.blendCoefficientA) == "number" then
+      blend = {
+        mode = "alpha",
+        eva = clampCoefficient(spriteBlend.blendCoefficientA),
+        evb = clampCoefficient(spriteBlend.blendCoefficientB),
+        evy = 0,
+      }
       if captureBallActive then
-        blend = {
-          mode = "alpha",
-          eva = clampCoefficient(spriteBlend.blendCoefficientA),
-          evb = clampCoefficient(spriteBlend.blendCoefficientB),
-          evy = 0,
-        }
-        -- Native ball first-target NONE: the translucent OBJ blends
-        -- against the second planes, never by marking the world plane
-        -- first-target. Mark every native second plane eligible so the
-        -- ball stays translucent over world3d/window/transition as well
-        -- as the battlefield; an ineligible immediate second plane would
-        -- otherwise force the shader back to opaque.
-        secondTarget.world3d = true
-        secondTarget.window = true
-        secondTarget.transition = true
-        secondTarget.battlefield = true
+        -- Native ball first-target NONE and second-target
+        -- BG0..BG3/OBJ/BD: replace any inherited ordinary masks with
+        -- the complete capture register instead of overlaying them, so
+        -- a stale ordinary first-target or conflicting OBJ target can
+        -- never leak into a capture frame. Mark every native second
+        -- plane eligible so the ball stays translucent over
+        -- world3d/window/transition as well as the battlefield.
+        firstTarget = {}
+        secondTarget = { world3d = true, window = true, transition = true, battlefield = true }
+        objTargets = { second = true }
         captureBlendActive = true
       else
         -- Ordinary move-animation scalar patch: publish its coefficients
-        -- without capture masks or precedence. An explicit compositor
+        -- with the established generic masks. An explicit compositor
         -- blend below still wins, preserving the generic arbitration.
-        blend = {
-          mode = "alpha",
-          eva = clampCoefficient(spriteBlend.blendCoefficientA),
-          evb = clampCoefficient(spriteBlend.blendCoefficientB),
-          evy = 0,
-        }
+        firstTarget[worldRole] = true
+        secondTarget.battlefield = true
       end
     end
   else

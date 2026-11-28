@@ -402,20 +402,50 @@ function T.open_joins_burst_retirement_before_entry_and_flash()
     Assert.notNil(shrinkStart, "the entry shrink starts after the open")
     Assert.notNil(closeTick, "the ball closes on the burst retirement edge")
     Assert.notNil(flashStart, "the flash starts after the join")
-    assert(openStart ~= nil and shrinkStart ~= nil and closeTick ~= nil and flashStart ~= nil, "the open/entry/close/flash edges exist")
+    assert(
+      openStart ~= nil and shrinkStart ~= nil and closeTick ~= nil and flashStart ~= nil,
+      "the open/entry/close/flash edges exist"
+    )
     -- Entry is independent of the burst lifetime: both cases shrink at
     -- 23 past the open (allow the dispatch/update boundary).
     local openToShrink = shrinkStart - openStart
-    Assert.isTrue(openToShrink >= 23, "the entry starts at 23 frames after the open (got " .. tostring(openToShrink) .. ")")
-    Assert.isTrue(openToShrink <= 26, "the entry joins promptly at 23 without waiting for the burst (got " .. tostring(openToShrink) .. ")")
+    Assert.isTrue(
+      openToShrink >= 23,
+      "the entry starts at 23 frames after the open (got " .. tostring(openToShrink) .. ")"
+    )
+    Assert.isTrue(
+      openToShrink <= 26,
+      "the entry joins promptly at 23 without waiting for the burst (got " .. tostring(openToShrink) .. ")"
+    )
     Assert.isTrue(sawOpenCell, "the open holds its frame-2 cell through the burst")
     -- Frame 0 appears on the burst edge itself, not deferred to flash.
     local openToClose = closeTick - openStart
     if holdAfterOpen <= 23 then
-      Assert.isTrue(openToClose <= openToShrink, "a short burst already closed before entry (hold=" .. tostring(holdAfterOpen) .. " close=" .. tostring(openToClose) .. ")")
+      Assert.isTrue(
+        openToClose <= openToShrink,
+        "a short burst already closed before entry (hold="
+          .. tostring(holdAfterOpen)
+          .. " close="
+          .. tostring(openToClose)
+          .. ")"
+      )
     else
-      Assert.isTrue(openToClose >= holdAfterOpen, "a long burst closes no earlier than its retirement (hold=" .. tostring(holdAfterOpen) .. " close=" .. tostring(openToClose) .. ")")
-      Assert.isTrue(openToClose <= holdAfterOpen + 3, "the close joins promptly on the retirement edge (hold=" .. tostring(holdAfterOpen) .. " close=" .. tostring(openToClose) .. ")")
+      Assert.isTrue(
+        openToClose >= holdAfterOpen,
+        "a long burst closes no earlier than its retirement (hold="
+          .. tostring(holdAfterOpen)
+          .. " close="
+          .. tostring(openToClose)
+          .. ")"
+      )
+      Assert.isTrue(
+        openToClose <= holdAfterOpen + 3,
+        "the close joins promptly on the retirement edge (hold="
+          .. tostring(holdAfterOpen)
+          .. " close="
+          .. tostring(openToClose)
+          .. ")"
+      )
       Assert.isTrue(closeTick > shrinkStart, "the long burst still holds frame 2 while the target already shrinks")
     end
     -- The flash waits for the later of the shrink and the burst.
@@ -851,7 +881,12 @@ function T.flash_traces_yellow_black_restoration_and_final_hold()
     end)
     driver.step()
     local ok, ball = pcall(ballOf, timeline)
-    if ok and type(ball.paletteFlashColor) == "table" and ball.paletteFlashColor[1] == 1 and ball.paletteFlashColor[2] == 27 / 31 then
+    if
+      ok
+      and type(ball.paletteFlashColor) == "table"
+      and ball.paletteFlashColor[1] == 1
+      and ball.paletteFlashColor[2] == 27 / 31
+    then
       sawYellow = true
       if type(ball.paletteFlash) == "number" then
         yellow[#yellow + 1] = ball.paletteFlash
@@ -863,7 +898,11 @@ function T.flash_traces_yellow_black_restoration_and_final_hold()
       break
     end
   end
-  Assert.deepEqual(yellow, { 3, 6, 9, 12, 9, 6, 3 }, "the yellow flash samples 0 -> 12 -> 0 by threes with an initial applied step")
+  Assert.deepEqual(
+    yellow,
+    { 3, 6, 9, 12, 9, 6, 3 },
+    "the yellow flash samples 0 -> 12 -> 0 by threes with an initial applied step"
+  )
   -- Structural source properties behind that sequence, not just its
   -- literals: peak 12, step 3, symmetric ramp, terminal zero as nil.
   Assert.equal(yellow[1], 3, "the yellow ramp applies its first step at once")
@@ -1072,7 +1111,10 @@ function T.absorb_shrinks_affine_before_hiding()
   local hidden = battler(timeline:battlers(), 3)
   Assert.isTrue(hidden.affineMode == nil, "the retired absorb clears affine")
   Assert.isTrue(hidden.shadowAffine == nil, "the retired absorb clears shadow affine")
-  Assert.isTrue(hidden.pictureYOffset == 0 or hidden.pictureYOffset == nil, "the retired absorb restores the base offset")
+  Assert.isTrue(
+    hidden.pictureYOffset == 0 or hidden.pictureYOffset == nil,
+    "the retired absorb restores the base offset"
+  )
 end
 
 function T.absorb_zero_height_never_displaces()
@@ -1214,7 +1256,114 @@ function T.breakout_runs_concurrent_old_and_new_ball_actors()
   Assert.isTrue(sawOldRetired, "the old actor retires after two frames while the fresh actor continues")
   Assert.isTrue(sawSealWithGrowth, "the seal edge joins the zero-affine tinted growth")
   assert(overlapElapsed ~= nil and retiredElapsed ~= nil, "the overlap and retirement edges exist")
-  Assert.isTrue(retiredElapsed - overlapElapsed <= 3, "the old cleanup retires after two frames without delaying the fresh clock")
+  Assert.isTrue(
+    retiredElapsed - overlapElapsed <= 3,
+    "the old cleanup retires after two frames without delaying the fresh clock"
+  )
+  -- The single breakout occurrence owns the animation-start edge: the
+  -- species animation and cry schedule when growth reaches full scale
+  -- during the open cue, not only when the queued reveal tail becomes
+  -- active. Track the full-scale edge, the first cell restart, and the
+  -- affine progression to prove no late reset or jump.
+  do
+    local probe = BattleTimeline.new({
+      ballFadeColor = function(_)
+        return 21
+      end,
+      faintAppearance = function(_)
+        return { height = 32, shadowHeight = 0 }
+      end,
+      motionFacts = function(_, _)
+        return { totalTicks = 6, cryDelay = 8 }
+      end,
+    })
+    stageBallArt(probe)
+    -- Keep the staged opening cells distinct for the recall-style
+    -- progression check; stageBallArt already installs them.
+    probe:reset(openingView())
+    local probeDriver = driveParticles(probe)
+    local probePacket = {
+      launchId = "capture-breakout-probe",
+      packetId = 1,
+      events = {
+        throwEvent(1),
+        shakeEvent(2, 1),
+        {
+          sequence = 3,
+          kind = "broke_free",
+          cause = { key = "CAPTURE" },
+          audience = "public",
+          actors = { { combatant = 1 } },
+          targets = { { combatant = 3 } },
+          payload = { shakes = 1 },
+          after = { hp = { [1] = 52, [3] = 20 } },
+        },
+      },
+      before = openingView(),
+      after = openingView(),
+      request = nil,
+      result = nil,
+    }
+    Assert.isTrue(
+      probe:present(probePacket, { [3] = "Oh no! It broke free!" }),
+      "the animation probe accepts the breakout"
+    )
+    -- Full scale is the growth edge where affine clears (0xE0 -> full)
+    -- and the occurrence owns the animation start. The animation must
+    -- start while the breakout ball is still visible, not only when
+    -- the queued reveal tail becomes active.
+    local animStartTick, ballHideTick, reachedGrowing, reachedFull = nil, nil, false, false
+    local sawShrinkAfterFull = false
+    local sawBallVisible = false
+    local baseAnimSeq = nil
+    for _, entry in ipairs(probe:battlers()) do
+      if entry.combatant == 3 and type(entry.pictureAnimSeq) == "number" then
+        baseAnimSeq = entry.pictureAnimSeq
+      end
+    end
+    for tick = 1, 3000 do
+      probe:update(TICK, function(_)
+        return true
+      end)
+      probeDriver.step()
+      local target = battler(probe:battlers(), 3)
+      if target.affineMode == true then
+        reachedGrowing = true
+      end
+      if reachedGrowing and target.affineMode == nil and target.visible == true then
+        reachedFull = true
+      end
+      if reachedFull and target.affineMode == true then
+        sawShrinkAfterFull = true
+      end
+      if type(target.pictureAnimSeq) == "number" and target.pictureAnimSeq ~= baseAnimSeq and animStartTick == nil then
+        animStartTick = tick
+      end
+      local presentation = probe:openingPresentation()
+      local ball = type(presentation) == "table" and presentation.ballThrow or nil
+      if type(ball) == "table" and ball.visible == true then
+        sawBallVisible = true
+      end
+      if sawBallVisible and (ball == nil or ball.visible ~= true) and ballHideTick == nil then
+        ballHideTick = tick
+      end
+      if animStartTick ~= nil and ballHideTick ~= nil and reachedFull then
+        break
+      end
+      if probe:settled() then
+        break
+      end
+    end
+    Assert.isTrue(reachedGrowing, "the breakout growth starts tinted")
+    Assert.isTrue(reachedFull, "the breakout growth reaches full scale")
+    Assert.notNil(animStartTick, "the breakout starts the species animation")
+    Assert.notNil(ballHideTick, "the breakout ball retires")
+    Assert.isTrue(
+      animStartTick <= ballHideTick,
+      "the animation starts before the breakout ball retires, not in the late reveal tail"
+    )
+    Assert.isTrue(not sawShrinkAfterFull, "the growth never shrinks after reaching full scale")
+  end
   drive(timeline, driver, 3000)
   Assert.isTrue(timeline:settled(), "the breakout sequence drains")
   Assert.isTrue(battler(timeline:battlers(), 3).visible, "the breakout reveals its target")
