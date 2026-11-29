@@ -164,6 +164,9 @@ local function mons(level, known, species)
   local published = {}
   local owner = {
     published = published,
+    partyRevision = function()
+      return 1
+    end,
     partyMon = function(_, slot)
       assert(slot == 0, "the fixture carries one party slot")
       local copy = { species = mon.species, form = mon.form, experience = mon.experience, moves = {} }
@@ -254,6 +257,14 @@ function T.tests.teaching_a_stale_revision_publishes_nothing()
   local outcome = service:teach(0, "TWISTER", 1, 7)
   Assert.equal(outcome.kind, "stale", "a stale revision is refused")
   Assert.equal(#owner.published, 0, "a refused lesson publishes nothing")
+end
+
+function T.tests.a_stale_request_on_a_removed_slot_stays_stale_without_faulting()
+  local owner = mons(22, { "TACKLE" })
+  local service = MoveTutorService.new({ mons = owner, tutors = tutors() })
+  local outcome = service:teach(5, "TWISTER", 0, 7)
+  Assert.equal(outcome.kind, "stale", "a removed slot on a stale revision stays stale")
+  Assert.equal(#owner.published, 0, "a stale removed slot publishes nothing")
 end
 
 -- ScrCmd_GetTutorMoveListPageCount: no eligible move answers zero pages, up to

@@ -34,6 +34,8 @@ local TrainerBattleTrigger = require("libs.hgss.src.battle.TrainerBattleTrigger"
 ---@field private _startScene fun(scriptId: string): boolean
 ---@field private _scriptActive fun(): boolean
 ---@field private _battleActive fun(): boolean
+---@field private _foregroundId (fun(): string?)? current foreground environment identity
+---@field private _environmentId string? owning foreground environment of the live engagement
 ---@field private _doublesEligible fun(): boolean
 ---@field private _region fun(): string
 ---@field private _fieldReady fun(): boolean
@@ -120,6 +122,8 @@ function TrainerEncounterCoordinator.new(opts)
     _doublesEligible = opts.doublesEligible,
     _region = opts.region,
     _fieldReady = opts.fieldReady,
+    _foregroundId = opts.foregroundEnvironmentId,
+    _environmentId = nil,
     _effects = opts.effects or function()
       return nil
     end,
@@ -424,9 +428,31 @@ function TrainerEncounterCoordinator:engagedActor()
   return slots[0].actorId --[[@as string]]
 end
 
--- One source field tick of engagement upkeep: advance the running approaches
--- and drop the slots once their script environment is gone (the scene
--- finished, was cancelled, or the field moved on without it).
+-- Whether the live engagement still owns its script environment: the stored
+-- foreground identity must still own the field, or a battle must own it.
+-- A replacement foreground owner is never proof this engagement remains live.
+---@return boolean
+function TrainerEncounterCoordinator:_engagementLive()
+  if self._battleActive() then
+    return true
+  end
+  if self._foregroundId ~= nil then
+    local current = self._foregroundId()
+    return current ~= nil and current == self._environmentId
+  end
+  return self._scriptActive()
+end
+
+---@return boolean true while no engagement holds transient state
+function TrainerEncounterCoordinator:isStableForSave()
+  return self._slots == nil
+end
+
+-- One source field tick of engagement upkeep: check liveness before advancing
+-- any approach motion, and drop the slots once their own script environment
+-- is gone (the scene finished, was cancelled, or the field moved on). A
+-- replacement foreground owner never keeps this engagement alive and never
+-- receives its motion.
 function TrainerEncounterCoordinator:updateFixed()
   if self._disposed or self._slots == nil then
     return
@@ -440,12 +466,17 @@ function TrainerEncounterCoordinator:updateFixed()
       slot.mapId ~= mapId or getActor(actors, slot.actorId --[[@as string]]) == nil
     then
       stale = true
-    elseif slot.approach ~= nil and slot.approach.done ~= true then
-      self:_advanceApproach(slot)
+      break
     end
   end
-  if stale or (not self._scriptActive() and not self._battleActive()) then
+  if stale or not self:_engagementLive() then
     self:_clearEngagement()
+    return
+  end
+  for _, slot in pairs(self._slots) do
+    if slot.approach ~= nil and slot.approach.done ~= true then
+      self:_advanceApproach(slot)
+    end
   end
 end
 
@@ -506,16 +537,22 @@ function TrainerEncounterCoordinator:tryEngage()
     }
   end
   self._slots = nil
+  self._environmentId = nil
   assert(type(sceneScript) == "string", "the produced trainer object carries its approach scene identity")
   self._slots = slots
   local startedOk, started = pcall(self._startScene, sceneScript --[[@as string]])
   if not startedOk then
     self._slots = nil
+    self._environmentId = nil
     error(started, 0)
   end
   if not started then
     self._slots = nil
+    self._environmentId = nil
     return false
+  end
+  if self._foregroundId ~= nil then
+    self._environmentId = self._foregroundId()
   end
   return true
 end
@@ -530,6 +567,7 @@ function TrainerEncounterCoordinator:_clearEngagement()
     end
   end
   self._slots = nil
+  self._environmentId = nil
 end
 
 -- Cancels one slot's in-flight scripted motion.

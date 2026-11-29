@@ -44,11 +44,13 @@ local T = {
       "map-data:47",
       "map-data:48",
       "map-data:60",
+      "map-data:67",
       "map-data:134",
       "map-data:176",
       "map:33",
       "map:48",
       "map:60",
+      "map:67",
       "map:134",
       "map:176",
     },
@@ -178,6 +180,9 @@ local function returnWarpsPort(game, lane)
     end,
     beginFlyWarp = function()
       runtime:beginFlyWarp()
+    end,
+    beginTeleportWarp = function()
+      runtime:beginTeleportWarp()
     end,
     warpDone = function()
       return lane:warpDone()

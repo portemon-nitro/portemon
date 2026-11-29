@@ -677,7 +677,12 @@ function T.tests.hidden_trainer_actors_do_not_engage(context)
   local versionId = AcceptanceHarness.defaultVersion()
   local hiddenFlag = objectEventFlag(versionId, SLOWPOKE_WELL, WELL_ROCKET.objectEventId)
 
-  local visibleCase = { map = SLOWPOKE_WELL, spawn = { fieldX = 28, fieldZ = 9, facing = "west" } }
+  -- The visible spawn stays one row off the trainer's sight line so the
+  -- boot reaches a field-ready boundary with no engagement owning it; the
+  -- scenario then steps onto the exact sight row, mirroring the mono-ray
+  -- test's off-ray setup. Spawning directly on the ray would engage during
+  -- entry and could never reach the setup below.
+  local visibleCase = { map = SLOWPOKE_WELL, spawn = { fieldX = 28, fieldZ = 8, facing = "west" } }
   withGame(visibleCase, context, function(game)
     giveMon(game, "TYPHLOSION", 100)
     giveMon(game, "QUILAVA", 60)
@@ -685,6 +690,7 @@ function T.tests.hidden_trainer_actors_do_not_engage(context)
     local trainerNumber = trainerNumberOf(sourceObject(game, WELL_ROCKET.objectEventId))
     Assert.notNil(game:actor(WELL_ROCKET.actorId), "the visible source object publishes its actor")
     assertOnSightRay(game, WELL_ROCKET.objectEventId, 28, 9, "the visible rocket")
+    game:moveTo({ fieldX = 28, fieldZ = 9 })
     game:face("west")
     driveUntil(game, "the visible trainer engagement", 900, function(snapshot)
       return activeBattle(game) ~= nil or snapshot.foregroundScript ~= nil
@@ -730,9 +736,13 @@ local function extinguishedCandles(game)
 end
 
 function T.tests.ecruteak_medium_trainer_binds_and_extinguishes_its_own_candle(context)
+  -- The spawn stays one tile off the trainer's sight line so the boot
+  -- reaches a field-ready boundary with no engagement owning it; the
+  -- scenario then steps onto the exact sight row. Spawning directly on
+  -- the ray would engage during entry and could never reach the setup.
   local case = {
     map = ECRUTEAK_GYM,
-    spawn = { fieldX = 11, fieldZ = 21, facing = "north" },
+    spawn = { fieldX = 10, fieldZ = 21, facing = "north" },
     seeds = { { variable = ECRUTEAK_ENTRY_SCENE_VAR, value = 1 } },
   }
   withGame(case, context, function(game)
@@ -745,6 +755,8 @@ function T.tests.ecruteak_medium_trainer_binds_and_extinguishes_its_own_candle(c
     Assert.equal(medium.fieldX, 11, "the medium trainer stands on its source tile")
     Assert.equal(medium.fieldZ, 19, "the medium trainer stands on its source tile")
     assertOnSightRay(game, MEDIUM_TRAINER.objectEventId, 11, 21, "the medium trainer engagement")
+    game:moveTo({ fieldX = 11, fieldZ = 21 })
+    game:face("north")
     local candleIndex = assert(
       EcruteakGym.candleIndexForObjectEvent(sourceEventOf(game, MEDIUM_TRAINER.actorId).objectEventId),
       "the medium trainer owns one of the gym's candles"

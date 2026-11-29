@@ -91,7 +91,7 @@ function T.result_maps_contexts_and_unrecorded_battles_conservatively()
   local world = worldWith({})
   local host = {
     lastBattleResult = function()
-      return { result = "draw", sourceResult = 0 }
+      return { result = "draw", sourceResult = 0, nativeOutcome = 3 }
     end,
   }
   local fixture = runWith({ world = world, battle = host })
@@ -207,9 +207,8 @@ end
 -- reading the committed raw outcome. VAR_BATTLE_RESULT is the source variable
 -- the battle setup publishes (32781).
 function T.static_won_or_caught_uses_the_result_variable_only_for_its_raw_byte()
-  local BATTLE_RESULT_VAR = 32781
   local function readWith(outcome, useResultVariable)
-    local world = worldWith({ [BATTLE_RESULT_VAR] = outcome })
+    local world = worldWith({ VAR_BATTLE_RESULT = outcome })
     local host = {
       lastBattleResult = function()
         return { result = "win", sourceResult = 1, nativeOutcome = 1 }
@@ -302,6 +301,123 @@ function T.result_without_a_host_is_an_attributed_fault()
   local fixture = runWith({ world = worldWith({}) })
   local err = Assert.throws(function()
     Runtime.executeNode({ op = "battle_result", result = var(3) }, fixture.run)
+  end)
+  Assert.isTrue(Errors.is(err))
+  Assert.equal(err.code, "SCRIPT_SERVICE_MISSING")
+end
+
+-- A committed receipt without its required native outcome is a contract
+-- failure, not a legitimate zero: it faults instead of reading as success.
+-- No receipt at all still honors the native zero-initialized word.
+function T.a_malformed_committed_receipt_faults_instead_of_reading_zero()
+  local world = worldWith({})
+  local malformed = runWith({
+    world = world,
+    battle = {
+      lastBattleResult = function()
+        return { result = "win", sourceResult = 1 }
+      end,
+    },
+  })
+  local err = Assert.throws(function()
+    Runtime.executeNode({ op = "battle_result", context = "native_won", result = var(1) }, malformed.run)
+  end)
+  Assert.isTrue(Errors.is(err))
+  Assert.equal(err.code, "SCRIPT_INVALID_REFERENCE")
+  local invalidVar = runWith({
+    world = worldWith({ VAR_BATTLE_RESULT = 9 }),
+    battle = {
+      lastBattleResult = function()
+        return { result = "win", sourceResult = 1, nativeOutcome = 1 }
+      end,
+    },
+  })
+  local varErr = Assert.throws(function()
+    Runtime.executeNode({
+      op = "battle_result",
+      context = "static_wild_won_or_caught",
+      result = var(1),
+      useResultVariable = true,
+    }, invalidVar.run)
+  end)
+  Assert.isTrue(Errors.is(varErr))
+  Assert.equal(varErr.code, "SCRIPT_INVALID_REFERENCE")
+end
+
+-- Only the selected authority faults: a malformed committed receipt never
+-- faults a variable-selected query whose variable is valid.
+function T.a_malformed_receipt_never_faults_a_variable_selected_query()
+  local world = worldWith({ VAR_BATTLE_RESULT = 2 })
+  local fixture = runWith({
+    world = world,
+    battle = {
+      lastBattleResult = function()
+        return { result = "win", sourceResult = 1 }
+      end,
+    },
+  })
+  local outcome = Runtime.executeNode({
+    op = "battle_result",
+    context = "static_wild_won_or_caught",
+    result = var(1),
+    useResultVariable = true,
+  }, fixture.run)
+  Assert.equal(outcome, Runtime.OUTCOME_YIELD_TICK, "the variable-selected query yields one tick")
+  Assert.equal(world.vars[1], 1, "a lost result variable answers 1 despite the malformed receipt")
+end
+
+-- The interpreter dispatches to its injected battle semantics instead of
+-- applying HGSS words itself: a stub collaborator answers its own code and
+-- tick decision.
+function T.battle_result_dispatches_to_the_injected_semantics()
+  local world = worldWith({})
+  local seen = {}
+  local stub = {
+    evaluateBattleResult = function(node, latest, _)
+      seen.node = node
+      seen.latest = latest
+      return 7, true
+    end,
+    writeRef = RuntimeValues.writeRef,
+  }
+  local receipt = { result = "win", nativeOutcome = 1 }
+  local run = {
+    instance = { scriptId = "test.battle", mode = "foreground", locals = {}, textArgs = {} },
+    node = { nodeId = "n1" },
+    tick = 1,
+    input = {},
+    services = { world = world, battle = { lastBattleResult = function()
+      return receipt
+    end } },
+    semantics = stub,
+  }
+  local outcome = Runtime.executeNode({
+    op = "battle_result",
+    context = "native_won",
+    result = var(1),
+  }, run)
+  Assert.equal(seen.latest, receipt, "the injected semantics receives the committed receipt")
+  Assert.equal(seen.node.context, "native_won", "the injected semantics receives the requested context")
+  Assert.equal(world.vars[1], 7, "the interpreter writes back the injected answer")
+  Assert.equal(outcome, Runtime.OUTCOME_YIELD_TICK, "the interpreter honors the injected tick decision")
+end
+
+-- A missing battle semantics collaborator is a composition error, never a
+-- silent HGSS guess.
+function T.battle_result_without_semantics_is_a_composition_error()
+  local world = worldWith({})
+  local run = {
+    instance = { scriptId = "test.battle", mode = "foreground", locals = {}, textArgs = {} },
+    node = { nodeId = "n1" },
+    tick = 1,
+    input = {},
+    services = { world = world, battle = { lastBattleResult = function()
+      return nil
+    end } },
+    semantics = {},
+  }
+  local err = Assert.throws(function()
+    Runtime.executeNode({ op = "battle_result", result = var(1) }, run)
   end)
   Assert.isTrue(Errors.is(err))
   Assert.equal(err.code, "SCRIPT_SERVICE_MISSING")

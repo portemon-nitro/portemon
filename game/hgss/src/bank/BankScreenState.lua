@@ -4,8 +4,9 @@
 -- count for the maximum it was opened with, the ten digit keys and the
 -- clear/confirm/cancel buttons at their source touch rectangles, the source
 -- dpad grid, the input-driven 4+2-tick blink, and one terminal result. The
--- blink is the source's pressed-key feedback: it paints the two source frames
--- over the following ticks without gating the next key. The
+-- blink is the source's pressed-key feedback: NUMBER_ENTRY_STATE_BLINK
+-- exclusively advances the two source frames over the following ticks while
+-- input waits. The
 -- screen owns input state only: it never moves a balance, and the terminal
 -- amount is what the source's NumberEntry_ComputeValue reads out of the fixed
 -- digit cells.
@@ -63,6 +64,11 @@ local DPAD_BOXES = {
 local GRID_CLEAR = 10
 local GRID_CONFIRM = 11
 local GRID_CANCEL = 12
+-- The entry cursor-strip feedback target: the source blinks the entry digit
+-- sprite itself, never a keypad grid cell, so strip targets live outside
+-- the 0-12 grid range. The value names the zero-based entry cell.
+local CURSOR_STRIP_TARGET_BASE = 20
+BankScreenState.CURSOR_STRIP_TARGET_BASE = CURSOR_STRIP_TARGET_BASE
 
 -- sRodata.xOffsets, indexed by the entry's digit count: the x of each entered
 -- digit sprite and of the underline cursor under the selected cell.
@@ -96,6 +102,7 @@ local BLINK_SECOND_TICKS = 2
 ---@field private _numDigits integer the source's actual digit-cell count
 ---@field private _gridCursor integer the dpad grid position
 ---@field private _blink table<string, unknown>? the running input blink
+---@field private _pendingResult { amount: integer }? accepted amount held through its blink
 ---@field private _result { amount: integer }? one terminal result
 ---@field private _taken boolean
 ---@field private _disposed boolean
@@ -133,6 +140,7 @@ function BankScreenState.new(maxAmount)
     _numDigits = numDigits,
     _gridCursor = 0,
     _blink = nil,
+    _pendingResult = nil,
     _result = nil,
     _taken = false,
     _disposed = false,
@@ -217,16 +225,25 @@ end
 ---@param result { amount: integer }
 function BankScreenState:_finish(result)
   self._blink = nil
+  self._pendingResult = nil
   self._result = result
   self._gridCursor = 0
 end
 
 -- ScrCmd_BankTransaction's keypad result: a confirmed amount at most the
 -- maximum, or zero for a cancel. A confirmed amount above the maximum only
--- blinks the confirm key, exactly like the source.
+-- blinks the confirm key, exactly like the source. Blink targets are the
+-- distinct grid positions 0-12 so digit 2/3/4 never alias BACK/CONFIRM/
+-- CANCEL, plus 20+N for the entry cursor-strip cell N so strip feedback never
+-- aliases a keypad cell. An accepted confirm/cancel keeps its amount pending
+-- through the source two-phase blink and only then publishes the terminal
+-- receipt.
 ---@param key integer the pressed grid cell
 ---@return boolean whether the key produced a step
 function BankScreenState:_pressGridKey(key)
+  if self._blink ~= nil or self._pendingResult ~= nil then
+    return false
+  end
   if key >= 0 and key <= 9 then
     self:_setDigit(key)
     self:_moveCursor(1)
@@ -236,22 +253,22 @@ function BankScreenState:_pressGridKey(key)
   if key == GRID_CLEAR then
     -- The source button is labelled BACK and only walks the cursor left; the
     -- fixed cells keep their digits.
-    self:_startBlink(2, 4, 3)
+    self:_startBlink(GRID_CLEAR, 4, 3)
     self:_moveCursor(-1)
     return true
   end
   if key == GRID_CONFIRM then
     local value = self:_computeValue()
-    self:_startBlink(3, 4, 3)
+    self:_startBlink(GRID_CONFIRM, 4, 3)
     if value > self._max then
       return true
     end
-    self:_finish({ amount = value })
+    self._pendingResult = { amount = value }
     return true
   end
   if key == GRID_CANCEL then
-    self:_startBlink(4, 4, 3)
-    self:_finish({ amount = 0 })
+    self:_startBlink(GRID_CANCEL, 4, 3)
+    self._pendingResult = { amount = 0 }
     return true
   end
   return false
@@ -272,11 +289,56 @@ function BankScreenState:_walkGrid(direction)
   return true
 end
 
+-- The entry cursor-strip cell under a pointer, or nil when the pointer
+-- misses the strip. The strip only selects the entry cell; the blink below
+-- owns the feedback.
+---@param x number
+---@param y number
+---@return integer? zero-based entry cell
+function BankScreenState:_cursorStripAt(x, y)
+  local cursorOffsets = self:_offsets()
+  for index = 1, self._numDigits do
+    local left = cursorOffsets[index] - CURSOR_STRIP_WIDTH / 2
+    if
+      x >= left
+      and x <= left + CURSOR_STRIP_WIDTH - 1
+      and y >= CURSOR_STRIP_TOP
+      and y <= CURSOR_STRIP_TOP + CURSOR_STRIP_HEIGHT - 1
+    then
+      return index - 1
+    end
+  end
+  return nil
+end
+
+-- One entry-strip tap: selects the tapped entry cell and blinks that entry
+-- digit itself without editing the fixed cells, exactly like the source's
+-- cursor-strip touch.
+---@param x number
+---@param y number
+---@return boolean whether the strip consumed the tap
+function BankScreenState:_tapCursorStrip(x, y)
+  local cell = self:_cursorStripAt(x, y)
+  if cell == nil then
+    return false
+  end
+  if self._blink ~= nil or self._pendingResult ~= nil then
+    return false
+  end
+  self._cursor = cell
+  self:_startBlink(CURSOR_STRIP_TARGET_BASE + cell, 4, 3)
+  return true
+end
+
 -- One source pointer tap lands on the source rectangle it hits: a digit cell,
 -- the entry's own cursor strip, or one of the three action buttons.
 ---@param x number
 ---@param y number
+---@return boolean whether the tap produced a step
 function BankScreenState:_tap(x, y)
+  if self:_tapCursorStrip(x, y) then
+    return true
+  end
   for digit = 0, 9 do
     local column = digit % DIGIT_COLUMNS
     local row = (digit - column) / DIGIT_COLUMNS
@@ -284,8 +346,7 @@ function BankScreenState:_tap(x, y)
     local top = DIGIT_ORIGIN_Y + row * DIGIT_CELL
     if x >= left and x <= left + DIGIT_CELL - 1 and y >= top and y <= top + DIGIT_CELL - 1 then
       self._gridCursor = digit
-      self:_pressGridKey(digit)
-      return
+      return self:_pressGridKey(digit)
     end
   end
   for _, action in ipairs(ACTIONS) do
@@ -298,28 +359,17 @@ function BankScreenState:_tap(x, y)
       self._gridCursor = action.role == "clear" and GRID_CLEAR
         or action.role == "confirm" and GRID_CONFIRM
         or GRID_CANCEL
-      self:_pressGridKey(self._gridCursor)
-      return
+      return self:_pressGridKey(self._gridCursor)
     end
   end
-  local cursorOffsets = self:_offsets()
-  for index = 1, self._numDigits do
-    local left = cursorOffsets[index] - CURSOR_STRIP_WIDTH / 2
-    if
-      x >= left
-      and x <= left + CURSOR_STRIP_WIDTH - 1
-      and y >= CURSOR_STRIP_TOP
-      and y <= CURSOR_STRIP_TOP + CURSOR_STRIP_HEIGHT - 1
-    then
-      self._cursor = index - 1
-      return
-    end
-  end
+  return false
 end
 
--- The source task's input state machine: while it waits for input a fresh
--- pointer, the START confirm and the B back-walk are read in that order, then
--- the grid handler; a running blink owns its own ticks.
+-- The source task's input state machine: NUMBER_ENTRY_STATE_INPUT admits
+-- one native operation per tick (entry-strip touch, START, B, then grid
+-- input, in source priority), while NUMBER_ENTRY_STATE_BLINK exclusively
+-- advances the running blink and ignores input. A blink that carries a
+-- pending terminal amount publishes it exactly once when the blink ends.
 ---@param uiEvents table[]
 function BankScreenState:step(uiEvents)
   assert(not self._disposed, "a disposed amount screen steps nothing")
@@ -327,35 +377,74 @@ function BankScreenState:step(uiEvents)
   if self._result ~= nil then
     return
   end
+  if self._blink ~= nil then
+    self:_updateBlink()
+    if self._blink == nil and self._pendingResult ~= nil then
+      local pending = self._pendingResult
+      self._pendingResult = nil
+      self:_finish(pending)
+    end
+    return
+  end
+  -- Priority 1: the entry cursor-strip touch flashes the entry digit.
   for _, event in ipairs(uiEvents) do
-    if self._result ~= nil then
+    if event.type == "pointer_down" and self:_cursorStripAt(event.x, event.y) ~= nil then
+      self:_tapCursorStrip(event.x, event.y)
+      self:_updateBlink()
+      if self._blink == nil and self._pendingResult ~= nil then
+        local pending = self._pendingResult
+        self._pendingResult = nil
+        self:_finish(pending)
+      end
       return
     end
+  end
+  -- Priority 2: START only focuses confirm.
+  for _, event in ipairs(uiEvents) do
+    if event.type == "button" and event.button == "start" then
+      self._gridCursor = GRID_CONFIRM
+      return
+    end
+  end
+  -- Priority 3: B walks the entry cursor left without editing cells.
+  for _, event in ipairs(uiEvents) do
+    if event.type == "cancel" then
+      self:_moveCursor(-1)
+      return
+    end
+  end
+  -- Priority 4: one grid operation in arrival order.
+  for _, event in ipairs(uiEvents) do
+    if self._result ~= nil or self._pendingResult ~= nil or self._blink ~= nil then
+      break
+    end
     if event.type == "pointer_down" then
-      self:_tap(event.x, event.y)
+      if self:_tap(event.x, event.y) then
+        break
+      end
     elseif event.type == "pointer_up" then
       local target = self:_hintAt(event.x, event.y)
       if target ~= nil then
         self._gridCursor = target
+        break
       end
     elseif event.type == "confirm" then
-      self._gridCursor = GRID_CONFIRM
-      self:_pressGridKey(GRID_CONFIRM)
-    elseif event.type == "cancel" then
-      self:_moveCursor(-1)
+      if self:_pressGridKey(self._gridCursor) then
+        break
+      end
     elseif event.type == "navigate" then
-      self:_walkGrid(event.direction)
-    elseif event.type == "button" then
-      if event.button == "start" then
-        self._gridCursor = GRID_CONFIRM
-        self:_pressGridKey(GRID_CONFIRM)
+      if self:_walkGrid(event.direction) then
+        break
       end
     end
   end
-  -- The pressed-key blink is the source's visual feedback; it shows the two
-  -- source frames over the following ticks and never holds a later key back.
   if self._blink ~= nil then
     self:_updateBlink()
+    if self._blink == nil and self._pendingResult ~= nil then
+      local pending = self._pendingResult
+      self._pendingResult = nil
+      self:_finish(pending)
+    end
   end
 end
 

@@ -266,22 +266,37 @@ function BankInterface.draw(plan, images)
   if plan.press.visible then
     -- NumberEntry_StartBgBlink flips the pressed cell's palette: the port
     -- paints the same cell rect with the highlight tint for the two source
-    -- frames instead of re-uploading the tilemap.
-    for _, cell in ipairs(plan.press.cells) do
-      if plan.press.target == cell.digit then
-        local r, g, b, a = lg.getColor()
-        lg.setColor(0.85, 0.85, 1, 0.45)
-        lg.rectangle("fill", cell.x, cell.y, cell.width, cell.height)
-        lg.setColor(r, g, b, a)
+    -- frames instead of re-uploading the tilemap. Targets are the distinct
+    -- grid positions 0-12 (digits 0-9 light only their digit cell, 10 lights
+    -- BACK, 11 lights CONFIRM, 12 lights CANCEL) plus 20+N for the entry
+    -- cursor-strip cell N, which lights the entered digit glyph itself.
+    local function fillRect(rect)
+      if rect == nil then
+        return
       end
+      local r, g, b, a = lg.getColor()
+      lg.setColor(0.85, 0.85, 1, 0.45)
+      lg.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
+      lg.setColor(r, g, b, a)
     end
-    if plan.press.target == "back" or plan.press.target == 2 then
-      local rect = plan.labels[1] and plan.labels[1].rect
-      if rect ~= nil then
-        local r, g, b, a = lg.getColor()
-        lg.setColor(0.85, 0.85, 1, 0.45)
-        lg.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
-        lg.setColor(r, g, b, a)
+    local target = plan.press.target
+    if type(target) == "number" and target >= 0 and target <= 9 then
+      for _, cell in ipairs(plan.press.cells) do
+        if target == cell.digit then
+          fillRect(cell)
+        end
+      end
+    elseif target == 10 then
+      fillRect(plan.labels[1] and plan.labels[1].rect)
+    elseif target == 11 then
+      fillRect(plan.labels[2] and plan.labels[2].rect)
+    elseif target == 12 then
+      fillRect(plan.labels[3] and plan.labels[3].rect)
+    elseif type(target) == "number" and target >= 20 then
+      local entryIndex = target - 20 + 1
+      local glyph = plan.glyphs[entryIndex]
+      if glyph ~= nil then
+        fillRect(glyph.dest)
       end
     end
   end

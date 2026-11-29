@@ -66,6 +66,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field pcApplications table<string, unknown> script-owned PC child host
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host; absent sessions route no companion lane
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host; absent sessions route no editor lane
+---@field pokemonCare table<string, unknown>? script-owned care child host; while active the tick's input routes to the script scheduler
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
 ---@field playerAvatar FieldPlayerAvatarState? surf-phase owner stepped once per fixed tick
@@ -151,6 +152,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field pcApplications table<string, unknown> script-owned PC child host
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host behind calls and town-map opens
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host behind editor commands
+---@field pokemonCareApplications table<string, unknown>? script-owned care child host behind hatch/trade/reminder/Summary opens
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
 ---@field playerAvatar FieldPlayerAvatarState? surf-phase owner stepped once per fixed tick
@@ -552,6 +554,7 @@ function FieldSession.new(options)
     incomingCalls = options.incomingCalls,
     pokegearApplications = options.pokegearApplications,
     easyChatScriptHost = options.easyChatScriptHost,
+    pokemonCareApplications = options.pokemonCare,
     fieldCallHandle = nil,
     tick = 0,
     accumulator = 0,
@@ -1288,6 +1291,7 @@ end
 ---@field pc boolean
 ---@field pokegear boolean
 ---@field easyChat boolean script-owned word editor child
+---@field care boolean script-owned care child (hatch/trade/reminder/Summary) owns the lane
 
 -- One modal-status snapshot per tick edge: each host is probed exactly
 -- once per snapshot, and the currently prohibited combinations fail here
@@ -1304,6 +1308,7 @@ local function snapshotModalStatus(self)
   local bankHost = self.bankHost
   local kurtBoxHost = self.kurtBoxHost
   local monNaming = self.monNaming
+  local careHost = self.pokemonCareApplications
   local status = {
     menu = self.menuHost:isModal(),
     contextChoice = self.contextChoice:isActive(),
@@ -1317,6 +1322,7 @@ local function snapshotModalStatus(self)
     pc = self.pcApplications:isActive(),
     pokegear = self.pokegearApplications ~= nil and self.pokegearApplications:isActive() or false,
     easyChat = self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() or false,
+    care = careHost ~= nil and careHost:isActive() or false,
   }
   assert(
     not (status.yesNo and status.contextChoice),
@@ -1357,6 +1363,24 @@ local function snapshotModalStatus(self)
           or status.kurt
           or status.pc
           or status.pokegear
+          or status.care
+        )
+      ),
+    "script-owned field modals are mutually exclusive"
+  )
+  assert(
+    not (
+        status.care
+        and (
+          status.starterChoice
+          or status.naming
+          or status.party
+          or status.mart
+          or status.bank
+          or status.kurt
+          or status.pc
+          or status.pokegear
+          or status.easyChat
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -1395,6 +1419,9 @@ local function captureOwner(status)
   end
   if status.easyChat then
     return "easyChat"
+  end
+  if status.care then
+    return "care"
   end
   return nil
 end
@@ -1439,6 +1466,7 @@ local function runScriptPhase(self, inputSnapshot)
     or before.naming
     or before.pokegear
     or before.easyChat
+    or before.care
     or self.dialogue:isModal()
     or self.signpost:isModal()
     or self.applicationHost:isActive()
@@ -1462,11 +1490,14 @@ local function runScriptPhase(self, inputSnapshot)
     or before.yesNo
     or before.pokegear
     or before.easyChat
+    or before.care
   then
     local uiEvents = nil
     local easyChatHost = self.easyChatScriptHost
     if before.easyChat and easyChatHost ~= nil then
       uiEvents = self.input:uiSnapshot(self.tick + 1, easyChatHost:activeUiInput())
+    elseif before.bank then
+      uiEvents = self.input:uiSnapshot(self.tick + 1, { buttons = { start = true } })
     else
       uiEvents = self.input:uiSnapshot(self.tick + 1)
     end
@@ -1490,9 +1521,31 @@ local function runScriptPhase(self, inputSnapshot)
     else
       schedulerInput.uiEvents = uiEvents
     end
-    schedulerInput.pressedDirection = nil
-    schedulerInput.pressedAction = nil
-    schedulerInput.pressedCancel = nil
+    -- The care application keeps its raw scheduler edges: hatch, trade and
+    -- reminder scenes read pressedDirection/Action/Cancel directly, while
+    -- the Summary adapter also forwards the ordered uiEvents batch (which
+    -- carries the pointer queue). Every other modal suppresses the raw
+    -- field edges for its tick so they cannot leak through to the field.
+    local careOnly = before.care
+      and not (
+        before.menu
+        or before.contextChoice
+        or before.starterChoice
+        or before.naming
+        or before.party
+        or before.mart
+        or before.bank
+        or before.kurt
+        or before.pc
+        or before.yesNo
+        or before.pokegear
+        or before.easyChat
+      )
+    if not careOnly then
+      schedulerInput.pressedDirection = nil
+      schedulerInput.pressedAction = nil
+      schedulerInput.pressedCancel = nil
+    end
   end
   self.scriptScheduler:step(self.tick + 1, schedulerInput)
   self.menuHost:advance(self.tick + 1)

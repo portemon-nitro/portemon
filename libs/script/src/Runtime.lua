@@ -1416,87 +1416,26 @@ do
     return blockOnTask(run, "battle", spec, node.result)
   end
 
-  -- Outcome words the host may report, mapped per read context to the
-  -- script-visible code. An unrecorded battle reads back not-won (the
+  -- HGSS outcome words live behind the injected game semantics: the generic
+  -- interpreter only dispatches, evaluates the selected authority, writes
+  -- back and yields. An unrecorded battle reads back not-won (the
   -- zero-initialized result), never a guessed victory.
-  local battleWonWords = { win = true }
-  -- The source's own native outcome query (battle_setup.c::IsBattleResultWin)
-  -- reports not-won only for a loss and a draw: a win, a capture and either
-  -- fleeing side all read as won.
-  local nativeLossWords = { [2] = true, [3] = true }
-  -- ScrCmd_StaticWildWonOrCaughtCheck: not-won for a win or a capture.
-  local staticWonOrCaughtWords = { [1] = true, [4] = true }
-  -- The outcome queries that return TRUE natively, so the script resumes on
-  -- the following source tick.
-  local tickContexts = {
-    native_won = true,
-    static_wild_won_or_caught = true,
-    latis_caught = true,
-    static_encounter_outcome = true,
-  }
-
-  ---@param latest table<string, unknown>? the committed battle receipt
-  ---@param run table<string, unknown>
-  ---@return integer the committed raw outcome word
-  local function committedNativeWord(latest, run)
-    if latest == nil then
-      return 0
-    end
-    assert(type(latest) == "table", "battle results stay records")
-    local native = latest.nativeOutcome
-    if native == nil then
-      return 0
-    end
-    if type(native) ~= "number" or native % 1 ~= 0 or native < 0 or native > 6 then
-      Errors.raise(
-        ScriptErrors.SCRIPT_INVALID_REFERENCE,
-        "battle results report a native outcome code",
-        { scriptId = run.instance.scriptId }
-      )
-    end
-    return native
-  end
-
   local function handleBattleResult(node, run)
     local host = battleHostFor(run)
     assert(host ~= nil, "the host check carries the battle host")
-    local latest = host:lastBattleResult()
-    local code = 0
-    if node.context == "native_won" then
-      -- No recorded battle reads the zero-initialized native outcome, which
-      -- the source query reports as won; every settled battle reads its own
-      -- committed code.
-      code = nativeLossWords[committedNativeWord(latest, run)] == true and 0 or 1
-    elseif node.context == "static_wild_won_or_caught" then
-      -- The command reads the battle-result variable when its raw flag says
-      -- so, otherwise the committed raw outcome word.
-      local native = committedNativeWord(latest, run)
-      if node.useResultVariable == true then
-        native = semanticsFor(run).evaluateValue({ value = "var", id = "VAR_BATTLE_RESULT" }, run) --[[@as integer]]
-      end
-      code = staticWonOrCaughtWords[native] == true and 0 or 1
-    elseif node.context == "latis_caught" then
-      code = committedNativeWord(latest, run) == 4 and 0 or 1
-    elseif node.context == "static_encounter_outcome" then
-      code = committedNativeWord(latest, run)
-    else
-      if latest ~= nil then
-        assert(type(latest) == "table", "battle results stay records")
-        if type(latest.result) ~= "string" then
-          Errors.raise(
-            ScriptErrors.SCRIPT_INVALID_REFERENCE,
-            "battle results report an outcome word",
-            { scriptId = run.instance.scriptId }
-          )
-        end
-        if battleWonWords[latest.result] == true then
-          code = 1
-        end
-      end
+    local semantics = semanticsFor(run)
+    if type(semantics.evaluateBattleResult) ~= "function" then
+      Errors.raise(
+        ScriptErrors.SCRIPT_SERVICE_MISSING,
+        "battle result semantics are unavailable",
+        { scriptId = run.instance.scriptId }
+      )
     end
-    semanticsFor(run).writeRef(node.result, code, run)
+    local latest = host:lastBattleResult()
+    local code, shouldYield = semantics.evaluateBattleResult(node, latest, run)
+    semantics.writeRef(node.result, code, run)
     -- The source queries return TRUE, so the script resumes one tick later.
-    if tickContexts[node.context] == true then
+    if shouldYield == true then
       return Runtime.OUTCOME_YIELD_TICK
     end
     return Runtime.OUTCOME_CONTINUE
@@ -1942,28 +1881,29 @@ end
 
 -- Source SetObjectFacing (341) writes the map object's default facing
 -- (Field_SetEventDefaultDirection): the event template, never the live
--- actor. Source SetObjectFacingAndUpdateDraw (344) gets the active object,
--- asserts it exists, and updates its current facing/draw. The two share one
--- handler dispatched on the node operation so the module stays under the
--- local limit: the default writer never turns a live actor early, and the
--- immediate writer never stages a future default.
+-- actor. Source SetObjectFacingAndUpdateDraw (344) and the authored
+-- set_object_facing operation turn the live actor immediately: they assert
+-- the object exists and update its current facing/draw. One handler
+-- dispatches on the node operation so the module stays under LuaJIT's
+-- 200-local ceiling: the default writer never turns a live actor early,
+-- and the immediate writer never stages a future default.
 local function handleSetObjectFacing(node, run)
   local semantics = semanticsFor(run)
   local direction = semantics.decodeDirection(semantics.evaluateValue(node.direction, run), run)
-  if node.op == "set_object_facing_draw" then
-    local actorId = semantics.requireActor(node.actor, run)
-    run.services.actors:setFacing(actorId, direction)
-    return Runtime.OUTCOME_CONTINUE
+  if node.op == "set_object_default_facing" then
+    local mapIndex = semantics.evaluateMapIndex(node.actor, run)
+    if run.services.actors:setEventDefaultFacing(mapIndex, direction) then
+      return Runtime.OUTCOME_CONTINUE
+    end
+    Errors.raise(
+      ScriptErrors.SCRIPT_ACTOR_NOT_FOUND,
+      "map object index " .. tostring(mapIndex) .. " does not resolve in the current map",
+      { scriptId = run.instance.scriptId, mapIndex = mapIndex }
+    )
   end
-  local mapIndex = semantics.evaluateMapIndex(node.actor, run)
-  if run.services.actors:setEventDefaultFacing(mapIndex, direction) then
-    return Runtime.OUTCOME_CONTINUE
-  end
-  Errors.raise(
-    ScriptErrors.SCRIPT_ACTOR_NOT_FOUND,
-    "map object index " .. tostring(mapIndex) .. " does not resolve in the current map",
-    { scriptId = run.instance.scriptId, mapIndex = mapIndex }
-  )
+  local actorId = semantics.requireActor(node.actor, run)
+  run.services.actors:setFacing(actorId, direction)
+  return Runtime.OUTCOME_CONTINUE
 end
 
 -- Source ChangeObjectMovement (109) reinitializes the object's own movement
@@ -3469,13 +3409,16 @@ HANDLERS.copy_var = handleCopyVar
 -- bank. Declared inline: this chunk is at LuaJIT's 200-local budget, so
 -- the handler declares no main-chunk local.
 function HANDLERS.get_std_message(node, run)
-  local banks = { [0] = 752, [1] = 211, [2] = 30, [3] = 435 }
   local semantics = semanticsFor(run)
-  local index = semantics.evaluateValue(node.index, run)
-  local bank = banks[index]
-  if bank == nil then
-    bank = 0
+  if type(semantics.stdMessageBank) ~= "function" then
+    Errors.raise(
+      ScriptErrors.SCRIPT_SERVICE_MISSING,
+      "standard message semantics are unavailable",
+      { scriptId = run.instance.scriptId }
+    )
   end
+  local index = semantics.evaluateValue(node.index, run)
+  local bank = semantics.stdMessageBank(index)
   run.services.world:setVar(semantics.resolveIdOperand(node.result, run), bank)
   return Runtime.OUTCOME_CONTINUE
 end
@@ -4197,6 +4140,7 @@ end
 HANDLERS.set_object_position = handleSetObjectPosition
 HANDLERS.set_object_facing = handleSetObjectFacing
 HANDLERS.set_object_facing_draw = handleSetObjectFacing
+HANDLERS.set_object_default_facing = handleSetObjectFacing
 HANDLERS.set_object_movement_type = handleSetObjectMovementType
 HANDLERS.get_player_coords = handleGetPlayerCoords
 HANDLERS.get_object_coords = handleGetObjectCoords

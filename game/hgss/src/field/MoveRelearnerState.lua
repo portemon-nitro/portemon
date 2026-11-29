@@ -484,10 +484,15 @@ end
 -- One mapped pointer target from the presented plan: a list row, the two
 -- source buttons, or the prompt's own answer boxes. Only the interaction
 -- states accept taps -- the source's grid ignores touch while its prompt is up
--- and during the fades and the replacement Summary.
+-- and during the fades and the replacement Summary. While the nested
+-- replacement Summary owns the tick its pointer batch rides the Summary's own
+-- uiEvents adapter, never the parent reminder map, so parent taps stay inert.
 ---@param target table<string, unknown>
 function MoveRelearnerState:handlePointer(target)
   if self._done then
+    return
+  end
+  if self._summary ~= nil then
     return
   end
   assert(type(target) == "table" and type(target.kind) == "string", "a pointer target names its kind")
@@ -576,8 +581,17 @@ function MoveRelearnerState:result()
   return { kind = PokemonCareInterface.KINDS.move_relearner, learned = self._learned, done = true }
 end
 
+---@return table<string, unknown>? the live replacement Summary while it owns the tick
+function MoveRelearnerState:activeSummary()
+  return self._summary
+end
+
 ---@return table<string, unknown> immutable renderer input
 function MoveRelearnerState:snapshot()
+  local nested = self._summary
+  if nested ~= nil then
+    return nested:status()
+  end
   local visible = {}
   for rowIndex = 1, VISIBLE_ROWS do
     local index = self._scrollOffset + rowIndex

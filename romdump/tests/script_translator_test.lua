@@ -476,7 +476,7 @@ T["move person facing emits position and facing"] = function()
   })
   local _, steps = translate(bytes, 5, 0)
   Assert.equal(steps[1].op, "set_object_position")
-  Assert.equal(steps[2].op, "set_object_facing_draw")
+  Assert.equal(steps[2].op, "set_object_facing")
   Assert.equal(steps[2].direction, "north")
   Assert.isNil(steps[1].sourceFacing, "no diagnostic facing field survives")
 
@@ -2362,7 +2362,7 @@ T["object movement and facing commands carry their distinct source operands"] = 
     { op = 344, args = { { value = 0x8008, width = 2 }, { value = 0x8009, width = 2 } } },
     { op = 2, args = {} },
   })
-  Assert.equal(facingSteps[1].op, "set_object_facing_draw")
+  Assert.equal(facingSteps[1].op, "set_object_facing")
   Assert.equal(countVariableReferences(facingSteps[1]), 2, "the direction is read through a script variable")
   Assert.deepEqual(facingSteps[1].provenance, { offsets = { 0x20 }, opcodes = { 344 } })
   Assert.isTrue(facingReport.complete, "a facing refresh is a complete translation")

@@ -929,6 +929,12 @@ Schema.OPERATIONS = {
       direction = { type = "direction_or_value", required = true },
     },
   },
+  set_object_default_facing = {
+    fields = {
+      actor = { type = "actor", required = true },
+      direction = { type = "direction_or_value", required = true },
+    },
+  },
   set_object_movement_type = {
     fields = {
       actor = { type = "actor", required = true },
@@ -3084,7 +3090,16 @@ Schema.CONSTRUCTORS = {
         canonical = "op=set_object_position",
         notes = "spec={actor,fieldX,fieldZ,worldY=nil}.",
       },
-      { signature = "S.setObjectFacing(spec)", canonical = "op=set_object_facing", notes = "spec={actor,direction}." },
+      {
+        signature = "S.setObjectFacing(spec)",
+        canonical = "op=set_object_facing",
+        notes = "spec={actor,direction}; turns the live actor.",
+      },
+      {
+        signature = "S.setObjectDefaultFacing(spec)",
+        canonical = "op=set_object_default_facing",
+        notes = "spec={actor,direction}; writes the map event default, never the live actor.",
+      },
       {
         signature = "S.setObjectMovementType(spec)",
         canonical = "op=set_object_movement_type",

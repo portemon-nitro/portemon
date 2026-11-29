@@ -141,6 +141,13 @@ end
 ---@param key table one source key rectangle
 local function tapKey(game, key)
   local x, y = key.x + key.width / 2, key.y + key.height / 2
+  for _ = 1, 20 do
+    local status = bankHost(game):status()
+    if status == nil or status.blinkTarget == nil then
+      break
+    end
+    game:step()
+  end
   game.runtime.input:pointerDown("mouse:1", x, y)
   game:step()
   game.runtime.input:pointerUp("mouse:1", x, y)

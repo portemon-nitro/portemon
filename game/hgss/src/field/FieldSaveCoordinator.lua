@@ -185,6 +185,14 @@ function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
   if kurtBoxHost ~= nil and kurtBoxHost:isActive() then
     return nil, "Save deferred: Kurt's Apricorn selector is active"
   end
+  -- A live trainer sight/approach owns transient slots no snapshot restores:
+  -- capture is denied while the engagement holds them, exactly like the
+  -- gym/legend/care owners. An active trainer battle stays under the battle
+  -- gate; this gate covers sight, approach and the trainer scene itself.
+  local trainerEncounter = runtime.trainerEncounter
+  if trainerEncounter ~= nil and not trainerEncounter:isStableForSave() then
+    return nil, "Save deferred: a trainer engagement is active"
+  end
   if runtime.playerAvatar and not runtime.playerAvatar:isStableForSave() then
     return nil, "Save deferred: avatar transition state is not stable"
   end

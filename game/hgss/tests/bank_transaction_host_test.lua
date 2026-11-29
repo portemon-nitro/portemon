@@ -61,8 +61,19 @@ local function tapRole(screen, role, digit)
   end
   assert(target ~= nil, "the amount screen offers the " .. role .. " key")
   local x, y = target.x + target.width / 2, target.y + target.height / 2
+  for _ = 1, 20 do
+    if screen:status().blinkTarget == nil then
+      break
+    end
+    screen:step({})
+  end
   screen:step({ { type = "pointer_down", pointerId = "test", x = x, y = y } })
-  screen:step({ { type = "pointer_up", pointerId = "test", x = x, y = y } })
+  for _ = 1, 20 do
+    if screen:status().blinkTarget == nil then
+      break
+    end
+    screen:step({})
+  end
 end
 
 ---@param owner table
@@ -74,6 +85,16 @@ local function enter(owner, handle, screen, digits)
     tapRole(screen, "digit", digit)
   end
   owner.bank:step(handle, {})
+end
+
+-- The accepted amount stays pending through the source two-phase blink:
+-- settle the host through its blink without consuming the terminal receipt.
+---@param owner table
+---@param handle table
+local function settle(owner, handle)
+  for _ = 1, 10 do
+    owner.bank:step(handle, {})
+  end
 end
 
 -- GetMaxBankTransactionAmount: a deposit is the lesser of the wallet and the
@@ -106,7 +127,7 @@ function T.an_accepted_deposit_moves_both_owners_exactly_once()
   local handle = owner.bank:open("owner:1", { mode = DEPOSIT })
   enter(owner, handle, owner.screens[1], { 1, 2, 0, 0 })
   tapRole(owner.screens[1], "confirm")
-  owner.bank:step(handle, {})
+  settle(owner, handle)
   Assert.equal(profile.money, 1800, "the wallet keeps what it did not transfer")
   local mom = state:readPhone().mom
   Assert.equal(mom.balance, 2200, "the savings receive the amount")
@@ -129,7 +150,7 @@ function T.an_accepted_withdrawal_returns_the_savings_into_the_wallet()
   local handle = owner.bank:open("owner:1", { mode = WITHDRAW })
   enter(owner, handle, owner.screens[1], { 1, 5, 0, 0 })
   tapRole(owner.screens[1], "confirm")
-  owner.bank:step(handle, {})
+  settle(owner, handle)
   Assert.equal(profile.money, 4500, "the withdrawal reaches the wallet")
   Assert.equal(state:readPhone().mom.balance, 0, "the savings lose exactly the amount")
   owner.bank:close(handle)
@@ -144,7 +165,7 @@ function T.a_cancel_or_zero_entry_moves_nothing()
   local handle = owner.bank:open("owner:1", { mode = DEPOSIT })
   enter(owner, handle, owner.screens[1], { 7, 5, 0 })
   tapRole(owner.screens[1], "cancel")
-  owner.bank:step(handle, {})
+  settle(owner, handle)
   Assert.deepEqual(owner.bank:result(handle), { kind = "completed", amount = 0 }, "a cancel completes with zero")
   Assert.equal(profile.money, 3000, "a cancel leaves the wallet alone")
   Assert.equal(state:readPhone().mom.balance, 1000, "a cancel leaves the savings alone")
@@ -152,7 +173,7 @@ function T.a_cancel_or_zero_entry_moves_nothing()
 
   local zeroed = owner.bank:open("owner:2", { mode = DEPOSIT })
   tapRole(owner.screens[2], "confirm")
-  owner.bank:step(zeroed, {})
+  settle(owner, zeroed)
   Assert.deepEqual(owner.bank:result(zeroed), { kind = "completed", amount = 0 }, "a zero entry completes with zero")
   Assert.equal(profile.money, 3000, "a zero entry leaves the wallet alone")
   owner.bank:close(zeroed)
@@ -173,7 +194,10 @@ function T.a_stale_owner_refuses_the_transfer_without_mutation()
   state:setMom({ balance = 1600, purchases = {}, gifts = {} })
   tapRole(owner.screens[1], "confirm")
   local ok, err = pcall(function()
-    owner.bank:step(handle, {})
+    for _ = 1, 10 do
+      owner.bank:step(handle, {})
+    end
+    error("stale transfer never faulted", 0)
   end)
   Assert.isFalse(ok, "a stale savings balance refuses the transfer")
   Assert.isTrue(Errors.is(err), "the refusal is attributed")
@@ -195,7 +219,10 @@ function T.a_stale_wallet_refuses_the_transfer()
   profile.money = 500
   tapRole(owner.screens[1], "confirm")
   local ok, err = pcall(function()
-    owner.bank:step(handle, {})
+    for _ = 1, 10 do
+      owner.bank:step(handle, {})
+    end
+    error("stale transfer never faulted", 0)
   end)
   Assert.isFalse(ok, "a stale wallet refuses the transfer")
   Assert.isTrue(Errors.is(err), "the refusal is attributed")

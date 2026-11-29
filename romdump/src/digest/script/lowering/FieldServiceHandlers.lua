@@ -1077,7 +1077,7 @@ end
 -- object and never stages a future default.
 function FieldServiceHandlers.setObjectFacingAndUpdateDraw(ins)
   return {
-    op = "set_object_facing_draw",
+    op = "set_object_facing",
     actor = Operands.actorRef(ins.operands[1]),
     direction = Operands.directionRef(ins.operands[2]),
   }

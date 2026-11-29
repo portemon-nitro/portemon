@@ -1905,8 +1905,16 @@ function FieldRuntime:_composeFieldServices(boot)
   -- The hatch matcher reads the current language and game the same way the
   -- source compares them against the saved mon, and the hatched original gift
   -- raises Elm's call plus its story flag.
+  local function daycareHasPenalty()
+    local clock = self.weatherClock
+    if clock == nil or type(clock.hasPenalty) ~= "function" then
+      return false
+    end
+    return clock:hasPenalty() == true
+  end
   self.daycare = DaycareService.new({
     state = self.daycareState,
+    hasPenalty = daycareHasPenalty,
     mons = self.monService,
     bag = self.bagService,
     stats = self.gameStats,
@@ -2088,6 +2096,12 @@ function FieldRuntime:_composeFieldServices(boot)
   local function currentTerrainEffects()
     return self.fieldTerrainEffectController
   end
+  local function trainerForegroundId()
+    if self.scripts == nil or self.scripts.scheduler == nil then
+      return nil
+    end
+    return self.scripts.scheduler:foregroundEnvironmentId()
+  end
   self.trainerEncounter = TrainerEncounterCoordinator.new({
     actors = self.actors,
     catalog = currentTrainerCatalog,
@@ -2101,6 +2115,7 @@ function FieldRuntime:_composeFieldServices(boot)
     fieldReady = trainerFieldReady,
     region = currentTrainerRegion,
     effects = currentTerrainEffects,
+    foregroundEnvironmentId = trainerForegroundId,
   })
   -- The League ending's transaction owner composes before the script platform:
   -- the platform forwards it as the injected service behind 163.
@@ -2156,6 +2171,23 @@ function FieldRuntime:_composeGameClear()
     local position = assert(self.mapLoader):globalPosition(mapSymbol, localX, localZ)
     local mapX, mapZ = FieldCoordinates.fieldToLocal(runtimeMap, position.x, position.z)
     local surface = closestSurface(runtimeMap, mapX, mapZ, 0)
+    -- The destination checkpoint resolves its own effective weather through
+    -- the existing field/location/weather owner, never the origin map's
+    -- weather and never a hardcoded bedroom literal. Resolution is
+    -- mandatory: a destination without effective weather refuses staging
+    -- instead of committing a durable checkpoint with stale map weather.
+    local renderEnvironment =
+      assert(runtimeMap.renderEnvironment, "the ending destination carries its render environment")
+    local baseWeatherId = assert(renderEnvironment.baseWeatherId, "the ending destination carries its base weather")
+    local weatherId =
+      FieldWeatherResolver.resolve(assert(self.weatherCatalog, "the ending needs its weather catalog"), {
+        mapId = runtimeMap.mapId,
+        baseWeatherId = baseWeatherId,
+        eventState = assert(self.eventState, "the ending needs its event state"),
+        date = self.weatherClock:today(),
+        hasPenalty = self.weatherClock:hasPenalty(),
+      })
+    assert(type(weatherId) == "number", "the ending destination resolves its effective weather")
     return {
       mapSymbol = mapSymbol,
       mapId = runtimeMap.mapId,
@@ -2167,6 +2199,7 @@ function FieldRuntime:_composeGameClear()
       surfaceId = surface.surfaceId,
       terrainDependencyHash = runtimeMap.terrainDependencyHash,
       facing = facing,
+      weatherId = weatherId,
     }
   end
   local function nowLocal()
@@ -2197,12 +2230,6 @@ function FieldRuntime:_composeGameClear()
   local function isEndingFlagSet(_, id)
     return scriptsWorldState():isFlagSet(id)
   end
-  local function setEndingFlag(_, id)
-    return scriptsWorldState():setFlag(id)
-  end
-  local function clearEndingFlag(_, id)
-    return scriptsWorldState():clearFlag(id)
-  end
   local function requestEndingAssets(urgency)
     if self.derivedAssets == nil or type(self.derivedAssets.requestEnding) ~= "function" then
       return nil
@@ -2218,15 +2245,9 @@ function FieldRuntime:_composeGameClear()
     setSaveStatus = setSaveStatus,
     worldState = {
       isFlagSet = isEndingFlagSet,
-      setFlag = setEndingFlag,
-      clearFlag = clearEndingFlag,
     },
     monService = self.monService,
     detachedMonService = detachedMonService,
-    gameStats = assert(self.gameStats, "the League ending needs the statistics owner"),
-    hallOfFame = assert(self.hallOfFame, "the League ending needs the recorded history"),
-    sysInfo = assert(self.sysInfo, "the League ending needs the system-info state"),
-    fieldTravel = assert(self.fieldTravel, "the League ending needs the travel state"),
     date = nowLocal,
     locate = locate,
     -- The ending's own presentation admits the generated bundle on demand
@@ -5101,11 +5122,27 @@ end
 
 -- Publishes one roamer's lifecycle word through the script world. Called from
 -- the same step that commits the record, so no second publication exists.
+-- Only the native slot that owns a source lifecycle word publishes it:
+-- custom records of the same species leave the retail variable untouched.
 ---@param record table<string, unknown> the committed roamer record
 function FieldRuntime:_publishRoamerStatus(record)
+  local native = record.native
+  if type(native) ~= "table" or type(native.slot) ~= "number" then
+    return
+  end
   local species = assert(record.mon.species, "roamer records carry their species")
   assert(type(species) == "string", "roamer species are catalog keys")
   local status = assert(ROAMER_STATUS_BY_LIFECYCLE[assert(record.lifecycle)], "roamer records carry a known lifecycle")
+  -- Assert the native slot/species combination through the compiled slot
+  -- fact when the roamer owner is composed: a slot whose source species
+  -- differs from the record never writes the retail word.
+  local roamers = self.roamerState
+  if roamers ~= nil and type(roamers.nativeSlot) == "function" then
+    local ok, fact = pcall(roamers.nativeSlot, roamers, native.slot)
+    if not ok or type(fact) ~= "table" or fact.species ~= species then
+      return
+    end
+  end
   local variable = roamerStatusVariable(species)
   if variable == nil then
     return

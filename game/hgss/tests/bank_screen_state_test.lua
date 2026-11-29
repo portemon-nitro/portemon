@@ -32,10 +32,21 @@ end
 
 ---@param screen BankScreenState
 ---@param digits integer[]
+local function settleBlink(screen)
+  for _ = 1, 20 do
+    screen:step({})
+    if screen:status().blinkTarget == nil then
+      break
+    end
+  end
+end
+
+---@param screen BankScreenState
+---@param digits integer[]
 local function typeDigits(screen, digits)
   for _, digit in ipairs(digits) do
+    settleBlink(screen)
     tap(screen, key(screen:status(), "digit", digit))
-    tap(screen, key(screen:status(), "digit", digit), "pointer_up")
   end
 end
 
@@ -106,15 +117,16 @@ end
 function T.the_back_key_walks_the_cursor_without_clearing_the_cells()
   local screen = BankScreenState.new(3000)
   typeDigits(screen, { 1, 2 })
+  settleBlink(screen)
   tap(screen, key(screen:status(), "clear"))
-  tap(screen, key(screen:status(), "clear"), "pointer_up")
+  settleBlink(screen)
   Assert.equal(screen:status().cursor, 1, "BACK walks one cell left")
   Assert.deepEqual(screen:status().digits, { 1, 2, 0, 0, 0, 0 }, "BACK leaves the fixed cells alone")
   Assert.equal(screen:status().amount, 1200, "the value is unchanged")
   tap(screen, key(screen:status(), "clear"))
-  tap(screen, key(screen:status(), "clear"), "pointer_up")
+  settleBlink(screen)
   tap(screen, key(screen:status(), "clear"))
-  tap(screen, key(screen:status(), "clear"), "pointer_up")
+  settleBlink(screen)
   Assert.equal(screen:status().cursor, 0, "BACK clamps at the first cell")
   screen:dispose()
 end
@@ -145,32 +157,40 @@ function T.a_pressed_key_blinks_for_the_source_frame_count()
   screen:dispose()
 end
 
--- ScrCmd_BankTransaction's result: a confirmed amount at most the maximum
--- completes once, a cancel reports zero, and an amount above the maximum only
--- blinks the confirm key.
 function T.confirm_cancel_and_the_over_maximum_refusal_are_one_terminal_result()
   local accepted = BankScreenState.new(3000)
   typeDigits(accepted, { 1, 2, 0, 0 })
+  settleBlink(accepted)
   tap(accepted, key(accepted:status(), "confirm"))
+  Assert.equal(accepted:status().blinkTarget, 11, "the accepted confirm blinks its own grid key")
+  Assert.isNil(accepted:takeResult(), "the terminal amount stays pending through its blink")
+  settleBlink(accepted)
   Assert.deepEqual(accepted:takeResult(), { amount = 1200 }, "the confirmed amount is the terminal result")
   Assert.isNil(accepted:takeResult(), "the result is consumed exactly once")
   accepted:dispose()
 
   local cancelled = BankScreenState.new(3000)
   typeDigits(cancelled, { 7, 5, 0 })
+  settleBlink(cancelled)
   tap(cancelled, key(cancelled:status(), "cancel"))
+  Assert.equal(cancelled:status().blinkTarget, 12, "the accepted cancel blinks its own grid key")
+  Assert.isNil(cancelled:takeResult(), "the cancel stays pending through its blink")
+  settleBlink(cancelled)
   Assert.deepEqual(cancelled:takeResult(), { amount = 0 }, "a cancel reports the source zero")
   cancelled:dispose()
 
   local refused = BankScreenState.new(3000)
   typeDigits(refused, { 9, 0, 0, 0 })
+  settleBlink(refused)
   tap(refused, key(refused:status(), "confirm"))
   Assert.isNil(refused:takeResult(), "an amount above the maximum does not complete")
-  Assert.equal(refused:status().blinkTarget, 3, "the confirm key blinks its refusal")
+  Assert.equal(refused:status().blinkTarget, 11, "the confirm key blinks its refusal")
   refused:dispose()
 end
 
--- The source grid walks with the dpad and answers START as confirm.
+-- The source grid walks with the dpad: A operates the selected key and START
+-- only focuses confirm. Digit 2 never aliases BACK, and BACK never lights
+-- digit 2.
 function T.the_dpad_grid_walks_and_start_confirms()
   local screen = BankScreenState.new(99)
   screen:step({ { type = "navigate", direction = "right" } })
@@ -179,8 +199,63 @@ function T.the_dpad_grid_walks_and_start_confirms()
   Assert.equal(screen:status().gridKey, 6, "the second row sits below the first")
   screen:step({ { type = "navigate", direction = "down" } })
   Assert.equal(screen:status().gridKey, 10, "the second digit row walks down into the clear key")
+  -- BACK is grid 10: it blinks only itself, never digit 2.
+  screen:step({ { type = "confirm" } })
+  Assert.equal(screen:status().blinkTarget, 10, "BACK blinks its own grid key")
+  settleBlink(screen)
+  Assert.isNil(screen:takeResult(), "BACK publishes no terminal amount")
+  -- Digit 2 blinks only itself, never BACK: 10 -> 5 -> 0 -> 1 -> 2.
+  screen:step({ { type = "navigate", direction = "up" } })
+  Assert.equal(screen:status().gridKey, 5, "BACK walks up to the second digit row")
+  screen:step({ { type = "navigate", direction = "up" } })
+  Assert.equal(screen:status().gridKey, 0, "the second row walks up to the first")
+  screen:step({ { type = "navigate", direction = "right" } })
+  Assert.equal(screen:status().gridKey, 1, "the grid walks across the first row")
+  screen:step({ { type = "navigate", direction = "right" } })
+  Assert.equal(screen:status().gridKey, 2, "the cursor reaches digit 2")
+  screen:step({ { type = "confirm" } })
+  Assert.equal(screen:status().blinkTarget, 2, "digit 2 blinks its own key")
+  settleBlink(screen)
+  -- START only focuses confirm; A then operates it.
   screen:step({ { type = "button", button = "start" } })
-  Assert.deepEqual(screen:takeResult(), { amount = 0 }, "START confirms the entry")
+  Assert.equal(screen:status().gridKey, 11, "START focuses confirm without submitting")
+  Assert.isNil(screen:takeResult(), "START alone submits nothing")
+  screen:step({ { type = "confirm" } })
+  Assert.equal(screen:status().blinkTarget, 11, "A on confirm blinks confirm")
+  settleBlink(screen)
+  local result = screen:takeResult()
+  Assert.notNil(result, "A after START submits the entry")
+  screen:dispose()
+end
+
+-- NUMBER_ENTRY_STATE_BLINK owns its ticks: a second digit/START/B/pointer
+-- arriving mid-blink is ignored, and a cursor-strip touch flashes the entry
+-- digit without editing the fixed cells.
+function T.blink_owns_its_ticks_and_the_strip_flashes_without_editing()
+  local screen = BankScreenState.new(3000)
+  tap(screen, key(screen:status(), "digit", 1))
+  Assert.equal(screen:status().blinkTarget, 1, "the first digit owns the blink")
+  local before = screen:status().amount
+  tap(screen, key(screen:status(), "digit", 2))
+  Assert.equal(screen:status().amount, before, "a digit during the blink is ignored")
+  Assert.equal(screen:status().blinkTarget, 1, "the running blink keeps its target")
+  screen:step({ { type = "button", button = "start" } })
+  Assert.equal(screen:status().gridKey, 1, "START during the blink is ignored")
+  screen:step({ { type = "cancel" } })
+  Assert.equal(screen:status().cursor, 1, "B during the blink is ignored")
+  settleBlink(screen)
+  Assert.isNil(screen:status().blinkTarget, "the blink ends")
+  Assert.equal(screen:status().amount, 1000, "only the first digit landed")
+  local strip = screen:status().cursorKeys[1]
+  local x, y = strip.x + strip.width / 2, strip.y + strip.height / 2
+  screen:step({ { type = "pointer_down", pointerId = "test", x = x, y = y } })
+  Assert.equal(screen:status().amount, 1000, "the strip touch edits nothing")
+  Assert.equal(screen:status().cursor, 0, "the strip selects its entry cell")
+  local target = screen:status().blinkTarget
+  Assert.notNil(target, "the strip touch blinks its entry digit")
+  Assert.isTrue(target >= 20, "the strip target never aliases a keypad grid cell")
+  settleBlink(screen)
+  Assert.equal(screen:status().amount, 1000, "the strip blink edits nothing")
   screen:dispose()
 end
 

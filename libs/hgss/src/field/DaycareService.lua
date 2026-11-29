@@ -77,11 +77,12 @@ local CYCLE_COUNTER_RANGE = 256
 ---@field private _profile table<string, unknown> the owner profile behind the receiving identity
 ---@field private _identity { language: string, game: string } the current language and game the gift matcher reads
 ---@field private _date fun(): { year: integer, month: integer, day: integer }
+---@field private _hasPenalty (fun(): boolean)? native RTC-penalty override for the egg cycle
 ---@field private _lc fun(): integer the source linear draw shared with mon creation
 ---@field private _mt fun(): integer the source 32-bit draw shared with the companion feature
 ---@field private _phone { state: table<string, unknown>, eggTriggerKey: string, eggHatchedTriggerKey: string } the phone call owner
 ---@field private _events { state: table<string, unknown>, togepiFlagId: integer } the source flag owner for the hatched gift
----@field private _hatch { slot: integer, subject: table<string, unknown>, finalized: boolean }? the live hatch application's claim
+---@field private _hatch { slot: integer, subject: table<string, unknown>, finalized: boolean, monCommitted: boolean?, wantGift: boolean?, giftApplied: boolean? }? the live hatch application's claim
 ---@field private _currentMap fun(): table<string, unknown>|nil
 local DaycareService = {}
 DaycareService.__index = DaycareService
@@ -148,6 +149,10 @@ function DaycareService.new(opts)
   assert(type(identity.game) == "string", "the Day Care service requires the current game")
   local date = assert(opts.date, "the Day Care service requires the native date provider")
   assert(type(date) == "function", "the Day Care service requires the native date provider")
+  local hasPenalty = opts.hasPenalty
+  if hasPenalty ~= nil then
+    assert(type(hasPenalty) == "function", "the Day Care penalty provider is callable")
+  end
   local lc = assert(opts.lc, "the Day Care service requires the source linear draw")
   assert(type(lc) == "function", "the Day Care service requires the source linear draw")
   local mt = assert(opts.mt, "the Day Care service requires the source personality draw")
@@ -170,6 +175,7 @@ function DaycareService.new(opts)
     _profile = profile,
     _identity = identity,
     _date = date,
+    _hasPenalty = hasPenalty,
     _lc = lc,
     _mt = mt,
     _phone = phone,
@@ -675,6 +681,7 @@ end
 function DaycareService:noteCommittedStep()
   local state = self._state
   local advance = {}
+  local pendingEggCall = false
   local occupied = state:count()
   if state:pendingEggPid() == 0 and occupied == 2 then
     -- The source advances the counters first and then reads the second
@@ -688,7 +695,7 @@ function DaycareService:noteCommittedStep()
       local draw = self._lc()
       if compatibility > math.floor(draw * 100 / 0xFFFF) then
         advance.pendingEggPid = Breeding.generateEggPid({ parents = parents, lc = self._lc, mt = self._mt })
-        self:_raiseEggCall()
+        pendingEggCall = true
       end
     end
   end
@@ -697,7 +704,13 @@ function DaycareService:noteCommittedStep()
   advance.eggCycleCounter = advanced
   local changes = {}
   local hatchSlot0 = nil
-  if advanced == Breeding.cycleLengthFor(self._date()) then
+  local cycleLength = Breeding.cycleLengthFor(self._date())
+  -- Native HGSS forces the 255-step cycle under FieldSystem_HasPenalty,
+  -- even on a shortened-cycle date (get_egg.c::Daycare_GetEggCycleLength).
+  if self._hasPenalty ~= nil and self._hasPenalty() == true then
+    cycleLength = Breeding.cycleLength
+  end
+  if advanced == cycleLength then
     advance.eggCycleCounter = 0
     local party = {}
     for slot0 = 0, self._mons:partyCount() - 1 do
@@ -744,13 +757,25 @@ function DaycareService:noteCommittedStep()
   if partyPrep ~= nil then
     partyPrep.publish()
   end
+  -- The hatch claim is created before any post-publication notification so a
+  -- notification failure can never strand an advanced egg without its claim.
   if hatchSlot0 ~= nil then
     assert(self._hatch == nil, "one hatch application owns the Day Care at a time")
     self._hatch = {
       slot = hatchSlot0,
       subject = self:_hatchSubject(hatchSlot0),
       finalized = false,
+      monCommitted = false,
+      wantGift = nil,
+      giftApplied = false,
     }
+  end
+  -- The pending-egg call describes an egg that was actually committed: it
+  -- fires only after the successful publication, never before it.
+  if pendingEggCall then
+    self:_raiseEggCall()
+  end
+  if hatchSlot0 ~= nil then
     return true
   end
   return false
@@ -795,7 +820,10 @@ end
 -- once, before the optional naming screen and before the field reopens. The
 -- meeting memo and the Pokedex receipt come from the mon service, and a mon
 -- that descends from the original Togepi gift raises Elm's egg call and its
--- story flag. A hatch whose record was already finalized stays untouched.
+-- story flag. The mon commit and the gift notification are tracked as
+-- independent phases so a failure after the mon receipt can retry without
+-- reapplying meeting data, and the gift decision is validated before the mon
+-- commits. A hatch whose record was already finalized stays untouched.
 function DaycareService:finishHatch()
   local hatch = self._hatch
   if hatch == nil then
@@ -804,11 +832,27 @@ function DaycareService:finishHatch()
   if hatch.finalized then
     return
   end
-  hatch.finalized = true
-  self._mons:finishHatch(hatch.slot)
-  if self:isTogepiGift(self._mons:partyMon(hatch.slot)) then
-    self:_raiseElmEggHatched()
+  if hatch.monCommitted ~= true then
+    local wantGift = self:isTogepiGift(self._mons:partyMon(hatch.slot))
+    if wantGift then
+      assert(
+        type(self._phone) == "table" and type(self._phone.state) == "table",
+        "the hatched egg call needs the phone state owner"
+      )
+      assert(
+        type(self._events) == "table" and type(self._events.state) == "table",
+        "the hatched gift needs the field event state"
+      )
+    end
+    self._mons:finishHatch(hatch.slot)
+    hatch.monCommitted = true
+    hatch.wantGift = wantGift
   end
+  if hatch.wantGift == true and hatch.giftApplied ~= true then
+    self:_raiseElmEggHatched()
+    hatch.giftApplied = true
+  end
+  hatch.finalized = true
 end
 
 -- Source FieldSystem_TryTriggerElmEggHatchedCall: the matcher's own trigger and

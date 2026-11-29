@@ -1282,13 +1282,48 @@ function T.default_facing_writes_the_event_template_without_touching_live_actors
     return 5
   end
   local outcome = Runtime.executeNode({
-    op = "set_object_facing",
+    op = "set_object_default_facing",
     actor = { ref = "actor", mapIndex = 5 },
     direction = "north",
   }, run)
   Assert.equal(outcome, Runtime.OUTCOME_CONTINUE)
   Assert.equal(#calls, 1, "the default write reaches the event template")
   Assert.equal(calls[1].direction, "north")
+end
+
+function T.live_facing_turns_the_live_actor_without_touching_the_template()
+  local turned = {}
+  local run = runState({
+    actors = {
+      exists = function(_, actorId)
+        return actorId == "map:61:object:5"
+      end,
+      setFacing = function(_, actorId, direction)
+        turned[#turned + 1] = { actorId = actorId, direction = direction }
+      end,
+      setEventDefaultFacing = function()
+        error("live facing must not write the event template", 0)
+      end,
+    },
+  }, {})
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.decodeDirection = function(value)
+    return value
+  end
+  run.semantics.requireActor = function(ref)
+    Assert.deepEqual(ref, { ref = "actor", mapIndex = 5 })
+    return "map:61:object:5"
+  end
+  local outcome = Runtime.executeNode({
+    op = "set_object_facing",
+    actor = { ref = "actor", mapIndex = 5 },
+    direction = "east",
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE)
+  Assert.equal(#turned, 1, "the live write turns the live actor")
+  Assert.equal(turned[1].direction, "east")
 end
 
 function T.immediate_facing_requires_a_live_actor_and_leaves_the_template_alone()

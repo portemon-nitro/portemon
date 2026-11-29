@@ -263,8 +263,8 @@ local function summaryScene(child, request)
     assert(answer.kind == "cancelled", "the Summary answers return, a pick or cancellation")
     result = cancelled()
   end
-  function scene:setPresentation(ready, _)
-    if ready == false and result == nil then
+  function scene:setPresentation(ready, failure)
+    if ready == false and failure ~= nil and result == nil then
       result = cancelled()
     end
   end
@@ -373,33 +373,110 @@ end
 function PokemonCareScriptHost:step(handle, input)
   local active = activeFor(self, handle)
   local lease = active.lease
+  local isSummary = active.request ~= nil and active.request.kind == PokemonCareInterface.KINDS.summary_application
+  -- The enclosing care lease owns readiness, not the child's renderer
+  -- snapshot: pending holds the clock and discards input, ready publishes
+  -- the family bundle and advances the child (which owns its independent
+  -- demand preparation and entry fade), and failure delivers an explicit
+  -- terminal cancellation without advancing interactive input. Headless
+  -- operation (no lease) advances explicitly.
   if lease ~= nil then
     local ok, outcome = pcall(lease.prepare, lease)
+    local kind = nil
     if not ok then
       active.state:setPresentation(false, tostring(outcome))
+      kind = "failed"
     elseif outcome ~= nil then
       if outcome.kind == "ready" then
         self._activeAssets = outcome.assets
         active.state:setPresentation(true, nil, outcome.assets)
+        kind = "ready"
       elseif outcome.kind == "failed" then
         active.state:setPresentation(false, tostring(outcome.error))
+        kind = "failed"
       else
-        active.state:setPresentation(false, nil)
+        kind = "pending"
       end
     end
-  end
-  -- A source scene that hit-tests its own presented surface takes the ordered
-  -- host pointer batch: the session inverts the point into the interactive
-  -- screen's coordinates and the scene answers the source's own target.
-  local pointerEvents = nil
-  if type(active.state.handlePointer) == "function" then
-    local fieldInput = self._runtime.input
-    if type(fieldInput) == "table" and type(fieldInput.takePointerEvents) == "function" then
-      pointerEvents = fieldInput:takePointerEvents()
+    if kind == "pending" then
+      -- A pending lease holds its clock and discards input so a blind
+      -- confirmation cannot land in the first presented frame; queued
+      -- pointers drain here so they never replay into that frame.
+      local fieldInput = self._runtime.input
+      if type(fieldInput) == "table" and type(fieldInput.takePointerEvents) == "function" then
+        fieldInput:takePointerEvents()
+      end
+      return
+    end
+    if kind == "failed" then
+      if isSummary then
+        return
+      end
+      -- A terminal preparation failure steps once with no input so the
+      -- state's own error-exit path retires the demand without
+      -- duplicating receipts.
+      active.state:updateFixed(nil)
+      return
     end
   end
-  active.state:updateFixed(input)
-  if pointerEvents ~= nil and #pointerEvents > 0 and not active.state:isDone() then
+  -- The ordered host pointer batch behind the modal capture lane: one
+  -- authoritative batch per tick. When the scheduler already routed the
+  -- normalized uiEvents batch (the FieldSession capture lane), that batch
+  -- owns the tick and the field queue is left alone; otherwise drain the
+  -- field queue exactly once. Summary children receive pointers through
+  -- their uiEvents adapter; hit-testing scenes receive them through their
+  -- renderer map. While a nested replacement Summary owns the tick its
+  -- batch already reached it through the Summary adapter, so no parent
+  -- map runs.
+  local supplied = nil
+  if type(input) == "table" and type(input.uiEvents) == "table" then
+    supplied = input.uiEvents
+  end
+  local drained = nil
+  local fieldInput = self._runtime.input
+  if supplied == nil then
+    if type(fieldInput) == "table" and type(fieldInput.takePointerEvents) == "function" then
+      drained = fieldInput:takePointerEvents()
+    end
+  end
+  local effectiveInput = input
+  if isSummary then
+    local merged = {}
+    if type(input) == "table" then
+      for key, value in pairs(input) do
+        merged[key] = value
+      end
+    end
+    local uiEvents = nil
+    if supplied ~= nil then
+      uiEvents = {}
+      for _, event in ipairs(supplied) do
+        uiEvents[#uiEvents + 1] = event
+      end
+    elseif drained ~= nil and #drained > 0 then
+      uiEvents = {}
+      for _, event in ipairs(drained) do
+        uiEvents[#uiEvents + 1] = event
+      end
+    end
+    if uiEvents ~= nil then
+      merged.uiEvents = uiEvents
+    end
+    effectiveInput = merged
+  end
+  local pointerEvents = supplied
+  if pointerEvents == nil then
+    pointerEvents = drained
+  end
+  active.state:updateFixed(effectiveInput)
+  local nestedOwnsInput = type(active.state.activeSummary) == "function" and active.state:activeSummary() ~= nil
+  if
+    not nestedOwnsInput
+    and pointerEvents ~= nil
+    and #pointerEvents > 0
+    and type(active.state.handlePointer) == "function"
+    and not active.state:isDone()
+  then
     local presented = lease ~= nil and lease:presentation() or nil
     local renderer = presented ~= nil and presented.renderer or nil
     if renderer ~= nil and type(renderer.mapPointer) == "function" then

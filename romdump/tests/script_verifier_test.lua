@@ -135,7 +135,7 @@ function T.grouped_steps_share_provenance_while_synthesized_yields_carry_none()
   for _, item in ipairs(lowered.items) do
     ops[#ops + 1] = item.op
   end
-  Assert.deepEqual(ops, { "set_object_position", "set_object_facing_draw", "release_all", "yield_tick", "stop" })
+  Assert.deepEqual(ops, { "set_object_position", "set_object_facing", "release_all", "yield_tick", "stop" })
   Assert.deepEqual(
     lowered.items[1].provenance,
     { offsets = { 0x20 }, opcodes = { 339 } },

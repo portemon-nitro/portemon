@@ -6,6 +6,126 @@ local ScriptErrors = require("libs.script.src.errors")
 
 local RuntimeValues = {}
 
+-- HGSS battle-result and standard-message policy (battle_setup.c,
+-- scrcmd_message.c gScriptStdMsgBanks). This collaborator owns every
+-- game-specific outcome word so the generic interpreter only dispatches,
+-- evaluates, writes back and yields.
+RuntimeValues.battleWonWords = { win = true }
+-- IsBattleResultWin: only a loss (2) and a draw (3) read as not-won; a win,
+-- a capture and either fleeing side read as won.
+RuntimeValues.nativeLossWords = { [2] = true, [3] = true }
+-- ScrCmd_StaticWildWonOrCaughtCheck: a win (1) or a capture (4) reads as won.
+RuntimeValues.staticWonOrCaughtWords = { [1] = true, [4] = true }
+-- Outcome queries that return TRUE natively resume on the following tick.
+RuntimeValues.battleTickContexts = {
+  native_won = true,
+  static_wild_won_or_caught = true,
+  latis_caught = true,
+  static_encounter_outcome = true,
+}
+-- Retail gScriptStdMsgBanks: day-of-week siblings, field moves, Cameron the
+-- photographer, pokemart and various shops.
+RuntimeValues.stdMessageBanks = { [0] = 752, [1] = 211, [2] = 30, [3] = 435 }
+
+---@param native unknown
+---@param scriptId string|nil
+---@return integer
+function RuntimeValues.validateNativeOutcome(native, scriptId)
+  if type(native) ~= "number" or native % 1 ~= 0 or native < 0 or native > 6 then
+    Errors.raise(
+      ScriptErrors.SCRIPT_INVALID_REFERENCE,
+      "battle results report a native outcome code",
+      { scriptId = scriptId }
+    )
+  end
+  return assert(native, "the native outcome validated")
+end
+
+---@param index unknown
+---@return integer bank id, or zero outside the retail table
+function RuntimeValues.stdMessageBank(index)
+  local banks = RuntimeValues.stdMessageBanks
+  local bank = type(index) == "number" and banks[index] or nil
+  if bank == nil then
+    return 0
+  end
+  return bank
+end
+
+-- The HGSS battle-result interpretation the generic interpreter dispatches to.
+-- One owner for every game-specific word: the won/loss polarities, the
+-- result-variable identity, the capture word and the yielding contexts.
+-- The interpreter evaluates nothing game-specific itself; it only supplies
+-- the requested context, the committed receipt and the run for variable
+-- reads, then writes back the answered code and yields when told to.
+RuntimeValues.BATTLE_RESULT_VARIABLE = "VAR_BATTLE_RESULT"
+RuntimeValues.LATIS_CAPTURE_WORD = 4
+
+---@param node table<string, unknown> the battle_result node (context, useResultVariable)
+---@param latest table<string, unknown>? the committed battle receipt
+---@param run table<string, unknown> the running script
+---@return integer code the source-shaped answer
+---@return boolean shouldYield whether the source query resumes one tick later
+function RuntimeValues.evaluateBattleResult(node, latest, run)
+  assert(type(node) == "table", "battle result evaluation needs its node")
+  assert(type(run) == "table", "battle result evaluation needs its run")
+  local function committedNative()
+    if latest == nil then
+      return 0
+    end
+    assert(type(latest) == "table", "battle results stay records")
+    local native = latest.nativeOutcome
+    if native == nil then
+      Errors.raise(
+        ScriptErrors.SCRIPT_INVALID_REFERENCE,
+        "a committed battle receipt names its native outcome",
+        { scriptId = run.instance.scriptId }
+      )
+    end
+    return RuntimeValues.validateNativeOutcome(native, run.instance.scriptId)
+  end
+  local context = node.context
+  local code = 0
+  if context == "native_won" then
+    -- No recorded battle reads the zero-initialized native outcome, which
+    -- the source query reports as won; every settled battle reads its own
+    -- committed code.
+    code = RuntimeValues.nativeLossWords[committedNative()] == true and 0 or 1
+  elseif context == "static_wild_won_or_caught" then
+    -- The command reads only its selected authority: the battle-result
+    -- variable when its raw flag says so, otherwise the committed raw
+    -- outcome word. An irrelevant malformed receipt never faults a
+    -- variable-selected query.
+    local native
+    if node.useResultVariable == true then
+      native = RuntimeValues.evaluateValue({ value = "var", id = RuntimeValues.BATTLE_RESULT_VARIABLE }, run)
+      native = RuntimeValues.validateNativeOutcome(native, run.instance.scriptId)
+    else
+      native = committedNative()
+    end
+    code = RuntimeValues.staticWonOrCaughtWords[native] == true and 0 or 1
+  elseif context == "latis_caught" then
+    code = committedNative() == RuntimeValues.LATIS_CAPTURE_WORD and 0 or 1
+  elseif context == "static_encounter_outcome" then
+    code = committedNative()
+  else
+    if latest ~= nil then
+      assert(type(latest) == "table", "battle results stay records")
+      if type(latest.result) ~= "string" then
+        Errors.raise(
+          ScriptErrors.SCRIPT_INVALID_REFERENCE,
+          "battle results report an outcome word",
+          { scriptId = run.instance.scriptId }
+        )
+      end
+      if RuntimeValues.battleWonWords[latest.result] == true then
+        code = 1
+      end
+    end
+  end
+  return code, RuntimeValues.battleTickContexts[context] == true
+end
+
 local PLAYER_GENDER_MALE = 0
 local SPRITE_HERO = 0
 local SPRITE_HEROINE = 97

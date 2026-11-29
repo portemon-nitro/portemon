@@ -399,8 +399,10 @@ function T.tests.first_clear_publishes_one_record_and_continues_in_the_post_clea
     )
     Assert.equal(saved.gameStats.leagueWins, 1, "the first Johto clear counts one League win")
     Assert.isTrue(
-      game.runtime.scripts.worldState:isFlagSet(FLAG_GAME_CLEAR),
-      "the published ending sets the authoritative game-clear flag"
+      type(saved.world) == "table"
+        and type(saved.world.flags) == "table"
+        and saved.world.flags[FLAG_GAME_CLEAR] == true,
+      "the published ending commits the authoritative game-clear flag"
     )
     -- F01: the checkpoint must not retain the old map's live ending
     -- continuation. Independently derived from the scheduler snapshot schema:

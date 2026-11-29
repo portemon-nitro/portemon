@@ -529,13 +529,48 @@ end
 
 -- The scheduler input snapshot the care host receives, translated into the
 -- event list the Summary application consumes. The care child is the modal's
--- input owner while it runs, so its raw edges are the same navigate/confirm/
--- cancel events the field's UI lane produces.
+-- input owner while it runs. When the modal capture lane already routed
+-- ordered UI events (keyboard/controller edges plus the pointer batch), that
+-- batch is authoritative and the raw field edges are ignored so one physical
+-- press never becomes two semantic events; the raw menu edge is preserved
+-- only when the routed batch carries no menu event. Without a routed batch
+-- (the headless/field path) the raw edges synthesize the same events.
 ---@param input table<string, unknown>? the scheduler input snapshot
 ---@return { type: string, direction: string? }[]
 function PokemonCareInterface.summaryInputEvents(input)
   if type(input) ~= "table" then
     return {}
+  end
+  local routed = input.uiEvents
+  if type(routed) == "table" then
+    local events = {}
+    local hasMenu = false
+    for _, event in ipairs(routed) do
+      if type(event) == "table" and type(event.type) == "string" then
+        local kind = event.type
+        if
+          kind == "navigate"
+          or kind == "confirm"
+          or kind == "cancel"
+          or kind == "dismiss"
+          or kind == "menu"
+          or kind == "pointer_down"
+          or kind == "pointer_move"
+          or kind == "pointer_up"
+          or kind == "pointer_cancel"
+          or kind == "pointer_scroll"
+        then
+          events[#events + 1] = event
+          if kind == "menu" then
+            hasMenu = true
+          end
+        end
+      end
+    end
+    if input.menuPressed == true and not hasMenu then
+      events[#events + 1] = { type = "menu" }
+    end
+    return events
   end
   local events = {}
   if type(input.pressedDirection) == "string" then

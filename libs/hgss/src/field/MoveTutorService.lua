@@ -268,10 +268,16 @@ end
 ---@param expectedRevision integer the caller's observed party revision
 ---@return { kind: "changed"|"stale" }
 function MoveTutorService:teach(slot0, move, moveSlot0, expectedRevision)
-  local mon = self:_mon(slot0)
   assert(type(move) == "string" and move ~= "", "teaching names the selected move")
   assert(type(moveSlot0) == "number" and moveSlot0 % 1 == 0, "teaching names its target move row")
   assert(type(expectedRevision) == "number" and expectedRevision % 1 == 0, "teaching names its party revision")
+  -- Stale revisions never dereference the selected slot: a removed or
+  -- replaced mon must answer stale with the party untouched, not fault on
+  -- the slot or row first. The final prepared owner still guards publication.
+  if type(self._mons.partyRevision) == "function" and self._mons:partyRevision() ~= expectedRevision then
+    return { kind = "stale" }
+  end
+  local mon = self:_mon(slot0)
   local definition = self._mons:catalog():move(move)
   local moves = {}
   for index, entry in ipairs(assert(mon.moves, "a stored mon carries its moves")) do

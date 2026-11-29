@@ -232,6 +232,9 @@ end
 -- source path up to the engagement and then stops naming the missing owner
 -- instead of fabricating an interaction the source never performs.
 function T.tests.ecruteak_candle_commands_run_for_the_medium_trainer_interaction(context)
+  -- The medium trainer watches the approach tile (11,20), so this scenario
+  -- starts on the tile north of the trainer instead: spawning on the watched
+  -- row would engage during entry and could never reach the talk below.
   withEcruteakGame(context, function(game)
     Assert.equal(
       #game:recordsForScript(ECRUTEAK_INIT_SCRIPT, "script.error"),
@@ -251,7 +254,7 @@ function T.tests.ecruteak_candle_commands_run_for_the_medium_trainer_interaction
     Assert.equal(trainer.fieldX, ECRUTEAK_MEDIUM_TRAINER.fieldX, "the medium trainer stands on its source tile")
     Assert.equal(trainer.fieldZ, ECRUTEAK_MEDIUM_TRAINER.fieldZ, "the medium trainer stands on its source tile")
 
-    game:face("north")
+    game:face("south")
     game:pressAction()
     local interaction = game:interaction()
     Assert.equal(interaction.kind, "object", "the faced tile holds the source medium trainer")
@@ -267,7 +270,7 @@ function T.tests.ecruteak_candle_commands_run_for_the_medium_trainer_interaction
       0,
       "the medium trainer's source script completes: " .. failureText(game, interaction.scriptId)
     )
-  end)
+  end, { fieldX = 11, fieldZ = 18 })
 end
 
 function T.tests.cianwood_winch_raises_once_through_its_own_source_script(context)

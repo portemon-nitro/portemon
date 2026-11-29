@@ -153,6 +153,9 @@ local function warpsDouble(rig)
   function service:beginFlyWarp()
     self.flyWarps = (self.flyWarps or 0) + 1
   end
+  function service:beginTeleportWarp()
+    self.teleportWarps = (self.teleportWarps or 0) + 1
+  end
   function service:startWarp(target)
     assert(rig == nil or rig.screen:isOpaque(), "the map swap waits for the move's opaque cover")
     self.starts = self.starts + 1
@@ -233,6 +236,8 @@ function T.dig_completes_through_the_shared_task()
   Assert.equal(rig.faces[#rig.faces], "south", "the arrival spin ends facing south")
   Assert.equal(rig.camera:distanceTiles(), 10, "the camera is back at its normal distance")
   Assert.isTrue(rig.screen:fadeDone() and not rig.screen:isOpaque(), "the cover is gone when the move ends")
+  Assert.isTrue((warps.flyWarps or 0) == 0, "dig marks no source fly warp")
+  Assert.isTrue((warps.teleportWarps or 0) == 0, "dig marks no source teleport warp")
 end
 
 function T.failed_warp_reports_failure_and_uncovers_the_screen()
@@ -292,6 +297,8 @@ function T.teleport_plans_through_cited_destinations()
     { map = "MAP_NEW_BARK", fieldX = 695, fieldZ = 397, warpId = -1, direction = "south" },
     "teleport rewrites the special spawn with the spawn it leaves for"
   )
+  Assert.equal(warps.teleportWarps, 1, "teleport marks its source warp exactly once")
+  Assert.isTrue((warps.flyWarps or 0) == 0, "teleport marks no source fly warp")
 end
 
 return { tests = T }

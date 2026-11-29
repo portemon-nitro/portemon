@@ -14,8 +14,9 @@
 --
 -- The native path writes two separate save blocks around the Hall of Fame
 -- entry. This owner adapts that to the project's atomic save contract: one
--- complete candidate is staged once, published through GameSaveStore, and only
--- a successful publication installs the prepared live owners together. A failed
+-- complete candidate is staged once and published through GameSaveStore as
+-- the sole terminal authority. The suspended field is discarded at completion,
+-- so no live owner is re-installed after publication. A failed
 -- publication keeps the previous save, keeps the same staged candidate, and
 -- exposes the source save-status retry; nothing before that point is installed.
 
@@ -73,15 +74,15 @@ function GameClearCoordinator.new(options)
     "worldState",
     "monService",
     "detachedMonService",
-    "gameStats",
-    "hallOfFame",
-    "sysInfo",
-    "fieldTravel",
     "date",
     "locate",
   }) do
     assert(options[name] ~= nil, "the game-clear coordinator requires " .. name)
   end
+  assert(
+    type(options.worldState) == "table" and type(options.worldState.isFlagSet) == "function",
+    "the game-clear coordinator requires the previous-clear query"
+  )
   return setmetatable({
     _options = options,
     _state = nil,
@@ -313,7 +314,13 @@ function GameClearCoordinator:_stageCandidate()
   local date = options.date()
   self._stagedDate = { year = date.year, month = date.month, day = date.day }
   local room = GameClearCoordinator.PLAYER_ROOM
-  local destination = options.locate(room.mapSymbol, room.localX, room.localZ, room.facing)
+  local locateOk, destination = pcall(options.locate, room.mapSymbol, room.localX, room.localZ, room.facing)
+  if not locateOk then
+    return nil, "the ending destination failed to resolve: " .. tostring(destination)
+  end
+  if type(destination) ~= "table" or type(destination.weatherId) ~= "number" then
+    return nil, "the ending destination carries no effective weather"
+  end
   local outsideHome = GameClearCoordinator.OUTSIDE_PLAYER_HOME
   local nonRed = self._vsRed == 0
 
@@ -344,7 +351,10 @@ function GameClearCoordinator:_stageCandidate()
     direction = outsideHome.facing,
   }
 
-  -- The destination itself is the committed position Continue restores.
+  -- The destination itself is the committed position Continue restores,
+  -- together with the destination's own effective weather resolved through
+  -- the field/location/weather owner. The origin map's weather never
+  -- survives the cross-map checkpoint.
   base.mapId = destination.mapId
   base.fieldX = destination.fieldX
   base.fieldZ = destination.fieldZ
@@ -352,6 +362,7 @@ function GameClearCoordinator:_stageCandidate()
   base.surfaceId = destination.surfaceId
   base.terrainDependencyHash = destination.terrainDependencyHash
   base.facing = destination.facing
+  base.weatherId = destination.weatherId
 
   -- The source heals the party before the save block.
   local detached = options.detachedMonService(assert(base.mons, "a captured save carries its party bucket"))
@@ -423,51 +434,6 @@ function GameClearCoordinator:_stageCandidate()
   return base, nil
 end
 
--- Install the prepared live owners after the successful publication, without
--- any callback between them: every owner applies exactly the state the
--- published candidate carries.
-function GameClearCoordinator:_install()
-  local options = self._options
-  local world = options.worldState
-  world:setFlag(FLAG_GAME_CLEAR)
-  world:setFlag(FLAG_UNK_966)
-  if not self._previouslyCleared then
-    world:setFlag(FLAG_UNK_998)
-  end
-  world:clearFlag(FLAG_UNK_25F)
-  local room = GameClearCoordinator.PLAYER_ROOM
-  local outsideHome = GameClearCoordinator.OUTSIDE_PLAYER_HOME
-  options.fieldTravel:setDynamicWarp({
-    map = room.mapSymbol,
-    fieldX = room.localX,
-    fieldZ = room.localZ,
-    warpId = GameClearCoordinator.NO_WARP_ID,
-    direction = room.facing,
-  })
-  options.fieldTravel:setSpecialSpawn({
-    map = outsideHome.mapSymbol,
-    fieldX = outsideHome.fieldX,
-    fieldZ = outsideHome.fieldZ,
-    warpId = GameClearCoordinator.NO_WARP_ID,
-    direction = outsideHome.facing,
-  })
-  if not self._previouslyCleared then
-    assert(self._stagedDate ~= nil, "a staged candidate carries its first-clear stamp")
-    options.sysInfo:setFirstClearAt(self._stagedDate)
-  end
-  if self._vsRed == 0 then
-    options.gameStats:awardLeagueWin()
-    if not self._previouslyCleared then
-      options.hallOfFame:reset()
-    end
-    if self._recorded == true then
-      assert(self._entry ~= nil, "a recorded clear carries its entry")
-      assert(options.hallOfFame:recordClear(self._entry), "the live history records the published clear")
-    end
-  end
-  options.monService:healParty()
-end
-
 -- Attempt the one publication. Returns whether the published candidate is now
 -- the durable save; the failure text is the caller's save-status message.
 ---@param candidate table<string, unknown>
@@ -531,7 +497,6 @@ function GameClearCoordinator:updateFixed(input)
       state:saveFailed()
       return "running"
     end
-    self:_install()
     self._options.setSaveStatus(nil)
     state:saveSucceeded()
     return "running"

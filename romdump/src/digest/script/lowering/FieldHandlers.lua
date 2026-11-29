@@ -1238,7 +1238,7 @@ local function movePersonFacing(ins)
         fieldZ = Operands.varRef(ins.operands[4]),
       },
       {
-        op = "set_object_facing_draw",
+        op = "set_object_facing",
         actor = actor,
         direction = directionRef(ins.operands[5]),
       },
@@ -1256,7 +1256,7 @@ end
 
 local function setObjectFacing(ins)
   return {
-    op = "set_object_facing",
+    op = "set_object_default_facing",
     actor = actorRef(ins.operands[1]),
     direction = directionRef(ins.operands[2]),
   }

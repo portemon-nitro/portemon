@@ -609,7 +609,7 @@ function T.missing_object_defaults_stage_for_the_entry_that_creates_the_object()
   )
   Assert.equal(
     Runtime.executeNode({
-      op = "set_object_facing",
+      op = "set_object_default_facing",
       actor = { ref = "actor", mapIndex = 1 },
       direction = "east",
     }, objectRun(world)),

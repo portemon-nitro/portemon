@@ -149,9 +149,9 @@ function T.the_plan_carries_the_source_content()
   }, "the action row keeps its source rectangles")
   Assert.isFalse(plan.press.visible, "no key is pressed in this status")
 
-  local blinking = interface():plan(status({ blinkVisible = true, blinkTarget = 3 }))
+  local blinking = interface():plan(status({ blinkVisible = true, blinkTarget = 11 }))
   Assert.isTrue(blinking.press.visible, "the pressed-key feedback is carried")
-  Assert.equal(blinking.press.target, 3, "the feedback names its key")
+  Assert.equal(blinking.press.target, 11, "the feedback names its distinct grid key")
 end
 
 -- The cursor frame follows the source grid: the pad cursor on the digit grid and

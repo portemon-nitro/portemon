@@ -834,6 +834,16 @@ function NpcTradeState:updateFixed(_)
   if self._done then
     return
   end
+  -- Terminal presentation failure retires the demand without advancing the
+  -- scene clock, audio cues or particles: the exchange was already committed
+  -- before the fade, so finishing preserves it while the snapshot still
+  -- reports the asset error.
+  if self._preparationError ~= nil and not self._presentationReady then
+    self._phase = PokemonCareInterface.TRADE_PHASES.DONE
+    self._done = true
+    self._balloon.visible = false
+    return
+  end
   if not self._musicStarted then
     if type(self._audio.playMusic) == "function" then
       self._audio:playMusic(TRADE_MUSIC)

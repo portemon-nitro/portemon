@@ -494,6 +494,15 @@ function EggHatchState:updateFixed(input)
   if self._done then
     return
   end
+  -- Terminal presentation failure retires the demand without advancing the
+  -- scene clock, audio cues, particles or nickname decision: the task settles
+  -- the hatch receipt exactly once through its existing receipt path while
+  -- the snapshot still reports the asset error.
+  if self._preparationError ~= nil and not self._presentationReady then
+    self._wantToName = false
+    self._done = true
+    return
+  end
   -- The source creates its particles from the scene frame that asks for them;
   -- the request is visible for exactly that snapshot.
   self._particles = {}
