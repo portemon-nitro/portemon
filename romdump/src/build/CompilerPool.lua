@@ -11,8 +11,10 @@
 local ArtifactState = require("romdump.src.build.ArtifactState")
 local CacheFs = require("libs.storage.src.CacheFs")
 local Errors = require("libs.errors.src.Errors")
-local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 local ResidentCache = require("libs.storage.src.ResidentCache")
+local ffi = require("ffi")
+
+ffi.cdef("int memcmp(const void *left, const void *right, size_t length);")
 
 ---@class CompilerPool.Node
 ---@field key string
@@ -1514,7 +1516,6 @@ local function workerCanStop(self, worker)
   return worker.slot == nil
     and not worker.joined
     and self.sourceWaiters[worker.id] == nil
-    and self.sourceBorrowers[worker.id] == nil
     and self.sourceReleaseWait[worker.id] == nil
     and worker.srcCloseToken == nil
     and not (worker.closeSent and not worker.closeAcked)
@@ -1601,6 +1602,9 @@ local function retireIdleWorkers(self)
   end
   local workers = orderedWorkers(self)
   for index = #workers, 1, -1 do
+    if nonRetiring <= target then
+      break
+    end
     local worker = workers[index]
     if not worker.stopping and workerCanStop(self, worker) then
       requestWorkerStop(self, worker)
@@ -1691,11 +1695,14 @@ end
 
 ---@return CompilerPool.Worker?
 function CompilerPool:_idleWorkerFor()
-  for workerId = 1, self.nextWorkerId - 1 do
-    local worker = self.workers[workerId]
-    if worker ~= nil and workerIdle(worker) then
-      return worker
+  local oldestId, oldestWorker = nil, nil
+  for workerId, worker in pairs(self.workers) do
+    if workerIdle(worker) and (oldestId == nil or workerId < oldestId) then
+      oldestId, oldestWorker = workerId, worker
     end
+  end
+  if oldestWorker ~= nil then
+    return oldestWorker
   end
   if self:workerSlotCount() < self.workerLimit then
     local workerId = self.nextWorkerId
@@ -2061,7 +2068,7 @@ end
 
 ---@param worker CompilerPool.Worker
 function CompilerPool:_sendSourceClose(worker)
-  if worker.srcCloseToken ~= nil or not worker.started or worker.joined then
+  if worker.stopping or worker.srcCloseToken ~= nil or not worker.started or worker.joined then
     return
   end
   -- String tokens never collide with the numeric quiescence barrier, so a
@@ -2234,7 +2241,39 @@ end
 ---@param staged love.Data
 ---@return boolean
 local function sameBytes(committed, staged)
-  return committed:getSize() == staged:getSize() and committed:getString() == staged:getString()
+  local length = committed:getSize()
+  if length ~= staged:getSize() then
+    return false
+  end
+  if length == 0 then
+    return true
+  end
+  return ffi.C.memcmp(committed:getFFIPointer(), staged:getFFIPointer(), length) == 0
+end
+
+---@param committed ResidentCache.BlobRef
+---@param staged ResidentCache.BlobRef
+---@return boolean
+local function sameLogicalIdentity(committed, staged)
+  return committed.size == staged.size and committed.unsignedCrc32 == staged.unsignedCrc32
+end
+
+---@param committed ResidentCache.BlobRef
+---@param staged ResidentCache.BlobRef
+---@return boolean
+local function sameTransportIdentity(committed, staged)
+  return committed.method == staged.method
+    and sameLogicalIdentity(committed, staged)
+    and committed.compressedSha256 == staged.compressedSha256
+    and committed.body:getSize() == staged.body:getSize()
+end
+
+---@param path string
+---@noreturn
+local function raiseSharedConflict(path)
+  Errors.raise("PREPARED_SHARED_CONFLICT", "staged output contradicts the committed artifact", {
+    path = path,
+  })
 end
 
 -- The single memory publisher: one prepared worker result becomes a visible
@@ -2257,16 +2296,18 @@ function CompilerPool:_commitArtifact(record, result)
   local batch = {}
   local files = {}
   for _, entry in ipairs(assert(result.entries, "artifact commit carries no output entries")) do
-    -- A path two artifacts publish is one payload whether each artifact owns
-    -- it as an owned root or declares it shared: equal bytes reuse the
-    -- committed Data and both facts keep the path, a contradiction refuses
-    -- this artifact, and only a byte-identical canonical raster reinstalls its staged
-    -- bytes.
+    -- One path resolves to one committed payload. Identical transport bytes
+    -- reuse it directly; different valid encodings reconcile by logical size,
+    -- CRC and one native byte comparison. Contradictions publish nothing.
     local committed = store:resolveAsset(entry.path)
     if committed == nil then
       batch[#batch + 1] = entry
-    elseif committed.method == entry.method and sameBytes(committed.body, entry.body) then
-      -- Equal final member bytes need no logical allocation.
+    elseif sameTransportIdentity(committed, entry) then
+      if not sameBytes(committed.body, entry.body) then
+        raiseSharedConflict(entry.path)
+      end
+    elseif not sameLogicalIdentity(committed, entry) then
+      raiseSharedConflict(entry.path)
     else
       local committedLogical = ResidentCache.readBlob(committed)
       local acquired, stagedLogical = pcall(ResidentCache.readBlob, entry)
@@ -2276,11 +2317,7 @@ function CompilerPool:_commitArtifact(record, result)
         end
         error(stagedLogical, 0)
       end
-      local compared, equal, identical =
-        pcall(PreparedArtifact.equalContent, entry.path, committedLogical, stagedLogical)
-      if compared then
-        identical = sameBytes(committedLogical, stagedLogical)
-      end
+      local compared, equal = pcall(sameBytes, committedLogical, stagedLogical)
       if committed.method == 8 then
         committedLogical:release()
       end
@@ -2289,13 +2326,8 @@ function CompilerPool:_commitArtifact(record, result)
       end
       if not compared then
         error(equal, 0)
-      end
-      if not equal then
-        Errors.raise("PREPARED_SHARED_CONFLICT", "staged output contradicts the committed artifact", {
-          path = entry.path,
-        })
-      elseif not identical then
-        batch[#batch + 1] = entry
+      elseif not equal then
+        raiseSharedConflict(entry.path)
       end
     end
     files[#files + 1] = { path = entry.path, size = entry.size }

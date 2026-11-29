@@ -5,6 +5,8 @@ local Assert = require("tests.support.Assert")
 local Float32 = require("libs.codec.src.Float32")
 local ffi = require("ffi")
 
+ffi.cdef("typedef union { double value; uint64_t bits; } G4GxTestF64Word;")
+
 local T = {}
 local FORMAT_MODULE = "libs.assets.src.model.NativeGxFormat"
 local BOUNDS = { "minX", "maxX", "minY", "maxY", "minZ", "maxZ", "centerX", "centerY", "centerZ" }
@@ -61,6 +63,18 @@ end
 local function rejected(Format, bytes, label)
   local ok, result = pcall(Format.read, bytes)
   Assert.isTrue(not ok or result == nil, "malformed prepared bank is rejected: " .. label)
+end
+
+local function f64bytes(value)
+  local word = ffi.new("G4GxTestF64Word") --[[@as NativeGxFormat.F64Word]]
+  word.value = value
+  local parts = ffi.cast("uint32_t *", word)
+  local lo, hi = tonumber(parts[0]), tonumber(parts[1])
+  return u32(lo) .. u32(hi)
+end
+
+local function replaceF32(source, offset, value)
+  return source:sub(1, offset) .. floats({ value }) .. source:sub(offset + 5)
 end
 
 function T.one_bank_round_trips_ordered_prepared_draws()
@@ -133,6 +147,44 @@ function T.malformed_prepared_banks_are_rejected()
   local badBounds = draw(0, 2)
   badBounds.minX = 0 / 0
   Assert.isFalse(pcall(Format.encode, { draws = { badBounds } }), "non-finite bounds are rejected")
+end
+
+-- Prepared upload bytes are a mod-facing trust boundary. Framing and index
+-- checks do not make arbitrary float components or bounds meaningful: every
+-- component is finite, normalized colors and color-source enums stay in range,
+-- and the persisted AABB/center describe an ordered interval.
+function T.prepared_vertex_and_bounds_semantics_are_validated()
+  local Format = format()
+  local valid = Format.encode({ draws = { draw(0, 2) } })
+  local vertexOffset = Format.HEADER_SIZE + Format.DRAW_RECORD_SIZE
+  rejected(Format, replaceF32(valid, vertexOffset, 0 / 0), "non-finite position")
+  rejected(Format, replaceF32(valid, vertexOffset + 32, 2), "unnormalized red")
+  rejected(Format, replaceF32(valid, vertexOffset + 48, 3), "unknown color source")
+
+  local badVertex = draw(0, 2)
+  badVertex.vertexData = replaceF32(badVertex.vertexData, 48, -1)
+  Assert.isFalse(pcall(Format.encode, { draws = { badVertex } }), "the producer rejects invalid upload components")
+
+  local reversed = draw(0, 2)
+  reversed.minX, reversed.maxX, reversed.centerX = 3, 1, 2
+  Assert.isFalse(pcall(Format.encode, { draws = { reversed } }), "the producer rejects reversed bounds")
+  local boundsBase = Format.HEADER_SIZE + 20
+  local persistedReversed = valid:sub(1, boundsBase)
+    .. f64bytes(3)
+    .. f64bytes(1)
+    .. valid:sub(boundsBase + 17)
+  rejected(Format, persistedReversed, "the parser rejects reversed bounds")
+  local outside = draw(0, 2)
+  outside.centerX = 99
+  Assert.isFalse(pcall(Format.encode, { draws = { outside } }), "the center must stay inside the bounds")
+
+  local boundary = draw(0, 2)
+  boundary.minX, boundary.maxX, boundary.centerX = 1 / 3, 1, 2 / 3
+  local boundaryBytes = Format.encode({ draws = { boundary } })
+  local decoded = assert(Format.read(boundaryBytes))
+  Assert.equal(decoded.draws[1].minX, boundary.minX, "valid f64 bounds are preserved exactly")
+  Assert.equal(decoded.draws[1].maxX, boundary.maxX, "valid f64 upper bounds are preserved exactly")
+  Assert.equal(decoded.draws[1].centerX, boundary.centerX, "valid f64 center is preserved exactly")
 end
 
 return { tests = T }

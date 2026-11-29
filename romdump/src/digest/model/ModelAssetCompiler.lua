@@ -217,10 +217,8 @@ local function compileModel(model, texturePack, meshes, textures, context)
     context = context,
     pairs = texturePairs,
     scratch = textureScratch,
+    textures = textures,
   })
-  for key, bank in pairs(mat.textures) do
-    textures[key] = bank
-  end
 
   local unresolved = {}
   for _, entry in ipairs(mat.unresolved) do

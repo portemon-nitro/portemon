@@ -279,6 +279,11 @@ function T.index_width_boundary_and_malformed_records_are_exact()
   }
   local firstIndexOffset = 16 + 16 + 1
   malformed[#malformed + 1] = valid:sub(1, firstIndexOffset) .. u32(0xFFFFFFFF) .. valid:sub(firstIndexOffset + 5)
+  local vertexOffset = 16 + 92 * 2
+  malformed[#malformed + 1] = valid:sub(1, vertexOffset) .. string.char(0, 0, 192, 127) .. valid:sub(vertexOffset + 5)
+  malformed[#malformed + 1] = valid:sub(1, vertexOffset + 48)
+    .. string.char(0, 0, 64, 64)
+    .. valid:sub(vertexOffset + 53)
   for index, candidate in ipairs(malformed) do
     local ok, err = pcall(SceneMesh.prepareNativeBank, candidate, "malformed-packed-bank")
     Assert.isFalse(ok, "malformed packed bank " .. index .. " is rejected instead of partially uploaded")

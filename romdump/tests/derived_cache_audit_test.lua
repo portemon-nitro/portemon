@@ -20,6 +20,9 @@ local FieldMessageFixture = require("tests.support.FieldMessageFixture")
 local ItemCache = require("libs.assets.src.ItemCache")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MonCache = require("libs.assets.src.MonCache")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
+local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
+local RuntimeReadyGeometryFixture = require("tests.support.RuntimeReadyGeometryFixture")
 
 local T = {}
 
@@ -276,6 +279,120 @@ function T.a_corrupt_real_payload_fails_the_explicit_audit()
   FieldMessageFixture.write(cache, 4, { { FieldMessageFixture.glyph(0x0141, "first"), FieldMessageFixture.eos() } })
   local restored = audit()
   Assert.isTrue(restored, "the restored real payload makes the job usable")
+end
+
+-- The supplemental binary pass is deliberately narrow: it validates the
+-- three native families, treats an ordinary missing/unreadable result as a
+-- failure, and never reads unrelated scripts or PCM already covered by the
+-- authoritative family walk.
+function T.binary_validation_filters_before_reading_and_honors_false_results()
+  local facts = newFacts()
+  local plans = minimalPlans()
+  for _, job in ipairs(assert(ArtifactJobs.completeJobs(plans))) do
+    commitFact(facts, job.kind, job.key)
+  end
+  local valid = assert(love.data.newByteData(RasterImageFormat.encode(1, 1, string.char(255, 0, 0, 255))))
+  local reads = {}
+  local cache = {
+    loadLua = function() end,
+    getDirectoryItems = function()
+      return { "valid.g4im", "missing.g4tx", "unrelated.lua" }
+    end,
+    getInfo = function(_, path)
+      return { type = "file" }
+    end,
+    resolveAsset = function(_, path)
+      return { method = path == "missing.g4tx" and 8 or 0 }
+    end,
+    readData = function(_, path)
+      reads[#reads + 1] = path
+      if path == "unrelated.lua" then
+        error("the supplemental binary pass must not read unrelated payloads", 0)
+      end
+      if path == "missing.g4tx" then
+        return nil
+      end
+      return valid
+    end,
+  }
+  local realValidate = ArtifactJobs.validate
+  ArtifactJobs.validate = function()
+    return true
+  end
+  local ok, available, reason = pcall(DerivedCacheAudit.isAvailable, cache, facts, IDENTITY, plans)
+  ArtifactJobs.validate = realValidate
+  Assert.isTrue(ok, "the explicit audit resolves a normal validation failure: " .. tostring(available))
+  Assert.isFalse(available, "a listed but unreadable binary member fails the audit")
+  Assert.isTrue(
+    reason ~= nil and reason:find("missing.g4tx", 1, true) ~= nil,
+    "the refusal names the missing binary member: " .. tostring(reason)
+  )
+  Assert.deepEqual(reads, { "valid.g4im", "missing.g4tx" }, "only relevant binary members are read")
+end
+
+-- The explicit audit applies the same semantic geometry checks as producer
+-- and selected-source preparation, names the offending member, and still
+-- leaves unrelated payloads untouched.
+function T.binary_validation_rejects_invalid_prepared_geometry_without_reading_unrelated_members()
+  local facts = newFacts()
+  local plans = minimalPlans()
+  for _, job in ipairs(assert(ArtifactJobs.completeJobs(plans))) do
+    commitFact(facts, job.kind, job.key)
+  end
+  local packets = RuntimeReadyGeometryFixture.dynamic()
+  local draws = {}
+  local bounds = { "minX", "maxX", "minY", "maxY", "minZ", "maxZ", "centerX", "centerY", "centerZ" }
+  for index, packet in ipairs(packets.draws) do
+    local draw = {}
+    for key, value in pairs(packet) do
+      draw[key] = value
+    end
+    draw.indexWidth = packet.indexType == "uint16" and 2 or 4
+    draws[index] = draw
+  end
+  local encoded = NativeGxFormat.encode({ draws = draws })
+  RuntimeReadyGeometryFixture.release(packets)
+  local vertexOffset = NativeGxFormat.HEADER_SIZE + NativeGxFormat.DRAW_RECORD_SIZE * #draws
+  encoded = encoded:sub(1, vertexOffset + 48) .. string.char(0, 0, 64, 64) .. encoded:sub(vertexOffset + 53)
+  local payload = assert(love.data.newByteData(encoded))
+  local geometryOk, geometryFailure = pcall(NativeGxFormat.view, payload)
+  Assert.isFalse(
+    geometryOk,
+    "the malformed geometry fixture is rejected before the audit: " .. tostring(geometryFailure)
+  )
+  local reads = {}
+  local cache = {
+    loadLua = function() end,
+    getDirectoryItems = function()
+      return { "bad.g4gx", "unrelated.lua" }
+    end,
+    getInfo = function()
+      return { type = "file" }
+    end,
+    resolveAsset = function()
+      return { method = 0 }
+    end,
+    readData = function(_, path)
+      reads[#reads + 1] = path
+      if path == "unrelated.lua" then
+        error("unrelated payload read", 0)
+      end
+      return payload
+    end,
+  }
+  local realValidate = ArtifactJobs.validate
+  ArtifactJobs.validate = function()
+    return true
+  end
+  local ok, available, reason = pcall(DerivedCacheAudit.isAvailable, cache, facts, IDENTITY, plans)
+  ArtifactJobs.validate = realValidate
+  Assert.isTrue(ok, "the audit resolves invalid geometry as unavailable: " .. tostring(available))
+  Assert.isFalse(available, "invalid prepared geometry fails the explicit audit")
+  Assert.isTrue(
+    reason ~= nil and reason:find("bad.g4gx", 1, true) ~= nil and reason:find("color source", 1, true) ~= nil,
+    "the refusal names both the member and semantic failure: " .. tostring(reason)
+  )
+  Assert.deepEqual(reads, { "bad.g4gx" }, "the supplemental pass reads only the native member")
 end
 
 return { tests = T }

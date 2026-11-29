@@ -224,10 +224,8 @@ function DynamicModelCompiler.compile(
     context = context,
     pairs = texturePairs,
     scratch = textureScratch,
+    textures = textures,
   })
-  for sha1, tex in pairs(base.textures) do
-    textures[sha1] = tex
-  end
 
   local unresolved = {}
   local variantsByName = {}

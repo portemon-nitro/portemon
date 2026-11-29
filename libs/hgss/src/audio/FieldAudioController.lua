@@ -254,15 +254,15 @@ function FieldAudioController:bankSampleKeys(bankId)
   return keys
 end
 
--- Warms an explicit bank set through the provider without touching
--- playback: the driver's current-first/near-second admission path.
+-- Enrolls an explicit bank set through the provider's background source
+-- path without touching playback or waiting for materialization.
 ---@param bankIds integer[]
-function FieldAudioController:prewarmAudioBanks(bankIds)
-  if type(self._provider.prewarmBank) ~= "function" then
+function FieldAudioController:prewarmAudioBanksBackground(bankIds)
+  if type(self._provider.prewarmBankBackground) ~= "function" then
     return
   end
   for _, bankId in ipairs(bankIds) do
-    self._provider:prewarmBank(bankId)
+    self._provider:prewarmBankBackground(bankId)
   end
 end
 

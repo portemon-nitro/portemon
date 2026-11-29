@@ -14,6 +14,7 @@ local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
 
 local MaterialCompiler = {}
 local DECODER_VERSION = "texdec-v4"
+local NO_PALETTE = "no-palette"
 
 ---@class MaterialCompiler.AlphaUsage
 ---@field hasZero boolean
@@ -69,21 +70,30 @@ local DECODER_VERSION = "texdec-v4"
 ---@field origWidth integer?
 ---@field origHeight integer?
 
----@class MaterialCompiler.ResolvedPair
+---@class MaterialCompiler.CachedPair
 ---@field selector ModelAsset.TextureReference
----@field alphaUsage MaterialCompiler.AlphaUsage
----@field formatRaw integer
----@field width integer
----@field height integer
+---@field bankKey string
+---@field bytes string
+---@field alphaUsage MaterialCompiler.AlphaUsage?
+---@field formatRaw integer?
+---@field width integer?
+---@field height integer?
+
+---@class MaterialCompiler.PairMemo
+---@field base? table<MaterialCompiler.TexturePack, table<MaterialCompiler.Texture, table<MaterialCompiler.Palette|string, MaterialCompiler.CachedPair>>>
+---@field derived? table<string, MaterialCompiler.CachedPair>
 
 ---@class MaterialCompiler.ResolveOptions
 ---@field context MaterialCompiler.SourceContext?
----@field pairs table<string, MaterialCompiler.ResolvedPair>?
+---@field pairs MaterialCompiler.PairMemo?
 ---@field scratch TextureDecoder.Scratch?
 
 ---@class MaterialCompiler.DerivedTextureBankOptions
----@field pairs table<string, ModelAsset.TextureReference>?
+---@field pairs MaterialCompiler.PairMemo?
 ---@field scratch TextureDecoder.Scratch?
+
+---@class MaterialCompiler.CompileOptions : MaterialCompiler.ResolveOptions
+---@field textures table<string, string>?
 
 ---@class MaterialCompiler.ResolvedMaterial
 ---@field texture ModelAsset.TextureReference?
@@ -174,6 +184,8 @@ end
 ---@param scratch TextureDecoder.Scratch?
 ---@return ModelAsset.TextureReference
 ---@return MaterialCompiler.AlphaUsage
+---@return string bankKey
+---@return string bytes
 local function publishPair(textureName, paletteName, texture, decoderOpts, textures, scratch)
   local rgba, alphaUsage = decodePair(decoderOpts, texture, scratch)
   local ok, raster = pcall(RasterImageFormat.encode, texture.width, texture.height, rgba)
@@ -189,7 +201,26 @@ local function publishPair(textureName, paletteName, texture, decoderOpts, textu
     textureName = textureName,
     paletteName = paletteName,
   },
-    alphaUsage
+    alphaUsage,
+    key,
+    bytes
+end
+
+---@param pairs MaterialCompiler.PairMemo
+---@return table<MaterialCompiler.TexturePack, table<MaterialCompiler.Texture, table<MaterialCompiler.Palette|string, MaterialCompiler.CachedPair>>> base
+---@return table<string, MaterialCompiler.CachedPair> derived
+local function memoTables(pairs)
+  local base = pairs.base
+  if base == nil then
+    base = {}
+    pairs.base = base
+  end
+  local derived = pairs.derived
+  if derived == nil then
+    derived = {}
+    pairs.derived = derived
+  end
+  return base, derived
 end
 
 ---@param mat MaterialCompiler.MaterialBinding
@@ -200,6 +231,7 @@ end
 ---@return MaterialCompiler.ResolvedMaterial
 function MaterialCompiler.resolveTexture(mat, pack, textures, unresolved, opts)
   opts = opts or {}
+  local pairs = opts.pairs or {} ---@type MaterialCompiler.PairMemo
   local record = { texture = nil } ---@type MaterialCompiler.ResolvedMaterial
   local tex = mat.textureName and pack.textureByName[mat.textureName] or nil
   local pal ---@type MaterialCompiler.Palette?
@@ -224,21 +256,36 @@ function MaterialCompiler.resolveTexture(mat, pack, textures, unresolved, opts)
   end
 
   if tex then
-    local pairKey = tostring(pack) .. "\0" .. tex.name .. "\0" .. (pal and pal.name or "")
-    local pairs = opts.pairs or {}
-    local cached = pairs[pairKey]
+    local baseMemo, _ = memoTables(pairs)
+    local byTexture = baseMemo[pack]
+    if byTexture == nil then
+      byTexture = {}
+      baseMemo[pack] = byTexture
+    end
+    local byPalette = byTexture[tex]
+    if byPalette == nil then
+      byPalette = {}
+      byTexture[tex] = byPalette
+    end
+    local paletteKey = pal or NO_PALETTE
+    local paletteMemo = byPalette --[[@as table<MaterialCompiler.Palette|string, MaterialCompiler.CachedPair>]]
+    local cached = paletteMemo[paletteKey]
     if cached == nil then
       local decoderOpts = Nsbtx.decoderOpts(pack, tex, pal) --[[@as MaterialCompiler.DecoderOptions]]
-      local selector, alphaUsage =
+      local selector, alphaUsage, bankKey, bytes =
         publishPair(tex.name, pal and pal.name or nil, tex, decoderOpts, textures, opts.scratch)
       cached = {
         selector = selector,
+        bankKey = bankKey,
+        bytes = bytes,
         alphaUsage = alphaUsage,
         formatRaw = tex.formatRaw,
         width = tex.width,
         height = tex.height,
       }
-      pairs[pairKey] = cached
+      paletteMemo[paletteKey] = cached
+    elseif textures[cached.bankKey] == nil then
+      textures[cached.bankKey] = cached.bytes
     end
     record.texture = cached.selector
     record.textureFormat = cached.formatRaw
@@ -259,19 +306,36 @@ end
 ---@return ModelAsset.TextureReference
 function MaterialCompiler.derivedTextureBank(texture, texels, indexData, paletteName, paletteData, textures, opts)
   opts = opts or {}
-  local identity = texels .. (indexData or "") .. (paletteData or "")
-  local pairKey = "derived\0" .. texture.name .. "\0" .. tostring(paletteName) .. "\0" .. Hashing.sha1hex(identity)
+  local indexBytes = indexData or ""
+  local paletteBytes = paletteData or ""
+  local sourceBytes = texels .. indexBytes .. paletteBytes
+  local identity = table.concat({
+    "derived",
+    tostring(texture.formatRaw),
+    tostring(texture.width),
+    tostring(texture.height),
+    texture.color0Transparent == true and "1" or "0",
+    texture.name,
+    paletteName == nil and "0" or "1" .. paletteName,
+    tostring(#texels),
+    tostring(#indexBytes),
+    tostring(#paletteBytes),
+  }, "\0") .. "\0" .. sourceBytes
+  local pairKey = Hashing.sha1hex(identity)
   local pairs = opts.pairs or {}
-  local cached = pairs[pairKey]
+  local _, derivedMemo = memoTables(pairs)
+  local cached = derivedMemo[pairKey]
   if cached ~= nil then
-    return cached
+    if textures[cached.bankKey] == nil then
+      textures[cached.bankKey] = cached.bytes
+    end
+    return cached.selector
   end
-  local bytes = texels .. (indexData or "") .. (paletteData or "")
-  local paletteOffset = #texels + #(indexData or "")
+  local paletteOffset = #texels + #indexBytes
   ---@type MaterialCompiler.DecoderPack
   local pack = {
-    bytes = bytes,
-    offsets = { plttDataEnd = #bytes },
+    bytes = sourceBytes,
+    offsets = { plttDataEnd = #sourceBytes },
   }
   ---@type MaterialCompiler.Texture
   local replacement = {
@@ -286,7 +350,7 @@ function MaterialCompiler.derivedTextureBank(texture, texels, indexData, palette
   }
   ---@type MaterialCompiler.Palette?
   local palette = paletteName ~= nil and { name = paletteName, dataAbsolute = paletteOffset } or nil
-  local selector = publishPair(
+  local selector, _, bankKey, bankBytes = publishPair(
     texture.name,
     paletteName,
     replacement,
@@ -294,21 +358,21 @@ function MaterialCompiler.derivedTextureBank(texture, texels, indexData, palette
     textures,
     opts.scratch
   )
-  pairs[pairKey] = selector
+  derivedMemo[pairKey] = { selector = selector, bankKey = bankKey, bytes = bankBytes }
   return selector
 end
 
 ---@param materials MaterialCompiler.Material[]
 ---@param pack MaterialCompiler.TexturePack
----@param opts MaterialCompiler.ResolveOptions?
+---@param opts MaterialCompiler.CompileOptions?
 ---@return MaterialCompiler.CompileResult
 function MaterialCompiler.compile(materials, pack, opts)
   opts = opts or {}
   local records = {} ---@type MaterialCompiler.CompiledMaterial[]
-  local textures = {} ---@type table<string, string>
+  local textures = opts.textures or {} ---@type table<string, string>
   local unresolved = {} ---@type MaterialCompiler.UnresolvedBinding[]
-  local pairs = {} ---@type table<string, MaterialCompiler.ResolvedPair>
-  local scratch = TextureDecoder.newScratch()
+  local pairs = opts.pairs or {} ---@type MaterialCompiler.PairMemo
+  local scratch = opts.scratch or TextureDecoder.newScratch()
   for _, mat in ipairs(materials) do
     local record = {
       id = mat.index,

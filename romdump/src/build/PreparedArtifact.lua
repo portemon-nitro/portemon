@@ -384,21 +384,6 @@ function PreparedArtifact:_seal(marker)
   return sealed
 end
 
--- Generated rasters are canonical bytes, so shared content reconciles by
--- exact logical identity only.
----@param _ string logical path
----@param first love.Data
----@param second love.Data
----@return boolean
-function PreparedArtifact.equalContent(_, first, second)
-  if type(first) ~= "userdata" or type(second) ~= "userdata" then
-    return false
-  end
-  ---@cast first love.Data
-  ---@cast second love.Data
-  return first:getString() == second:getString()
-end
-
 ---@param result table<string, unknown>|nil
 ---@return PreparedArtifact.Sealed
 function PreparedArtifact:finishSuccess(result)

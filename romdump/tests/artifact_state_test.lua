@@ -240,19 +240,4 @@ function T.failure_seals_a_transport_record_and_drops_output()
   end, "a failed artifact cannot seal success")
 end
 
--- Canonical generated rasters compare by exact logical bytes.
-function T.shared_rasters_compare_by_exact_content()
-  local left = assert(love.data.newByteData("same"))
-  local right = assert(love.data.newByteData("same"))
-  Assert.isTrue(PreparedArtifact.equalContent("assets/generated/a.g4im", left, right), "equal bytes compare equal")
-  Assert.isFalse(
-    PreparedArtifact.equalContent(
-      "assets/generated/a.g4im",
-      assert(love.data.newByteData("left")),
-      assert(love.data.newByteData("right"))
-    ),
-    "different canonical bytes compare unequal"
-  )
-end
-
 return { tests = T }

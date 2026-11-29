@@ -8,6 +8,7 @@ local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local MaterialCompiler = require("romdump.src.digest.model.MaterialCompiler")
 local NativeTextureBank = require("libs.assets.src.model.NativeTextureBank")
+local Nsbtx = require("libs.nds.src.nitro.g3d.Nsbtx")
 local TexFixture = require("tests.support.Tex0Fixture")
 local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
 
@@ -262,6 +263,198 @@ function T.one_named_texture_pair_serves_every_palette_pairing()
   Assert.equal(indexed.texHeight, 8, "the material keeps the texture extent used to normalize UVs")
   Assert.equal(indexed.wrap.x, "clamp", "the material keeps its sampler wrap state")
   Assert.equal(indexed.flip.x, false, "the material keeps its sampler flip state")
+end
+
+-- Memo identity is the complete effective decoder input. Names and raw
+-- texel/palette bytes alone cannot distinguish transparency, dimensions or
+-- format, and a hit must emit the selected raster into the active accumulator.
+function T.derived_pair_memo_distinguishes_every_effective_decode_input()
+  local pack = buildPack()
+  local base = pack.textureByName.t
+  local palette = pack.paletteByName.p
+  local decoder = Nsbtx.decoderOpts(pack, base, palette)
+  local pairMemo, firstTextures, secondTextures = {}, {}, {}
+  local opaque = {}
+  for key, value in pairs(base) do
+    opaque[key] = value
+  end
+  opaque.color0Transparent = false
+  local transparent = {}
+  for key, value in pairs(opaque) do
+    transparent[key] = value
+  end
+  transparent.color0Transparent = true
+  local texels = string.rep("\0", 32)
+  local first = MaterialCompiler.derivedTextureBank(
+    opaque,
+    texels,
+    nil,
+    palette.name,
+    decoder.palette,
+    firstTextures,
+    { pairs = pairMemo }
+  )
+  local second = MaterialCompiler.derivedTextureBank(
+    transparent,
+    texels,
+    nil,
+    palette.name,
+    decoder.palette,
+    secondTextures,
+    { pairs = pairMemo }
+  )
+  Assert.isTrue(first.file ~= second.file, "color-zero transparency changes the prepared raster identity")
+  local function alpha0(textures, selector)
+    local key = assert(selector.file:match("([^/]+)%.g4tx$"))
+    local bank = assert(NativeTextureBank.read(assert(textures[key], "a memo hit emits its member")))
+    local raster = assert(bank.raster)
+    Assert.equal(raster.representation, "r8")
+    return raster.paletteData:byte(4)
+  end
+  Assert.equal(alpha0(firstTextures, first), 255, "opaque index zero keeps its palette alpha")
+  Assert.equal(alpha0(secondTextures, second), 0, "transparent index zero decodes to transparent pixels")
+
+  local repeatedTextures = {}
+  local repeated = MaterialCompiler.derivedTextureBank(
+    opaque,
+    texels,
+    nil,
+    palette.name,
+    decoder.palette,
+    repeatedTextures,
+    { pairs = pairMemo }
+  )
+  Assert.equal(repeated.file, first.file, "an identical effective frame reuses its selector")
+  local repeatedKey = assert(first.file:match("([^/]+)%.g4tx$"))
+  Assert.equal(
+    repeatedTextures[repeatedKey],
+    firstTextures[repeatedKey],
+    "the hit re-emits the same encoded member into an independent output scope"
+  )
+  local repeatedBank = assert(NativeTextureBank.read(assert(repeatedTextures[repeatedKey])))
+  local repeatedRaster = assert(repeatedBank.raster)
+  Assert.equal(repeatedRaster.representation, "r8")
+  Assert.equal(repeatedRaster.paletteData:byte(4), 255, "the re-emitted member keeps decoded pixels")
+
+  local resized = {}
+  for key, value in pairs(opaque) do
+    resized[key] = value
+  end
+  resized.width, resized.height = 4, 16
+  local resizedTextures = {}
+  local resizedSelector = MaterialCompiler.derivedTextureBank(
+    resized,
+    texels,
+    nil,
+    palette.name,
+    decoder.palette,
+    resizedTextures,
+    { pairs = pairMemo }
+  )
+  Assert.isTrue(resizedSelector.file ~= first.file, "equal byte length with different dimensions is a different decode")
+
+  local formatA = {}
+  for key, value in pairs(opaque) do
+    formatA[key] = value
+  end
+  formatA.formatRaw, formatA.width, formatA.height = 1, 8, 8
+  local formatB = {}
+  for key, value in pairs(formatA) do
+    formatB[key] = value
+  end
+  formatB.formatRaw = 4
+  local formatTexels = string.rep(string.char(0x11), 64)
+  local formatPalette = string.rep(string.char(0x1F, 0), 256)
+  local formatATextures = {}
+  local formatASelector = MaterialCompiler.derivedTextureBank(
+    formatA,
+    formatTexels,
+    nil,
+    palette.name,
+    formatPalette,
+    formatATextures,
+    { pairs = pairMemo }
+  )
+  local formatBTextures = {}
+  local formatBSelector = MaterialCompiler.derivedTextureBank(
+    formatB,
+    formatTexels,
+    nil,
+    palette.name,
+    formatPalette,
+    formatBTextures,
+    { pairs = pairMemo }
+  )
+  Assert.isTrue(
+    formatBSelector.file ~= formatASelector.file,
+    "the same dimensions and byte length with a different format is a different decode"
+  )
+end
+
+-- Base materials and pattern variants share one real accumulator and memo.
+-- Each distinct effective pair decodes once, every selector is backed by bytes
+-- in each output scope, and reusing the memo never relies on stringified table
+-- identities.
+function T.compile_scope_reuses_pairs_without_losing_emitted_members()
+  local pack = twoPalettePack()
+  local textures, independent, pairs = {}, {}, {}
+  local scratch = TextureDecoder.newScratch()
+  local decodeInto = TextureDecoder.decodeInto
+  local decodes = 0
+  TextureDecoder.decodeInto = function(...)
+    decodes = decodes + 1
+    return decodeInto(...)
+  end
+  local ok, failure = xpcall(function()
+    local base = MaterialCompiler.compile({
+      { index = 0, name = "base", textureName = "t", paletteName = "p1" },
+    }, pack, { textures = textures, pairs = pairs, scratch = scratch })
+    Assert.equal(countKeys(textures), 1, "base compilation writes into the caller's accumulator")
+    local baseKey = assert(base.materials[1].texture.file:match("([^/]+)%.g4tx$"))
+    Assert.isTrue(textures[baseKey] ~= nil, "the base selector has emitted bytes")
+
+    local variant = MaterialCompiler.resolveTexture(
+      { name = "same", textureName = "t", paletteName = "p1" },
+      pack,
+      textures,
+      nil,
+      { pairs = pairs, scratch = scratch }
+    )
+    Assert.equal(variant.texture.file, base.materials[1].texture.file, "the variant joins the base pair")
+    Assert.equal(decodes, 1, "an overlapping variant does not decode the base pair again")
+
+    MaterialCompiler.resolveTexture(
+      { name = "other-palette", textureName = "t", paletteName = "p2" },
+      pack,
+      textures,
+      nil,
+      { pairs = pairs, scratch = scratch }
+    )
+    Assert.equal(decodes, 2, "a distinct effective pair decodes once")
+    Assert.equal(countKeys(textures), 2, "both referenced pairs are emitted")
+
+    local direct = MaterialCompiler.resolveTexture(
+      { name = "direct", textureName = "d" },
+      pack,
+      textures,
+      nil,
+      { pairs = pairs, scratch = scratch }
+    )
+    Assert.equal(direct.texture.textureName, "d", "a differently named pair resolves independently")
+    Assert.equal(decodes, 3, "the differently named effective pair decodes once")
+    Assert.equal(countKeys(textures), 3, "every referenced selector has emitted bytes")
+
+    MaterialCompiler.compile({
+      { index = 0, name = "independent", textureName = "t", paletteName = "p1" },
+    }, pack, { textures = independent, pairs = pairs, scratch = scratch })
+    Assert.equal(decodes, 3, "an independent output scope reuses decoded pair bytes")
+    Assert.equal(countKeys(independent), 1, "the independent selector is backed by its own emitted member")
+    Assert.equal(independent[baseKey], textures[baseKey], "the emitted member is the same immutable content")
+  end, debug.traceback)
+  TextureDecoder.decodeInto = decodeInto
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 return { tests = T }

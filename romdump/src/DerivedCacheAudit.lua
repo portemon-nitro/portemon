@@ -17,18 +17,33 @@ local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local DerivedCacheAudit = {}
 
 local function validateBinaryMember(cacheFs, path)
-  local bytes = cacheFs:read(path)
-  if type(bytes) ~= "string" then
-    return false, path .. " is absent or unreadable"
-  end
+  local validator
   if path:sub(-5) == ".g4im" then
-    RasterImageFormat.read(bytes)
+    validator = RasterImageFormat.view
   elseif path:sub(-5) == ".g4tx" then
-    NativeTextureBank.read(bytes)
+    validator = NativeTextureBank.view
   elseif path:sub(-5) == ".g4gx" then
-    NativeGxFormat.read(bytes)
+    validator = NativeGxFormat.view
   else
     return true
+  end
+  local reference = cacheFs:resolveAsset(path)
+  if reference == nil then
+    return false, path .. " is absent or unreadable"
+  end
+  local acquired, data = pcall(cacheFs.readData, cacheFs, path)
+  if not acquired then
+    error(data, 0)
+  end
+  if type(data) ~= "userdata" then
+    return false, path .. " is absent or unreadable"
+  end
+  local validated, failure = pcall(validator, data)
+  if reference.method ~= 0 then
+    data:release()
+  end
+  if not validated then
+    error(failure, 0)
   end
   return true
 end
@@ -45,8 +60,10 @@ local function validateBinaryMembers(cacheFs)
         if info and info.type == "directory" then
           pending[#pending + 1] = path
         elseif info and info.type == "file" then
-          local ok, failure = pcall(validateBinaryMember, cacheFs, path)
+          local ok, valid, failure = pcall(validateBinaryMember, cacheFs, path)
           if not ok then
+            return false, path .. ": " .. tostring(valid)
+          elseif not valid then
             return false, tostring(failure)
           end
         end
@@ -62,7 +79,10 @@ end
 ---@param plans ArtifactJobs.Plans complete published inventory for that exact identity
 ---@return boolean, string|nil
 function DerivedCacheAudit.isAvailable(cacheFs, facts, identity, plans)
-  assert(cacheFs and cacheFs.read and cacheFs.loadLua, "DerivedCacheAudit requires a generated reader")
+  assert(
+    cacheFs and cacheFs.readData and cacheFs.resolveAsset and cacheFs.loadLua,
+    "DerivedCacheAudit requires a generated reader"
+  )
   assert(type(facts) == "table" and type(facts.records) == "table", "DerivedCacheAudit requires the committed facts")
   assert(type(identity) == "table", "DerivedCacheAudit requires the current generation identity")
   local generationId = identity.generationId

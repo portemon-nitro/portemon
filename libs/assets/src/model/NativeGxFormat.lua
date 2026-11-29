@@ -134,6 +134,67 @@ assert(components == VERTEX_COMPONENTS, "G4GX vertex stride follows VertexFormat
 ---@class NativeGxFormat.ViewBank : NativeGxFormat.Bank
 ---@field draws NativeGxFormat.ViewDraw[]
 
+local function isFinite(value)
+  return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
+end
+
+local function validateVertices(reader, vertexOffset, vertexCount, drawIndex)
+  assert(ffi.abi("le"), "G4GX validation requires a little-endian host")
+  local pointer = reader:view(vertexOffset, vertexCount * VERTEX_STRIDE, "prepared draw vertices"):pointer()
+  local floats = ffi.cast("const float *", pointer)
+  for vertexIndex = 0, vertexCount - 1 do
+    local base = vertexIndex * VERTEX_COMPONENTS
+    for component = 0, VERTEX_COMPONENTS - 1 do
+      local value = tonumber(floats[base + component])
+      if not isFinite(value) then
+        finite(value, string.format("draw %d vertex %d component %d", drawIndex, vertexIndex, component))
+      end
+    end
+    for component = 8, 11 do
+      local value = tonumber(floats[base + component])
+      if value < 0 or value > 1 then
+        fail(
+          "NATIVE_GX_BAD_FIELD",
+          string.format(
+            "draw %d vertex %d color component %d must be normalized to 0..1",
+            drawIndex,
+            vertexIndex,
+            component - 8
+          ),
+          { drawIndex = drawIndex, vertexIndex = vertexIndex, component = component - 8 }
+        )
+      end
+    end
+    local colorSource = tonumber(floats[base + 12])
+    if colorSource ~= 0 and colorSource ~= 1 and colorSource ~= 2 then
+      fail(
+        "NATIVE_GX_BAD_FIELD",
+        string.format("draw %d vertex %d color source must be 0, 1 or 2", drawIndex, vertexIndex),
+        { drawIndex = drawIndex, vertexIndex = vertexIndex, colorSource = colorSource }
+      )
+    end
+  end
+end
+
+local function validateBounds(draw, drawIndex)
+  for _, axis in ipairs({ "X", "Y", "Z" }) do
+    local minimum, maximum = draw["min" .. axis], draw["max" .. axis]
+    local center = draw["center" .. axis]
+    if minimum > maximum then
+      fail("NATIVE_GX_BAD_FIELD", "draw " .. drawIndex .. " has reversed " .. axis .. " bounds", {
+        drawIndex = drawIndex,
+        axis = axis,
+      })
+    end
+    if center < minimum or center > maximum then
+      fail("NATIVE_GX_BAD_FIELD", "draw " .. drawIndex .. " center lies outside its " .. axis .. " bounds", {
+        drawIndex = drawIndex,
+        axis = axis,
+      })
+    end
+  end
+end
+
 ---@param record { draws: NativeGxFormat.Draw[] }
 ---@return string
 function NativeGxFormat.encode(record)
@@ -178,6 +239,8 @@ function NativeGxFormat.encode(record)
     for _, name in ipairs(BOUNDS) do
       item[name] = finite(draw[name], name)
     end
+    validateBounds(item, index - 1)
+    validateVertices(BinaryReader.new(item.vertices, "prepared draw vertices"), 0, vertexCount, index - 1)
     prepared[index] = item
   end
   local chunks = { MAGIC, u16(VERSION), u16(0) }
@@ -234,10 +297,12 @@ local function validatePayload(
   indexLength,
   vertexCount,
   indexCount,
-  indexWidth
+  indexWidth,
+  drawIndex
 )
   reader:assertRange(vertexOffset, vertexLength, "prepared draw vertices")
   reader:assertRange(indexOffset, indexLength, "prepared draw indices")
+  validateVertices(reader, vertexOffset, vertexCount, drawIndex)
   if indexCount % 3 ~= 0 then
     fail("NATIVE_GX_BAD_LENGTH", "prepared draw index count is not triangular", { indexCount = indexCount })
   end
@@ -320,7 +385,17 @@ local function parse(reader, borrowed)
     if vertexOffset + vertexLength > indexOffset or indexOffset + indexLength > length then
       fail("NATIVE_GX_BAD_LENGTH", "prepared draw payload exceeds the bank", { drawIndex = index - 1 })
     end
-    validatePayload(reader, vertexOffset, vertexLength, indexOffset, indexLength, vertexCount, indexCount, indexWidth)
+    validatePayload(
+      reader,
+      vertexOffset,
+      vertexLength,
+      indexOffset,
+      indexLength,
+      vertexCount,
+      indexCount,
+      indexWidth,
+      index - 1
+    )
     local draw = {
       vertexCount = vertexCount,
       indexCount = indexCount,
@@ -334,6 +409,7 @@ local function parse(reader, borrowed)
     for boundsIndex, name in ipairs(BOUNDS) do
       draw[name] = finite(readF64(reader, at + 20 + (boundsIndex - 1) * 8), name)
     end
+    validateBounds(draw, index - 1)
     draws[index] = draw
     previousEnd = align4(indexOffset + indexLength)
     if previousEnd > length then

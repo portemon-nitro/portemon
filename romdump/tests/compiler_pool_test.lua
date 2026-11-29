@@ -502,6 +502,119 @@ function T.dispatch_failure_joins_started_workers()
   end
 end
 
+-- Shared publication keeps one committed body for equal logical content even
+-- when valid DEFLATE encodings differ. It compares the logical bytes once,
+-- without the obsolete PNG-era semantic pass, and contradictory transport
+-- metadata cannot be hidden by a byte-identical fast path.
+function T.shared_reconciliation_compares_different_encodings_once_and_rejects_bad_metadata()
+  local CompilerPool = requirePool()
+  local ArtifactState = require("romdump.src.build.ArtifactState")
+  local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
+  local host = newThreadHost(2)
+  host.love.data = hostLove.data
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "shared-encoding-generation"
+  local path = "data/generated/geometry/shared-encoding"
+  local text = string.rep("shared-content-0123456789\n", 256)
+  local firstBody, secondBody
+  local function entryAtLevel(level)
+    local logical = assert(hostLove.data.newByteData(text))
+    local body = assert(hostLove.data.compress("data", "deflate", logical, level))
+    logical:release()
+    return {
+      path = path,
+      sourceId = "base:" .. generation,
+      contentId = generation .. "\0" .. path,
+      size = #text,
+      method = 8,
+      body = body,
+      unsignedCrc32 = SnapshotArchive.crc32(text),
+      compressedSha256 = CompressedCacheFixture.sha256(body),
+    }
+  end
+  local function commit(key, entry)
+    return pool:_commitArtifact({
+      versionId = "heartgold",
+      generationId = generation,
+      epoch = 1,
+      kind = "map",
+      key = key,
+      dependencies = {},
+    }, {
+      marker = "ready-" .. key,
+      sharedPaths = { path },
+      entries = { entry },
+    })
+  end
+  local ok, failure = xpcall(function()
+    withLove(host.love, function()
+      pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+      pool.sourceSettledQuery = function()
+        return false
+      end
+      local first = entryAtLevel(1)
+      firstBody = first.body
+      commit("80", first)
+      local committed = assert(pool:cacheFs():resolveAsset(path))
+      Assert.isTrue(committed.body == first.body, "the first encoding remains authoritative")
+
+      local second = entryAtLevel(9)
+      secondBody = second.body
+      Assert.isTrue(
+        second.body:getString() ~= first.body:getString(),
+        "the fixture uses distinct valid DEFLATE encodings"
+      )
+      Assert.equal(second.size, committed.size, "logical sizes agree")
+      Assert.equal(second.unsignedCrc32, committed.unsignedCrc32, "logical CRCs agree")
+      local firstLogical = ResidentCache.readBlob(committed)
+      local secondLogical = ResidentCache.readBlob(second)
+      Assert.equal(
+        firstLogical:getString(),
+        secondLogical:getString(),
+        "both encodings materialize the same logical bytes"
+      )
+      firstLogical:release()
+      secondLogical:release()
+      local compared, commitFailure = pcall(commit, "81", second)
+      Assert.isTrue(compared, "equal logical content commits across encodings: " .. tostring(commitFailure))
+      Assert.isTrue(pool:cacheFs():resolveAsset(path) == committed, "equal content retains the first committed body")
+      local facts = assert(pool:artifactFacts())
+      Assert.deepEqual(assert(ArtifactState.read(facts, "map", "80")).files, { path }, "the first fact shares the body")
+      Assert.deepEqual(
+        assert(ArtifactState.read(facts, "map", "81")).files,
+        { path },
+        "the second fact shares the body"
+      )
+
+      local contradictory = {}
+      for key, value in pairs(second) do
+        contradictory[key] = value
+      end
+      contradictory.size = contradictory.size + 1
+      local rejected, conflict = pcall(commit, "82", contradictory)
+      Assert.isFalse(rejected, "contradictory logical metadata is not accepted as identical content")
+      Assert.isTrue(
+        tostring(conflict):find("PREPARED_SHARED_CONFLICT", 1, true) ~= nil,
+        "the metadata contradiction names the shared-content conflict: " .. tostring(conflict)
+      )
+      Assert.isTrue(pool:cacheFs():resolveAsset(path) == committed, "a contradiction preserves the committed body")
+      Assert.isNil(ArtifactState.read(facts, "map", "82"), "a contradictory artifact publishes no fact")
+    end)
+  end, debug.traceback)
+  pcall(pool.shutdown, pool)
+  if secondBody ~= nil then
+    secondBody:release()
+  end
+  if firstBody ~= nil then
+    firstBody:release()
+  end
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 -- Two artifacts may declare one shared payload: the controller reconciles it
 -- at commit, reuses the committed bytes for an identical declaration, and
 -- refuses the whole artifact when its bytes contradict them.
@@ -3233,6 +3346,137 @@ function T.boot_hold_release_refuses_stale_epoch()
     pool:shutdown()
   end)
 end
+-- Loader-expanded source borrowers retire like any other clean idle VM. The
+-- stop itself closes the borrowed context; if the sweep settles while that
+-- exit is in progress, the release round waits for the join instead of sending
+-- an unacknowledgeable close command. Ordinary workers remain usable first.
+function T.loader_source_borrowers_retire_before_an_unsettled_sweep_finishes()
+  local CompilerPool = requirePool()
+  local GameVersion = require("romdump.src.source.GameVersion")
+  local hostLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
+  local host = newThreadHost(4)
+  host.love.data = hostLove.data
+  local pool = selectedInteractivePool(host, "loader-borrower-retirement-generation")
+  local generation = "loader-borrower-retirement-generation"
+  local settled = false
+  local function request(keys, priority)
+    withLove(host.love, function()
+      for _, key in ipairs(keys) do
+        pool:request(activityMapJob(generation, key, tonumber(key), priority or 100))
+      end
+      pool:update()
+    end)
+  end
+  local function borrow(workerId, dispatched)
+    reportSourceNeeded(host, workerId, dispatched, 1, generation)
+    withLove(host.love, function()
+      pool:update()
+    end)
+    assertSharedSupply(findSupply(drainMessages(host, workerId)), "synthetic-offered-source", "worker " .. workerId)
+    Assert.isTrue(pool.sourceBorrowers[workerId] == true, "the live worker owns a source borrow")
+  end
+  local function finish(workerId, dispatched)
+    pushPrepared(host, workerId, 1, generation, dispatched.key, dispatched.dispatchId, pool:cacheFs())
+    withLove(host.love, function()
+      pool:update(math.huge)
+    end)
+  end
+  local ok, failure = xpcall(function()
+    withLove(host.love, function()
+      local info = GameVersion.info("heartgold")
+      local buffer = hostLove.data.newByteData("synthetic-offered-source")
+      Assert.isTrue(
+        pool:offerSource(1, buffer, { versionId = "heartgold", romSha1 = info.sha1 }),
+        "the source offer is accepted"
+      )
+      pool.sourceSettledQuery = function()
+        return settled
+      end
+      pool:setLoading(true)
+      request({ "60", "61", "62" })
+      Assert.equal(pool:workerSlotCount(), 3, "loader demand creates three physical workers")
+      local dispatched = {}
+      for workerId = 1, 3 do
+        dispatched[workerId] = dispatchedJob(host, workerId)
+      end
+      for workerId = 1, 3 do
+        borrow(workerId, dispatched[workerId])
+      end
+
+      pool:setLoading(false)
+      Assert.equal(pool:occupancyLimit(), 2, "loader exit restores ordinary admission")
+      finish(3, dispatched[3])
+      Assert.equal(host.threads[3].stopRequests, 1, "the idle excess source borrower receives a clean stop")
+      Assert.isNil(closeMessage(drainMessages(host, 3)), "retirement does not send a second close protocol")
+      pool:update()
+      Assert.equal(host.threads[3].waits, 1, "the excess borrower joins before the sweep settles")
+      Assert.equal(pool:workerSlotCount(), 2, "only ordinary workers remain")
+      Assert.isNil(pool.sourceBorrowers[3], "joined exit ends borrower ownership")
+      finish(1, dispatched[1])
+      finish(2, dispatched[2])
+      Assert.equal(pool:status("map:60"), "ready", "the first ordinary job settles")
+      Assert.equal(pool:status("map:61"), "ready", "the second ordinary job settles")
+
+      Assert.equal(host.threads[1].stopRequests, 0, "the first ordinary worker is not retiring")
+      Assert.equal(host.threads[2].stopRequests, 0, "the second ordinary worker is not retiring")
+      Assert.equal(observeActivity(host, pool), "idle", "ordinary workers are idle before new demand")
+      request({ "63", "64" }, 0)
+      Assert.equal(pool:status("map:63"), "running", "required ordinary demand dispatches")
+      Assert.equal(pool:status("map:64"), "running", "the second required ordinary demand dispatches")
+      local ordinaryA = assert(host.inputs[1]:pop(), "ordinary worker one received no job")
+      local ordinaryB = assert(host.inputs[2]:pop(), "ordinary worker two received no job")
+      borrow(1, ordinaryA)
+      borrow(2, ordinaryB)
+      finish(1, ordinaryA)
+      finish(2, ordinaryB)
+      Assert.equal(pool:status("map:63"), "ready", "the first ordinary worker remains usable")
+      Assert.equal(pool:status("map:64"), "ready", "the second ordinary worker remains usable")
+
+      pool:setLoading(true)
+      request({ "65", "66", "67" })
+      local expandedA = assert(host.inputs[1]:pop(), "expanded worker one received no job")
+      local expandedB = assert(host.inputs[2]:pop(), "expanded worker two received no job")
+      local excess = assert(host.inputs[4]:pop(), "expanded excess worker received no job")
+      borrow(1, expandedA)
+      borrow(2, expandedB)
+      borrow(4, excess)
+      pool:setLoading(false)
+      finish(4, excess)
+      Assert.equal(host.threads[4].stopRequests, 1, "the second excess borrower also retires cleanly")
+
+      settled = true
+      pushPrepared(host, 1, 1, generation, "65", expandedA.dispatchId, pool:cacheFs())
+      pushPrepared(host, 2, 1, generation, "66", expandedB.dispatchId, pool:cacheFs())
+      pool:update(math.huge)
+      Assert.equal(host.threads[4].waits, 1, "the release round accepts joined exit as closure")
+      Assert.isNil(pool.sourceBorrowers[4], "the stopping borrower leaves the release round on join")
+      Assert.isNil(pool.sourceReleaseWait[4], "joined exit clears release waiting ownership")
+      Assert.isNil(
+        closeMessage(drainMessages(host, 4)),
+        "a stopping borrower is never sent a close it cannot acknowledge"
+      )
+      Assert.isTrue(pool.sharedSource ~= nil, "ordinary borrower acknowledgements still pin the shared source")
+      local closeA =
+        assert(closeMessage(drainMessages(host, 1)), "the first ordinary borrower receives the release close")
+      local closeB =
+        assert(closeMessage(drainMessages(host, 2)), "the second ordinary borrower receives the release close")
+      host.channels[1]:push({ status = "context-closed", workerId = 1, closeToken = closeA.closeToken })
+      host.channels[1]:push({ status = "context-closed", workerId = 2, closeToken = closeB.closeToken })
+      pool:update()
+      Assert.isNil(pool.sharedSource, "the final acknowledgement releases the shared source")
+      Assert.equal(pool:workerSlotCount(), 2, "acknowledged ordinary workers remain owned until their stops join")
+      pool:update()
+      Assert.equal(pool:workerSlotCount(), 0, "settled sweep retirement joins every remaining VM")
+      Assert.equal(pool:status("map:65"), "ready", "the release race does not lose prepared work")
+      Assert.equal(pool:status("map:66"), "ready", "both ordinary results stay published")
+    end)
+  end, debug.traceback)
+  pcall(pool.shutdown, pool)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 -- Loader capacity grows lazily across urgency lanes. Busy over-cap workers
 -- finish before excess slots retire, and no prepared result becomes visible
 -- before its terminal completion is accepted.
@@ -3378,6 +3622,107 @@ function T.loader_presentation_fills_every_free_worker_across_urgency_lanes()
     )
     Assert.equal(host.threads[1].waits, 1, "the first ordinary worker joins once")
     Assert.equal(host.threads[2].waits, 1, "the second ordinary worker joins once")
+  end)
+  pool:shutdown()
+end
+
+-- Loader exit retires only the surplus idle workers in one pump: with four
+-- idle workers and an unsettled sweep, exactly the two highest-numbered
+-- workers stop while the ordinary pair stays available for reuse without
+-- fresh VMs. Settling the sweep afterwards retires the remaining pair.
+function T.loader_exit_retires_only_the_surplus_idle_workers()
+  local CompilerPool = requirePool()
+  local host = newThreadHost(5)
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "interactive", developmentRepositoryRoot = "/checkout" })
+  end))
+  local generation = "loader-exit-surplus-generation"
+  local function job(key)
+    return {
+      generationId = generation,
+      epoch = 1,
+      versionId = "heartgold",
+      kind = "map",
+      key = key,
+      jobKey = "map:" .. key,
+      priority = 0,
+      sizeClass = "normal",
+      dependencies = {},
+      payload = { mapId = tonumber(key) },
+    }
+  end
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    pool:setLoading(true)
+    for index = 1, 4 do
+      pool:request(job(tostring(60000 + index)))
+    end
+    pool:update()
+    Assert.equal(#host.threads, 4, "loader demand owns four compiler VMs")
+    local messages = {}
+    for workerId = 1, 4 do
+      messages[workerId] = dispatchedJob(host, workerId)
+    end
+    local function fail(workerId)
+      local message = messages[workerId]
+      host.channels[1]:push({
+        workerId = workerId,
+        epoch = 1,
+        generationId = generation,
+        kind = message.kind,
+        key = message.key,
+        jobKey = message.jobKey,
+        dispatchId = message.dispatchId,
+        status = "failed",
+      })
+    end
+    pool.sourceSettledQuery = function()
+      return false
+    end
+    pool:setLoading(false)
+    Assert.equal(pool:occupancyLimit(), 2, "leaving the loader restores the ordinary bound")
+    for workerId = 1, 4 do
+      fail(workerId)
+    end
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 4, "retirees stay owned until their exits are observed")
+    Assert.equal(host.threads[4].stopRequests, 1, "the highest idle excess worker stops")
+    Assert.equal(host.threads[3].stopRequests, 1, "only the second excess worker stops")
+    Assert.equal(host.threads[2].stopRequests, 0, "the second ordinary worker is retained")
+    Assert.equal(host.threads[1].stopRequests, 0, "the first ordinary worker is retained")
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 2, "exactly the surplus pair leaves")
+    Assert.equal(host.threads[4].waits, 1, "the highest retiree joins once")
+    Assert.equal(host.threads[3].waits, 1, "the second retiree joins once")
+    Assert.equal(host.threads[2].waits, 0, "the retained ordinary worker never joins")
+    Assert.equal(host.threads[1].waits, 0, "the first ordinary worker never joins")
+    Assert.equal(#host.threads, 4, "retirement allocates no fresh VMs")
+    pool:request(job("60010"))
+    pool:request(job("60011"))
+    pool:update()
+    Assert.equal(pool:status("map:60010"), "running", "retained workers reuse for ordinary demand")
+    Assert.equal(pool:status("map:60011"), "running", "the ordinary pair serves new demand")
+    Assert.equal(#host.threads, 4, "reuse allocates no fresh VMs")
+    local resumed = {}
+    resumed[1] = dispatchedJob(host, 1)
+    resumed[2] = dispatchedJob(host, 2)
+    Assert.equal(resumed[1].jobKey, "map:60010", "the first retained worker takes new work")
+    Assert.equal(resumed[2].jobKey, "map:60011", "the second retained worker takes new work")
+    messages[1] = resumed[1]
+    messages[2] = resumed[2]
+    pool.sourceSettledQuery = function()
+      return true
+    end
+    for workerId = 1, 2 do
+      fail(workerId)
+    end
+    pool:update()
+    Assert.equal(host.threads[1].stopRequests, 1, "settlement stops the first retained worker")
+    Assert.equal(host.threads[2].stopRequests, 1, "settlement stops the second retained worker")
+    pool:update()
+    Assert.equal(pool:workerSlotCount(), 0, "a settled sweep owns no compiler VMs")
+    Assert.equal(host.threads[1].waits, 1, "the first retained worker joins once")
+    Assert.equal(host.threads[2].waits, 1, "the second retained worker joins once")
   end)
   pool:shutdown()
 end
@@ -3705,6 +4050,50 @@ function T.corrupt_managed_source_never_falls_back_to_the_legacy_binding()
     end
     Assert.equal(table.concat(hex), fixture.cart.sha1)
   end)
+end
+
+-- Idle selection is bounded by currently owned workers, not by every numeric
+-- identity the process has ever issued. Sparse live maps stay sparse after
+-- repeated retirements and respawns.
+function T.idle_worker_selection_scans_live_identity_state_only()
+  local CompilerPool = requirePool()
+  local host = newThreadHost(2)
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "interactive" })
+  end))
+  local worker = {
+    id = 99999,
+    started = true,
+    joined = false,
+    stopping = false,
+    slot = nil,
+    srcCloseToken = nil,
+    closeSent = false,
+    closeAcked = false,
+    input = { push = function() end },
+    thread = {
+      isRunning = function()
+        return true
+      end,
+      wait = function() end,
+      getError = function() end,
+    },
+  }
+  local reads = 0
+  pool.nextWorkerId = 100000
+  pool.workerLimit = 1
+  pool.workers = setmetatable({ [worker.id] = worker }, {
+    __index = function()
+      reads = reads + 1
+      return nil
+    end,
+  })
+  local selected = withLove(host.love, function()
+    return pool:_idleWorkerFor()
+  end)
+  Assert.isTrue(selected == worker, "the live idle worker is selected")
+  Assert.isTrue(reads <= 1, "selection does not probe retired numeric identities")
+  pool:shutdown()
 end
 
 return { tests = T }
