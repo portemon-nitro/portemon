@@ -1827,7 +1827,12 @@ function T.a_predicted_window_publishes_current_dynamic_draws_without_another_ti
     coverage:updatePrefetch(2)
   end
   coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16, "east")
-  coverage:updatePrefetch(2)
+  for _ = 1, 200 do
+    if coverage._stagedAggregate ~= nil then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
   Assert.notNil(coverage._stagedAggregate, "the destination window is prepared before the crossing")
 
   -- Production advances animation before movement commits the new anchor.

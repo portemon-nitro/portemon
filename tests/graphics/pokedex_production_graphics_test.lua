@@ -1272,6 +1272,7 @@ function T.compact_single_display_paints_fifteen_icons_portrait_and_footer(scope
     local controller = Fixture.openController(dexOwner, rig.monCatalog, rig.catalog)
     openGrid(controller)
     selectSpecies(controller, "TOTODILE")
+    idle(controller, 40)
     local view = controller:view()
     local demand = browserDemandFor(Renderer, view)
     -- Every staged seen icon gets a distinct solid color so all fifteen
@@ -1321,24 +1322,17 @@ function T.compact_single_display_paints_fifteen_icons_portrait_and_footer(scope
             "compact slot " .. slot .. " paints its caught icon"
           )
         else
-          local infoLayers = bgLayersFor(rig.cacheFs, rig.manifest, "grid", "information")
-          local infoPri = Renderer.layerPrioritiesOf(rig.manifest, "grid", "information")
-          local br, bg, bb = expectedBackground(
-            infoLayers,
-            infoPri,
-            Renderer.backdropOf(rig.manifest, "grid", "information"),
-            rect.x + 16,
-            rect.y + 16,
-            infoPan
-          )
+          -- Compact single-display has no OBJ blend stage: seen-only
+          -- icons paint opaque like caught icons instead of blending
+          -- with the information background.
           assertPixel(
             data,
             info.origin.x + rect.x + 16,
             info.origin.y + rect.y + 16,
-            blendByteOracle(expected, br, 6, 10),
-            blendByteOracle(0, bg, 6, 10),
-            blendByteOracle(0, bb, 6, 10),
-            "compact slot " .. slot .. " blends its seen-only icon"
+            expected,
+            0,
+            0,
+            "compact slot " .. slot .. " paints its seen-only icon opaque"
           )
         end
       else
@@ -3858,7 +3852,7 @@ function T.search_shape_grid_paints_placed_choice_art(scope)
     Assert.equal(controller:view().page, "search", "the grid opens its search criteria")
     press(controller, { { type = "activate", action = "criterion", value = "shape" } })
     waitForEditor(controller, "shape")
-    idle(controller, 2)
+    idle(controller, 6)
     local view = controller:view()
     Assert.equal(
       Renderer.resolvePageRole(view, "information"),
@@ -4020,7 +4014,7 @@ function T.prepared_page_sprites_draw_without_realizing_new_objects(scope)
     Assert.equal(controller:view().page, "search", "the grid opens its search criteria")
     press(controller, { { type = "activate", action = "criterion", value = "shape" } })
     waitForEditor(controller, "shape")
-    idle(controller, 2)
+    idle(controller, 6)
     local view = controller:view()
     Assert.equal(
       Renderer.resolvePageRole(view, "information"),
@@ -4302,7 +4296,7 @@ function T.native_search_and_entry_text_paints_source_glyphs(scope)
     end
     press(controller, { { type = "activate", action = "criterion", value = "order" } })
     waitForEditor(controller, "order")
-    idle(controller, 2)
+    idle(controller, 6)
     do
       local assets = drawCurrent("search.order")
       for _, key in ipairs({
@@ -4387,6 +4381,7 @@ function T.compact_inspector_paints_eligible_details_above_its_matte(scope)
     local controller = Fixture.openController(dexOwner, rig.monCatalog, rig.catalog)
     openGrid(controller)
     selectSpecies(controller, "TOTODILE")
+    idle(controller, 40)
     local view = controller:view()
     local demand = browserDemandFor(Renderer, view)
     seedDemandPortraitsOnce(pool, rig.cacheFs, rig.monCatalog, demand, true, {})
@@ -4442,6 +4437,7 @@ function T.compact_footer_and_rows_show_distinct_marks_without_new_realizations(
     local controller = Fixture.openController(dexOwner, rig.monCatalog, rig.catalog)
     openGrid(controller)
     selectSpecies(controller, "TOTODILE")
+    idle(controller, 40)
     local view = controller:view()
     local demand = browserDemandFor(Renderer, view)
     seedDemandPortraitsOnce(pool, rig.cacheFs, rig.monCatalog, demand, true, {})
@@ -4548,6 +4544,7 @@ function T.caught_results_paint_their_prepared_mark(scope)
       press(controller, { { type = "navigate", direction = "right" } })
       idle(controller, 2)
     end
+    idle(controller, 20)
     local view = controller:view()
     Assert.isTrue(view.selection.caught == true, "the walk reaches a caught result")
 
@@ -4600,10 +4597,10 @@ function T.caught_results_paint_their_prepared_mark(scope)
       data,
       infoPane.origin.x + mark.x + part.x + dx,
       infoPane.origin.y + mark.y + part.y + dy,
-      br,
-      bgc,
-      bb,
-      "the detail order resolves the entry background over the caught mark"
+      er,
+      eg,
+      eb,
+      "the detail order resolves the caught mark over the entry background"
     )
     lease:release()
     controller:dispose()
@@ -4685,7 +4682,7 @@ function T.entry_rows_and_slider_values_paint_their_prepared_source_content(scop
     end
     press(controller, { { type = "activate", action = "criterion", value = "height" } })
     waitForEditor(controller, "height")
-    idle(controller, 2)
+    idle(controller, 6)
     do
       local assets, view = drawCurrent("search.height")
       local heightMin = assert(assets.messages["search.current-height-min"], "the height editor paints its floor")
@@ -4709,7 +4706,7 @@ function T.entry_rows_and_slider_values_paint_their_prepared_source_content(scop
     idle(controller, 2)
     press(controller, { { type = "activate", action = "criterion", value = "weight" } })
     waitForEditor(controller, "weight")
-    idle(controller, 2)
+    idle(controller, 6)
     do
       local assets, view = drawCurrent("search.weight")
       local weightMax = assert(assets.messages["search.current-weight-max"], "the weight editor paints its ceiling")

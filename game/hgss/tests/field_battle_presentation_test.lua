@@ -3445,6 +3445,7 @@ local function ballFragment(runtime, request, item)
   if type(options) ~= "table" or type(options.actors) ~= "table" then
     return nil
   end
+  local fallback = nil
   for _, entry in ipairs(options.actors) do
     for _, choice in ipairs(entry.choices or {}) do
       if
@@ -3453,11 +3454,21 @@ local function ballFragment(runtime, request, item)
         and type(choice.choice.payload) == "table"
         and choice.choice.payload.item == item
       then
-        return choice.choice
+        local target = choice.choice.payload.target
+        local targetId = type(target) == "table" and target.combatant or nil
+        -- Balls catch foes, never the thrower's own side: prefer a
+        -- non-self target so an ally holder listed first never captures
+        -- the lead instead of the wild foe.
+        if targetId ~= nil and targetId ~= entry.combatant then
+          return choice.choice
+        end
+        if fallback == nil then
+          fallback = choice.choice
+        end
       end
     end
   end
-  return nil
+  return fallback
 end
 
 -- Answers open kernel decisions and acknowledges narration pages until

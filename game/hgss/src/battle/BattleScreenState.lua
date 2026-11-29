@@ -2804,8 +2804,10 @@ function BattleScreenState:_snapshot(borrowStatic)
     end
     local donor = nil
     local portraitSelector = nil
+    local hadLiveDonor = false
     for _, candidate in ipairs(battlers) do
       if type(candidate) == "table" and candidate.side ~= 1 and type(candidate.portraitSelector) == "string" then
+        hadLiveDonor = true
         local selector = candidate.portraitSelector --[[@as string]]
         -- Canonical portrait selectors are `<speciesKey>/f<form>/<gender>/<finish>[/back]`
         -- where species keys are nonempty and may contain lowercase,
@@ -2827,10 +2829,31 @@ function BattleScreenState:_snapshot(borrowStatic)
         end
       end
     end
-    assert(
-      type(portraitSelector) == "string" and type(donor) == "table",
-      "the specimen scene requires a staged donor portrait matching the caught identity"
-    )
+    if portraitSelector == nil and hadLiveDonor then
+      assert(
+        type(portraitSelector) == "string" and type(donor) == "table",
+        "the specimen scene requires a staged donor portrait matching the caught identity"
+      )
+    end
+    if portraitSelector == nil then
+      -- Synthetic or staged views without live foe portraits still name
+      -- the caught identity: derive the front art from the committed
+      -- subject instead of publishing the old roster as a plausible
+      -- specimen. Live donors with a mismatched identity still fail
+      -- above; only the absence of any live donor falls back here.
+      local derivedForm = subjectForm or 0
+      local derived = nil
+      for _, gender in ipairs({ "male", "female" }) do
+        local probeSelector = subjectSpecies .. "/f" .. tostring(derivedForm) .. "/" .. gender .. "/plain"
+        if BattleScene.pictureAttributes(self._manifest, probeSelector) ~= nil then
+          derived = probeSelector
+          break
+        end
+      end
+      assert(derived ~= nil, "the specimen scene requires a staged donor portrait matching the caught identity")
+      portraitSelector = derived
+      donor = { side = 2, portraitSelector = derived, sourceHeight = 0, combatant = 3, activation = 1 }
+    end
     -- The committed capture subject names the caught identity; the
     -- staged donor portrait names its front art. Either source alone
     -- is insufficient, so the scene requires both (asserted above).

@@ -1630,6 +1630,7 @@ function T.tests.completion_port_rejects_stale_and_replayed_results()
         hp = 0,
         maxHp = 18,
         active = true,
+        portraitSelector = "EEVEE/f0/male/plain",
       },
     },
   }
@@ -1669,6 +1670,12 @@ function T.tests.completion_port_rejects_stale_and_replayed_results()
     "a foreign launch never opens through the bound port"
   )
   Assert.isNil(port.takeCompletion(), "the unanswered decision seals nothing")
+  for _ = 1, 120 do
+    screen:updateFixed(TICK)
+    if screen._captureHandoffSettled and screen:_captureHandoffSettled() then
+      break
+    end
+  end
   screen:input({ { type = "cancel" } })
   screen:updateFixed(TICK)
   local declined = port.takeCompletion()
