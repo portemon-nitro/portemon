@@ -2950,11 +2950,27 @@ function T.repeat_catch_matches_numeric_subject_and_mod_key_donor()
   )
   driveToMode(rig, "command", 600)
   local screen = rig.screen
-  -- Canonical selectors admit mod-safe keys: dots and lowercase parse
-  -- as one species segment, unlike a narrow uppercase-only format.
-  local species, form = ("custom.alpha/f0/male/plain"):match("^([^/]+)/f(%d+)/")
-  Assert.equal(species, "custom.alpha", "donor parsing keeps the full mod-safe species key")
-  Assert.equal(form, "0", "donor parsing keeps the form segment")
+  -- Canonical selectors admit mod-safe keys: the production
+  -- picture-attributes lookup parses dots and lowercase as one species
+  -- segment, unlike a narrow uppercase-only format.
+  local BattleScene = require("libs.hgss.src.presentation.BattleScene")
+  local probeManifest = {
+    pictures = {
+      selectors = {
+        ["pokemon/custom.alpha/form-0/male/front"] = {
+          species = "custom.alpha",
+          form = 0,
+          gender = "male",
+          facing = "front",
+          attributes = "probe-attr",
+        },
+      },
+      attributes = { ["probe-attr"] = { marker = "probe" } },
+    },
+    battlefield = { slots = {} },
+  }
+  local probe = BattleScene.pictureAttributes(probeManifest, "custom.alpha/f0/male/plain")
+  Assert.notNil(probe, "the production lookup resolves mod-safe donor keys")
   screen._outcomeDone = true
   screen._completion = {
     completionId = "repeat:numeric",

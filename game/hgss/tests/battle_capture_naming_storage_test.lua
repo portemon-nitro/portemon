@@ -487,11 +487,18 @@ function T.nickname_question_centers_caught_specimen_over_restored_background()
   -- not mid-fade.
   Assert.isTrue(type(fade) == "table" and fade.amount == 0, "the nickname prompt arrives after the fade")
   -- Native ReinitMainBgLayers restores the same battle background: the
-  -- snapshot retains its staged raster when the scene stages one, and the
-  -- renderer falls back to the static scene lease otherwise. Either path
-  -- must paint background, never black.
-  local hasBackground = snapshot.backgroundRaster ~= nil or rig.screen._assets:sceneImage() ~= nil
-  Assert.isTrue(hasBackground, "the reinitialized BG3 stays visible through the specimen scene")
+  -- snapshot retains its canonical base raster when the scene stages one,
+  -- and the renderer falls back to a realized static scene drawable
+  -- otherwise. Either path must paint a realized background, never black
+  -- or a bare image key.
+  local hasRaster = snapshot.backgroundRaster ~= nil
+  local hasSceneDrawable = false
+  local sceneKey = rig.screen._assets:sceneImage()
+  if type(sceneKey) == "string" then
+    local handle = rig.screen._assets:drawable(sceneKey)
+    hasSceneDrawable = handle ~= nil
+  end
+  Assert.isTrue(hasRaster or hasSceneDrawable, "the reinitialized BG3 stays visible through the specimen scene")
   Assert.isTrue(snapshot.nicknameScene == true, "the specimen scene replaces the battle main")
   -- Scene replacement: exactly one visible specimen owns the main
   -- scene; the old player, donor foe, shadows, and HUD retire with

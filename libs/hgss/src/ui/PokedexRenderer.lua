@@ -2887,10 +2887,10 @@ local function retractCellOffset(view)
 end
 
 -- Rasterizes the active retract on its native BG layers: clears the
--- planes (no settled copy underneath), then replays the pane's own layer
--- backgrounds and messaged windows displaced by the published row offset
--- with replacement semantics under the native pane clip, mirroring the
--- pressed-control flash patch path.
+-- planes (no settled copy underneath), then replays the snapshotted MAIN
+-- cells displaced by the published row offset with replacement semantics
+-- under the native 19-row clip, mirroring the pressed-control flash
+-- patch path. SUB cells carry the transferred MAIN snapshot from below.
 ---@param graphics table<string, unknown> host graphics namespace
 ---@param assets table<string, unknown> prepared bundle with chrome, fonts, messages, and the manifest
 ---@param view table<string, unknown> detached projection carrying the published offset
@@ -2912,59 +2912,75 @@ local function drawRetractCells(graphics, assets, view, role, paneId, surfaces, 
   for _, layer in ipairs(layers) do
     layerSet[layer] = true
   end
-  withClip(
-    graphics,
-    { x = 0, y = 0, width = PokedexRenderer.SURFACE_WIDTH, height = PokedexRenderer.SURFACE_HEIGHT },
-    function()
-      local previousMode = nil
-      if type(graphics.getBlendMode) == "function" then
-        previousMode = { graphics.getBlendMode() }
-      end
-      if type(graphics.setBlendMode) == "function" then
-        graphics.setBlendMode("replace")
-      end
-      for _, layer in ipairs(layers) do
-        clearSurface(graphics, assert(surfaces[layer + 1], "retract cells address their serial surface"))
-      end
-      local backgrounds = page.backgrounds
-      local contentPane = paneId
-      if paneId == "registration" then
-        contentPane = "information"
-      end
-      local entries = type(backgrounds) == "table" and backgrounds[contentPane] or nil
-      if type(entries) == "table" then
-        for _, entry in ipairs(entries) do
-          if layerSet[entry.layer] == true then
-            local drawn = entry
-            local variant = backgroundVariantFor(view, role, entry)
-            if variant ~= nil then
-              drawn = { chrome = variant, layer = entry.layer, x = entry.x, y = entry.y }
-            end
-            drawBackgroundEntry(graphics, chrome, drawn, surfaces, -bgScrollShift(view, entry), dy)
-          end
+  -- Native cells clip to rows 0-18 (152px); SUB content enters from below.
+  local paneDy = dy
+  if paneId == "information" then
+    paneDy = 192 + dy
+  end
+  withClip(graphics, { x = 0, y = 0, width = PokedexRenderer.SURFACE_WIDTH, height = 152 }, function()
+    local previousMode = nil
+    if type(graphics.getBlendMode) == "function" then
+      previousMode = { graphics.getBlendMode() }
+    end
+    if type(graphics.setBlendMode) == "function" then
+      graphics.setBlendMode("replace")
+    end
+    for _, layer in ipairs(layers) do
+      clearSurface(graphics, assert(surfaces[layer + 1], "retract cells address their serial surface"))
+    end
+    local backgrounds = page.backgrounds
+    -- The SUB retract carries the transferred MAIN snapshot, not the
+    -- settled SUB art: replay MAIN (controls) backgrounds onto SUB.
+    local contentPane = paneId
+    if paneId == "registration" then
+      contentPane = "information"
+    elseif paneId == "information" then
+      contentPane = "controls"
+    end
+    local entries = type(backgrounds) == "table" and backgrounds[contentPane] or nil
+    if type(entries) == "table" then
+      for _, entry in ipairs(entries) do
+        local targetLayer = entry.layer
+        if paneId == "information" and targetLayer == 0 then
+          targetLayer = 1
         end
-      end
-      local keys = page.windows
-      if type(keys) == "table" then
-        -- The retract runs on the search pages, which carry no cover
-        -- offset; the displaced windows ride the published row offset
-        -- exactly like the row-scrolled entry windows do.
-        for _, key in ipairs(keys) do
-          local window = assert(inventory[key], "the window inventory carries " .. tostring(key))
-          if window.pane == contentPane and layerSet[window.layer] == true then
-            local text = byWindow[window.textRole or key]
-            if text ~= nil then
-              assert(type(text) == "string", "prepared window strings stay strings")
-              drawWindowText(graphics, assets, window, key, text, surfaces, dy, 0)
-            end
+        if layerSet[targetLayer] == true then
+          local drawn = entry
+          local variant = backgroundVariantFor(view, role, entry)
+          if variant ~= nil then
+            drawn = { chrome = variant, layer = targetLayer, x = entry.x, y = entry.y }
+          elseif targetLayer ~= entry.layer then
+            drawn = { chrome = entry.chrome, layer = targetLayer, x = entry.x, y = entry.y }
           end
+          drawBackgroundEntry(graphics, chrome, drawn, surfaces, -bgScrollShift(view, entry), paneDy)
         end
-      end
-      if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
-        graphics.setBlendMode(previousMode[1], previousMode[2])
       end
     end
-  )
+    local keys = page.windows
+    if type(keys) == "table" then
+      -- The retract runs on the search pages, which carry no cover
+      -- offset; the displaced windows ride the published row offset
+      -- exactly like the row-scrolled entry windows do.
+      for _, key in ipairs(keys) do
+        local window = assert(inventory[key], "the window inventory carries " .. tostring(key))
+        local matchesPane = window.pane == contentPane or (paneId == "information" and window.pane == "controls")
+        local targetLayer = window.layer
+        if paneId == "information" and window.pane == "controls" and targetLayer == 0 then
+          targetLayer = 1
+        end
+        if matchesPane and layerSet[targetLayer] == true then
+          local text = byWindow[window.textRole or key]
+          if text ~= nil then
+            assert(type(text) == "string", "prepared window strings stay strings")
+            drawWindowText(graphics, assets, window, key, text, surfaces, paneDy, 0)
+          end
+        end
+      end
+    end
+    if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
+      graphics.setBlendMode(previousMode[1], previousMode[2])
+    end
+  end)
 end
 
 -- Pressed-control flash drawing: the retail button palettes swap
@@ -3041,8 +3057,10 @@ local function runSerialPasses(graphics, assets, view, role, paneId, surfaces, c
   assert(type(graphics.origin) == "function", "serial passes draw on the identity transform")
   local hideSprites = type(opts) == "table" and opts.hideSprites == true
   graphics.push("all")
-  graphics.origin()
   local ok, err = pcall(function()
+    -- The identity origin is part of the protected state: a failing
+    -- host origin must still pop the pushed scope.
+    graphics.origin()
     -- Scratch BG planes are native scratch surfaces: normalize inherited
     -- host state inside the protection so a caller scissor/replace/additive
     -- blend cannot leak into the raster. Host scissor applies only at final
@@ -3437,17 +3455,22 @@ function PokedexRenderer:drawRegistration(prepared, plan)
           end
           graphics.setCanvas(outerCanvas)
         end)
-        -- Restoration participates in the protected body so failures
-        -- surface instead of being swallowed; the outer push still
-        -- restores the host stack on every exit.
+        -- Restoration must not break the pop guarantee: the inner push
+        -- owns exactly one pop even when the body or the canvas restore
+        -- throws. Preserve the body error and surface a restore failure
+        -- only when the body succeeded.
+        local restoreOk, restoreErr = true, nil
         if type(graphics.setCanvas) == "function" then
-          graphics.setCanvas(outerCanvas)
+          restoreOk, restoreErr = pcall(graphics.setCanvas, outerCanvas)
         end
         if type(graphics.pop) == "function" then
           graphics.pop()
         end
         if not innerOk then
           error(innerErr, 0)
+        end
+        if not restoreOk then
+          error(restoreErr, 0)
         end
         -- The serial banner and picture passes above leave the caller
         -- target bound: sampling a surface while it is bound for writing

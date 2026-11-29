@@ -2922,16 +2922,18 @@ function BattleScreenState:_snapshot(borrowStatic)
   end
   -- Native outgoing fades MAIN_BG + MAIN_OBJ together: the compositor
   -- battlefield fade covers BG3 while the old battler pictures ride the
-  -- same palette coefficient as OBJ fades.
-  if
-    self:_postCatchSpecimenActive()
-    and not self:_postCatchIncomingActive()
-    and self._cardFade ~= nil
-    and self._cardFade > 0
-  then
-    for _, battler in ipairs(battlers) do
-      if type(battler) == "table" then
-        battler.paletteFade = { applied = true, targetColor = 0, intensity = self._cardFade }
+  -- same palette coefficient as OBJ fades. The first-catch outgoing runs
+  -- while the registration card still owns the announcement (no nickname
+  -- completion yet), so it must ride the card fade too, not only the
+  -- completion-owned interval.
+  do
+    local registrationActive = self._registrationChild ~= nil and self._registrationComplete ~= true
+    local completionOutgoing = self:_postCatchSpecimenActive() and not self:_postCatchIncomingActive()
+    if self._cardFade ~= nil and self._cardFade > 0 and (registrationActive or completionOutgoing) then
+      for _, battler in ipairs(battlers) do
+        if type(battler) == "table" then
+          battler.paletteFade = { applied = true, targetColor = 0, intensity = self._cardFade }
+        end
       end
     end
   end
@@ -3041,12 +3043,14 @@ function BattleScreenState:_snapshot(borrowStatic)
   -- The incoming specimen scene retires the old battle records except the
   -- restored BG3: native BattleSystem_ReinitMainBgLayers reloads the same
   -- battle background (characters backgroundId+3, time-of-day palette,
-  -- screen 2) over black, so the staged background raster stays visible
+  -- screen 2) over black, so the canonical base raster stays visible
   -- through the hold and restored fade. Terrain, trainers, intro, HUD,
   -- and effects retire; the single centered specimen owns the main.
   -- Explicit conditionals (never `cond and nil or fallback`, which cannot
   -- suppress a non-nil fallback in Lua) so no retired actor leaks through.
-  local retiredBackground = self._scene:hasBackground() and self._scene:backgroundRaster() or nil
+  -- Read the base layer directly so an active effect replacement never
+  -- leaks into the restored scene.
+  local retiredBackground = self._scene:hasBackground() and self._scene:baseBackgroundRaster() or nil
   local retiredIntro = nil
   if not nicknameIncoming then
     retiredIntro = self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil)

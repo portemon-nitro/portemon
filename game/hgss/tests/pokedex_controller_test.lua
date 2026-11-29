@@ -1148,7 +1148,7 @@ function T.search_reset_restores_criteria_without_leaving_search()
     { type = "activate", action = "editor-choice", value = "C" },
     { type = "activate", action = "editor-ok" },
   })
-  idle(controller, 2)
+  idle(controller, 5)
   Assert.equal(controller:view().search.criteria.letter, "c", "the editor choice stages its criterion")
   press(controller, { { type = "activate", action = "search-reset" } })
   Assert.equal(controller:view().page, "search", "reset stays on the criteria root")
@@ -1198,6 +1198,7 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   Assert.equal(editor.options[18], "unrestricted", "the clearing choice closes the list")
   press(controller, { { type = "activate", action = "editor-choice", value = editor.options[1] } })
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   Assert.equal(controller:view().search.criteria.type1, "normal", "the pointer choice stages the first type")
   -- A keyboard step from that staged choice stages the next published type.
   press(controller, { { type = "activate", action = "criterion", value = "type" } })
@@ -1206,6 +1207,7 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   Assert.equal(controller:view().search.editor.focus, "fighting", "the keyboard step reaches the second published type")
   press(controller, { { type = "confirm" } })
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   local staged = controller:view().search.criteria
   Assert.equal(staged.type1, "normal", "the pointer choice survives the keyboard staging")
   Assert.equal(staged.type2, "fighting", "the keyboard choice stages the second type")
@@ -1219,6 +1221,7 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   Assert.equal(shapeEditor.options[1], "quadruped", "the first published shape opens the list")
   press(controller, { { type = "activate", action = "editor-choice", value = shapeEditor.options[15] } })
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   Assert.isNil(controller:view().search.criteria.shape, "the last shape choice clears the filter")
   -- The search still runs through the unchanged evaluator for a staged letter.
   press(controller, { { type = "activate", action = "search-reset" } })
@@ -1228,6 +1231,7 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
     { type = "activate", action = "editor-choice", value = "C" },
     { type = "activate", action = "editor-ok" },
   })
+  idle(controller, 5)
   press(controller, { { type = "start" } })
   idle(controller, 250)
   Assert.equal(controller:view().page, "results", "the staged search completes onto the result grid")
@@ -1472,6 +1476,7 @@ function T.editor_start_commits_without_running_the_search()
   press(controller, { { type = "activate", action = "editor-choice", value = "C" } })
   controller:drainEffects()
   press(controller, { { type = "start" } })
+  idle(controller, 5)
   Assert.isNil(controller:view().search.editor, "editor START closes the editor")
   Assert.equal(controller:view().search.criteria.letter, "c", "editor START keeps the staged choice")
   Assert.isNil(controller:view().search.feedback, "editor START runs no search")
@@ -2121,6 +2126,7 @@ function T.shape_icon_and_results_mark_follow_only_their_visible_pages()
   waitForEditor(controller, "shape")
   press(controller, { { type = "activate", action = "editor-choice", value = "quadruped" } })
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   Assert.isNil(controller:view().search.editor, "confirming the shape choice returns to the root")
   local rootIcon = assert(iconOf(controller:view()), "the root projects the staged shape")
   checkIntentShape(rootIcon)
@@ -2348,6 +2354,7 @@ function T.slider_windows_show_physical_quantities_through_source_templates()
   tick(controller, { { type = "drag", target = "height-min", phase = "end", value = 10 } })
   checkPhysical(slots()["search.current-height-min"], 175, "3", "03", "a moved height bound follows its physical value")
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   press(controller, { { type = "activate", action = "criterion", value = "weight" } })
   waitForEditor(controller, "weight")
   local weight = slots()
@@ -2357,6 +2364,7 @@ function T.slider_windows_show_physical_quantities_through_source_templates()
   tick(controller, { { type = "drag", target = "weight-min", phase = "end", value = 10 } })
   checkPhysical(slots()["search.current-weight-min"], 38, "2", "2", "a moved weight bound follows its physical value")
   press(controller, { { type = "activate", action = "editor-ok" } })
+  idle(controller, 5)
   press(controller, { { type = "start" } })
   idle(controller, 200)
   Assert.equal(controller:view().page, "results", "the completed search lands on its recap")
@@ -3243,6 +3251,7 @@ function T.retail_search_plays_key_and_touch_tones_with_found_chime()
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
     "committing the editor plays the touch tone"
   )
+  idle(controller, 5)
   press(controller, { { type = "activate", action = "search-reset" } })
   Assert.isTrue(hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"), "touching reset plays the touch tone")
   for _ = 1, 4 do
@@ -4124,7 +4133,14 @@ function T.grid_turn_keeps_detail_and_moves_thumb_natively()
       seenFlavor = true
     end
   end
-  Assert.isFalse(seenName, "the turn hides only the selected-name window")
+  Assert.isTrue(seenName, "the turn keeps the information species name until commit")
+  local seenBar = false
+  for _, slot in ipairs(turning.text or {}) do
+    if slot.role == "grid.name-bar" then
+      seenBar = true
+    end
+  end
+  Assert.isFalse(seenBar, "the turn hides only the controls name bar")
   Assert.isTrue(seenFlavor, "settled flavor detail survives until commit")
   local up, down = nil, nil
   for _, intent in ipairs(turning.objects or {}) do

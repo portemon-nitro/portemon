@@ -188,27 +188,21 @@ local searchMenuBottomCells = { { screen = 69, x = 0, y = 20 } }
 local searchEditorBottomCells = { { screen = 70, x = 0, y = 20 } }
 local entryTabCells = { { screen = 11, x = 0, y = 20 } }
 
-local searchMenuBaseLayers = {
-  { pane = "controls", layer = 1, char = 4, palette = 2, cells = searchMenuBottomCells },
-  { pane = "controls", layer = 3, char = 3, palette = 2 },
-  { pane = "information", layer = 2, char = 58, screen = 60, palette = 18 },
-  { pane = "information", layer = 3, char = 58, screen = 59, palette = 18 },
-}
-
-local searchEditorBaseLayers = {
-  { pane = "controls", layer = 1, char = 4, palette = 2, cells = searchEditorBottomCells },
+local searchCommonBaseLayers = {
   { pane = "controls", layer = 3, char = 3, palette = 2 },
   { pane = "information", layer = 2, char = 58, screen = 60, palette = 18 },
   { pane = "information", layer = 3, char = 58, screen = 59, palette = 18 },
 }
 
 ---@param screenMember integer
+---@param bottomCells table bottom-button source cells behind the single differing strip
 ---@return { pane: string, layer: integer, char: integer, screen: integer|nil, screenJapanese: integer|nil, screenNational: integer|nil, screenEmpty: integer|nil, screenPatch: integer|nil, palette: integer }[]
-local function searchLayersWith(screenMember, baseLayers)
+local function searchLayersWith(screenMember, bottomCells)
   local layers = {
     { pane = "controls", layer = 2, char = 58, screen = screenMember, palette = 2 },
   }
-  for _, entry in ipairs(baseLayers) do
+  layers[#layers + 1] = { pane = "controls", layer = 1, char = 4, palette = 2, cells = bottomCells }
+  for _, entry in ipairs(searchCommonBaseLayers) do
     layers[#layers + 1] = entry
   end
   return layers
@@ -216,12 +210,12 @@ end
 
 ---@param screenMember integer
 local function searchLayers(screenMember)
-  return searchLayersWith(screenMember, searchMenuBaseLayers)
+  return searchLayersWith(screenMember, searchMenuBottomCells)
 end
 
 ---@param screenMember integer
 local function searchEditorLayers(screenMember)
-  return searchLayersWith(screenMember, searchEditorBaseLayers)
+  return searchLayersWith(screenMember, searchEditorBottomCells)
 end
 
 PokedexSources.pageLayers = {
@@ -259,7 +253,7 @@ PokedexSources.pageLayers = {
     { pane = "information", layer = 3, char = 94, screen = 99, palette = 18 },
   },
   ["entry.return"] = {
-    { pane = "controls", layer = 1, char = 4, palette = 2 },
+    { pane = "controls", layer = 1, char = 4, palette = 2, cells = entryTabCells },
     { pane = "controls", layer = 3, char = 102, screen = 101, palette = 2 },
     { pane = "information", layer = 2, char = 104, screen = 103, palette = 18 },
   },
@@ -282,7 +276,7 @@ PokedexSources.pageLayers = {
 -- with no overlay.
 -- Shared entry-tab flash records: the MAIN BG1 tab strip (NCGR4 +
 -- NSCR11 at tile y20) mutated from bank 0 to bank 6 over rows 20..23.
--- All three entry pages bind the same table.
+-- All four entry pages bind the same table.
 local entryTabFlashes = {
   {
     action = "entry-tab:area",
@@ -326,6 +320,20 @@ local entryTabFlashes = {
     bankRows = { 20, 21, 22, 23 },
     flashBank = 6,
   },
+  {
+    action = "entry-tab:return",
+    pane = "controls",
+    layer = 1,
+    char = 4,
+    cells = entryTabCells,
+    palette = 2,
+    x = 192,
+    y = 160,
+    width = 64,
+    height = 32,
+    bankRows = { 20, 21, 22, 23 },
+    flashBank = 6,
+  },
 }
 
 local searchEditorFlashes = {
@@ -336,7 +344,7 @@ local searchEditorFlashes = {
     char = 4,
     cells = searchEditorBottomCells,
     palette = 2,
-    x = 88,
+    x = 0,
     y = 160,
     width = 80,
     height = 32,
@@ -512,6 +520,7 @@ PokedexSources.pageFlashes = {
   ["entry.area"] = entryTabFlashes,
   ["entry.size"] = entryTabFlashes,
   ["entry.forms"] = entryTabFlashes,
+  ["entry.return"] = entryTabFlashes,
 }
 
 -- Producer-only page OBJ bindings as explicit NCER/NANR member pairs,
