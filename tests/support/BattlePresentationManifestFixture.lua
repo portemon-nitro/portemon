@@ -614,6 +614,7 @@ local function fullManifest()
   old.images["assets/generated/battle/bag-page-1.png"] = { width = 256, height = 192 }
   old.images["assets/generated/battle/bag-page-2.png"] = { width = 256, height = 192 }
   old.images["assets/generated/battle/bag-page-3.png"] = { width = 256, height = 192 }
+  old.images["assets/generated/battle/bag-button-4-3-5.png"] = { width = 208, height = 40 }
   for _, slug in ipairs({
     "party-list",
     "mon-menu",
@@ -990,6 +991,49 @@ local function fullManifest()
               {
                 drawableKey = "battle-ball-open:POKE_BALL:2",
                 image = "assets/generated/battle/balls/POKE_BALL-open-2.png",
+                width = 32,
+                height = 32,
+                durationTicks = 50,
+              },
+            },
+          },
+        },
+        -- Capture balls thrown from the bag stage as explicit leaf
+        -- entries; fixture leaves stage no particle sets, so the
+        -- particle owner keeps the contract's valid no-effect semantics
+        -- for these rigs while production stages the full sets.
+        ["ball:MASTER_BALL"] = {
+          fadeColor = 0x7ADF,
+          frames = {
+            {
+              drawableKey = "battle-ball:MASTER_BALL:0",
+              image = "assets/generated/battle/battle-ball-MASTER_BALL-0.png",
+              width = 16,
+              height = 16,
+              durationTicks = 2,
+            },
+          },
+          opening = {
+            playMode = "forward",
+            loopStartFrameIdx = 0,
+            frames = {
+              {
+                drawableKey = "battle-ball-open:MASTER_BALL:0",
+                image = "assets/generated/battle/balls/MASTER_BALL-open-0.png",
+                width = 16,
+                height = 16,
+                durationTicks = 10,
+              },
+              {
+                drawableKey = "battle-ball-open:MASTER_BALL:1",
+                image = "assets/generated/battle/balls/MASTER_BALL-open-1.png",
+                width = 16,
+                height = 16,
+                durationTicks = 10,
+              },
+              {
+                drawableKey = "battle-ball-open:MASTER_BALL:2",
+                image = "assets/generated/battle/balls/MASTER_BALL-open-2.png",
                 width = 32,
                 height = 32,
                 durationTicks = 50,
@@ -1394,7 +1438,11 @@ local function fullManifest()
           },
         },
       },
-      buttons = {},
+      -- The disabled last-used face the pocket menu shows without a
+      -- last-used item (GetButtonPalette: frame 3 always bank 5).
+      buttons = {
+        { button = 4, frame = 3, bank = 5, image = "assets/generated/battle/bag-button-4-3-5.png" },
+      },
     },
     party = (function()
       local pages = {}
@@ -2353,7 +2401,7 @@ local function ballRecord(selector)
     openingFrames[index] = restage(frame, "-open-" .. (index - 1))
   end
   return {
-    schema = "g4-battle-ball-v4",
+    schema = "g4-battle-ball-v5",
     selector = selector,
     catalogIdentity = "synthetic-catalog",
     entry = {

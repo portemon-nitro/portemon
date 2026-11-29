@@ -418,6 +418,29 @@ local function _compile(romFs, versionId, catalog, sink)
     return (pageRole:gsub("%.", "-"))
   end
 
+  -- Results summary/detail SUB priority switch behind the semantic
+  -- state names the renderer selects. The summary parks SUB2 (layer 2)
+  -- at priority 2 and SUB3 (layer 3) at 3; the entry detail swaps them.
+  -- Controls vectors stay at the page base in both states.
+  ---@param pageRole string generated page role under compilation
+  ---@param densePriorities fun(pane: string): integer[] base vectors behind the page
+  ---@return table<string, table<string, integer[]>> semantic state to per-pane vectors
+  local function pagePriorityVariants(pageRole, densePriorities)
+    if pageRole ~= "results" then
+      return {}
+    end
+    local information = densePriorities("information")
+    local controls = densePriorities("controls")
+    local function withSub(informationVector, sub2, sub3)
+      local swapped = { informationVector[1], informationVector[2], sub2, sub3 }
+      return swapped
+    end
+    return {
+      summary = { information = withSub(information, 2, 3), controls = controls },
+      detail = { information = withSub(information, 3, 2), controls = controls },
+    }
+  end
+
   local bgRoleByTriple = {}
   local fillRoleByPair = {}
 
@@ -427,12 +450,16 @@ local function _compile(romFs, versionId, catalog, sink)
   ---@param charMember integer
   ---@param screenMember integer
   ---@param paletteMember integer
+  ---@param nameTag string? variant tag keeping the staged name distinct when the default pane/layer name already stages another triple
   ---@return string
-  local function composedRole(pageRole, pane, layer, charMember, screenMember, paletteMember)
+  local function composedRole(pageRole, pane, layer, charMember, screenMember, paletteMember, nameTag)
     local key = charMember .. ":" .. screenMember .. ":" .. paletteMember
     local role = bgRoleByTriple[key]
     if role == nil then
       role = "bg-" .. pageSlug(pageRole) .. "-" .. pane .. "-l" .. layer
+      if nameTag ~= nil then
+        role = role .. "-" .. nameTag
+      end
       local charRecord = chars[charMember]
       if charRecord == nil then
         error("pokedex page references an unknown character member: " .. pageRole, 0)
@@ -840,9 +867,27 @@ local function _compile(romFs, versionId, catalog, sink)
   end
 
   -- Authored window inventory: the contracted text slots owned by the
-  -- producer table, copied verbatim into the generated manifest.
+  -- producer table, resolved through the decoded NCLR palettes. Each
+  -- record carries its source ink triple (engine palette member,
+  -- template bank, print foreground/shadow indices); the manifest keeps
+  -- the resolved RGBA bytes.
   local windows = {}
   for key, record in pairs(PokedexSources.windows) do
+    if record.textRole == nil or record.textRole == "" then
+      error("pokedex window names no message role: " .. key, 0)
+    end
+    local ink = assert(record.ink, "pokedex window names its source ink: " .. key)
+    local paletteRecord = palettes[ink.member]
+    if paletteRecord == nil then
+      error("pokedex window names an unknown palette member: " .. key, 0)
+    end
+    local function resolveInk(index, role)
+      local color = paletteRecord[ink.bank * 16 + index + 1]
+      if color == nil then
+        error("pokedex window names an unresolvable color: " .. key .. " " .. role, 0)
+      end
+      return rgba(color.r, color.g, color.b, 255)
+    end
     windows[key] = {
       pane = record.pane,
       layer = record.layer,
@@ -851,11 +896,15 @@ local function _compile(romFs, versionId, catalog, sink)
       width = record.width,
       height = record.height,
       font = record.font,
-      foreground = rgba(record.foreground.r, record.foreground.g, record.foreground.b, record.foreground.a),
-      shadow = rgba(record.shadow.r, record.shadow.g, record.shadow.b, record.shadow.a),
+      foreground = resolveInk(ink.fg, "foreground"),
+      shadow = resolveInk(ink.sh, "shadow"),
       background = rgba(record.background.r, record.background.g, record.background.b, record.background.a),
       align = record.align,
       paletteGroup = record.paletteGroup,
+      printX = record.printX,
+      printY = record.printY,
+      lineAdvance = record.lineAdvance,
+      textRole = record.textRole,
     }
   end
 
@@ -914,7 +963,32 @@ local function _compile(romFs, versionId, catalog, sink)
         end
         chromeRole = composedRole(role, entry.pane, entry.layer, entry.char, screenMember, entry.palette)
       end
-      backgrounds[entry.pane][#backgrounds[entry.pane] + 1] = {
+      -- Semantic state variants share the base composition path: each
+      -- named state resolves to a staged role so the runtime selects by
+      -- language/list position/unlock/observed-form count without
+      -- source IDs. The base chrome keeps the historical dump-language
+      -- selection; the variants map carries every state the page binds.
+      local backgroundVariants = nil
+      local function bindVariant(state, variantRole)
+        if backgroundVariants == nil then
+          backgroundVariants = {}
+        end
+        backgroundVariants[state] = variantRole
+      end
+      if entry.screen ~= nil and entry.screenEmpty ~= nil then
+        bindVariant("native", composedRole(role, entry.pane, entry.layer, entry.char, entry.screen, entry.palette))
+        if entry.screenJapanese ~= nil then
+          bindVariant(
+            "foreign",
+            composedRole(role, entry.pane, entry.layer, entry.char, entry.screenJapanese, entry.palette, "foreign")
+          )
+        end
+        bindVariant(
+          "empty",
+          composedRole(role, entry.pane, entry.layer, entry.char, entry.screenEmpty, entry.palette, "empty")
+        )
+      end
+      local backgroundRecord = {
         chrome = chromeRole,
         layer = entry.layer,
         x = 0,
@@ -923,14 +997,199 @@ local function _compile(romFs, versionId, catalog, sink)
         paletteGroup = "chrome",
         scroll = entry.scroll,
       }
-      if entry.screen ~= nil and entry.screenNational ~= nil then
-        stageVariantImage(
-          "bg-" .. pageSlug(role) .. "-" .. entry.pane .. "-l" .. entry.layer .. "-national",
-          entry.char,
-          entry.screenNational,
-          entry.palette
-        )
+      if backgroundVariants ~= nil then
+        backgroundRecord.variants = backgroundVariants
       end
+      backgrounds[entry.pane][#backgrounds[entry.pane] + 1] = backgroundRecord
+      if entry.screen ~= nil and entry.screenNational ~= nil then
+        local nationalRole = "bg-" .. pageSlug(role) .. "-" .. entry.pane .. "-l" .. entry.layer .. "-national"
+        stageVariantImage(nationalRole, entry.char, entry.screenNational, entry.palette)
+        backgroundRecord.variants = backgroundRecord.variants or {}
+        backgroundRecord.variants.national = nationalRole
+      end
+      -- Mode-independent layers behind a mode-selected page still bind
+      -- the unlock state name to their identical staged role: the SUB
+      -- area text plane is the same NSCR in both modes (the unlock moves
+      -- the viewed region, never the pixels), so state selection stays
+      -- total without inventing variant art.
+      if entry.mirrorUnlock == true then
+        backgroundRecord.variants = backgroundRecord.variants or {}
+        backgroundRecord.variants.national = chromeRole
+      end
+      if entry.screen ~= nil and entry.screenPatch ~= nil then
+        -- Single-form variant keeps the full base plane with the exact
+        -- native patch rect (NSCR100 at tile 16,16 size 16x4 over NSCR95)
+        -- composed through the shared cell path, not a standalone screen.
+        local patchRole = composedCellRole(
+          role,
+          entry.pane,
+          entry.layer,
+          entry.char,
+          entry.screen,
+          entry.palette,
+          { { screen = entry.screenPatch, x = 16, y = 16 } }
+        )
+        backgroundRecord.variants = backgroundRecord.variants or {}
+        backgroundRecord.variants.single = patchRole
+      end
+    end
+    -- Pressed-control flash patches: re-render the source tilemap with
+    -- the flash bank forced over the native tile rows, preserving tile
+    -- IDs, flips, geometry and transparency. Actions sharing one triple
+    -- share one staged patch; each action keeps its own plane rect for
+    -- the renderer clip. Pages without mapped actions keep an empty map
+    -- and render their base art under the published flash state.
+    local bgFlashes = {}
+    local flashPatchRoles = {}
+    for _, spec in ipairs(PokedexSources.pageFlashes[role] or {}) do
+      if type(spec.action) ~= "string" or spec.action == "" then
+        error("pokedex flash patch names no action: " .. role, 0)
+      end
+      if spec.pane ~= "information" and spec.pane ~= "controls" then
+        error("pokedex flash patch names an unknown pane: " .. role, 0)
+      end
+      if type(spec.layer) ~= "number" or spec.layer < 0 or spec.layer > 3 then
+        error("pokedex flash patch names an invalid BG layer: " .. role, 0)
+      end
+      -- The cache identity covers the complete source composition and
+      -- mutation: distinct bank rows must never share a staged patch,
+      -- and distinct same-layer variants must never share an output role.
+      local rowsKey = table.concat(spec.bankRows or {}, ",")
+      local cellsKey = ""
+      if type(spec.cells) == "table" then
+        local parts = {}
+        for _, cell in ipairs(spec.cells) do
+          parts[#parts + 1] = tostring(cell.screen) .. "@" .. tostring(cell.x or 0) .. "," .. tostring(cell.y or 0)
+        end
+        cellsKey = table.concat(parts, ";")
+      end
+      local patchKey = spec.char
+        .. ":"
+        .. tostring(spec.screen)
+        .. ":"
+        .. cellsKey
+        .. ":"
+        .. spec.palette
+        .. ":flash"
+        .. tostring(spec.flashBank)
+        .. ":rows"
+        .. rowsKey
+      local patchRole = flashPatchRoles[patchKey]
+      if patchRole == nil then
+        local rowsSuffix = rowsKey:gsub(",", "-")
+        if rowsSuffix == "" then
+          rowsSuffix = "full"
+        end
+        patchRole = "bg-"
+          .. pageSlug(role)
+          .. "-"
+          .. spec.pane
+          .. "-l"
+          .. spec.layer
+          .. "-flash"
+          .. tostring(spec.flashBank)
+          .. "-r"
+          .. rowsSuffix
+        local flashChar = chars[spec.char]
+        if flashChar == nil or flashChar.depth ~= 3 then
+          error("pokedex flash patch references an unusable character member: " .. role, 0)
+        end
+        local flashPalette = palettes[spec.palette]
+        if flashPalette == nil then
+          error("pokedex flash patch references an unknown palette member: " .. role, 0)
+        end
+        if type(spec.cells) == "table" then
+          -- Cell-composed flash (MAIN BG1 button/tab strips): compose the
+          -- exact source cells over a cleared plane, then mutate the
+          -- native tile rows to the flash bank.
+          local width, height = 32, 24
+          local screenEntries = {}
+          for index = 1, width * height do
+            screenEntries[index] = { tile = 0, palette = 0, flipH = false, flipV = false }
+          end
+          for _, cell in ipairs(spec.cells) do
+            if type(cell.screen) ~= "number" then
+              error("pokedex flash patch names no cell screen: " .. role, 0)
+            end
+            local cellScreen = screensByMember[cell.screen]
+            if cellScreen == nil then
+              error("pokedex flash patch references an unknown cell screen: " .. role, 0)
+            end
+            local screenWidth = math.floor(cellScreen.width / 8)
+            local screenHeight = math.floor(cellScreen.height / 8)
+            local offsetX, offsetY = cell.x or 0, cell.y or 0
+            for row = 0, screenHeight - 1 do
+              for col = 0, screenWidth - 1 do
+                local destX, destY = offsetX + col, offsetY + row
+                if destX >= 0 and destX < width and destY >= 0 and destY < height then
+                  screenEntries[destY * width + destX + 1] = cellScreen.entries[row * screenWidth + col + 1]
+                end
+              end
+            end
+          end
+          local rowPalette = {}
+          for _, tileRow in ipairs(spec.bankRows or {}) do
+            if type(tileRow) ~= "number" or tileRow < 0 or tileRow >= height then
+              error("pokedex flash patch names a tile row outside its plane: " .. role, 0)
+            end
+            rowPalette[tileRow] = spec.flashBank
+          end
+          local composed = { width = width * 8, height = height * 8, entries = screenEntries }
+          stageImage(
+            patchRole,
+            renderScreenMap(flashChar.tiles, flashChar.tileCount, flashPalette, composed, patchRole, rowPalette)
+          )
+        elseif spec.screen == nil then
+          -- Fill-layer flash over cleared tilemaps: stage the tile-0 fill
+          -- in the flash bank so the renderer clip shows the swapped rect.
+          if type(spec.flashBank) ~= "number" or spec.flashBank < 0 or spec.flashBank % 1 ~= 0 then
+            error("pokedex fill flash names no palette bank: " .. role, 0)
+          end
+          local bankColors = {}
+          for index = 1, 16 do
+            local color = flashPalette[spec.flashBank * 16 + index]
+            if color == nil then
+              error("pokedex fill flash bank exceeds its palette: " .. role, 0)
+            end
+            bankColors[index] = color
+          end
+          stageImage(patchRole, renderTileFill(flashChar.tiles:sub(1, 32), bankColors))
+        else
+          local flashScreen = screensByMember[spec.screen]
+          if flashScreen == nil then
+            error("pokedex flash patch references an unknown screen member: " .. role, 0)
+          end
+          local rowPalette = {}
+          for _, tileRow in ipairs(spec.bankRows or {}) do
+            if type(tileRow) ~= "number" or tileRow < 0 or tileRow >= math.floor(flashScreen.height / 8) then
+              error("pokedex flash patch names a tile row outside its screen: " .. role, 0)
+            end
+            rowPalette[tileRow] = spec.flashBank
+          end
+          stageImage(
+            patchRole,
+            renderScreenMap(flashChar.tiles, flashChar.tileCount, flashPalette, flashScreen, patchRole, rowPalette)
+          )
+        end
+        flashPatchRoles[patchKey] = patchRole
+      end
+      for _, field in ipairs({ "x", "y", "width", "height" }) do
+        if type(spec[field]) ~= "number" or spec[field] % 1 ~= 0 then
+          error("pokedex flash patch carries invalid geometry: " .. role, 0)
+        end
+      end
+      if spec.width <= 0 or spec.height <= 0 then
+        error("pokedex flash patch carries an empty rect: " .. role, 0)
+      end
+      bgFlashes[spec.action] = {
+        pane = spec.pane,
+        layer = spec.layer,
+        chrome = patchRole,
+        x = spec.x,
+        y = spec.y,
+        width = spec.width,
+        height = spec.height,
+      }
     end
     local pageCells = {}
     local pageSprites = {}
@@ -1023,9 +1282,40 @@ local function _compile(romFs, versionId, catalog, sink)
     for _, key in ipairs(windowKeys) do
       pageWindows[#pageWindows + 1] = key
     end
+    local pagePriorities = PokedexSources.pagePriorities[role]
+    if pagePriorities == nil then
+      error("pokedex source map misses the " .. role .. " priorities", 0)
+    end
+    local function densePriorities(pane)
+      local panePriorities = pagePriorities[pane]
+      if type(panePriorities) ~= "table" then
+        error("pokedex source map misses the " .. role .. " " .. pane .. " priorities", 0)
+      end
+      local dense = {}
+      for layer = 0, 3 do
+        local priority = panePriorities[layer]
+        if type(priority) ~= "number" or priority % 1 ~= 0 or priority < 0 or priority > 3 then
+          error("pokedex source map carries an invalid " .. role .. " " .. pane .. " priority", 0)
+        end
+        dense[layer + 1] = priority
+      end
+      return dense
+    end
     pages[role] = {
       backdrop = { information = rgba(0, 0, 0, 255), controls = rgba(16, 16, 16, 255) },
       backgrounds = backgrounds,
+      layerPriorities = {
+        information = densePriorities("information"),
+        controls = densePriorities("controls"),
+      },
+      -- Results list/detail priority switch (PokedexApp_ApplyPendingSubBgPriority):
+      -- the summary parks SUB2 behind the summary text, the entry detail
+      -- parks SUB3 behind it. Other pages keep the empty map.
+      priorityVariants = pagePriorityVariants(role, densePriorities),
+      -- Palette-flash patches land here only with producer-staged art;
+      -- the search retract replays its existing composed layers through
+      -- a single published offset instead of a generated cell inventory.
+      bgFlashes = bgFlashes,
       cells = pageCells,
       sprites = pageSprites,
       windows = pageWindows,
@@ -1448,6 +1738,10 @@ local function _compile(romFs, versionId, catalog, sink)
         pixels[#pixels + 1] = table.concat(parts)
       end
     end
+    local anchor = PokedexSources.footprintAnchor
+    if type(anchor) ~= "table" or type(anchor.x) ~= "number" or type(anchor.y) ~= "number" then
+      error("pokedex source map misses the footprint center anchor", 0)
+    end
     for index, key in ipairs(order) do
       footRects[key] = {
         chrome = "footprints",
@@ -1457,6 +1751,8 @@ local function _compile(romFs, versionId, catalog, sink)
           width = 16,
           height = 16,
         },
+        anchorX = anchor.x,
+        anchorY = anchor.y,
       }
     end
     footRows.width, footRows.height, footRows.pixels = cols * 16, rows * 16, table.concat(pixels)

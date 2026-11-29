@@ -55,12 +55,16 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _inBall integer? capture target drawn into the thrown ball, awaiting its outcome
 ---@field _captureBall { ballKey: string, x: integer, y: integer }? thrown capture ball key and its resting source-pixel position after the fall
 ---@field _ballParticleStarts table<string, unknown>[] started ball particle effects awaiting their consumer
+---@field _particleIdleProbe (fun(): boolean)? borrowed ball particle idle probe behind capture joins
 ---@field _foeHpMark integer? lead foe health at the last switch-in (source hpTemp)
 ---@field _ownMoves table<string, string> own move display names by combatant and move identity
 ---@field _moveName (fun(move: string): string?)? borrowed move display-name resolver for foe narration
 ---@field _speciesName (fun(species: string): string?)? borrowed species display-name resolver for tagged narration
 ---@field _itemName (fun(item: string): string?)? borrowed item display-name resolver for use narration
 ---@field _battleItemUse (fun(item: string): table<string, unknown>?)? borrowed generated battle-use facts
+---@field _breakoutGrowth table<integer, { tick: integer, rowHeight: integer?, animStarted: boolean?, fadeDelay: integer? }>? breakout-open growth progress by combatant for the queued reveal
+---@field _captureBurstPending { ballKey: string, opening: table<string, unknown>? }? deferred capture-open burst close while the target already shrinks
+---@field _recallOpen { combatant: integer, ballKey: string, opening: table<string, unknown>?, x: integer, y: integer, tick: integer, burstStarted: boolean, animDone: boolean }? mode-5 recall ball occurrence overlapping its withdraw and burst join
 ---@field _ballFadeColor (fun(ballKey: string): integer)? Pokepic palette-fade target of a ball (sBallColors)
 ---@field _ballOpening (fun(ballKey: string): { frames: { drawableKey: string, durationTicks: integer }[] }?)? staged opening animation of a ball
 ---@field _ballThrow (fun(ballKey: string): { frames: { drawableKey: string, durationTicks: integer }[] }?)? staged throw animation of a ball
@@ -99,6 +103,12 @@ BattleTimeline.VANISH_TICKS = 12
 -- and the picture's affine scale moves 32/256 per frame (8 steps).
 BattleTimeline.BALL_FADE_TICKS = 17
 BattleTimeline.BALL_SCALE_TICKS = 8
+-- Ticks a completion join waits past its effect start before trusting
+-- an idle particle probe: the owning screen consumes started effects
+-- on its own frame, so the guard only bridges that handoff, never a
+-- guessed emitter lifetime. Translators before the CaptureActor local
+-- share this narrow owner instead of spelling the literal twice.
+local JOIN_GUARD_TICKS = 2
 -- Task_ThrowPokeball walks the settled trainer off at 5 px/frame over
 -- 104 px (21 ticks: 64 to -40, 192 to 296) while the send-out poof grows
 -- the picture from zero inside the ball-color fade above (8 + 17 ticks).
@@ -265,6 +275,7 @@ end
 ---@field faintAppearance (fun(battler: table<string, unknown>): { height: integer, shadowHeight: integer }?)? source picture facts for fainting
 ---@field trainerPictures table<string, table<string, unknown>>? staged source trainer metadata
 ---@field slotGeometry table<integer, table<string, number>>? published native slot rows behind request selection, supplied by the screen or test fixture
+---@field particleIdleProbe (fun(): boolean)? borrowed ball particle idle probe behind capture joins, supplied by the screen owner
 ---@field messageText fun(context: unknown, key: string, substitutions: string[]): string staged retail battle message resolver
 ---@field messageTextContext unknown? explicit owner passed to the staged retail message resolver
 
@@ -309,6 +320,7 @@ function BattleTimeline.new(opts)
     _motionFacts = opts.motionFacts,
     _effects = opts.effects,
     _ballParticleStarts = {},
+    _particleIdleProbe = opts.particleIdleProbe,
     _pendingCries = {},
     _ledger = {},
     _launchId = nil,
@@ -545,6 +557,9 @@ function BattleTimeline:reset(view)
   self._ballParticleStarts = {}
   self._pendingCries = {}
   self._captureBall = nil
+  self._captureBurstPending = nil
+  self._breakoutGrowth = nil
+  self._recallOpen = nil
   -- A fresh opening starts a new launch: the request ledger, its
   -- launch identity, and the known source bindings never leak from
   -- the previous launch into the next one.
@@ -574,6 +589,9 @@ function BattleTimeline:dispose()
   self._encounterAnimation = nil
   self._encounterPalette = nil
   self._encounterWild = nil
+  self._captureBurstPending = nil
+  self._breakoutGrowth = nil
+  self._recallOpen = nil
 end
 
 ---@param cue table<string, unknown>
@@ -3346,6 +3364,44 @@ local function translateSwitch(self, event)
   if type(departed) == "number" and not replacesFaint then
     enqueueMessage(self, recallText(self, departed --[[@as integer]], event), false, 0)
     enqueueBallSound(self, departed --[[@as integer]])
+    -- Task_RecallPokemon mode-5 opens the ball in place with the shared
+    -- generic burst while the mon fades and shrinks: the ball actor is
+    -- staged here, the particle effect starts with it, the withdraw
+    -- runs the fade/shrink, and the idle join plus the actor retirement
+    -- gate the HUD/send-out continuation on both. Follower recalls run
+    -- Task_RecallFollowMon with no ball at all, so they stage neither
+    -- the burst nor the actor even when the departed carries a ball.
+    local followerRecall = isFollowSendOut(self, departed --[[@as integer]])
+    local recallBall = ballKeyOf(self, departed --[[@as integer]])
+    local recallStaged = false
+    if followerRecall ~= true and type(recallBall) == "string" then
+      local recallType = battlerTypeOf(self, departed --[[@as integer]])
+      local spot = FOE_BALL_START_BY_BATTLER_TYPE[recallType]
+      if spot == nil then
+        spot = BattleTimeline.PLAYER_ARC_TARGETS[recallType]
+      end
+      if spot ~= nil then
+        recallStaged = true
+        -- Mode-5 opens the ball in place: the staged opening frames
+        -- run 0, 2, then 2/1/0 in six-frame holds while the generic
+        -- burst starts on the frame-2 edge. The opening rides the cue
+        -- so the shared recall occurrence can advance real cells
+        -- instead of holding a static closed ball; headless fixtures
+        -- without staged art keep the throw-cell fallback.
+        local recallOpening = self._ballOpening ~= nil and self._ballOpening(recallBall) or nil
+        enqueue(self, {
+          kind = "ball-particles",
+          effect = "generic-burst",
+          ballKey = recallBall,
+          battlerType = recallType,
+          x = spot.x,
+          y = spot.y,
+          combatant = departed,
+          recall = true,
+          opening = recallOpening,
+        })
+      end
+    end
     local fadeColor = ballFadeColorOf(self, departed --[[@as integer]])
     enqueue(self, {
       kind = "withdraw",
@@ -3356,6 +3412,14 @@ local function translateSwitch(self, event)
       requiresImage = self:_imageKeyFor(departed),
       keepHud = true,
     })
+    if recallStaged then
+      -- The mode-5 ball task overlaps the shrink and retires with its
+      -- burst: join the generic effect and the ball sequence before
+      -- hiding the actor, so a long or delayed burst cannot leak into
+      -- the incoming scene.
+      enqueue(self, { kind = "particles-idle", minHold = JOIN_GUARD_TICKS })
+      enqueue(self, { kind = "ball-recall-end", combatant = departed })
+    end
     enqueue(self, { kind = "hud-slide", combatant = departed, direction = "out" })
   end
   local incoming = payload.to
@@ -3737,6 +3801,157 @@ local BALL_BOUNCE_SOUNDS = {
   { frame = 20, symbol = BattleAudio.SINK_SOUNDS.ballBounce4 },
 }
 
+-- gBallThrowBounceSteps (asm/battle_anim_data.s, {dy, frame} rows): the
+-- native bounce reads one row per tick, sets the animation cell, voices
+-- the sounds above at frames 1/8/14/18/20, and ends after the sentinel
+-- row (dy == 0xFF) without applying it. Rows 0..19 apply and sum to a
+-- zero net offset, so the ball returns to its resting spot.
+local CaptureActor = {}
+
+CaptureActor.BOUNCE_STEPS = {
+  { -7, 1 },
+  { -5, 0 },
+  { -3, 0 },
+  { -2, 0 },
+  { 2, 0 },
+  { 3, 0 },
+  { 5, 0 },
+  { 7, 1 },
+  { -5, 1 },
+  { -3, 0 },
+  { -2, 0 },
+  { 2, 0 },
+  { 3, 0 },
+  { 5, 1 },
+  { -2, 0 },
+  { -1, 0 },
+  { 1, 0 },
+  { 2, 0 },
+  { -2, 1 },
+  { 2, 1 },
+}
+CaptureActor.BOUNCE_TICKS = 21
+
+-- gBallThrowShakeOffsets (asm/battle_anim_data.s, 12 s16s per shake): the
+-- applied per-tick X deltas; each row ends at its 0xFF sentinel. The
+-- fifth applied update voices BOWA; rotation accumulates
+-- trunc(0x1FFFE * dx / 360) per update and resets on completion. The
+-- command holds 14 ticks before each wobble and 12 after (the shake
+-- cue owns the lead-in; the translator enqueues the trailing hold).
+CaptureActor.SHAKE_ROWS = {
+  { -2, 0, 2, 2, 0, -2 },
+  { -1, 0, 1, 1, 0, -1 },
+  { -1, 0, 1, 1, 0, -1, 0, 0, 0, 0, 0 },
+}
+CaptureActor.SHAKE_LEAD_TICKS = 14
+CaptureActor.SHAKE_TRAIL_TICKS = 12
+-- CaptureStateShake voices BOWA on its fifth applied position update.
+CaptureActor.SHAKE_SOUND_TICK = 5
+-- STATE_GET_POKEMON_CALCULATE_SHAKES counts 23 frames after starting
+-- the open before the target enters the ball.
+CaptureActor.ENTRY_TICKS = 23
+-- STATE_GET_POKEMON_BALL_CLICK counts 12 frames after the last shake
+-- before the click starts.
+CaptureActor.CLICK_LEAD_TICKS = 12
+-- CaptureStateClick darkens the ball toward black 0 -> 10, and
+-- RestorePalette returns 10 -> 0 after the Gotcha print.
+CaptureActor.CLICK_PEAK = 10
+-- CaptureStateFlash goes yellow RGB(31,27,0) 0 -> 12 -> 0 around the drop.
+CaptureActor.FLASH_PEAK = 12
+-- PaletteData wait -1 gives step abs(-1) + 2 for the yellow flash.
+CaptureActor.FLASH_STEP = 3
+CaptureActor.FLASH_YELLOW = { 1, 27 / 31, 0 }
+CaptureActor.CLICK_BLACK = { 0, 0, 0 }
+-- PaletteData wait -5 gives step abs(-5) + 2 for the black click/restore.
+CaptureActor.CLICK_STEP = 7
+-- CaptureStateFadeOut steps its translucent OBJ alpha 16 -> 0.
+CaptureActor.FADE_TICKS = 16
+CaptureActor.JOIN_GUARD_TICKS = JOIN_GUARD_TICKS
+-- STATE_GET_POKEMON_BREAK_OUT hijacks the send-out with mode 1
+-- (ThrowArcAndOpen): the foe ball holds in place for 12 ticks, then
+-- runs the forced open (frame 1, then forced frame 2 with the white
+-- palette blend at open tick 8) for 18 ticks. The old capture ball is
+-- kept two frames before deletion; no generic burst plays on this
+-- path (mode 5/OpenInPlace owns the recall generic burst).
+CaptureActor.BREAKOUT_ARC_TICKS = 12
+CaptureActor.BREAKOUT_OPEN_EVENT_TICK = 8
+CaptureActor.BREAKOUT_OPEN_TICKS = 18
+-- BallThrow_OpenInPlace (mode 5) forces frame 0 after two mode ticks,
+-- frame 2 after two more, constructs the burst on the fifth update,
+-- starts it on the sixth, then forces 2, 1, 0 in successive holds before
+-- waiting for the burst to stop. The recall occurrence holds frame 0 on
+-- ticks 1-3, forces frame 2 on tick 4, requests the generic burst on
+-- tick 6 (across the native create/start edges), holds frame 2 through
+-- tick 17 (both six-frame holds), frame 1 on ticks 18-23, and frame 0 on
+-- tick 24+ while the join waits for the burst to retire.
+CaptureActor.RECALL_FRAME2_TICK = 4
+CaptureActor.RECALL_BURST_TICK = 6
+CaptureActor.RECALL_SEQUENCE_TICKS = 25
+
+--- Names the tick of the open cue that starts the opening burst:
+--- staged cell durations, exactly like the producer-side burstStartTick
+--- (frames[1] + frames[2] + 1). Unstaged art falls back to the native
+--- frame-2 boundary.
+---@param opening table<string, unknown>? staged ball opening cells
+---@return integer burst start tick within the open cue
+function CaptureActor.openBurstTick(opening)
+  if type(opening) == "table" and type(opening.frames) == "table" then
+    local frames = opening.frames --[[@as table<integer, table<string, unknown>>]]
+    local first = frames[1]
+    local second = frames[2]
+    local firstTicks = type(first) == "table" and first.durationTicks or nil
+    local secondTicks = type(second) == "table" and second.durationTicks or nil
+    if type(firstTicks) == "number" and type(secondTicks) == "number" then
+      return firstTicks + secondTicks + 1
+    end
+  end
+  return 3
+end
+
+-- Ensures the capture actor's sprite stage: the capture owns its ball
+-- lifetime from the incoming arc through the outcome, independent of
+-- whether an intro presentation installed one.
+---@param self BattleTimeline
+---@return table<string, unknown> ball sprite stage for the capture actor
+function CaptureActor.ensureStage(self)
+  if self._openingPresentation == nil then
+    self._openingPresentation = {}
+  end
+  return self._openingPresentation
+end
+
+-- Reports whether a started capture effect retired: the owning screen
+-- lends its particle idle probe, and the queue holds no unstarted
+-- effect that the probe has not seen yet. Headless drivers without a
+-- probe join on the guard hold alone.
+---@param self BattleTimeline
+---@param elapsed integer ticks since the join cue started
+---@param minHold integer ticks the join always holds
+---@return boolean true when the effect retired
+function CaptureActor.effectJoined(self, elapsed, minHold)
+  if elapsed < minHold then
+    return false
+  end
+  -- Later queued effects never gate an earlier join: each join only
+  -- waits for its own retired effect. The guard bridges the owning
+  -- screen's one-frame consume handoff; headless drivers without a
+  -- probe join on the guard hold alone.
+  if self._particleIdleProbe ~= nil and self._particleIdleProbe() ~= true then
+    return false
+  end
+  return true
+end
+
+--- Lends the particle idle probe the capture joins gate on: the owning
+--- screen reports whether its ball particle systems retired. Headless
+--- drivers without a probe join on the guard hold alone.
+---@param self BattleTimeline
+---@param probe (fun(): boolean)? idle probe, nil to clear
+function BattleTimeline:setParticleIdleProbe(probe)
+  assert(probe == nil or type(probe) == "function", "the particle idle probe is callable")
+  self._particleIdleProbe = probe
+end
+
 -- BallThrow_BallAnimThrow for the player's ball (battle_anim_ball.c, kinds
 -- 15-17): the ball starts off screen at (-30, 160) and arcs 64 pixels high
 -- to the foe's sBattleAnimScreenPositions entry plus 8 pixels in 16 frames.
@@ -3868,32 +4083,85 @@ local function translateThrow(self, event)
     enqueueMessage(self, messageText(self, "battle/narration/no-stealing", {}), false, 30)
     return
   end
-  -- Task_GetPokemon draws the target into the ball before any shake.
+  -- Task_GetPokemon draws the target into the ball before any shake:
+  -- the kind-15/16/17 incoming arc lands at the foe, the ball opens
+  -- with SEQ_SE_DP_BOWA4, the target enters 23 frames after the open
+  -- starts, and the closed ball flashes yellow, drops 32 pixels, and
+  -- bounces at its resting spot.
   local target = captureTargetOf(self, event)
   if target ~= nil then
+    CaptureActor.ensureStage(self)
     self._inBall = target
-    -- BtlCmd_ThrowPokeball opens the ball with SEQ_SE_DP_BOWA4 at the
-    -- throw's end.
-    enqueue(self, { kind = "sound", cue = ballCue(BattleAudio.SINK_SOUNDS.captureOpen), duration = 0 })
-    -- BallThrow_CaptureStateOpen bursts the ball open where the arc ended;
-    -- the fall then drops it 32 pixels and the bounce returns to that height.
     local resting = ballThrowTarget(self, event)
+    -- The normal throw arcs exactly like the blocked throw's incoming
+    -- leg; only the impact branches.
     enqueue(self, {
-      kind = "ball-particles",
-      effect = "burst",
+      kind = "ball-flight",
+      selector = "ball:" .. ballKey,
+      startX = BALL_THROW_START_X,
+      startY = BALL_THROW_START_Y,
+      targetX = resting.x,
+      targetY = resting.y,
+      arcHeight = BALL_THROW_ARC_HEIGHT,
+      motionTicks = BALL_THROW_MOTION_TICKS,
+      leadTicks = BALL_THROW_LEAD_TICKS,
+      duration = BALL_THROW_TICKS,
+      hideAtEnd = false,
+      requiresImage = "battle-ball:" .. ballKey .. ":0",
+    })
+    -- BtlCmd_ThrowPokeball opens the ball with SEQ_SE_DP_BOWA4 once the
+    -- arc lands; the open cue owns the cell sequence and the staged burst
+    -- start, completing on the 23-frame entry counter. The later idle
+    -- join owns the burst retirement barrier before the flash/drop.
+    enqueue(self, { kind = "sound", cue = ballCue(BattleAudio.SINK_SOUNDS.captureOpen), duration = 0 })
+    local opening = self._ballOpening ~= nil and self._ballOpening(ballKey) or nil
+    local burstTick = CaptureActor.openBurstTick(opening)
+    enqueue(self, {
+      kind = "ball-capture-open",
+      selector = "ball:" .. ballKey,
       ballKey = ballKey,
       x = resting.x,
       y = resting.y,
-      duration = 0,
+      opening = opening,
+      burstTick = burstTick,
     })
     self._captureBall = { ballKey = ballKey, x = resting.x, y = resting.y + BALL_DROP_PIXELS }
-    -- BallThrow_CaptureStateDrop lowers the opened ball 32 pixels over 10
-    -- ticks: the shakes, the click, and a break-out all play at the
-    -- resting spot, not the arc landing. The script's 23-frame hold
-    -- covers the fall and the pause before the target enters the ball.
-    -- The fall continues the arc's already-visible sprite, so it carries
-    -- no image gate: re-gating a continuation on transiently staged bag
-    -- art can park the queue after the arc already drew it.
+    -- The 23-frame entry counter emits EnterBall independently of the
+    -- open burst lifetime: the target starts shrinking at 23 while the
+    -- ball still holds its open cell. The drop later waits for both
+    -- the shrink and the burst retirement like BALL_FALL does. The
+    -- absorb tints toward the attempted ball, not the mon's origin.
+    local absorbFade = self._ballFadeColor ~= nil and self._ballFadeColor(ballKey) or nil
+    enqueue(self, {
+      kind = "withdraw",
+      combatant = target,
+      duration = BattleTimeline.VANISH_TICKS,
+      requiresImage = self:_imageKeyFor(target),
+      captureAbsorb = true,
+      fadeColor = absorbFade,
+    })
+    -- Join the opening burst before the closed-ball flash restores
+    -- frame zero: the flash/drop run on the closed ball only after the
+    -- burst retires.
+    enqueue(self, { kind = "particles-idle", minHold = CaptureActor.JOIN_GUARD_TICKS })
+    -- CaptureStateFlash yellows the closed ball 0 -> 12 -> 0 before the
+    -- drop; the flash cue owns the coefficient ramp and its color.
+    -- The flash restores the opening animation's closed frame (native
+    -- OPEN_DONE SetAnimationFrame(0)), not the throw cell.
+    enqueue(self, {
+      kind = "ball-flash",
+      selector = "ball:" .. ballKey,
+      color = CaptureActor.FLASH_YELLOW,
+      peak = CaptureActor.FLASH_PEAK,
+      step = CaptureActor.FLASH_STEP,
+      opening = opening,
+    })
+    -- BallThrow_CaptureStateDrop lowers the opened ball 32 pixels over
+    -- 10 ticks: the bounce, the shakes, the click, and a break-out all
+    -- play at the resting spot, not the arc landing. The fall continues
+    -- the arc's already-visible sprite, so it carries no image gate:
+    -- re-gating a continuation on transiently staged bag art can park
+    -- the queue after the arc already drew it.
     enqueue(self, {
       kind = "ball-flight",
       selector = "ball:" .. ballKey,
@@ -3908,43 +4176,39 @@ local function translateThrow(self, event)
       hideAtEnd = false,
       spin = false,
     })
-    -- STATE_GET_POKEMON_CALCULATE_SHAKES counts 23 frames before the
-    -- target enters the ball.
-    enqueue(self, { kind = "wait", duration = 12 })
+    -- CaptureStateBounce runs the source row table with its cells,
+    -- offsets, and sounds; the bounce cue owns all three.
     enqueue(self, {
-      kind = "withdraw",
-      combatant = target,
-      duration = BattleTimeline.VANISH_TICKS,
-      requiresImage = self:_imageKeyFor(target),
+      kind = "ball-bounce",
+      selector = "ball:" .. ballKey,
+      ballKey = ballKey,
+      opening = opening,
     })
-    -- sBallThrowBounceSounds: frames 1, 8, 14, 18 and 20 of the ground bounce.
-    local previous = 0
-    for _, bounce in ipairs(BALL_BOUNCE_SOUNDS) do
-      if bounce.frame > previous then
-        enqueue(self, { kind = "wait", duration = bounce.frame - previous })
-      end
-      previous = bounce.frame
-      enqueue(self, { kind = "sound", cue = ballCue(bounce.symbol), duration = 0 })
-    end
   end
 end
 
 ---@param self BattleTimeline
 ---@param event table<string, unknown> capture shake event under translation
 local function translateShake(self, event)
-  local _ = event
-  -- The source shakes the ball with its sound only; no line prints.
-  -- BallThrow_CaptureStateShakeWait holds 14 frames, the wobble sounds
-  -- BOWA on its fifth frame and ends on its twelfth (19 frames to the
-  -- sound, 7 more to the end), and
-  -- STATE_GET_POKEMON_BALL_SHAKE_DECREMENT then waits 12 frames.
-  enqueue(self, { kind = "wait", duration = 19 })
+  local payload = event.payload --[[@as table<string, unknown>?]]
+  local index = type(payload) == "table" and payload.index or nil
+  local row = type(index) == "number" and CaptureActor.SHAKE_ROWS[index] or CaptureActor.SHAKE_ROWS[1]
+  -- The mechanics event ordinal selects the wobble row; the renderer
+  -- never rolls for a catch. BallThrow_CaptureStateShakeWait holds 14
+  -- frames, the wobble applies its source X deltas with incremental
+  -- rotation (BOWA on the fifth applied update), and
+  -- STATE_GET_POKEMON_BALL_SHAKE_DECREMENT waits 12 frames after each
+  -- completed wobble.
+  local resting = self._captureBall
   enqueue(self, {
-    kind = "sound",
-    cue = ballCue(BattleAudio.SINK_SOUNDS.shake),
-    duration = 0,
+    kind = "ball-shake",
+    selector = resting ~= nil and ("ball:" .. resting.ballKey) or "ball:POKE_BALL",
+    ballKey = resting ~= nil and resting.ballKey or "POKE_BALL",
+    row = row,
+    x = resting ~= nil and resting.x or 0,
+    y = resting ~= nil and resting.y or 0,
   })
-  enqueue(self, { kind = "wait", duration = 19 })
+  enqueue(self, { kind = "wait", duration = CaptureActor.SHAKE_TRAIL_TICKS })
 end
 
 ---@param self BattleTimeline
@@ -3969,11 +4233,26 @@ end
 ---@param self BattleTimeline
 ---@param event table<string, unknown> native capture success event under translation
 local function translateCaught(self, event)
-  -- STATE_GET_POKEMON_BALL_CLICK runs BALL_ANIM_CLICK, whose burst plays the
-  -- ball's click emitter at the ball's resting spot.
+  -- STATE_GET_POKEMON_BALL_CLICK counts 12 frames after the last shake,
+  -- then runs BALL_ANIM_CLICK: the click voices SEQ_SE_DP_GETTING, the
+  -- ball darkens toward black 0 -> 10, only the ball's designated click
+  -- emitter plays at the resting spot, and the sequence gates on the
+  -- effect completion. Gotcha text and the capture BGM start only after
+  -- the click retires; the palette restores 10 -> 0 once printing ends
+  -- and the ball fades through its translucent OBJ transition.
   local ball = self._captureBall
   self._captureBall = nil
   if ball ~= nil then
+    enqueue(self, { kind = "wait", duration = CaptureActor.CLICK_LEAD_TICKS })
+    enqueue(self, { kind = "sound", cue = ballCue(BattleAudio.SINK_SOUNDS.ballClick), duration = 0 })
+    enqueue(self, {
+      kind = "ball-flash",
+      selector = "ball:" .. ball.ballKey,
+      color = CaptureActor.CLICK_BLACK,
+      peak = CaptureActor.CLICK_PEAK,
+      step = CaptureActor.CLICK_STEP,
+      hold = true,
+    })
     enqueue(self, {
       kind = "ball-particles",
       effect = "click",
@@ -3982,6 +4261,7 @@ local function translateCaught(self, event)
       y = ball.y,
       duration = 0,
     })
+    enqueue(self, { kind = "particles-idle", minHold = CaptureActor.JOIN_GUARD_TICKS })
   end
   enqueue(self, {
     kind = "sound",
@@ -3993,8 +4273,29 @@ local function translateCaught(self, event)
     self,
     messageText(self, "battle/narration/gotcha", { caughtName }),
     false,
-    BattleTimeline.AUTO_SCROLL_TICKS + 30
+    BattleTimeline.AUTO_SCROLL_TICKS
   )
+  if ball ~= nil then
+    enqueue(self, {
+      kind = "ball-flash",
+      selector = "ball:" .. ball.ballKey,
+      color = CaptureActor.CLICK_BLACK,
+      peak = CaptureActor.CLICK_PEAK,
+      step = CaptureActor.CLICK_STEP,
+      reverse = true,
+    })
+    enqueue(self, {
+      kind = "ball-fade",
+      selector = "ball:" .. ball.ballKey,
+    })
+    -- CHECK_MON_DATA short-circuits while the fade runs and only
+    -- counts its 30 frames once the full fade (including palette
+    -- restoration) finishes.
+    enqueue(self, {
+      kind = "wait",
+      duration = 30,
+    })
+  end
   -- The target already entered the ball at the throw; a capture that
   -- never threw still hides it here.
   local target = captureTargetOf(self, event)
@@ -4010,12 +4311,12 @@ local function translateCaught(self, event)
   end
 end
 
--- BattleController_EmitPokemonSendOut with breakOut re-sends the target
--- with its capture ball before the outcome line prints: a fresh ball
--- opens at the foe's in-place spot (GetStartPosition kind 1/3/5), then
--- the seal, the ball sound, and the cry follow exactly like a send-out.
--- The script never waits on the cry; the outcome line's own hold
--- absorbs it.
+-- STATE_GET_POKEMON_BREAK_OUT hijacks the send-out with mode 1
+-- (ThrowArcAndOpen): the old capture ball stays two frames while the
+-- attempted ball holds in place for 12 ticks, then opens with the
+-- forced frame-2 white blend at open tick 8; the seal and the tinted
+-- zero-affine growth start from the open, and only then does the
+-- selected 0-3 shake failure line print.
 ---@param self BattleTimeline
 ---@param event table<string, unknown> native capture event under translation
 local function translateBrokeFree(self, event)
@@ -4024,30 +4325,53 @@ local function translateBrokeFree(self, event)
   local target = captureTargetOf(self, event)
   if target ~= nil and self._inBall == target then
     local resting = self._captureBall
-    if resting ~= nil and self._openingPresentation ~= nil then
+    self._captureBall = nil
+    local sendOutBall = resting ~= nil and resting.ballKey or ballKeyOf(self, target)
+    local sendOutCry = nil
+    local species, form = speciesOf(self, target)
+    if species ~= nil then
+      sendOutCry = cryCue(species, form, true)
+    end
+    -- The breakout occurrence owns the animation-start edge: compute
+    -- the send-out motion facts here so the open cue can start the
+    -- species animation and cry when growth reaches full scale,
+    -- rather than leaving both to the queued reveal tail.
+    local breakoutCryDelay = 8
+    local breakoutMotion = motionFactsFor(self, target)
+    if breakoutMotion ~= nil then
+      breakoutCryDelay = breakoutMotion.cryDelay
+      if breakoutCryDelay == 0 then
+        breakoutCryDelay = 8
+      end
+    end
+    if resting ~= nil and sendOutBall ~= nil then
+      CaptureActor.ensureStage(self)
       -- The fresh ball opens where the foe send-outs open; the capture
       -- ball's art is already on screen from the fall, so the open
       -- carries no image gate.
       local spot =
         assert(FOE_BALL_START_BY_BATTLER_TYPE[battlerTypeOf(self, target)], "break-outs open at a staged foe ball spot")
       enqueue(self, {
-        kind = "ball-throw",
-        selector = "ball:" .. resting.ballKey,
-        trainerless = true,
-        openOnly = true,
-        combatant = target,
-        openPan = BattleAudio.SIDE_PAN.foe,
-        throwAnimated = false,
-        fromX = spot.x,
-        fromY = spot.y,
-        targetX = spot.x,
-        targetY = spot.y,
-        nominalTicks = BattleTimeline.BALL_IN_PLACE_ARC_TICKS + BattleTimeline.THROW_OPEN_TICKS,
+        kind = "ball-breakout-open",
+        selector = "ball:" .. sendOutBall,
+        ballKey = sendOutBall,
+        oldBallKey = resting.ballKey,
+        oldX = resting.x,
+        oldY = resting.y,
+        battlerType = battlerTypeOf(self, target),
+        -- The open cue also advances the target growth after the open
+        -- event so the seal and the zero-affine tinted growth start
+        -- together on the same controller edge; the queued reveal then
+        -- continues (never restarts) that growth.
+        target = target,
+        x = spot.x,
+        y = spot.y,
+        opening = self._ballOpening ~= nil and self._ballOpening(sendOutBall) or nil,
+        sendOutCry = sendOutCry,
+        cryDelay = breakoutCryDelay,
+        animationAt = BattleTimeline.BALL_SCALE_TICKS + 1,
       })
-    end
-    self._captureBall = nil
-    local sendOutBall = resting ~= nil and resting.ballKey or ballKeyOf(self, target)
-    if sendOutBall ~= nil then
+    elseif sendOutBall ~= nil then
       enqueueBallSound(self, target)
       enqueue(self, {
         kind = "ball-particles",
@@ -4057,13 +4381,12 @@ local function translateBrokeFree(self, event)
         duration = 0,
       })
     end
-    local sendOutCry = nil
-    local species, form = speciesOf(self, target)
-    if species ~= nil then
-      sendOutCry = cryCue(species, form, true)
-    end
     enqueueReveal(self, target, nil, sendOutCry, sendOutBall)
   end
+  -- The mode-1 gate starts the seal and the target growth together:
+  -- the reveal overlaps the seal, and only the selected failure line
+  -- waits for both effects and the open before printing.
+  enqueue(self, { kind = "particles-idle", minHold = CaptureActor.JOIN_GUARD_TICKS })
   -- STATE_GET_POKEMON_BREAK_OUT_MESSAGE/_DONE prints the selected
   -- outcome line (msg_0197_00863 and siblings have no \r), then counts
   -- 30 frames once printing ends.
@@ -5106,7 +5429,7 @@ local function startCue(self, cue)
     local modeZero = cue.trainerless == true or cue.arcOnly == true
     cue.modeZero = modeZero
     local function resolveBall()
-      local ballKey = assert(cue.selector:match("^ball:([%w_]+)$"), "thrown balls name their staged ball key")
+      local ballKey = assert(cue.selector:match("^ball:([%w_]+)$"), "thrown balls name their staged ball key") --[[@as string]]
       cue.ballKey = ballKey
       cue.opening = self._ballOpening ~= nil and self._ballOpening(ballKey) or nil
       cue.throwFrames = self._ballThrow ~= nil and self._ballThrow(ballKey) or nil
@@ -5237,7 +5560,7 @@ local function startCue(self, cue)
         slide.phase = "exit-slide"
       end
     end
-    local ballKey = assert(cue.selector:match("^ball:([%w_]+)$"), "thrown balls name their staged ball key")
+    local ballKey = assert(cue.selector:match("^ball:([%w_]+)$"), "thrown balls name their staged ball key") --[[@as string]]
     cue.ballKey = ballKey
     cue.opening = self._ballOpening ~= nil and self._ballOpening(ballKey) or nil
     cue.modeZero = true
@@ -5248,27 +5571,111 @@ local function startCue(self, cue)
   elseif cue.kind == "ball-flight" then
     local state = self._openingPresentation
     if state ~= nil then
-      local ballKey = assert(cue.selector:match("^ball:([%w_]+)$"), "thrown balls name their staged ball key")
+      local ballKey = assert(cue.selector:match("^ball:([%w_]+)$"), "thrown balls name their staged ball key") --[[@as string]]
       cue.ballKey = ballKey
       cue.throwFrames = self._ballThrow ~= nil and self._ballThrow(ballKey) or nil
-      cue.throwAnimated = true
-      state.ballThrow = {
-        selector = cue.selector,
-        x = cue.startX,
-        y = cue.startY,
-        drawableKey = ballCellKey(ballKey, 0),
-        rotation = 0,
-        visible = true,
-      }
+      -- The closed-ball drop (spin == false) moves the existing closed
+      -- ball with no new throw playback; only spinning flights replay
+      -- the airborne cells.
+      cue.throwAnimated = cue.spin ~= false
+      local existing = state.ballThrow
+      if cue.spin == false and type(existing) == "table" and existing.selector == cue.selector then
+        existing.x = cue.startX
+        existing.y = cue.startY
+        existing.rotation = 0
+        existing.visible = true
+        if type(existing.drawableKey) ~= "string" then
+          existing.drawableKey = ballCellKey(ballKey, 0)
+        end
+      else
+        state.ballThrow = {
+          selector = cue.selector,
+          x = cue.startX,
+          y = cue.startY,
+          drawableKey = ballCellKey(ballKey, 0),
+          rotation = 0,
+          visible = true,
+        }
+      end
     end
   elseif cue.kind == "ball-particles" then
-    self._ballParticleStarts[#self._ballParticleStarts + 1] = {
-      effect = cue.effect,
-      ballKey = cue.ballKey,
-      battlerType = cue.battlerType,
-      x = cue.x,
-      y = cue.y,
-    }
+    -- Mode-5 recall defers its generic burst to the frame-2 edge:
+    -- the ball actor stages here on frame 0, but the particle effect
+    -- starts only when the recall occurrence reaches tick 5 alongside
+    -- the withdraw, matching BallThrow_OpenInPlace creating/starting
+    -- the burst after forcing frame 2. Ordinary bursts start at once.
+    local isRecall = cue.recall == true and cue.effect == "generic-burst" and type(cue.ballKey) == "string"
+    if not isRecall then
+      self._ballParticleStarts[#self._ballParticleStarts + 1] = {
+        effect = cue.effect,
+        ballKey = cue.ballKey,
+        battlerType = cue.battlerType,
+        x = cue.x,
+        y = cue.y,
+      }
+    end
+    if cue.effect == "generic-burst" and type(cue.ballKey) == "string" then
+      -- Mode-5 recall stages its ball actor in place on frame 0: the
+      -- actor advances through 0, 2, then 2/1/0 in six-frame holds
+      -- across the withdraw and the idle join, retiring in
+      -- ball-recall-end before the HUD slides.
+      CaptureActor.ensureStage(self)
+      local stage = self._openingPresentation
+      if stage ~= nil then
+        local key = cue.ballKey --[[@as string]]
+        local recallOpening = cue.opening
+        local cell = ballCellKey(key, 0)
+        if type(recallOpening) == "table" then
+          cell = CaptureActor.cellForFrameIndex({ opening = recallOpening }, key, 0)
+        end
+        stage.ballThrow = {
+          selector = "ball:" .. key,
+          x = cue.x,
+          y = cue.y,
+          drawableKey = cell,
+          rotation = 0,
+          visible = true,
+        }
+      end
+      if isRecall and type(cue.combatant) == "number" then
+        self._recallOpen = {
+          combatant = cue.combatant,
+          ballKey = cue.ballKey,
+          opening = cue.opening,
+          x = cue.x,
+          y = cue.y,
+          tick = 1,
+          burstStarted = false,
+          animDone = false,
+        }
+      end
+    end
+  elseif cue.kind == "ball-shake" then
+    -- The wobble animates the resting closed ball in place (native
+    -- CaptureStateShake changes position/rotation on the same actor).
+    -- It inherits the closed resting cell the bounce left; only a
+    -- missing actor stages the gated throw cell at the cue position.
+    CaptureActor.ensureStage(self)
+    local state = self._openingPresentation
+    if state ~= nil then
+      local ballKey = assert(type(cue.ballKey) == "string" and cue.ballKey, "capture shakes name their staged ball key") --[[@as string]]
+      local ball = state.ballThrow
+      if ball == nil then
+        ball = {
+          selector = cue.selector,
+          x = cue.x or 0,
+          y = cue.y or 0,
+          drawableKey = ballCellKey(ballKey, 0),
+          rotation = 0,
+          visible = true,
+        }
+        state.ballThrow = ball
+      end
+      ball.visible = true
+      if type(ball.drawableKey) ~= "string" then
+        ball.drawableKey = ballCellKey(ballKey, 0)
+      end
+    end
   elseif cue.kind == "sound" then
     emitSound(self, cue.cue --[[@as table<string, unknown>]])
   elseif cue.kind == "exp" then
@@ -5347,6 +5754,13 @@ function BattleTimeline:_installReveal(id)
     local current = self._battlers[id]
     if current ~= nil and type(current.hp) == "number" then
       displayed.hp = current.hp
+    end
+    -- One native send-out occurrence owns its animation sequence:
+    -- a breakout reinstall continues the live occurrence instead of
+    -- rebuilding from a missing sequence, so repeated throws at the
+    -- same activation restart monotonically.
+    if current ~= nil and type(current.pictureAnimSeq) == "number" then
+      displayed.pictureAnimSeq = current.pictureAnimSeq
     end
     self._battlers[id] = displayed
     self._battlers[id].visible = false
@@ -5543,6 +5957,36 @@ end
 -- Pokepic_SetYOffsetForAffineHeight keeps the picture on its row while it
 -- scales; the send-out measures it by the shadow height, the recall by the
 -- picture height.
+-- Names the breakout palette intensity for one growth tick under the
+-- latched native delay: delay 0 (seal idle at full scale) steps every
+-- update while delay 1 (seal active) holds every other update. The
+-- delay is chosen once at full scale and never changes when the seal
+-- later retires.
+---@param growthTick integer one-based growth tick since the open event
+---@param fadeDelay integer latched native delay (0 fast, 1 slow)
+---@return integer palette intensity from full 16 toward terminal 0
+local function breakoutFadeIntensity(growthTick, fadeDelay)
+  if growthTick <= BattleTimeline.BALL_SCALE_TICKS + 1 then
+    return 16
+  end
+  if fadeDelay == 1 then
+    return math.max(0, 16 - math.floor((growthTick - (BattleTimeline.BALL_SCALE_TICKS + 1)) / 2))
+  end
+  return math.max(0, 16 - (growthTick - (BattleTimeline.BALL_SCALE_TICKS + 1)))
+end
+
+-- Names the reveal duration for one latched breakout delay: the fast
+-- fade completes in the ordinary scale-plus-fade window while the slow
+-- fade needs twice the fade steps after full scale.
+---@param fadeDelay integer latched native delay (0 fast, 1 slow)
+---@return integer reveal duration in source ticks
+local function breakoutRevealDuration(fadeDelay)
+  if fadeDelay == 1 then
+    return BattleTimeline.BALL_SCALE_TICKS + 1 + 32
+  end
+  return BattleTimeline.BALL_SCALE_TICKS + BattleTimeline.BALL_FADE_TICKS
+end
+
 ---@param self BattleTimeline
 ---@param cue table<string, unknown> withdraw or reveal cue carrying its fade color
 ---@param shown table<string, unknown> displayed battler under the poof
@@ -5963,6 +6407,591 @@ local function tickWaitCue(_, cue)
   return elapsed >= duration
 end
 
+---@param cue table<string, unknown> cue carrying the staged opening
+---@param ballKey string staged ball behind the cells
+---@param frameIndex integer zero-based forced animation frame
+---@return string drawableKey of the forced cell
+function CaptureActor.cellForFrameIndex(cue, ballKey, frameIndex)
+  local opening = cue.opening
+  if type(opening) == "table" and type(opening.frames) == "table" then
+    local frames = opening.frames --[[@as table<integer, table<string, unknown>>]]
+    local cell = frames[frameIndex + 1]
+    if type(cell) == "table" and type(cell.drawableKey) == "string" then
+      return cell.drawableKey --[[@as string]]
+    end
+  end
+  return ballCellKey(ballKey, frameIndex)
+end
+
+-- Names the forced mode-5 frame for one recall tick: 0 through tick 3,
+-- 2 for the hold starting on the frame-2 edge (tick 4) across the
+-- create/start steps and both six-frame holds, 1 for the next six, and 0
+-- thereafter while the join waits for the burst to stop. The generic
+-- burst starts separately on tick 6, two ticks after the frame-2 edge,
+-- matching the native force/create/start ordering.
+---@param tick integer one-based recall occurrence tick
+---@return integer zero-based forced animation frame
+function CaptureActor.recallFrameIndex(tick)
+  if tick >= 18 and tick <= 23 then
+    return 1
+  end
+  if tick >= CaptureActor.RECALL_FRAME2_TICK and tick <= 17 then
+    return 2
+  end
+  return 0
+end
+
+-- Advances the live mode-5 recall occurrence by one source tick:
+-- forces the native cell on its own edge, starts the generic burst on the
+-- later start edge, and keeps the actor visible through the shrink. Returns the
+-- one-based occurrence tick after advancement, or nil with no live
+-- recall.
+---@param self BattleTimeline
+---@return integer? recall tick after advancement
+function CaptureActor.tickRecallOpen(self)
+  local recall = self._recallOpen
+  if type(recall) ~= "table" then
+    return nil
+  end
+  recall.tick = recall.tick --[[@as integer]] + 1
+  local tick = recall.tick --[[@as integer]]
+  if recall.burstStarted ~= true and tick >= CaptureActor.RECALL_BURST_TICK then
+    recall.burstStarted = true
+    self._ballParticleStarts[#self._ballParticleStarts + 1] = {
+      effect = "generic-burst",
+      ballKey = recall.ballKey,
+      x = recall.x,
+      y = recall.y,
+    }
+  end
+  local stage = self._openingPresentation
+  local ball = stage ~= nil and stage.ballThrow or nil
+  if ball ~= nil then
+    local frame = CaptureActor.recallFrameIndex(tick)
+    ball.drawableKey =
+      CaptureActor.cellForFrameIndex({ opening = recall.opening }, recall.ballKey --[[@as string]], frame)
+    ball.x = recall.x
+    ball.y = recall.y
+    ball.visible = true
+    ball.rotation = 0
+  end
+  if tick >= CaptureActor.RECALL_SEQUENCE_TICKS then
+    recall.animDone = true
+  end
+  return tick
+end
+
+-- Names the staged opening cell for one capture-actor tick: the opening
+-- animation's own cells in staged durations, falling back to the throw
+-- cell when the ball stages no opening art.
+---@param cue table<string, unknown> cue carrying the staged opening
+---@param ballKey string staged ball behind the cells
+---@param animTick integer one-based animation tick
+---@return string drawableKey of the shown cell
+function CaptureActor.cellKey(cue, ballKey, animTick)
+  local opening = cue.opening
+  if type(opening) == "table" and type(opening.frames) == "table" then
+    local frames = opening.frames --[[@as table<integer, table<string, unknown>>]]
+    local elapsed = 0
+    for _, frame in ipairs(frames) do
+      local record = frame --[[@as table<string, unknown>]]
+      elapsed = elapsed + (
+          record.durationTicks --[[@as integer]]
+          or 0
+        )
+      if animTick <= elapsed and type(record.drawableKey) == "string" then
+        return record.drawableKey --[[@as string]]
+      end
+    end
+    local last = frames[#frames]
+    if type(last) == "table" and type(last.drawableKey) == "string" then
+      return last.drawableKey --[[@as string]]
+    end
+  end
+  return ballCellKey(ballKey, 0)
+end
+
+---@param self BattleTimeline
+---@param cue table<string, unknown> active capture open cue under advancement
+---@return boolean finished
+function CaptureActor.tickBallCaptureOpenCue(self, cue)
+  local elapsed = cue.elapsed --[[@as integer]]
+  local burstTick = cue.burstTick --[[@as integer]]
+  local ballKey = cue.ballKey --[[@as string]]
+  local ball = self._openingPresentation and self._openingPresentation.ballThrow or nil
+  if ball == nil then
+    return elapsed >= CaptureActor.ENTRY_TICKS
+  end
+  ball.x = cue.x
+  ball.y = cue.y
+  ball.visible = true
+  ball.rotation = 0
+  ball.paletteFlash = nil
+  ball.paletteFlashColor = nil
+  -- The open holds its frame-2 cell once the animation reaches it
+  -- (native SetAnimationFrame hold through the burst). The 23-frame
+  -- entry counter is independent of the burst lifetime: the target
+  -- starts shrinking at 23 while the ball still holds its open cell.
+  -- Only the flash/drop wait for both the shrink and the burst
+  -- retirement, like BALL_FALL waits for both the open and the
+  -- controller completion. The closing frame 0 is restored on the
+  -- burst retirement edge itself, wherever that edge lands.
+  if elapsed < burstTick then
+    ball.drawableKey = CaptureActor.cellKey(cue, ballKey, math.max(1, elapsed))
+  elseif cue.burstDone == true then
+    ball.drawableKey = CaptureActor.cellForFrameIndex(cue, ballKey, 0)
+  else
+    ball.drawableKey = CaptureActor.cellForFrameIndex(cue, ballKey, 2)
+  end
+  if elapsed == 1 then
+    -- The particle system owns the staged start tick (burstTick): the
+    -- open only cues the burst, exactly like CaptureStateOpen creating
+    -- the effect at step 0 and starting it at frame 2.
+    self._ballParticleStarts[#self._ballParticleStarts + 1] = {
+      effect = "burst",
+      ballKey = ballKey,
+      x = cue.x,
+      y = cue.y,
+    }
+  end
+  -- Observe the burst retirement edge without gating entry on it: the
+  -- open completes on the entry counter alone, and a still-live burst
+  -- stashes its close for the absorb/join that follows.
+  if elapsed >= burstTick and cue.burstDone ~= true then
+    local probe = self._particleIdleProbe
+    if probe ~= nil and probe() == true then
+      cue.burstDone = true
+      ball.drawableKey = CaptureActor.cellForFrameIndex(cue, ballKey, 0)
+    end
+  end
+  if elapsed < CaptureActor.ENTRY_TICKS then
+    return false
+  end
+  if cue.burstDone == true or self._particleIdleProbe == nil then
+    -- Entry edge with a retired (or unobserved headless) burst: the
+    -- closed frame is restored here; headless fixtures with empty
+    -- sets complete on the counter alone.
+    ball.drawableKey = CaptureActor.cellForFrameIndex(cue, ballKey, 0)
+    self._captureBurstPending = nil
+    return true
+  end
+  -- Entry edge with a live burst: start the shrink on time and leave
+  -- the ball on its open cell. The absorb and the later join own the
+  -- deferred frame-0 close on the actual retirement edge.
+  self._captureBurstPending = { ballKey = ballKey, opening = cue.opening }
+  ball.drawableKey = CaptureActor.cellForFrameIndex(cue, ballKey, 2)
+  return true
+end
+
+-- Closes a deferred capture-open burst on its actual retirement edge:
+-- restores frame 0 once the particle probe reports idle. No probe
+-- (headless fixtures) leaves the pending close to the cue that owns
+-- it. Returns true once no deferred close remains.
+---@param self BattleTimeline
+---@return boolean closed
+function CaptureActor.closePendingCaptureBurst(self)
+  local pending = self._captureBurstPending
+  if pending == nil then
+    return true
+  end
+  local probe = self._particleIdleProbe
+  if probe == nil then
+    self._captureBurstPending = nil
+    return true
+  end
+  -- A faulting probe is a programming error, not a busy effect: let it
+  -- fail loud instead of converting the fault into a pending close.
+  if probe() == true then
+    local ball = self._openingPresentation and self._openingPresentation.ballThrow or nil
+    if ball ~= nil then
+      local key = pending.ballKey --[[@as string]]
+      ball.drawableKey = CaptureActor.cellForFrameIndex({ opening = pending.opening }, key, 0)
+      ball.visible = true
+      ball.rotation = 0
+    end
+    self._captureBurstPending = nil
+    return true
+  end
+  return false
+end
+
+---@param self BattleTimeline
+---@param cue table<string, unknown> active palette flash cue under advancement
+---@return boolean finished
+function CaptureActor.tickBallFlashCue(self, cue)
+  local elapsed = cue.elapsed --[[@as integer]]
+  local peak = cue.peak --[[@as integer]]
+  local step = cue.step --[[@as integer?]]
+  if type(step) ~= "number" then
+    step = peak == CaptureActor.FLASH_PEAK and CaptureActor.FLASH_STEP or CaptureActor.CLICK_STEP
+  end
+  assert(step > 0, "flash cues advance by a positive native step")
+  local upTicks = math.ceil(peak / step)
+  local downTicks = math.ceil(peak / step)
+  local ball = self._openingPresentation and self._openingPresentation.ballThrow or nil
+  if ball ~= nil and elapsed == 1 then
+    -- The flash/drop run on the closed ball: the open already restored
+    -- frame 0 on the burst retirement edge, so reassert the closed
+    -- frame here (native OPEN_DONE SetAnimationFrame(0)) without
+    -- disturbing the joined timing.
+    local selector = ball.selector --[[@as string?]]
+    local key = type(selector) == "string" and selector:match("^ball:([%w_]+)$") or nil
+    local opening = cue.opening
+    if
+      type(opening) == "table"
+      and type(opening.frames) == "table"
+      and type(opening.frames[1]) == "table"
+      and type(opening.frames[1].drawableKey) == "string"
+    then
+      ball.drawableKey = opening.frames[1].drawableKey --[[@as string]]
+    elseif key ~= nil then
+      ball.drawableKey = ballCellKey(key, 0)
+    end
+    ball.rotation = 0
+    ball.visible = true
+  end
+  if cue.reverse == true then
+    -- RestorePalette returns peak -> 0 after the Gotcha print.
+    local left = math.max(0, peak - elapsed * step)
+    if ball ~= nil then
+      ball.paletteFlash = left > 0 and left or nil
+      ball.paletteFlashColor = left > 0 and cue.color or nil
+    end
+    return elapsed >= downTicks
+  end
+  local coefficient
+  if elapsed <= upTicks then
+    coefficient = math.min(peak, elapsed * step)
+  else
+    coefficient = math.max(0, peak - (elapsed - upTicks) * step)
+  end
+  if ball ~= nil then
+    ball.paletteFlash = coefficient > 0 and coefficient or nil
+    ball.paletteFlashColor = coefficient > 0 and cue.color or nil
+  end
+  if cue.hold == true then
+    return elapsed >= upTicks
+  end
+  return elapsed >= upTicks + downTicks
+end
+
+---@param self BattleTimeline
+---@param cue table<string, unknown> active ground bounce cue under advancement
+---@return boolean finished
+function CaptureActor.tickBallBounceCue(self, cue)
+  local elapsed = cue.elapsed --[[@as integer]]
+  local ball = self._openingPresentation and self._openingPresentation.ballThrow or nil
+  if ball ~= nil then
+    ball.visible = true
+  end
+  if elapsed >= CaptureActor.BOUNCE_TICKS then
+    if ball ~= nil then
+      ball.rotation = 0
+    end
+    return true
+  end
+  if ball == nil then
+    return false
+  end
+  for _, bounce in ipairs(BALL_BOUNCE_SOUNDS) do
+    if elapsed == bounce.frame then
+      emitSound(self, ballCue(bounce.symbol))
+    end
+  end
+  -- Rows 0..19 apply; the sentinel row only ends the bounce.
+  if elapsed <= #CaptureActor.BOUNCE_STEPS then
+    local row = CaptureActor.BOUNCE_STEPS[elapsed]
+    ball.y = ball.y + row[1]
+    -- The bounce rows name forced animation frames (native
+    -- SetAnimationFrame), not elapsed-time samples of the authored
+    -- durations: confusing the two shows the wrong cell whenever the
+    -- first cell lasts two or more ticks.
+    ball.drawableKey = CaptureActor.cellForFrameIndex(cue, cue.ballKey --[[@as string]], row[2])
+  end
+  return false
+end
+
+-- Truncating C division for the wobble rotation: 0x1FFFE * dx / 360
+-- truncates toward zero.
+---@param dx integer applied X delta under rotation
+---@return integer incremental 16-bit rotation
+function CaptureActor.shakeRotation(dx)
+  local scaled = 0x1FFFE * dx / 360
+  if scaled >= 0 then
+    return math.floor(scaled)
+  end
+  return math.ceil(scaled)
+end
+
+---@param self BattleTimeline
+---@param cue table<string, unknown> active wobble cue under advancement
+---@return boolean finished
+function CaptureActor.tickBallShakeCue(self, cue)
+  local elapsed = cue.elapsed --[[@as integer]]
+  local row = cue.row --[[@as table<integer, integer>]]
+  local total = CaptureActor.SHAKE_LEAD_TICKS + #row + 1
+  local applied = elapsed - CaptureActor.SHAKE_LEAD_TICKS
+  local ball = self._openingPresentation and self._openingPresentation.ballThrow or nil
+  if ball ~= nil then
+    -- The resting ball stays visible through the lead, the wobble, and
+    -- the trail: only the X deltas and rotation animate it.
+    ball.visible = true
+  end
+  if elapsed >= total then
+    if ball ~= nil then
+      ball.rotation = 0
+    end
+    return true
+  end
+  if ball == nil or applied < 1 or applied > #row then
+    return false
+  end
+  local dx = row[applied]
+  ball.x = ball.x + dx
+  ball.rotation = (ball.rotation + CaptureActor.shakeRotation(dx)) % 0x10000
+  if applied == CaptureActor.SHAKE_SOUND_TICK then
+    emitSound(self, ballCue(BattleAudio.SINK_SOUNDS.shake))
+  end
+  return false
+end
+
+---@param self BattleTimeline
+---@param cue table<string, unknown> active breakout open cue under advancement
+---@return boolean finished
+function CaptureActor.tickBallBreakoutOpenCue(self, cue)
+  local elapsed = cue.elapsed --[[@as integer]]
+  local ballKey = cue.ballKey --[[@as string]]
+  local stage = self._openingPresentation
+  local ball = stage ~= nil and stage.ballThrow or nil
+  if ball == nil then
+    return elapsed >= CaptureActor.BREAKOUT_ARC_TICKS + CaptureActor.BREAKOUT_OPEN_TICKS
+  end
+  -- Native BREAK_OUT runs two independent clocks from the same edge:
+  -- the old capture ball retires after two cleanup frames while the
+  -- fresh ThrowArcAndOpen actor already ticks its own stationary arc.
+  -- Neither clock depends on deleting the other; the overlap is only
+  -- the first two frames. The resting cleanup rides ballThrowOld
+  -- until its retirement, then clears so no inactive actor lingers.
+  assert(stage ~= nil, "breakout opens follow an installed opening")
+  if elapsed <= 2 then
+    local oldBall = stage.ballThrowOld
+    if type(oldBall) ~= "table" then
+      oldBall = {}
+      stage.ballThrowOld = oldBall
+    end
+    oldBall.selector = "ball:" .. cue.oldBallKey --[[@as string]]
+    oldBall.x = cue.oldX ~= nil and cue.oldX or cue.x
+    oldBall.y = cue.oldY ~= nil and cue.oldY or cue.y
+    oldBall.visible = true
+    oldBall.rotation = 0
+    oldBall.paletteFlash = nil
+    oldBall.paletteFlashColor = nil
+    oldBall.drawableKey = ballCellKey(cue.oldBallKey --[[@as string]], 0)
+    -- The fresh actor holds in place from the same edge (mode-1 setup
+    -- + stationary arc), it does not appear only after the cleanup.
+    ball.selector = cue.selector
+    ball.x = cue.x
+    ball.y = cue.y
+    ball.visible = true
+    ball.rotation = 0
+    ball.paletteFlash = nil
+    ball.paletteFlashColor = nil
+    local freshOpening = cue.opening
+    if
+      type(freshOpening) == "table"
+      and type(freshOpening.frames) == "table"
+      and type(freshOpening.frames[1]) == "table"
+      and type(freshOpening.frames[1].drawableKey) == "string"
+    then
+      ball.drawableKey = freshOpening.frames[1].drawableKey --[[@as string]]
+    else
+      ball.drawableKey = ballCellKey(ballKey, 0)
+    end
+    return false
+  end
+  -- The two-frame cleanup retired: clear the old actor instead of
+  -- retaining an invisible record indefinitely.
+  stage.ballThrowOld = nil
+  local openElapsed = elapsed
+  ball.selector = cue.selector
+  ball.x = cue.x
+  ball.y = cue.y
+  ball.visible = true
+  ball.rotation = 0
+  if openElapsed <= CaptureActor.BREAKOUT_ARC_TICKS then
+    -- ThrowArcAndOpen holds the foe ball in place (arcDuration 12,
+    -- height 0) with no spin before the opening animation starts.
+    ball.paletteFlash = nil
+    ball.paletteFlashColor = nil
+    local opening = cue.opening
+    if
+      type(opening) == "table"
+      and type(opening.frames) == "table"
+      and type(opening.frames[1]) == "table"
+      and type(opening.frames[1].drawableKey) == "string"
+    then
+      ball.drawableKey = opening.frames[1].drawableKey --[[@as string]]
+    else
+      ball.drawableKey = ballCellKey(ballKey, 0)
+    end
+    return false
+  end
+  -- The opening animation runs with automatic advancement disabled:
+  -- frame 1 until the event tick, then forced frame 2 with the white
+  -- blend and opened=TRUE. The seal and BOWA2 start on that tick and
+  -- overlap the ball task tail and the target growth.
+  local openTick = openElapsed - CaptureActor.BREAKOUT_ARC_TICKS
+  cue.openElapsed = openTick
+  cue.openEventTick = CaptureActor.BREAKOUT_OPEN_EVENT_TICK
+  cue.openEndTick = CaptureActor.BREAKOUT_OPEN_TICKS
+  cue.openingStyle = "forced"
+  cue.ballKey = ballKey
+  ball.paletteFlash = openTick >= CaptureActor.BREAKOUT_OPEN_EVENT_TICK
+      and ballFlashCoefficient(openTick, CaptureActor.BREAKOUT_OPEN_EVENT_TICK)
+    or nil
+  if openTick == CaptureActor.BREAKOUT_OPEN_EVENT_TICK then
+    emitSound(self, ballCue(BattleAudio.SINK_SOUNDS.ballOpen))
+    self._ballParticleStarts[#self._ballParticleStarts + 1] = {
+      effect = "seal",
+      ballKey = ballKey,
+      battlerType = cue.battlerType,
+      duration = 0,
+    }
+  end
+  local frameKey = openBallFrameKey(cue)
+  if frameKey ~= nil then
+    ball.drawableKey = frameKey
+  end
+  -- Start the target growth on the same open-event edge as the seal so
+  -- the effect never expands in an empty space: the growth advances in
+  -- this cue alongside the ball tail, and the queued reveal continues
+  -- (never restarts) it below. The occurrence also owns the
+  -- animation-start edge: when growth reaches full scale the species
+  -- animation restarts and the cry schedules here, not only when the
+  -- queued tail becomes active, so the elapsed credit the reveal
+  -- carries is already played.
+  if openTick >= CaptureActor.BREAKOUT_OPEN_EVENT_TICK and type(cue.target) == "number" then
+    local target = cue.target --[[@as integer]]
+    local shown = self:_shown(target)
+    -- Only the tinted send-out poofs through affine; an unstaged ball
+    -- color leaves both this growth and the queued reveal on their
+    -- unfaded path so headless fixtures without staged art stay exact.
+    local attemptColor = self._ballFadeColor ~= nil and self._ballFadeColor(ballKey) or nil
+    if shown ~= nil and type(attemptColor) == "number" then
+      local growthTick = openTick - CaptureActor.BREAKOUT_OPEN_EVENT_TICK + 1
+      cue.growthTick = growthTick
+      -- Latch the native palette delay once at full scale from the
+      -- live seal boundary: an idle seal selects the every-update
+      -- fade while an active seal selects the every-other-update fade.
+      -- A later seal retirement never reselects the rate.
+      if cue.breakoutFadeDelay == nil and growthTick >= BattleTimeline.BALL_SCALE_TICKS + 1 then
+        local sealIdle = false
+        if self._particleIdleProbe ~= nil then
+          sealIdle = self._particleIdleProbe() == true
+        end
+        cue.breakoutFadeDelay = sealIdle and 0 or 1
+      end
+      local fadeDelay = cue.breakoutFadeDelay
+      if type(fadeDelay) ~= "number" then
+        fadeDelay = 1
+      end
+      local growthCue = {
+        elapsed = growthTick,
+        duration = breakoutRevealDuration(fadeDelay),
+        fadeColor = attemptColor,
+        rowHeight = cue.growthRowHeight,
+      }
+      tickBallPoof(self, growthCue, shown, true)
+      if shown.paletteFade ~= nil then
+        shown.paletteFade.intensity = breakoutFadeIntensity(growthTick, fadeDelay)
+      end
+      cue.growthRowHeight = growthCue.rowHeight
+      local animationAt = cue.animationAt
+      if type(animationAt) ~= "number" then
+        animationAt = BattleTimeline.BALL_SCALE_TICKS + 1
+      end
+      if cue.animStarted ~= true and growthTick >= animationAt then
+        cue.animStarted = true
+        if self._battleScene ~= false then
+          shown.pictureAnimSeq = (type(shown.pictureAnimSeq) == "number" and shown.pictureAnimSeq or 0) + 1
+        end
+        if cue.sendOutCry ~= nil then
+          local cryDelay = cue.cryDelay
+          if type(cryDelay) ~= "number" then
+            cryDelay = 8
+          end
+          self._pendingCries[#self._pendingCries + 1] = { cry = cue.sendOutCry, left = cryDelay }
+        end
+      end
+      self._breakoutGrowth = self._breakoutGrowth or {}
+      self._breakoutGrowth[target] = {
+        tick = growthTick,
+        rowHeight = growthCue.rowHeight,
+        animStarted = cue.animStarted == true,
+        fadeDelay = fadeDelay,
+      }
+    end
+  end
+  if openTick >= CaptureActor.BREAKOUT_OPEN_TICKS then
+    ball.visible = false
+    return true
+  end
+  return false
+end
+
+---@param self BattleTimeline
+---@param cue table<string, unknown> active effect join cue under advancement
+---@return boolean finished
+function CaptureActor.tickParticlesIdleCue(self, cue)
+  -- A deferred capture-open close retires on this join's edge: restore
+  -- frame 0 as soon as the burst idles, while the join itself still
+  -- gates the flash on the retirement.
+  CaptureActor.closePendingCaptureBurst(self)
+  -- A live mode-5 recall advances across the join: the ball keeps its
+  -- forced cells while the burst retires, so the join gates both the
+  -- particle retirement and the ball sequence before the incoming
+  -- send-out.
+  local recall = self._recallOpen
+  if type(recall) == "table" then
+    CaptureActor.tickRecallOpen(self)
+    if recall.animDone ~= true then
+      return false
+    end
+  end
+  return CaptureActor.effectJoined(self, cue.elapsed --[[@as integer]], cue.minHold --[[@as integer]] or 0)
+end
+
+---@param self BattleTimeline
+---@param cue table<string, unknown> active translucent fade cue under advancement
+---@return boolean finished
+function CaptureActor.tickBallFadeCue(self, cue)
+  local elapsed = cue.elapsed --[[@as integer]]
+  local ball = self._openingPresentation and self._openingPresentation.ballThrow or nil
+  if ball ~= nil then
+    if elapsed >= CaptureActor.FADE_TICKS then
+      -- Retire the capture override with the actor: clearing the
+      -- coefficients returns control to the ordinary scene blend
+      -- instead of leaving a stale 0/16 global override through the
+      -- post-fade hold and registration.
+      ball.visible = false
+      ball.fadeAlpha = nil
+      ball.fadeBeta = nil
+      ball.oamMode = nil
+      return true
+    end
+    -- CaptureStateFadeOut starts A/B at 16/0, switches the ball OBJ
+    -- to XLU, then decrements A and increments B: the first applied
+    -- pair is 15/1, summing to 16 throughout the visible transition.
+    local fadeA = math.max(0, 16 - elapsed)
+    ball.visible = true
+    ball.oamMode = "translucent"
+    ball.fadeAlpha = fadeA
+    ball.fadeBeta = 16 - fadeA
+    return false
+  end
+  return elapsed >= CaptureActor.FADE_TICKS
+end
+
 local function tickHpCue(self, cue)
   local shown = self:_shown(cue.combatant --[[@as integer]])
   local from = cue.from --[[@as integer]]
@@ -6060,8 +7089,79 @@ local function tickHudSlideCue(self, cue)
 end
 
 local function tickWithdrawCue(self, cue)
+  -- A live mode-5 recall advances alongside the shrink: the ball runs
+  -- its forced 0/2/1/0 cells while the mon fades, with the generic
+  -- burst starting on the frame-2 edge, so the actor and the shrink
+  -- share one wall clock instead of a static placeholder.
+  local recall = self._recallOpen
+  if type(recall) == "table" and recall.combatant == cue.combatant then
+    CaptureActor.tickRecallOpen(self)
+  end
   local shown = self:_shown(cue.combatant --[[@as integer]])
-  if shown ~= nil and cue.fadeColor ~= nil then
+  if shown ~= nil and cue.captureAbsorb == true then
+    -- A long opening burst still retires while the target already
+    -- shrinks: close the ball on the actual retirement edge without
+    -- gating entry on it.
+    CaptureActor.closePendingCaptureBurst(self)
+    -- Task_PokemonEnterBall tints toward the attempted ball, sets
+    -- shadow affine, then shrinks -32 per update and moves Y upward by
+    -- one pixel per update only while the remaining source height is
+    -- nonzero, deleting the picture at zero scale. This branch owns the
+    -- capture kind: cue.captureAbsorb selects it, never the presence of
+    -- a fade color, so ordinary recall still runs tickBallPoof below.
+    local step = cue.elapsed --[[@as integer]]
+    local affine = math.max(0, 0x100 - 0x20 * step)
+    local fadeColor = cue.fadeColor
+    if type(fadeColor) == "number" then
+      -- Pokepic_StartPaletteFade(..., 0, 16, 0, color) steps one unit
+      -- per update toward the attempted-ball color.
+      shown.paletteFade = { applied = true, targetColor = fadeColor, intensity = math.min(16, step) }
+    else
+      shown.paletteFade = nil
+    end
+    shown.shadowAffine = true
+    if cue.baseYOffset == nil then
+      cue.baseYOffset = shown.pictureYOffset or 0
+      local appearance = self._faintAppearance and self._faintAppearance(shown) or nil
+      local height = appearance ~= nil and appearance.height or 0
+      if type(height) ~= "number" or height < 0 then
+        height = 0
+      end
+      cue.absorbInitial = math.floor(height)
+      cue.absorbMoved = 0
+    end
+    local base = cue.baseYOffset --[[@as integer]]
+    local moved = cue.absorbMoved --[[@as integer]] or 0
+    if affine < 0x100 then
+      shown.affineMode = true
+      shown.affineWidth = affine
+      shown.affineHeight = affine
+      -- Consume one unit of source height per shrink step while any
+      -- remains; zero-height targets never displace.
+      local initial = cue.absorbInitial --[[@as integer]] or 0
+      if moved < initial then
+        moved = moved + 1
+        cue.absorbMoved = moved
+      end
+      shown.pictureYOffset = base - moved
+    else
+      shown.affineMode = nil
+      shown.affineWidth = nil
+      shown.affineHeight = nil
+      shown.pictureYOffset = base
+    end
+    shown.visible = true
+    if affine == 0 then
+      shown.visible = false
+      shown.paletteFade = nil
+      shown.affineMode = nil
+      shown.affineWidth = nil
+      shown.affineHeight = nil
+      shown.shadowAffine = nil
+      shown.pictureYOffset = base
+      return true
+    end
+  elseif shown ~= nil and cue.fadeColor ~= nil then
     tickBallPoof(self, cue, shown, false)
   end
   if
@@ -6070,6 +7170,18 @@ local function tickWithdrawCue(self, cue)
   then
     if shown ~= nil then
       shown.visible = false
+      if cue.captureAbsorb == true then
+        shown.affineMode = nil
+        shown.affineWidth = nil
+        shown.affineHeight = nil
+        shown.shadowAffine = nil
+        shown.paletteFade = nil
+        if cue.baseYOffset ~= nil then
+          shown.pictureYOffset = cue.baseYOffset
+        else
+          shown.pictureYOffset = nil
+        end
+      end
       if cue.keepHud == true then
         shown.hudVisible = true
       end
@@ -6104,7 +7216,43 @@ local function tickRevealCue(self, cue)
       shown.pictureXOffset = nil
     end
   elseif shown ~= nil and cue.fadeColor ~= nil then
+    -- A breakout open already advanced this growth alongside the ball
+    -- tail and owns the animation-start edge: continue from that
+    -- single occurrence progress instead of snapping back to zero
+    -- affine, and inherit its started flag so the cry and cell restart
+    -- are not credited twice. The stored tick is consumed once here.
+    if cue.elapsed == 1 and self._breakoutGrowth ~= nil then
+      local progress = self._breakoutGrowth[
+        cue.combatant --[[@as integer]]
+      ]
+      if type(progress) == "table" and type(progress.tick) == "number" and progress.tick > 1 then
+        cue.elapsed = progress.tick + 1
+        if progress.rowHeight ~= nil then
+          cue.rowHeight = progress.rowHeight
+        end
+        if type(progress.fadeDelay) == "number" then
+          cue.breakoutFadeDelay = progress.fadeDelay
+          local slowDuration = breakoutRevealDuration(progress.fadeDelay)
+          if
+            cue.duration --[[@as integer]]
+            < slowDuration
+          then
+            cue.duration = slowDuration
+          end
+        end
+        if progress.animStarted == true then
+          cue.animStarted = true
+          cue.sendOutCry = nil
+        end
+      end
+      self._breakoutGrowth[
+        cue.combatant --[[@as integer]]
+      ] = nil
+    end
     tickBallPoof(self, cue, shown, true)
+    if type(cue.breakoutFadeDelay) == "number" and shown.paletteFade ~= nil then
+      shown.paletteFade.intensity = breakoutFadeIntensity(cue.elapsed --[[@as integer]], cue.breakoutFadeDelay)
+    end
   end
   -- Send-out animation starts where the source starts it: as the poof
   -- finishes growing (Task_PokemonSlideIn plays the mon animation once
@@ -6186,11 +7334,40 @@ local function tickExpCue(self, cue)
   return false
 end
 
+-- Retires the mode-5 recall ball actor after its burst join: the ball
+-- hid only once the withdraw shrink and the generic effect both
+-- retired, so the actor never leaks into the incoming send-out.
+---@param self BattleTimeline
+---@param cue table<string, unknown> recall retirement cue under advancement
+---@return boolean finished
+local function tickBallRecallEndCue(self, cue)
+  local recall = self._recallOpen
+  if type(recall) == "table" and recall.combatant == cue.combatant then
+    self._recallOpen = nil
+  end
+  local stage = self._openingPresentation
+  if stage ~= nil then
+    local ball = stage.ballThrow
+    if type(ball) == "table" then
+      ball.visible = false
+    end
+  end
+  return true
+end
+
 local TICK_CUE_HANDLERS = {
   ["native-effect"] = tickNativeEffectCue,
   ["message"] = tickMessageCue,
   ["sound"] = tickSoundCue,
   ["ball-particles"] = tickImmediateCue,
+  ["ball-recall-end"] = tickBallRecallEndCue,
+  ["particles-idle"] = CaptureActor.tickParticlesIdleCue,
+  ["ball-capture-open"] = CaptureActor.tickBallCaptureOpenCue,
+  ["ball-flash"] = CaptureActor.tickBallFlashCue,
+  ["ball-bounce"] = CaptureActor.tickBallBounceCue,
+  ["ball-shake"] = CaptureActor.tickBallShakeCue,
+  ["ball-breakout-open"] = CaptureActor.tickBallBreakoutOpenCue,
+  ["ball-fade"] = CaptureActor.tickBallFadeCue,
   ["stats-window"] = tickStatsWindowCue,
   ["opening-presentation"] = tickImmediateCue,
   ["trainer-exit"] = tickTrainerExitCue,
@@ -6462,10 +7639,15 @@ end
 function BattleTimeline:queuedParticleBalls()
   local keys = {}
   for _, cue in ipairs(self._queue) do
-    if cue.kind == "ball-particles" and cue.started ~= true then
-      keys[
-        cue.ballKey --[[@as string]]
-      ] = true
+    -- Capture-actor cues start their bursts/seals through the tick's
+    -- particle-start handoff, not through ball-particles cues, but their
+    -- textures still warm while queued like the legacy burst cues.
+    if cue.started ~= true and type(cue.ballKey) == "string" then
+      if cue.kind == "ball-particles" or cue.kind == "ball-capture-open" or cue.kind == "ball-breakout-open" then
+        keys[
+          cue.ballKey --[[@as string]]
+        ] = true
+      end
     end
   end
   return keys

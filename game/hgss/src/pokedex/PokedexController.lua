@@ -51,7 +51,7 @@ local PokedexSize = require("game.hgss.src.pokedex.PokedexSize")
 ---@field _coverSlide { target: integer }? snapping cover/list offset
 ---@field _held { left: boolean, right: boolean, touch: boolean } last held snapshot
 ---@field _transition { phase: string, tick: integer, ticks?: integer, inTicks?: integer, kind?: string, targetPage?: integer, targetCursor?: integer, direction?: integer, step?: integer, apply?: fun() } named visual phase and tick
----@field _flash { id: string, tick: integer }? pressed-control flash and tick
+---@field _flash { id: string, tick: integer, pendingEditor: string?, pendingPage: string?, pendingEditorClose: string? }? pressed-control flash owning its deferred editor or page switch atomically
 local PokedexController = {}
 PokedexController.__index = PokedexController
 
@@ -443,13 +443,34 @@ function PokedexController:_bumpKey()
 end
 
 -- Starts the 4-tick pressed-control flash behind one touched control.
--- Pure visual state: the tick advance never bumps the demand key.
+-- The flash owns its deferred criterion editor atomically: while a flash
+-- with a pending editor is active, fresh inputs are dropped and the
+-- editor commits only at the flash edge on the still-owning search page.
+-- Starting any new flash discards a previous pending editor with it.
 ---@param id string flash target behind the pressed rect
-function PokedexController:_startFlash(id)
+---@param pendingEditor string? deferred criterion editor owned by this flash
+---@param pendingPage string? deferred page switch owned by this flash (source flash completes first)
+---@param pendingEditorClose string? deferred editor dismissal ("commit" or "cancel") owned by this flash
+function PokedexController:_startFlash(id, pendingEditor, pendingPage, pendingEditorClose)
   if type(id) ~= "string" or id == "" then
     return
   end
-  self._flash = { id = id, tick = 0 }
+  if pendingEditor ~= nil and type(pendingEditor) ~= "string" then
+    return
+  end
+  if pendingPage ~= nil and type(pendingPage) ~= "string" then
+    return
+  end
+  if pendingEditorClose ~= nil and pendingEditorClose ~= "commit" and pendingEditorClose ~= "cancel" then
+    return
+  end
+  self._flash = {
+    id = id,
+    tick = 0,
+    pendingEditor = pendingEditor,
+    pendingPage = pendingPage,
+    pendingEditorClose = pendingEditorClose,
+  }
 end
 
 -- Starts the entry fade envelope around a tab switch or size restart.
@@ -457,6 +478,55 @@ end
 -- out/in while the phase settles back to rest on its own ticks.
 function PokedexController:_startEntryFade()
   self._transition = { phase = "fade", tick = 0 }
+end
+
+-- Commits a flash-owned deferred page switch at the native 4-tick edge:
+-- the source flash has completed, so the destination page, cover offset,
+-- and entry fade apply atomically with a demand bump.
+---@param pendingPage string deferred destination page behind the flash
+---@param flashId string completed flash action behind the switch
+function PokedexController:_commitFlashNavigation(pendingPage, flashId)
+  if pendingPage == "grid" then
+    if self._page == "search" then
+      self._page = "grid"
+      self._coverOffset = 256
+      self:_startEntryFade()
+      self:_bumpKey()
+    end
+    return
+  end
+  local tab = pendingPage:match("^entry:(.+)$")
+  if tab ~= nil then
+    self:_applyEntryTab(tab)
+    return
+  end
+end
+
+-- Applies an entry-tab page switch selected from a completed tab flash.
+---@param tab string entry tab behind the completed flash
+function PokedexController:_applyEntryTab(tab)
+  if type(self._entrySpecies) ~= "string" then
+    return
+  end
+  local before = self._page
+  if tab == "area" then
+    self._page = "area"
+  elseif tab == "size" then
+    if self._size == nil then
+      return
+    end
+    self._page = "size"
+  elseif tab == "forms" then
+    self._page = "forms"
+  elseif tab == "return" then
+    self._page = "return"
+  else
+    return
+  end
+  if self._page ~= before then
+    self:_startEntryFade()
+  end
+  self:_bumpKey()
 end
 
 -- Runs an out/in envelope around a page swap: the old page fades to
@@ -596,6 +666,13 @@ function PokedexController:_firstSeenVariant(speciesKey)
 end
 
 ---@param speciesKey string
+---@return string canonical first-seen icon key behind list and portrait art
+function PokedexController:_iconKey(speciesKey)
+  local form = self:_firstSeenVariant(speciesKey).form
+  return speciesKey .. "/f" .. math.floor(form)
+end
+
+---@param speciesKey string
 ---@return integer first observed physical form for cries
 function PokedexController:_cryForm(speciesKey)
   return self:_firstSeenVariant(speciesKey).form
@@ -605,12 +682,18 @@ end
 ---@return { firstIndex: integer, yOffset: integer, entries: { index: integer, dexNumber: integer?, species: string?, seen: boolean, caught: boolean, returnToSearch: boolean }[] } detached grid buffer of thirty semantic entries
 function PokedexController:_gridBufferAt(pageIndex)
   local order = self:_activeOrder()
+  local length = self:_sparseLength()
   local firstIndex = pageIndex * PokedexController.RESULT_SLOTS
   local entries = {}
   for position = 1, 30 do
     local global = firstIndex + position - 1
     local key = order[global + 1]
-    if type(key) == "string" and tryDex(self._dex, "isSeen", key) == true then
+    -- Numbers exist only inside the sparse visible extent; beyond the
+    -- highest seen entry there is no number even when the order still
+    -- names an unseen key. Holes inside keep their number.
+    if global >= length then
+      entries[#entries + 1] = { index = global, seen = false, caught = false, returnToSearch = false }
+    elseif type(key) == "string" and tryDex(self._dex, "isSeen", key) == true then
       entries[#entries + 1] = {
         index = global,
         dexNumber = global + 1,
@@ -618,6 +701,7 @@ function PokedexController:_gridBufferAt(pageIndex)
         seen = true,
         caught = tryDex(self._dex, "isCaught", key) == true,
         returnToSearch = false,
+        iconKey = self:_iconKey(key),
       }
     elseif type(key) == "string" then
       entries[#entries + 1] =
@@ -653,6 +737,7 @@ function PokedexController:_resultsBufferAt(pageIndex)
           seen = true,
           caught = tryDex(self._dex, "isCaught", key) == true,
           returnToSearch = false,
+          iconKey = self:_iconKey(key),
         }
       else
         entries[#entries + 1] = { index = global, seen = false, caught = false, returnToSearch = false }
@@ -767,6 +852,27 @@ function PokedexController:_gridSlotSpecies(global)
     return key
   end
   return nil
+end
+
+---@param global integer zero-based grid slot
+---@return boolean valid true while the slot lies inside the sparse visible extent
+function PokedexController:_isValidGridSlot(global)
+  if type(global) ~= "number" or global < 0 or global % 1 ~= 0 then
+    return false
+  end
+  return global < self:_sparseLength()
+end
+
+---@param global integer zero-based results slot
+---@return boolean valid true while the slot names the return panel or a result row
+function PokedexController:_isValidResultsSlot(global)
+  if type(global) ~= "number" or global < 0 or global % 1 ~= 0 then
+    return false
+  end
+  if global == 0 then
+    return true
+  end
+  return global >= 1 and global <= #self._results
 end
 
 function PokedexController:_refreshGridSelection()
@@ -924,6 +1030,8 @@ local function consumesTransition(event)
       or action == "return-list"
       or action == "search-run"
       or action == "search-reset"
+      or action == "criterion"
+      or action == "cancel"
       or action == "editor-ok"
       or action == "editor-cancel"
   end
@@ -978,7 +1086,25 @@ function PokedexController:updateFixed(events, preparation)
     end
     return
   end
+  local keyBeforeAdvance = self._key
   self:_advancePhases()
+  -- A tick that commits a new demand (key bump) retires the old input:
+  -- the new page has not been prepared or shown yet, so stale edges
+  -- must not be interpreted against it on the same tick. Wait for real
+  -- readiness instead.
+  if self._key ~= keyBeforeAdvance then
+    return
+  end
+  -- The flash owns its interval: while a deferred criterion editor,
+  -- editor dismissal, or page switch is pending, fresh inputs are
+  -- dropped so no second action, run/START, or cancel interleaves
+  -- before the edge commits or discards the pair.
+  if
+    self._flash ~= nil
+    and (self._flash.pendingEditor ~= nil or self._flash.pendingPage ~= nil or self._flash.pendingEditorClose ~= nil)
+  then
+    return
+  end
   if
     self._closing == true
     or self._coverSlide ~= nil
@@ -999,6 +1125,18 @@ function PokedexController:updateFixed(events, preparation)
   for _, event in ipairs(events) do
     if type(event) ~= "table" then
       fail("browser events are records", {})
+    end
+    -- Once an exclusive flash phase is created mid-batch, stop
+    -- dispatching fresh semantic edges (still settle gesture lifetime).
+    -- This keeps a criterion activation and a later editor-choice in the
+    -- same public batch from overwriting the deferred criterion.
+    if
+      self._flash ~= nil
+      and (self._flash.pendingEditor ~= nil or self._flash.pendingPage ~= nil or self._flash.pendingEditorClose ~= nil)
+      and event.type ~= "drag"
+      and event.type ~= "held"
+    then
+      break
     end
     if event.type == "held" then
       self._held = { left = event.left == true, right = event.right == true, touch = event.touch == true }
@@ -1028,7 +1166,11 @@ function PokedexController:_handleCancel()
   -- Every B edge behind the browser plays the cancel tone once: cover
   -- and grid close, editor dismissal, search and result dismissal,
   -- comparison dismissal, and entry return all funnel through here.
+  -- One policy owns the flash: any interrupted flash is discarded
+  -- regardless of source page so stale feedback never survives its
+  -- owning page.
   self:_emitSound("SEQ_SE_GS_GEARCANCEL")
+  self._flash = nil
   if self._page == "cover" or self._page == "grid" then
     self._closing = true
     self._transition = { phase = "close", tick = 0 }
@@ -1039,6 +1181,8 @@ function PokedexController:_handleCancel()
     return
   end
   if self._page == "search" then
+    -- Cancelling the search root discards a pending flash editor with
+    -- the flash itself: no hidden editor may survive the return to grid.
     if self._search:isEditorOpen() then
       self._search:closeEditor(false)
       self:_bumpKey()
@@ -1258,12 +1402,31 @@ function PokedexController:_advancePhases()
       self._coverSlide = nil
     end
   end
-  -- Pressed-control flashes and entry fades are pure visual ticks:
-  -- they never advance the demand key, only the published fields.
+  -- Pressed-control flashes own their deferred action atomically: the
+  -- flash and its pending editor or page switch commit together at the
+  -- native 4-tick edge on the still-owning source page. Leaving search
+  -- or starting an unrelated flash discards the pair together.
   if self._flash ~= nil then
     self._flash.tick = self._flash.tick + 1
     if self._flash.tick >= PokedexController.FLASH_TICKS then
+      local pendingEditor = self._flash.pendingEditor
+      local pendingPage = self._flash.pendingPage
+      local pendingEditorClose = self._flash.pendingEditorClose
+      local flashId = self._flash.id
       self._flash = nil
+      if pendingEditorClose ~= nil then
+        if pendingEditorClose == "commit" then
+          self:_finishEditorCommit()
+        elseif pendingEditorClose == "cancel" then
+          self:_finishEditorCancel()
+        end
+      elseif pendingEditor ~= nil and self._page == "search" and not self._search:isEditorOpen() then
+        self._search:openEditor(pendingEditor)
+        self:_startEntryFade()
+        self:_bumpKey()
+      elseif pendingPage ~= nil then
+        self:_commitFlashNavigation(pendingPage, flashId)
+      end
     end
   end
   local visual = self._transition
@@ -1479,8 +1642,20 @@ function PokedexController:_handleEvent(event)
     end
     return
   end
+  -- A pending deferred flash owns its interval: fresh semantic edges
+  -- are dropped so a later activate cannot overwrite the pending
+  -- editor or page switch with an unrelated visual-only flash.
+  if
+    self._flash ~= nil
+    and (self._flash.pendingEditor ~= nil or self._flash.pendingPage ~= nil or self._flash.pendingEditorClose ~= nil)
+  then
+    return
+  end
   -- Touch presses flash their control for 4 ticks through the visual
-  -- pipeline; key and navigation edges never start a flash.
+  -- pipeline; key and navigation edges never start a flash. Only
+  -- validated admitted actions start a flash: the page handlers below
+  -- own their deferred flashes, while this generic path covers
+  -- visual-only presses that name no deferred demand.
   if event.type == "activate" then
     local action = event.action
     if type(action) == "string" then
@@ -1587,8 +1762,8 @@ function PokedexController:_beginPageTurn(kind, targetPage, targetCursor)
   local direction = targetPage > self._pageIndex and 1 or -1
   self._transition = {
     phase = "turn",
-    tick = 1,
-    ticks = 16,
+    tick = 0,
+    ticks = 15,
     kind = kind,
     direction = direction,
     targetPage = targetPage,
@@ -1844,14 +2019,29 @@ end
 
 -- Commits the open editor through its OK node: the source plays the
 -- decide tone and flashes the OK control before the page returns.
+-- The editor stays open through the flash interval so the editor role
+-- (and its editor-ok flash binding) publishes until the edge commits.
 function PokedexController:_commitEditor()
   local editor = self._search:editorView()
   if editor == nil then
     return
   end
-  local kind = editor.criterion
   self:_emitSound("SEQ_SE_GS_ZKN04")
-  self:_startFlash("editor-ok")
+  self:_startFlash("editor-ok", nil, nil, "commit")
+  self:_bumpKey()
+end
+
+-- Applies the deferred editor accept at the flash edge: the source
+-- commits the criterion, then the criteria page resumes.
+function PokedexController:_finishEditorCommit()
+  local editor = self._search:editorView()
+  if editor == nil then
+    return
+  end
+  if self._page ~= "search" then
+    return
+  end
+  local kind = editor.criterion
   self._search:closeEditor(true)
   self:_startEntryFade()
   self._searchFocus = kind
@@ -1863,14 +2053,27 @@ end
 
 -- Cancels the open editor through its cancel node: the source restores
 -- the criterion backup, plays the cancel tone, and flashes cancel.
+-- The editor stays open through the flash interval like the OK path.
 function PokedexController:_cancelEditor()
   local editor = self._search:editorView()
   if editor == nil then
     return
   end
-  local kind = editor.criterion
   self:_emitSound("SEQ_SE_GS_GEARCANCEL")
-  self:_startFlash("editor-cancel")
+  self:_startFlash("editor-cancel", nil, nil, "cancel")
+  self:_bumpKey()
+end
+
+-- Applies the deferred editor cancel at the flash edge.
+function PokedexController:_finishEditorCancel()
+  local editor = self._search:editorView()
+  if editor == nil then
+    return
+  end
+  if self._page ~= "search" then
+    return
+  end
+  local kind = editor.criterion
   self._search:closeEditor(false)
   self:_startEntryFade()
   self._searchFocus = kind
@@ -1890,7 +2093,9 @@ function PokedexController:_confirmSearchFocus()
   end
   if node == 9 then
     self:_emitSound("SEQ_SE_GS_GEARCANCEL")
-    self._page = "grid"
+    -- The return flash completes on the search source before the page
+    -- switches, like the native source-page flash then navigation.
+    self:_startFlash("search-back", nil, "grid")
     self:_bumpKey()
     return
   end
@@ -1906,9 +2111,9 @@ function PokedexController:_confirmSearchFocus()
     return
   end
   self:_emitSound("SEQ_SE_GS_ZKN04")
-  self:_startFlash("search-option:" .. name)
-  self._search:openEditor(name)
-  self:_startEntryFade()
+  -- Hold the criteria page through the native flash interval: the editor
+  -- opens when the flash completes in the tick handler.
+  self:_startFlash("search-option:" .. name, name)
   self:_bumpKey()
 end
 
@@ -1932,12 +2137,11 @@ function PokedexController:_handleSearch(event)
       end
       if node ~= nil then
         self:_emitSound("SEQ_SE_GS_ZKN04")
-        self:_startFlash("search-option:" .. event.value)
+        self:_startFlash("search-option:" .. event.value, event.value)
         self._searchFocus = event.value
         self._searchMenu.node = node
         self._searchMenu.column = node
         self._searchMenu.returnInput = nil
-        self._search:openEditor(event.value)
         self:_bumpKey()
       end
     end
@@ -1952,8 +2156,7 @@ function PokedexController:_handleSearch(event)
     self:_bumpKey()
   elseif event.type == "activate" and event.action == "cancel" then
     self:_emitSound("SEQ_SE_GS_GEARCANCEL")
-    self:_startFlash("search-back")
-    self._page = "grid"
+    self:_startFlash("search-back", nil, "grid")
     self:_bumpKey()
   end
 end
@@ -2268,15 +2471,15 @@ function PokedexController:_handleArea(event)
       -- Entry tabs move per screen like the retail area handler: left
       -- reaches the back tab, right reaches size when caught and forms
       -- otherwise. Key moves play the cursor tone on change.
-      local before = self._page
+      local accepted = false
       if event.direction == "left" then
-        self:_switchEntryTab("return")
+        accepted = self:_switchEntryTab("return")
       elseif tryDex(self._dex, "isCaught", self._entrySpecies) == true then
-        self:_switchEntryTab("size")
+        accepted = self:_switchEntryTab("size")
       else
-        self:_switchEntryTab("forms")
+        accepted = self:_switchEntryTab("forms")
       end
-      if self._page ~= before then
+      if accepted then
         self:_emitSound("SEQ_SE_GS_ZKN03")
       end
     end
@@ -2314,9 +2517,7 @@ function PokedexController:_handleArea(event)
         self:_bumpKey()
       end
     elseif event.action == "entry-tab" then
-      local before = self._page
-      self:_switchEntryTab(event.value)
-      if self._page ~= before then
+      if self:_switchEntryTab(event.value) then
         self:_emitSound("SEQ_SE_GS_ZKN04")
       end
     elseif event.action == "compare-back" then
@@ -2339,13 +2540,13 @@ function PokedexController:_handleSize(event)
     if event.direction == "left" or event.direction == "right" then
       -- The retail size keys move per screen: left back to area, right
       -- on to forms. Key moves play the cursor tone on change.
-      local before = self._page
+      local accepted = false
       if event.direction == "left" then
-        self:_switchEntryTab("area")
+        accepted = self:_switchEntryTab("area")
       else
-        self:_switchEntryTab("forms")
+        accepted = self:_switchEntryTab("forms")
       end
-      if self._page ~= before then
+      if accepted then
         self:_emitSound("SEQ_SE_GS_ZKN03")
       end
     end
@@ -2356,9 +2557,7 @@ function PokedexController:_handleSize(event)
         self:_restartSizeCheck()
       end
     elseif event.action == "entry-tab" then
-      local before = self._page
-      self:_switchEntryTab(event.value)
-      if self._page ~= before then
+      if self:_switchEntryTab(event.value) then
         self:_emitSound("SEQ_SE_GS_ZKN04")
       end
     elseif event.action == "compare-back" then
@@ -2416,18 +2615,21 @@ function PokedexController:_handleForms(event)
     elseif event.direction == "left" or event.direction == "right" then
       -- The retail forms keys move per screen: left reaches size when
       -- caught and area otherwise, right reaches the back tab. Key
-      -- moves play the cursor tone on change.
-      local before = self._page
+      -- moves play the cursor tone on accepted navigation: the deferred
+      -- tab flash keeps the source page through the interval, so the
+      -- accepted boolean (not a synchronous page comparison) drives
+      -- the tone like the area/size callers.
+      local accepted = false
       if event.direction == "left" then
         if tryDex(self._dex, "isCaught", self._entrySpecies) == true then
-          self:_switchEntryTab("size")
+          accepted = self:_switchEntryTab("size")
         else
-          self:_switchEntryTab("area")
+          accepted = self:_switchEntryTab("area")
         end
       else
-        self:_switchEntryTab("return")
+        accepted = self:_switchEntryTab("return")
       end
-      if self._page ~= before then
+      if accepted then
         self:_emitSound("SEQ_SE_GS_ZKN03")
       end
     end
@@ -2456,9 +2658,7 @@ function PokedexController:_handleForms(event)
         self:_bumpKey()
       end
     elseif event.action == "entry-tab" then
-      local before = self._page
-      self:_switchEntryTab(event.value)
-      if self._page ~= before then
+      if self:_switchEntryTab(event.value) then
         self:_emitSound("SEQ_SE_GS_ZKN04")
       end
     elseif event.action == "compare-back" then
@@ -2532,10 +2732,8 @@ function PokedexController:_handleComparison(event)
       self:_emitSound("SEQ_SE_GS_GEARCANCEL")
       self:_bumpKey()
     elseif event.action == "entry-tab" then
-      local before = self._page
       self._forms:closeComparison()
-      self:_switchEntryTab(event.value)
-      if self._page ~= before then
+      if self:_switchEntryTab(event.value) then
         self:_emitSound("SEQ_SE_GS_ZKN04")
       end
     end
@@ -2549,22 +2747,20 @@ function PokedexController:_handleReturn(event)
     self:_returnToOrigin()
   elseif event.type == "navigate" then
     if event.direction == "left" then
-      self._page = "forms"
-      self:_emitSound("SEQ_SE_GS_ZKN03")
-      self:_bumpKey()
+      if self:_switchEntryTab("forms") then
+        self:_emitSound("SEQ_SE_GS_ZKN03")
+      end
     elseif event.direction == "right" then
-      self._page = "area"
-      self:_emitSound("SEQ_SE_GS_ZKN03")
-      self:_bumpKey()
+      if self:_switchEntryTab("area") then
+        self:_emitSound("SEQ_SE_GS_ZKN03")
+      end
     end
   elseif event.type == "activate" then
     if event.action == "return-list" then
       self:_emitSound("SEQ_SE_GS_GEARCANCEL")
       self:_returnToOrigin()
     elseif event.action == "entry-tab" then
-      local before = self._page
-      self:_switchEntryTab(event.value)
-      if self._page ~= before then
+      if self:_switchEntryTab(event.value) then
         self:_emitSound("SEQ_SE_GS_ZKN04")
       end
     end
@@ -2572,35 +2768,26 @@ function PokedexController:_handleReturn(event)
 end
 
 ---@param tab string?
+---@return boolean accepted true when the tab started its press feedback
 function PokedexController:_switchEntryTab(tab)
   if type(self._entrySpecies) ~= "string" then
-    return
+    return false
   end
-  local before = self._page
-  if tab == "area" then
-    self._page = "area"
-  elseif tab == "size" then
-    if self._size == nil then
-      return
-    end
-    self._page = "size"
-  elseif tab == "forms" then
-    self._page = "forms"
-  elseif tab == "return" then
-    self._page = "return"
-  else
-    return
+  if tab ~= "area" and tab ~= "size" and tab ~= "forms" and tab ~= "return" then
+    return false
   end
-  -- Successful tab switches keep their immediate page for logic but
-  -- fade out/in through the shared visual envelope like the retail
-  -- palette fades between entry screens.
-  if self._page ~= before then
-    if type(tab) == "string" and (tab == "area" or tab == "size" or tab == "forms") then
-      self:_startFlash("entry-tab:" .. tab)
-    end
-    self:_startEntryFade()
+  if tab == "size" and self._size == nil then
+    return false
   end
+  -- The tab flash completes on the source entry page before navigation,
+  -- like the native flash-then-next-sequence: defer the page switch to
+  -- the flash edge instead of swapping under the flash. Callers play
+  -- their own key (cursor) or touch (decide) tone at press time.
+  -- The return tab defers like the other tabs so its flash binding
+  -- publishes on the source page through the interval.
+  self:_startFlash("entry-tab:" .. tab, nil, "entry:" .. tab)
   self:_bumpKey()
+  return true
 end
 
 ---@param form integer resolved physical form
@@ -3372,8 +3559,51 @@ end
 ---@param listText table<string, unknown> bound list caption ids
 ---@param language string cycled entry language key
 local function appendListInfo(controller, slots, listText, language)
+  -- Slot validity, not species presence, drives the INFO label: an unseen
+  -- hole inside the extent keeps the native INFO label, while slots beyond
+  -- the extent clear it. During a page turn the selected-name window hides.
+  local detailVariant = controller:_detailVariant(controller._selection)
+  if detailVariant == "empty" then
+    return
+  end
+  if controller._transition.phase == "turn" then
+    -- Native turn clears only the controls name-bar window 6: the
+    -- settled information header (number, species name, category,
+    -- flavor, HT/WT) stays until the commit calls UpdateListEntry.
+    -- Suppress only grid.name-bar here.
+    appendUiSlot(slots, "grid.info-label", listText.info, controller._nativeLanguage)
+    local selection = controller._selection
+    if type(selection.species) ~= "string" then
+      return
+    end
+    if type(selection.dexNumber) == "number" then
+      slots[#slots + 1] = { role = "grid.selected-number", kind = "numeric", value = padNumber(selection.dexNumber) }
+    end
+    slots[#slots + 1] =
+      { role = "grid.selected-name", kind = "species_name", species = selection.species, language = "english" }
+    if selection.caught == true then
+      slots[#slots + 1] =
+        { role = "grid.category", kind = "category", species = selection.species, language = "english" }
+      slots[#slots + 1] = { role = "grid.flavor", kind = "flavor", species = selection.species, language = language }
+    else
+      slots[#slots + 1] = { role = "grid.category", kind = "category_placeholder", language = "english" }
+    end
+    if language == "english" then
+      appendUiSlot(slots, "grid.height-mark", listText.heightMark, controller._nativeLanguage)
+      appendUiSlot(slots, "grid.weight-mark", listText.weightMark, controller._nativeLanguage)
+      if selection.caught == true then
+        slots[#slots + 1] = { role = "grid.height", kind = "height", species = selection.species }
+        slots[#slots + 1] = { role = "grid.weight", kind = "weight", species = selection.species }
+      else
+        slots[#slots + 1] = { role = "grid.height", kind = "height_placeholder" }
+        slots[#slots + 1] = { role = "grid.weight", kind = "weight_placeholder" }
+      end
+    end
+    return
+  end
   local selection = controller._selection
   if type(selection.species) ~= "string" then
+    appendUiSlot(slots, "grid.info-label", listText.info, controller._nativeLanguage)
     return
   end
   appendUiSlot(slots, "grid.info-label", listText.info, controller._nativeLanguage)
@@ -3496,8 +3726,10 @@ function PokedexController:_textSlots()
     appendCompactListActions(self, slots)
     appendCompactClose(self, slots)
     -- The leading return slot shows the criteria recap the species
-    -- highlight replaces: same staged values in the summary rects.
-    if self._selection.species == nil then
+    -- highlight replaces: gated by the projected summary state, never by
+    -- bare species absence, so a nil-species beyond-result slot cannot leak
+    -- summary text.
+    if self:_detailVariant(self._selection) == "summary" then
       local summaryText = searchTextBindings(self)
       local summaryLanguage = self._nativeLanguage
       for _, name in ipairs(SEARCH_CRITERIA) do
@@ -3565,11 +3797,12 @@ function PokedexController:_textSlots()
   return slots
 end
 
----@return { species: string?, dexNumber: integer?, form: integer?, gender: string?, seen: boolean, caught: boolean, language: string } detached selection snapshot
+---@return { species: string?, dexNumber: integer?, form: integer?, gender: string?, seen: boolean, caught: boolean, language: string, detailVariant: string } detached selection snapshot
 function PokedexController:_selectionView()
   local selection = self._selection
+  local detailVariant = self:_detailVariant(selection)
   if selection.species == nil then
-    return { seen = false, caught = false, language = self._nativeLanguage }
+    return { seen = false, caught = false, language = self._nativeLanguage, detailVariant = detailVariant }
   end
   local first = self:_firstSeenVariant(selection.species)
   return {
@@ -3580,6 +3813,7 @@ function PokedexController:_selectionView()
     seen = selection.seen == true,
     caught = selection.caught == true,
     language = selection.language,
+    detailVariant = detailVariant,
   }
 end
 
@@ -3869,16 +4103,23 @@ local function projectGridObjects(self, objects, pageKey)
   local function ageOf(key, choice)
     return self:_trackObjectAge(pageKey, key, choice)
   end
-  local cursor = self._cursor
-  emitIntent(
-    objects,
-    "cursor",
-    "active",
-    "controls",
-    48 + 40 * (cursor % 5),
-    24 + 40 * math.floor(cursor / 5),
-    ageOf("cursor", "active")
-  )
+  -- During a page turn the native hides the cursor, language indicators
+  -- and selected-name window, animates the appropriate arrow, and moves
+  -- the scrollbar on each of the 15 updates. Only the number/icon ring
+  -- tracks the sliding content; overlays snap at the commit boundary.
+  local turning = self._transition.phase == "turn"
+  if not turning then
+    local cursor = self._cursor
+    emitIntent(
+      objects,
+      "cursor",
+      "active",
+      "controls",
+      48 + 40 * (cursor % 5),
+      24 + 40 * math.floor(cursor / 5),
+      ageOf("cursor", "active")
+    )
+  end
   local lastPage = self:_gridLastPage()
   local length = self:_sparseLength()
   if self._page == "results" then
@@ -3887,10 +4128,36 @@ local function projectGridObjects(self, objects, pageKey)
   end
   local upChoice = self._pageIndex > 0 and "enabled" or "disabled"
   local downChoice = self._pageIndex < lastPage and "enabled" or "disabled"
+  if turning and type(self._transition.direction) == "number" then
+    -- Native turn animates the arrow of the travel direction with its
+    -- moving sequence (backward anim 6 / forward anim 9, 1-based 7/10)
+    -- while the opposite arrow keeps its resting choice.
+    if self._transition.direction < 0 then
+      upChoice = "moving"
+    elseif self._transition.direction > 0 then
+      downChoice = "moving"
+    end
+  end
   emitIntent(objects, "arrow-up", upChoice, "controls", 242, 12, ageOf("arrow-up", upChoice))
   emitIntent(objects, "arrow-down", downChoice, "controls", 242, 140, ageOf("arrow-down", downChoice))
   local bucket = bucketIndex(PokedexController.SCROLL_THRESHOLDS, length)
   local scroll = self:_scrollbar(length, lastPage, self._pageIndex)
+  if turning and type(self._transition.targetPage) == "number" and type(self._transition.tick) == "number" then
+    local targetScroll = self:_scrollbar(length, lastPage, self._transition.targetPage)
+    local tick = math.max(0, math.min(15, self._transition.tick))
+    -- Native thumb recurrence: integer truncating step computed once
+    -- from the settled endpoints, applied per update, synced at commit.
+    -- A sub-15-pixel delta holds still during motion by construction.
+    local delta = targetScroll.position - scroll.position
+    local magnitude = math.floor(math.abs(delta) / 15)
+    local step = delta < 0 and -magnitude or magnitude
+    scroll = {
+      length = scroll.length,
+      position = scroll.position + step * tick,
+      top = scroll.top,
+      bottom = scroll.bottom,
+    }
+  end
   emitIntent(
     objects,
     "scrollbar",
@@ -3901,14 +4168,16 @@ local function projectGridObjects(self, objects, pageKey)
     ageOf("scrollbar", "size" .. (bucket - 1))
   )
   local selection = self:_selectionView()
-  if self._nationalUnlocked == true then
+  if self._nationalUnlocked == true and not turning then
     local x = self._mode == "johto" and 144 or 112
     emitIntent(objects, "dex-mode", "shown", "controls", x, 128, ageOf("dex-mode", "shown"))
   end
-  if selection.species == nil and self:_isSearchReturnSlot() ~= true then
+  -- Placeholder only for valid unseen holes inside the extent; slots
+  -- beyond the extent use the empty end with no placeholder art.
+  if selection.species == nil and self:_isSearchReturnSlot() ~= true and selection.detailVariant ~= "empty" then
     emitIntent(objects, "placeholder", "shown", "information", 48, 72, ageOf("placeholder", "shown"))
   end
-  if type(selection.species) == "string" and tryDex(self._dex, "hasInternationalDex") == true then
+  if type(selection.species) == "string" and not turning and tryDex(self._dex, "hasInternationalDex") == true then
     local languages = tryDex(self._dex, "caughtLanguages", selection.species)
     local foreign = false
     if type(languages) == "table" then
@@ -3923,7 +4192,11 @@ local function projectGridObjects(self, objects, pageKey)
       emitIntent(objects, "intl-pair", "right", "controls", 184, 136, ageOf("intl-pair-right", "right"))
     end
   end
-  if selection.caught == true and type(selection.species) == "string" then
+  -- Type, footprint and caught-mark art is native-language only: an
+  -- acquired foreign language shows its own detail state without the
+  -- native-only protected sprites.
+  local nativeDetail = selection.language == self._nativeLanguage
+  if selection.caught == true and nativeDetail and type(selection.species) == "string" then
     local species = selection.species
     local types = self:_selectionTypes(species)
     if type(types) == "table" and type(types[1]) == "string" then
@@ -4355,10 +4628,130 @@ local function projectEntryObjects(self, objects, pageKey)
   end
 end
 
----@return { key: integer, mode: string, page: string, origin: string, selection: { species: string?, dexNumber: integer?, seen: boolean, caught: boolean, language: string }, counts: { seen: integer, caught: integer }, visual: { coverOffset: integer, barOffset: integer, paletteFades: table[], blend: table<string, unknown>, flash: table<string, unknown>, transition: table<string, unknown>, spriteTick: integer }, areaPan: { region: integer, offset: integer }, pictures: table[], text: table[], controls: table<string, unknown>, objects: table[]?, grid: table<string, unknown>?, search: table<string, unknown>?, area: table<string, unknown>?, size: table<string, unknown>?, forms: table<string, unknown>?, returnPanel: table<string, unknown>? } detached semantic snapshot for presentation
+---@param buffer table<string, unknown> source buffer behind the turn
+---@param tick integer? accepted turn tick behind the row position
+---@param direction integer? turn direction, 1 for the next page, -1 for the previous
+---@param destBuffer table<string, unknown>? destination buffer behind recycled rows
+---@return { x: integer, y: integer, entry: table<string, unknown>? }[] thirty native slot records
+function PokedexController:_nativeSlots(buffer, tick, direction, destBuffer)
+  local entries = {}
+  if type(buffer) == "table" and type(buffer.entries) == "table" then
+    entries = buffer.entries
+  end
+  local sourceFirst = 0
+  if type(buffer) == "table" and type(buffer.firstIndex) == "number" then
+    sourceFirst = buffer.firstIndex
+  end
+  local byIndex = {}
+  for _, entry in ipairs(entries) do
+    if type(entry) == "table" and type(entry.index) == "number" then
+      byIndex[entry.index] = entry
+    end
+  end
+  if type(destBuffer) == "table" and type(destBuffer.entries) == "table" then
+    for _, entry in
+      ipairs(destBuffer.entries --[[@as table[] ]])
+    do
+      if type(entry) == "table" and type(entry.index) == "number" and byIndex[entry.index] == nil then
+        byIndex[entry.index] = entry
+      end
+    end
+  end
+  local steps = 0
+  if type(tick) == "number" and tick > 0 then
+    steps = math.floor(tick)
+  end
+  local backward = direction == -1
+  local slots = {}
+  for index = 1, 30 do
+    local column = (index - 1) % 5
+    local row = math.floor((index - 1) / 5)
+    local x = 48 + 40 * column
+    local y = 24 + 40 * row
+    -- Native page turns recycle the 30-slot ring: a row scrolling past
+    -- the edge rebinds to the preceding/succeeding entries, not the stale
+    -- identities it carried. Track wraps so the wrapped row resolves to
+    -- its destination global (source row +/- one full ring of 30).
+    local wraps = 0
+    for _ = 1, steps do
+      if backward then
+        local next = ((y + 8 + 16) % 240) - 16
+        if next < y and y >= 200 then
+          wraps = wraps - 1
+        end
+        y = next
+      else
+        local next = ((y - 8 + 16) % 240) - 16
+        if next > y and y <= 0 then
+          wraps = wraps + 1
+        end
+        y = next
+      end
+    end
+    local global = sourceFirst + (index - 1) + wraps * 30
+    local entry = byIndex[global]
+    if entry == nil then
+      entry = entries[index]
+    end
+    slots[index] = { x = x, y = y, entry = entry }
+  end
+  return slots
+end
+
+---@param selection table<string, unknown> detached selection snapshot
+---@return string semantic detail state behind background and sprite selection
+function PokedexController:_detailVariant(selection)
+  if self._page == "results" and self._pageIndex == 0 and self._cursor == 0 then
+    return "summary"
+  end
+  -- Validity follows the absolute list extent, knowledge stays
+  -- independent: an unseen hole inside the sparse list keeps the normal
+  -- details background, only slots beyond the extent use the empty end.
+  local valid = true
+  if self._page == "grid" then
+    local global = self._pageIndex * PokedexController.RESULT_SLOTS + self._cursor
+    valid = self:_isValidGridSlot(global)
+  elseif self._page == "results" then
+    local global = self._pageIndex * PokedexController.RESULT_SLOTS + self._cursor
+    valid = self:_isValidResultsSlot(global)
+  end
+  if valid ~= true then
+    return "empty"
+  end
+  if type(selection.species) ~= "string" then
+    return "native"
+  end
+  if selection.language ~= self._nativeLanguage then
+    return "foreign"
+  end
+  return "native"
+end
+
+---@return { key: integer, mode: string, page: string, origin: string, selection: { species: string?, dexNumber: integer?, seen: boolean, caught: boolean, language: string, detailVariant: string }, counts: { seen: integer, caught: integer }, visual: { coverOffset: integer, barOffset: integer, paletteFades: table[], blend: table<string, unknown>, flash: table<string, unknown>, transition: table<string, unknown>, spriteTick: integer }, areaPan: { region: integer, offset: integer }, pictures: table[], text: table[], controls: table<string, unknown>, objects: table[]?, grid: table<string, unknown>?, search: table<string, unknown>?, area: table<string, unknown>?, size: table<string, unknown>?, forms: table<string, unknown>?, returnPanel: table<string, unknown>? } detached semantic snapshot for presentation
 function PokedexController:view()
   local seen = tryDex(self._dex, "countSeen", self._mode)
   local caught = tryDex(self._dex, "countCaught", self._mode)
+  local feedback = self._feedback
+  local informationClip = type(feedback) == "table" and feedback.phase == "move" or false
+  -- The successful search retract slides its already-composed MAIN layers
+  -- up one tile row per accepted update while the information clip gates
+  -- OBJ: a single published offset over the existing composition,
+  -- never a generated cell inventory.
+  local retract = nil
+  if type(feedback) == "table" and feedback.phase == "move" then
+    retract = { tick = feedback.tick, dy = -8 * feedback.tick }
+  end
+  -- The results priority switch follows the same slot state: the search
+  -- summary parks SUB2 behind the summary text, the entry detail parks
+  -- SUB3 behind it. Every other page keeps the base priority vector.
+  local priorityVariant = nil
+  if self._page == "results" then
+    if self._pageIndex == 0 and self._cursor == 0 then
+      priorityVariant = "summary"
+    else
+      priorityVariant = "detail"
+    end
+  end
   local snapshot = {
     key = self._key,
     mode = self._mode,
@@ -4374,6 +4767,9 @@ function PokedexController:view()
       coverOffset = self._coverOffset,
       barOffset = 0,
       paletteFades = self:_paletteFades(),
+      informationClip = informationClip,
+      retract = retract,
+      priorityVariant = priorityVariant,
       blend = self:_blendView(),
       flash = self:_flashView(),
       transition = { phase = self._transition.phase, tick = self._transition.tick },
@@ -4384,7 +4780,10 @@ function PokedexController:view()
     controls = {},
   }
   local turn = nil
+  local turnTick, turnDirection = nil, nil
   if self._transition.phase == "turn" then
+    turnTick = self._transition.tick
+    turnDirection = self._transition.direction
     turn = {
       offset = 8 * self._transition.tick,
       direction = self._transition.direction,
@@ -4400,6 +4799,7 @@ function PokedexController:view()
       lastPage = self:_gridLastPage(),
       cursor = self._cursor,
       buffers = buffers,
+      nativeSlots = self:_nativeSlots(buffers[1], turnTick, turnDirection, buffers[2]),
       scrollbar = self:_scrollbar(self:_sparseLength(), self:_gridLastPage(), self._pageIndex),
       turn = turn,
     }
@@ -4442,6 +4842,7 @@ function PokedexController:view()
       lastPage = self:_resultsLastPage(),
       cursor = self._cursor,
       buffers = buffers,
+      nativeSlots = self:_nativeSlots(buffers[1], turnTick, turnDirection, buffers[2]),
       scrollbar = self:_scrollbar(#self._results + 1, self:_resultsLastPage(), self._pageIndex),
       turn = turn,
     }

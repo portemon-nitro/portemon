@@ -1270,7 +1270,7 @@ function T.nonvictory_duplicate_and_rejected_result_music_stays_single_and_safe(
     waitForOutcomeReturn(rig)
     local catalog = CatalogFixture.makeCatalog()
     local factory = CatalogFixture.makeFactory(0x1D000001, catalog)
-    local subject = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 4 }))
+    local subject = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA", level = 4 }))
     Assert.isTrue(
       rig.port.openCompletion({
         launchId = rig.host.launchId,
@@ -1280,9 +1280,12 @@ function T.nonvictory_duplicate_and_rejected_result_music_stays_single_and_safe(
       }),
       "the settled terminal stores its nickname decision"
     )
-    for _ = 1, 30 do
+    for _ = 1, 120 do
       rig.screen:updateFixed(TICK)
       rig.envelope:updateFixed(TICK)
+      if rig.screen._captureHandoffSettled and rig.screen:_captureHandoffSettled() then
+        break
+      end
     end
     Assert.equal(#rig.fieldAudio.music, 1, "the open completion retriggers no BGM")
     rig.screen:input({ { type = "cancel" } })

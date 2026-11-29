@@ -601,7 +601,7 @@ DerivedAssetContract.battlePresentation = {
   cacheFormat = "battle-presentation-cache-v9",
   schema = "g4-battle-presentation-v17",
   trainerPictureSchema = "g4-battle-trainer-picture-v1",
-  ballSchema = "g4-battle-ball-v4",
+  ballSchema = "g4-battle-ball-v5",
   evolutionSchema = "g4-battle-evolution-v2",
   sceneSchema = "g4-battle-scene-v7",
   effectSchema = "g4-battle-effect-v6",
@@ -779,14 +779,33 @@ DerivedAssetContract.pokegear = {
 -- presentation manifest (page roles, cells, animations, personalization)
 -- as two independently published scopes under one versioned identity.
 --
--- pokedex schema 2: every page except the spriteless cover binds its live
--- sprite subjects (the subject-to-page-local-sprite-role association with
--- authored panes) plus the synthesized per-type and trainer art roles, so
--- a stale pre-change cache without that record must fail readiness.
+-- pokedex schema 4: every page carries explicit per-pane native BG
+-- priorities, every window carries source-resolved print geometry and
+-- palette bytes, and every footprint carries its native center anchor,
+-- so a stale pre-change cache without those records must fail readiness.
+-- pokedex schema 7: every list page binds explicit native, foreign, and
+-- empty detail variants plus the results summary/detail priority switch,
+-- the area page binds the national-unlock variant, the forms page binds
+-- the composed single-observed-form patch (base plus exact NSCR100 rect),
+-- and pages carry palette-flash (bgFlashes) and priority-variant records.
+-- Search bottom buttons flash MAIN BG1 rows 20..23 bank 4->5, menu
+-- options flash MAIN BG2 bank 2->3, and entry tabs flash MAIN BG1 bank
+-- 0->6 through staged patches. The retired generated cell inventory
+-- (bgCells) is absent; the search retract replays its composed layers
+-- through one published offset. A stale v6 cache without these records
+-- must fail readiness.
+-- pokedex schema 8: MAIN BG1 bottom buttons use NCGR4+NSCR69 and entry
+-- tabs use NCGR4+NSCR11 composed at tile y20 (never tile-0 fills), flash
+-- patches stage the exact source cells with bank-mutated rows, the flash
+-- cache identity covers the full composition plus mutated rows, staged
+-- roles carry their bank/row suffix, and the renderer paints full-plane
+-- patches at the native origin under the destination clip with
+-- replacement semantics. A stale v7 cache without these records must
+-- fail readiness.
 DerivedAssetContract.pokedex = {
   cacheFormat = "pokedex-cache-v1",
   catalogSchema = "g4-pokedex-catalog-v2",
-  schema = "g4-pokedex-assets-v3",
+  schema = "g4-pokedex-assets-v8",
 }
 
 -- The Easy Chat family carries the semantic word data catalog (dictionary

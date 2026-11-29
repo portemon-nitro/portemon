@@ -5,6 +5,7 @@ local FieldCoverage = require("libs.hgss.src.world.FieldCoverage")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
 local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
 local CollisionFixture = require("tests.support.CollisionFixture")
+local Matrix4 = require("libs.math.src.Matrix4")
 
 local T = {}
 
@@ -37,19 +38,21 @@ local function makeIndex(width, height)
   }
 end
 
-local function runtimeFactory(releases)
+local function runtimeFactory(releases, plateCount)
+  plateCount = plateCount or 1
   return function(descriptor)
-    local plates = {
-      {
-        id = 0,
+    local plates = {}
+    for plateId = 0, plateCount - 1 do
+      plates[#plates + 1] = {
+        id = plateId,
         minX = 0,
         maxX = 32,
         minZ = 0,
         maxZ = 32,
         normal = { x = 0, y = 1, z = 0 },
         distance = descriptor.altitude * 0.5,
-      },
-    }
+      }
+    end
     return {
       key = string.format("%d:%d", descriptor.x, descriptor.z),
       x = descriptor.x,
@@ -1462,10 +1465,10 @@ function T.blocking_coverage_construction_returns_a_usable_committed_window()
   end
 end
 
--- Final publication is caller-budgeted work: when the last committed
--- cell consumes the final supplied unit, the task stays pending until a
--- later advance supplies the publication unit.
-function T.initial_coverage_publication_consumes_one_work_unit()
+-- Final publication is caller-budgeted cooperative work: once the committed
+-- cells are staged, further advances assemble the private aggregate in small
+-- units before anything is published.
+function T.initial_coverage_publication_assembles_cooperatively()
   local releases = {}
   local task = FieldCoverage.begin({
     matrixMemberId = 1,
@@ -1478,10 +1481,14 @@ function T.initial_coverage_publication_consumes_one_work_unit()
   })
   local first = task:advance(9)
   Assert.equal(first, 9, "nine committed cells consume nine units")
-  Assert.isFalse(task:isReady(), "publication waits for its own work unit")
-  local second = task:advance(1)
-  Assert.equal(second, 1, "publication consumes exactly one unit")
-  Assert.isTrue(task:isReady(), "the funded publication completes the task")
+  Assert.isFalse(task:isReady(), "the unpublished aggregate is not transferable yet")
+  local guard = 0
+  while not task:isReady() do
+    local step = task:advance(1)
+    Assert.isTrue(step >= 0 and step <= 1, "every assembly advance stays within its budget")
+    guard = guard + 1
+    Assert.isTrue(guard <= 512, "incremental assembly completes with bounded work")
+  end
   local coverage = task:takeResult()
   Assert.equal(coverage:status().residentCount, 9, "the published coverage commits the radius-1 window")
   coverage:release()
@@ -1651,8 +1658,12 @@ function T.a_corner_focus_predicts_one_cardinal_crossing()
     { localX = 2, localZ = 31, expectedX = 2, expectedZ = 3 },
     { localX = 31, localZ = 31, facing = "east", expectedX = 3, expectedZ = 2 },
     { localX = 31, localZ = 31, facing = "south", expectedX = 2, expectedZ = 3 },
+    { localX = 31, localZ = 31, facing = "west", expectedX = 3, expectedZ = 2 },
+    { localX = 31, localZ = 31, facing = "north", expectedX = 3, expectedZ = 2 },
     { localX = 0, localZ = 0, facing = "west", expectedX = 1, expectedZ = 2 },
     { localX = 0, localZ = 0, facing = "north", expectedX = 2, expectedZ = 1 },
+    { localX = 0, localZ = 0, facing = "east", expectedX = 1, expectedZ = 2 },
+    { localX = 0, localZ = 0, facing = "south", expectedX = 1, expectedZ = 2 },
     { localX = 0, localZ = 0, expectedX = 1, expectedZ = 2 },
     { localX = 31, localZ = 31, expectedX = 3, expectedZ = 2 },
   }
@@ -1706,28 +1717,6 @@ function T.a_prediction_outside_the_generated_matrix_owes_no_work()
   Assert.isNil(anchorZ)
   Assert.isFalse(coverage:predictedWindowPending(), "an impossible frontier reports no owed window")
   Assert.isFalse(coverage:hasPrefetchWork(), "the satisfied halo stays satisfied")
-  coverage:release()
-end
-
--- A corner position predicts one cardinal crossing, not a diagonal: physical
--- coverage crosses one edge at a time, and the edge the player is closest to
--- crossing is the one worth preparing.
-function T.a_corner_focus_predicts_the_nearest_cardinal_crossing()
-  local coverage = FieldCoverage.new({
-    matrixMemberId = 1,
-    index = makeIndex(5, 5),
-    anchorX = 2,
-    anchorZ = 2,
-    loadCell = function(descriptor)
-      return runtimeFactory({})(descriptor)
-    end,
-  })
-  -- Bottom-left corner, one tile from the south boundary and two from the west:
-  -- the south cell is the frontier.
-  coverage:setPrefetchFocus(2 * 32 + 2, 2 * 32 + 31)
-  local anchorX, anchorZ = coverage:_imminentAnchor()
-  Assert.equal(anchorX, 2, "the predicted crossing keeps the column")
-  Assert.equal(anchorZ, 3, "the nearer boundary owns the prediction")
   coverage:release()
 end
 
@@ -1796,6 +1785,72 @@ function T.a_superseded_imminent_window_is_dropped_and_rebuilt()
   local rebuilt = assert(coverage._stagedAggregate, "the retained window is replaced")
   Assert.equal(rebuilt.anchorX, 1, "the rebuilt window follows the reversal")
   Assert.isTrue(rebuilt ~= staged, "the superseded window is never kept")
+  coverage:release()
+end
+
+-- A predicted window snapshots dynamic draws while it assembles. Publication
+-- must refresh those slots from the cells' current pose and count without
+-- advancing the animation clock a second time on the crossing tick.
+function T.a_predicted_window_publishes_current_dynamic_draws_without_another_tick()
+  local releases = {}
+  local animated = { updates = 0, pose = 0 }
+  local coverage = FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(5, 5),
+    anchorX = 2,
+    anchorZ = 2,
+    loadCell = function(descriptor)
+      local runtime = runtimeFactory(releases)(descriptor)
+      if runtime.key == "2:2" then
+        local function draw(pose)
+          return { dynamic = true, transform = Matrix4.translate(0, pose, 0) }
+        end
+        runtime.presentation = {
+          parts = { draw(0) },
+          updateAnimated = function(self)
+            animated.updates = animated.updates + 1
+            animated.pose = animated.pose + 1
+            self.parts[1] = draw(animated.pose)
+            self.parts[2] = draw(animated.pose)
+          end,
+        }
+      end
+      return runtime
+    end,
+  })
+  coverage:setPrefetchFocus(2 * 32 + 16, 2 * 32 + 16)
+  coverage:queuePrefetch(2, 2)
+  for _ = 1, 200 do
+    if not coverage:hasPrefetchWork() then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
+  coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16, "east")
+  for _ = 1, 200 do
+    if coverage._stagedAggregate ~= nil then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
+  Assert.notNil(coverage._stagedAggregate, "the destination window is prepared before the crossing")
+
+  -- Production advances animation before movement commits the new anchor.
+  coverage:updateAnimated()
+  Assert.equal(animated.updates, 1, "the old committed window advances animation once")
+  coverage:recenter(3, 2)
+  Assert.equal(animated.updates, 1, "publication refreshes poses without ticking animation again")
+
+  local dynamic = {}
+  for _, part in ipairs(coverage:worldParts()) do
+    if part.dynamic and part.cellKey == "2:2" then
+      dynamic[#dynamic + 1] = part
+    end
+  end
+  Assert.equal(#dynamic, 2, "publication adopts the current dynamic draw count")
+  local originY = coverage.cells["2:2"].origin.y - coverage.origin.y
+  Assert.near(Matrix4.toArray(dynamic[1].transform)[14], originY + 1, 1e-9, "the first draw has the current pose")
+  Assert.near(Matrix4.toArray(dynamic[2].transform)[14], originY + 1, 1e-9, "the newly added draw has the current pose")
   coverage:release()
 end
 
@@ -1871,6 +1926,7 @@ function T.the_predicted_window_assembles_across_frames_within_a_measured_slice(
   Assert.isNil(coverage._stagedAggregate, "one slice never assembles the whole window")
   local stage = assert(coverage._aggregateStage, "the slice started the window's assembly")
   Assert.equal(stage.anchorX, 3, "the assembling window is the predicted frontier")
+  Assert.isTrue(coverage:hasPrefetchWork(), "a partial matching stage still owes completion work")
   local frames = 1
   while coverage._stagedAggregate == nil and frames < 400 do
     coverage:updatePrefetch(1)
@@ -1884,6 +1940,149 @@ function T.the_predicted_window_assembles_across_frames_within_a_measured_slice(
   Assert.isTrue(#staged.cellKeys > 0, "the window names the cells it composed")
   Assert.equal(#staged.cellKeys, #staged.cellPresentation, "every staged cell contributed its parts")
   Assert.isTrue(staged.region.terrain ~= nil, "the published window carries its composite region")
+  coverage:release()
+end
+
+-- A crossing adopts a matching partial stage and finishes only its remaining
+-- work. Rebuilding from scratch would repeat plates and draw translations that
+-- the prediction already paid for.
+function T.a_matching_partial_window_is_resumed_at_the_crossing()
+  local now = 0
+  local coverage = FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(5, 5),
+    anchorX = 2,
+    anchorZ = 2,
+    clock = function()
+      now = now + 1
+      return now
+    end,
+    loadCell = function(descriptor)
+      return runtimeFactory({}, 40)(descriptor)
+    end,
+  })
+  coverage:setPrefetchFocus(2 * 32 + 16, 2 * 32 + 16)
+  coverage:queuePrefetch(2, 2)
+  for _ = 1, 400 do
+    if not coverage:hasPrefetchWork() then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
+  coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16, "east")
+  coverage:updatePrefetch(1)
+  local stage = assert(coverage._aggregateStage, "the first slice starts a partial window")
+  Assert.isFalse(stage.region:isReady(), "the crossing arrives before the region is complete")
+  local copiedBefore = #stage.region._plates
+
+  coverage:recenter(3, 2)
+  Assert.equal(coverage.anchorX, 3, "the matching destination commits")
+  Assert.equal(coverage.anchorZ, 2)
+  Assert.isTrue(stage.region:isReady(), "the same region task is finished at publication")
+  Assert.isTrue(
+    #stage.region._plates > copiedBefore,
+    string.format("the partial region advances instead of restarting: %d -> %d", copiedBefore, #stage.region._plates)
+  )
+  Assert.isNil(coverage._aggregateStage, "the committed owner retains no partial stage")
+  Assert.equal(coverage:status().aggregateStageResumes, 1, "the crossing resumes the matching stage")
+  Assert.equal(coverage:status().aggregateFallbackBuilds, 0, "the crossing does not rebuild the window")
+  Assert.isTrue(coverage.region.collision:containsLocal(33, 4), "the resumed region composes the destination correctly")
+  coverage:release()
+end
+
+-- A superseded partial window is dropped without finishing obsolete work.
+function T.a_reversed_partial_window_is_dropped_before_the_new_target_starts()
+  local now = 0
+  local coverage = FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(5, 5),
+    anchorX = 2,
+    anchorZ = 2,
+    clock = function()
+      now = now + 1
+      return now
+    end,
+    loadCell = function(descriptor)
+      return runtimeFactory({}, 40)(descriptor)
+    end,
+  })
+  coverage:setPrefetchFocus(2 * 32 + 16, 2 * 32 + 16)
+  coverage:queuePrefetch(2, 2)
+  for _ = 1, 400 do
+    if not coverage:hasPrefetchWork() then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
+  coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16, "east")
+  coverage:updatePrefetch(1)
+  local obsolete = assert(coverage._aggregateStage, "the east target starts assembling")
+
+  coverage:setPrefetchFocus(2 * 32 + 1, 2 * 32 + 16, "west")
+  coverage:updatePrefetch(1)
+  local replacement = assert(coverage._aggregateStage, "the west target starts assembling")
+  Assert.isTrue(replacement ~= obsolete, "the reversal owns a new stage")
+  Assert.equal(replacement.anchorX, 1, "the replacement follows the new frontier")
+  Assert.isFalse(obsolete.region:isReady(), "the obsolete partial region is abandoned, not finished")
+  Assert.equal(coverage:status().aggregateFallbackBuilds, 0, "reversing prediction does not build a blocking fallback")
+  coverage:release()
+  Assert.isNil(coverage._aggregateStage, "release clears partial aggregate ownership")
+end
+
+-- Draw translation is batched by part, not by whole cell: a slice may stop
+-- inside one cell's static list without publishing a mixed or partial cell.
+function T.an_aggregate_slice_can_stop_inside_one_cells_draw_list()
+  local lookups = 0
+  local function countedPart(index)
+    return setmetatable({ static = true, index = index }, {
+      __index = function()
+        lookups = lookups + 1
+        return nil
+      end,
+    })
+  end
+  local coverage = FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(5, 5),
+    anchorX = 2,
+    anchorZ = 2,
+    clock = function()
+      return lookups * 0.001
+    end,
+    loadCell = function(descriptor)
+      local runtime = runtimeFactory({})(descriptor)
+      local mapDraws = {}
+      for index = 1, 40 do
+        mapDraws[index] = countedPart(index)
+      end
+      runtime.presentation = { mapDraws = mapDraws }
+      return runtime
+    end,
+  })
+  coverage:setPrefetchFocus(2 * 32 + 16, 2 * 32 + 16)
+  coverage:queuePrefetch(2, 2)
+  for _ = 1, 400 do
+    if not coverage:hasPrefetchWork() then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
+  lookups = 0
+  coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16, "east")
+  coverage:updatePrefetch(1)
+  local stage = assert(coverage._aggregateStage, "the measured slice starts the destination")
+  Assert.isTrue(stage.region:isReady(), "the small region completes before draw translation")
+  Assert.equal(
+    stage.nextCellIndex,
+    1,
+    string.format(
+      "the slice stops inside the first cell's draw list: index=%d parts=%d",
+      stage.nextCellIndex,
+      #stage.worldParts
+    )
+  )
+  Assert.equal(#stage.cellPresentation, 0, "an incomplete cell is not published")
+  Assert.isTrue(#stage.worldParts > 0 and #stage.worldParts < 40, "only part of the cell's draws were translated")
   coverage:release()
 end
 
@@ -1963,6 +2162,248 @@ function T.a_stale_staged_destination_is_never_committed()
   Assert.notNil(coverage.region, "the ordinary build still commits the crossing")
   Assert.isTrue(coverage.region ~= staged.region, "the stale window is rebuilt instead of committed")
   coverage:release()
+end
+
+-- Initial coverage assembles its aggregate incrementally: after the committed
+-- cells are staged, further cooperative advances complete a private aggregate
+-- before anything is published, and cancelling the pending task releases every
+-- acquired cell exactly once.
+function T.initial_coverage_assembles_its_aggregate_incrementally_before_publication()
+  local releases = {}
+  local task = FieldCoverage.begin({
+    matrixMemberId = 1,
+    index = makeIndex(),
+    anchorX = 1,
+    anchorZ = 1,
+    loadCell = function(descriptor)
+      return runtimeFactory(releases, 2)(descriptor)
+    end,
+  })
+  Assert.isFalse(task:isReady(), "staged initial coverage starts pending")
+  Assert.isFalse(pcall(task.takeResult, task), "no coverage is transferable before completion")
+  local cells = task:advance(9)
+  Assert.equal(cells, 9, "nine committed cells consume nine units")
+  Assert.isFalse(task:isReady(), "the unpublished aggregate is not transferable yet")
+  Assert.isFalse(pcall(task.takeResult, task), "no partial coverage escapes during assembly")
+  local assembly = task:advance(1)
+  Assert.isTrue(assembly >= 0 and assembly <= 1, "assembly advances stay within budget")
+  Assert.isFalse(task:isReady(), "the initial aggregate assembles incrementally instead of publishing synchronously")
+  Assert.isFalse(pcall(task.takeResult, task), "no partial coverage escapes during assembly")
+  local guard = 0
+  while not task:isReady() do
+    local progressed = task:advance(1)
+    Assert.isTrue(progressed >= 0 and progressed <= 1, "every assembly advance stays within its budget")
+    guard = guard + 1
+    Assert.isTrue(guard <= 512, "incremental assembly completes with bounded work")
+  end
+  local coverage = task:takeResult()
+  Assert.equal(coverage:status().residentCount, 9, "the assembled coverage commits the radius-1 window")
+  Assert.notNil(coverage.region, "the assembled coverage owns its region")
+  Assert.notNil(coverage.origin, "the assembled coverage owns its anchor origin")
+  local synchronous = FieldCoverage.new({
+    matrixMemberId = 1,
+    index = makeIndex(),
+    anchorX = 1,
+    anchorZ = 1,
+    loadCell = function(descriptor)
+      return runtimeFactory({}, 2)(descriptor)
+    end,
+  })
+  Assert.equal(
+    coverage:status().terrainDependencyHash,
+    synchronous:status().terrainDependencyHash,
+    "incremental and synchronous construction share the dependency identity"
+  )
+  Assert.deepEqual(
+    { x = coverage.origin.x, z = coverage.origin.z },
+    { x = synchronous.origin.x, z = synchronous.origin.z },
+    "incremental and synchronous construction share the anchor origin"
+  )
+  Assert.equal(
+    #coverage:committedDescriptors(),
+    #synchronous:committedDescriptors(),
+    "incremental and synchronous construction commit the same window"
+  )
+  Assert.isTrue(
+    coverage.cells["0:0"].altitude ~= coverage.cells["1:0"].altitude,
+    "the fixture distinguishes cell heights across the assembled window"
+  )
+  coverage:release()
+  synchronous:release()
+
+  -- Cancel variant: releasing after every committed cell is staged but before
+  -- the aggregate publishes cleans every acquired runtime exactly once.
+  local cancelReleases = {}
+  local cancelled = FieldCoverage.begin({
+    matrixMemberId = 1,
+    index = makeIndex(),
+    anchorX = 1,
+    anchorZ = 1,
+    loadCell = function(descriptor)
+      return runtimeFactory(cancelReleases, 2)(descriptor)
+    end,
+  })
+  Assert.equal(cancelled:advance(9), 9, "cancellation covers fully staged committed cells")
+  Assert.isFalse(cancelled:isReady(), "the unpublished aggregate is cancellable")
+  cancelled:release()
+  local releasedCells = 0
+  for cellKey, count in pairs(cancelReleases) do
+    Assert.equal(count, 1, "cancelled cell " .. cellKey .. " releases exactly once")
+    releasedCells = releasedCells + 1
+  end
+  Assert.equal(releasedCells, 9, "cancellation cleans every staged cell")
+  cancelled:release()
+  for cellKey, count in pairs(cancelReleases) do
+    Assert.equal(count, 1, "a second release keeps cancelled cell " .. cellKey .. " at one release")
+  end
+  Assert.isFalse(pcall(cancelled.takeResult, cancelled), "no result is transferable after cancellation")
+end
+
+-- A staged collision phase borrows its selected source cooperatively: the
+-- advance yields without publishing while the read pends, cancellation
+-- drops only its own token, and the synchronous finish still completes
+-- through the same task owner.
+function T.staged_collision_borrows_sources_without_blocking_publication()
+  local collision = CollisionFixture.asset(32, 32)
+  local residentCollision = assert(love.data.newByteData(collision))
+  local cells = {}
+  local cellFiles = {}
+  local terrainFiles = {}
+  for z = 0, 2 do
+    for x = 0, 2 do
+      local index = z * 3 + x
+      local cellPath = FieldCellCache.cellPath(1, index)
+      local collisionPath = FieldCellCache.collisionPath(1, index)
+      local terrainPath = FieldCellCache.terrainPath(1, index)
+      local cell = {
+        schema = FieldCellCache.CELL_SCHEMA,
+        matrixMemberId = 1,
+        index = index,
+        x = x,
+        z = z,
+        mapHeaderId = 60,
+        altitude = 0,
+        origin = { x = x * 32, y = 0, z = z * 32 },
+        landDataMemberId = 1,
+        areaDataMemberId = 1,
+        file = cellPath,
+        collision = { file = collisionPath },
+        terrain = { schema = "g4-terrain-surfaces-v1", file = terrainPath },
+        batches = {},
+        materials = {},
+        buildingInstances = {},
+        terrainAnimations = { textureSrt = false },
+      }
+      cells[#cells + 1] = cell
+      cellFiles[cellPath] = cell
+      terrainFiles[terrainPath] = {
+        schema = "g4-terrain-surfaces-v1",
+        source = { bdhcSha1 = "staged-coverage-" .. index },
+        plates = {},
+      }
+    end
+  end
+  local coverageIndex = {
+    schema = FieldCellCache.INDEX_SCHEMA,
+    matrices = { { matrixMemberId = 1, width = 3, height = 3, cells = cells } },
+  }
+  local cacheFs = {
+    loadLua = function(_, path)
+      if cellFiles[path] then
+        return cellFiles[path]
+      end
+      return terrainFiles[path]
+    end,
+    -- Disk-backed selected references carry no resident bytes, so the
+    -- staged phase must borrow them cooperatively instead of blocking.
+    resolveAsset = function(_, path)
+      return {
+        path = path,
+        sourceId = "mod:coverage-stage-test",
+        contentId = "coverage-stage-test\0" .. path,
+        size = #collision,
+        physicalPath = "__package/" .. path,
+      }
+    end,
+  }
+  local function blockingAcquire(_)
+    local lease = { value = residentCollision }
+    function lease:release()
+      self.value = nil
+    end
+    return lease
+  end
+  local function fakeSourceQueue()
+    local queue = { tokens = {}, next = 0 }
+    function queue:requestSource(reference, priority)
+      self.next = self.next + 1
+      local token = self.next
+      self.tokens[token] = { reference = reference, priority = priority, state = "pending", bytes = nil }
+      return token
+    end
+    function queue:poll(token)
+      return assert(self.tokens[token], "unknown source token").state
+    end
+    function queue:takeSource(token)
+      local entry = assert(self.tokens[token], "unknown source token")
+      Assert.equal(entry.state, "ready", "takes transfer ready sources")
+      self.tokens[token] = nil
+      local lease = { value = entry.bytes }
+      function lease:release()
+        self.value = nil
+      end
+      return lease
+    end
+    function queue:cancel(token)
+      self.tokens[token] = nil
+    end
+    return queue
+  end
+  local queue = fakeSourceQueue()
+  local task = FieldCoverage.begin({
+    matrixMemberId = 1,
+    cacheFs = cacheFs,
+    index = coverageIndex,
+    acquireSource = blockingAcquire,
+    sourceQueue = queue,
+    anchorX = 1,
+    anchorZ = 1,
+  })
+  local progressed = task:advance(9)
+  while progressed > 0 and not task:isReady() do
+    progressed = task:advance(9)
+  end
+  Assert.equal(progressed, 0, "pending selected collision returns zero without publication")
+  Assert.isFalse(task:isReady(), "no partial collision publishes while the source pends")
+  local enrolled = 0
+  for _, entry in pairs(queue.tokens) do
+    entry.state = "ready"
+    entry.bytes = residentCollision
+    enrolled = enrolled + 1
+  end
+  Assert.isTrue(enrolled >= 1, "the staged phase enrolled its selected source read")
+  local coverage = task:finish()
+  Assert.notNil(coverage, "the settled stage finishes through the same task owner")
+  Assert.isNil(next(queue.tokens), "finish transfers every staged source token")
+  coverage:release()
+
+  local pendingQueue = fakeSourceQueue()
+  local pending = FieldCoverage.begin({
+    matrixMemberId = 1,
+    cacheFs = cacheFs,
+    index = coverageIndex,
+    acquireSource = blockingAcquire,
+    sourceQueue = pendingQueue,
+    anchorX = 1,
+    anchorZ = 1,
+  })
+  local first = pending:advance(9)
+  while first > 0 and not pending:isReady() do
+    first = pending:advance(9)
+  end
+  Assert.equal(first, 0, "the second stage also yields while its source pends")
+  pending:release()
+  Assert.isNil(next(pendingQueue.tokens), "cancellation drops the staged source token")
 end
 
 return { metadata = { capabilities = {} }, tests = T }

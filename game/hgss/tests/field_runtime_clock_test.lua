@@ -183,6 +183,7 @@ function T.tests.one_daily_observation_samples_the_apricorn_day_and_clears_forwa
     runtime._refreshPrediction = function() end
     runtime.applicationHost = { error = function() end, isActive = function() end }
     runtime.transition = {
+      beginHostUpdate = function() end,
       error = false,
       updateSourceFrame = function() end,
       consumeCompleted = function() end,

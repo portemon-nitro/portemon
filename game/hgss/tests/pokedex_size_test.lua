@@ -114,6 +114,7 @@ local function reachSize(controller)
   idle(controller, 40)
   Assert.equal(controller:view().page, "area", "the entry opens on its area page")
   tick(controller, { { type = "activate", action = "entry-tab", value = "size" } })
+  idle(controller, 6)
   Assert.equal(controller:view().page, "size", "the entry tab reaches the size page")
   return controller
 end

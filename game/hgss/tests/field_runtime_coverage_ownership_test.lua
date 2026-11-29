@@ -79,7 +79,11 @@ local function runtimeForSwap(sourceCoverage)
       dispose = function() end,
     },
     scripts = { onMapSwap = function() end },
-    playerAvatar = { durableState = function() return "walking" end },
+    playerAvatar = {
+      durableState = function()
+        return "walking"
+      end,
+    },
   }, FieldRuntime)
   runtime.worldSwapCoordinator = FieldWorldSwapCoordinator.new(runtime)
   return runtime, sourceRuntimeMap
@@ -130,10 +134,6 @@ local function planningRuntime(sourceCoverage, options)
       { id = 61, matrix = { memberId = 7 }, worldOriginX = 0, worldOriginZ = 0 },
     },
   }
-  runtime.mapLoader.sceneRecord = function(_, idOrSymbol)
-    calls.sceneReads = (calls.sceneReads or 0) + 1
-    return { type = options.indoor == true and "indoor" or "outdoor" }
-  end
   runtime.mapLoader.loadLogical = function(_, idOrSymbol)
     calls.logicalLoads = calls.logicalLoads + 1
     return {
@@ -160,7 +160,9 @@ local function planningRuntime(sourceCoverage, options)
         Assert.isFalse(taken, "the staged destination load transfers once")
         taken = true
         calls.taken = calls.taken + 1
-        return outdoorMap(nil)
+        local runtimeMap = outdoorMap(nil)
+        runtimeMap.scene.type = options.indoor == true and "indoor" or "outdoor"
+        return runtimeMap
       end,
       release = function()
         Assert.isFalse(released, "the staged destination load is released once")
@@ -170,7 +172,9 @@ local function planningRuntime(sourceCoverage, options)
     }
   end
   runtime.mapLoader.get = function(_, mapId)
-    return outdoorMap(nil)
+    local runtimeMap = outdoorMap(nil)
+    runtimeMap.scene.type = options.indoor == true and "indoor" or "outdoor"
+    return runtimeMap
   end
   runtime.mapLoader.createPhysicalCoverage = function(_, logicalMap, position)
     calls.cellBuilds = calls.cellBuilds + 1
@@ -240,11 +244,7 @@ function T.a_same_window_covered_warp_stages_no_replacement()
   Assert.equal(calls.cellBuilds, 0, "no cell is realized twice for the same window")
   Assert.isFalse(stage:matches(7, 0, 0), "a reused window owns no stage to adopt")
 
-  local reused = runtime:_stagePhysicalCoverage(
-    outdoorMap(sourceCoverage),
-    { fieldX = 5, fieldZ = 11 },
-    7
-  )
+  local reused = runtime:_stagePhysicalCoverage(outdoorMap(sourceCoverage), { fieldX = 5, fieldZ = 11 }, 7)
   Assert.equal(reused.coverage, sourceCoverage, "the resolution keeps the live physical owner")
   Assert.isFalse(reused.replacement, "the swapped window is not replaced")
 end
@@ -261,6 +261,7 @@ function T.an_indoor_destination_stages_its_runtime_and_no_window()
   )
   Assert.notNil(stage.plan, "the stage carries the authoritative arrival plan")
   Assert.equal(calls.logicalLoads, 1, "planning reads scene-free metadata once")
+  Assert.isNil(calls.sceneReads, "staging does not parse a separate scene record before the runtime load")
   Assert.equal(calls.runtimeLoads, 1, "the destination runtime load starts under the cover")
   for _ = 1, 8 do
     if stage:isReady() then
@@ -300,11 +301,7 @@ function T.an_outdoor_covered_warp_stages_the_runtime_and_its_window_once()
 
   -- The transition owns the finished stage until the swap adopts it.
   runtime.transition.destinationStage = stage
-  local adoption = runtime:_stagePhysicalCoverage(
-    outdoorMap(sourceCoverage),
-    { fieldX = 37, fieldZ = 11 },
-    7
-  )
+  local adoption = runtime:_stagePhysicalCoverage(outdoorMap(sourceCoverage), { fieldX = 37, fieldZ = 11 }, 7)
   Assert.isTrue(adoption.replacement, "the resolution adopts the staged replacement")
   Assert.equal(calls.cellBuilds, 1, "adoption realizes no second window")
   Assert.equal(runtime.physicalCoverage, sourceCoverage, "the live window stays owned until the swap commits")

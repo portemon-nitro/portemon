@@ -79,6 +79,8 @@ local Pcm16 = require("libs.nds.src.nitro.sound.Pcm16")
 ---@field acquireSample fun(self: AudioAssetProvider, key: string): AudioAssetSampleLease
 ---@field prewarmBank fun(self: AudioAssetProvider, idOrSymbol: integer|string): AudioAssetSample[]
 ---@field prewarmBankBackground fun(self: AudioAssetProvider, idOrSymbol: integer|string): integer
+---@field requireBankSources fun(self: AudioAssetProvider, idOrSymbol: integer|string): (boolean?, string?)
+---@field releaseBankSources fun(self: AudioAssetProvider, idOrSymbol: integer|string): integer
 ---@field bindQueue fun(self: AudioAssetProvider, queue: table<string, unknown>?)
 ---@field drainReadySamples fun(self: AudioAssetProvider): integer
 ---@field cancelUnpredicted fun(self: AudioAssetProvider, predictedSet: table<string, boolean>): integer
@@ -116,6 +118,7 @@ function AudioAssetProvider.new(cacheFs, opts)
     _banks = {},
     _activeSamples = {},
     _sampleSources = {},
+    _requiredSources = {},
     _bankKeysMemo = {},
     _bankKeysOrder = {},
     _acquisitions = 0,
@@ -474,6 +477,137 @@ function AudioAssetProvider:drainReadySamples()
   return adopted
 end
 
+-- Returns one bank's outstanding required interests exactly once: pending
+-- tokens cancel, and every taken source lease releases through the shared
+-- decoded owner. A returned state is spent.
+---@param queue table<string, unknown>?
+---@param state {tokens: table<string, integer>, holds: table<string, AssetPreparationQueueSourceLease>}
+---@return integer released hold count
+local function returnRequiredState(queue, state)
+  for key, token in pairs(state.tokens) do
+    state.tokens[key] = nil
+    assert(queue ~= nil, "pending required tokens imply a bound queue")
+    queue:cancel(token)
+  end
+  local released = 0
+  for key, lease in pairs(state.holds) do
+    state.holds[key] = nil
+    lease:release()
+    released = released + 1
+  end
+  return released
+end
+
+-- Stages the required sample sources of one bank without voicing early:
+-- true once every closure sample is base resident or retained, false while
+-- any selected read is unsettled, nil plus a bank-and-key failure on a
+-- terminal read or a sample whose payload was never published. The bank and
+-- its closure must already resolve through the derived-bank paths; an
+-- unresolvable bank raises instead of reporting ready. Missing interests
+-- schedule at demand priority and rejoin instead of duplicating; ready reads
+-- transfer into retained source leases that survive until
+-- releaseBankSources, so eviction cannot reintroduce a synchronous disk
+-- wait. Never cancels a ready read to idle.
+---@param idOrSymbol integer|string
+---@return boolean? ready true when every required source is held, false while pending, nil on failure
+---@return string? terminal failure naming the bank and sample key, nil otherwise
+function AudioAssetProvider:requireBankSources(idOrSymbol)
+  local bank = self:bank(idOrSymbol)
+  local bankId = assert(bank.id, "audio bank carries its numeric identity")
+  local keys = self:_closureKeys(idOrSymbol)
+  local memoKey = tostring(bankId)
+  local state = self._requiredSources[memoKey]
+  if state == nil then
+    state = { tokens = {}, holds = {} }
+    self._requiredSources[memoKey] = state
+  end
+  if state.failed ~= nil then
+    return nil, state.failed
+  end
+  local queue = self._queue
+  local pending = false
+  ---@param key string
+  ---@param cause unknown
+  ---@return nil
+  ---@return string
+  local function fail(key, cause)
+    local failure = "battle audio bank "
+      .. tostring(bankId)
+      .. " sample "
+      .. tostring(key)
+      .. " is not staged: "
+      .. tostring(cause)
+    if queue ~= nil then
+      returnRequiredState(queue, state)
+    end
+    state.failed = failure
+    return nil, failure
+  end
+  for _, key in ipairs(keys) do
+    if state.holds[key] == nil then
+      local reference = self._cacheFs:resolveAsset(AudioCache.samplePath(key))
+      if reference == nil then
+        return fail(key, "no published sample payload")
+      end
+      if reference.data == nil then
+        if queue == nil then
+          pending = true
+        else
+          local token = state.tokens[key]
+          if token == nil then
+            local background = self._sampleSources[key]
+            if background ~= nil then
+              local backgroundState = queue:poll(background)
+              if backgroundState == "pending" or backgroundState == "ready" then
+                queue:promote(background, "demand")
+                self._sampleSources[key] = nil
+                token = background
+              else
+                queue:cancel(background)
+                self._sampleSources[key] = nil
+              end
+            end
+            if token == nil then
+              token = queue:request("source", AudioCache.samplePath(key), "demand")
+            end
+            state.tokens[key] = token --[[@as integer]]
+          end
+          local status, cause = queue:poll(token)
+          if status == "ready" then
+            state.tokens[key] = nil
+            state.holds[key] = queue:takeSource(token)
+          elseif status == "failed" then
+            return fail(key, cause or "selected source read failed")
+          else
+            queue:promote(token, "demand")
+            pending = true
+          end
+        end
+      end
+    end
+  end
+  if pending then
+    return false, nil
+  end
+  return true, nil
+end
+
+-- Returns every retained required hold of one bank exactly once and forgets
+-- the bank's requirement state. Pending required interests cancel without
+-- counting toward the returned holds.
+---@param idOrSymbol integer|string
+---@return integer released hold count
+function AudioAssetProvider:releaseBankSources(idOrSymbol)
+  local bank = self:bank(idOrSymbol)
+  local memoKey = tostring(assert(bank.id, "audio bank carries its numeric identity"))
+  local state = self._requiredSources[memoKey]
+  if state == nil then
+    return 0
+  end
+  self._requiredSources[memoKey] = nil
+  return returnRequiredState(self._queue, state)
+end
+
 -- Drops this provider's predicted source interests outside the caller's key
 -- set. Voices and other consumers keep their own interests, and a physically
 -- running read still settles before its bytes are released.
@@ -536,6 +670,16 @@ function AudioAssetProvider:dispose()
       pcall(queue.cancel, queue, token)
     end
   end
+  for _, state in pairs(self._requiredSources) do
+    for key, token in pairs(state.tokens) do
+      state.tokens[key] = nil
+      if queue ~= nil then
+        pcall(queue.cancel, queue, token)
+      end
+    end
+    returnRequiredState(queue, state)
+  end
+  self._requiredSources = {}
   self._sequences = {}
   self._banks = {}
   self._bankKeysMemo = {}

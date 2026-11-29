@@ -217,6 +217,22 @@ local function meshResponse(token, path)
   }
 end
 
+local function imageDerivativeResponse(token, path)
+  return {
+    token = token,
+    ok = true,
+    kind = "image-derivative",
+    path = path,
+    pixelHash = "test-hash",
+    width = 1,
+    height = 1,
+    representation = "indexed",
+    colors = 1,
+    indexData = ownedBuffer("\0"),
+    paletteData = ownedBuffer("\0"),
+  }
+end
+
 local function failureResponse(token, kind, path)
   return { token = token, ok = false, kind = kind, path = path, error = "injected worker failure" }
 end
@@ -429,6 +445,29 @@ function T.release_while_idle_joins_the_worker_and_is_idempotent()
     queue:release()
     Assert.equal(#host.threads, 1, "one persistent worker is owned for the queue lifetime")
     Assert.equal(host.threads[1].waits, 1, "release joins the worker exactly once even if called twice")
+  end)
+end
+
+function T.release_while_busy_signals_stop_and_joins_the_worker()
+  local AssetPreparationQueue = requireQueue()
+  local host = fakeThreadHost()
+  withLove(host.love, function()
+    local queue = newQueue(fakeCacheFs())
+    local running = queue:request("mesh", "geometry/running.g4mesh", "demand")
+    Assert.isTrue(requestWasPushedFor(host, running))
+    queue:release()
+    queue:release()
+    Assert.equal(host.threads[1].waits, 1, "quit joins the worker before releasing owners")
+    local shutdownSeen = false
+    for _, pushed in ipairs(host.allPushes) do
+      if type(pushed.value) == "table" and pushed.value.op == "shutdown" then
+        shutdownSeen = true
+      end
+    end
+    Assert.isTrue(shutdownSeen, "release still asks the worker to stop")
+    Assert.throws(function()
+      queue:poll(running)
+    end, "a released queue discards outstanding tokens rather than reviving them")
   end)
 end
 
@@ -1168,7 +1207,13 @@ local function pushesFor(state, token)
   local pushed = {}
   for _, entry in ipairs(state.allPushes) do
     local value = entry.value
-    if type(value) == "table" and value.token == token and value.path ~= nil and value.kind ~= nil and value.ok == nil then
+    if
+      type(value) == "table"
+      and value.token == token
+      and value.path ~= nil
+      and value.kind ~= nil
+      and value.ok == nil
+    then
       pushed[#pushed + 1] = value
     end
   end
@@ -1452,17 +1497,11 @@ function T.an_awaited_prefetch_progresses_past_the_ready_payload_ceiling()
     local awaited = queue:request("mesh", "geometry/ceiling-awaited.g4mesh", "prefetch")
     Assert.isFalse(requestWasPushedFor(host, awaited), "the ceiling holds the next speculative dispatch")
     Assert.equal(queue:poll(awaited), "pending", "the awaited resource is still queued")
-    Assert.isFalse(
-      requestWasPushedFor(host, awaited),
-      "a speculative probe alone never changes scheduling"
-    )
+    Assert.isFalse(requestWasPushedFor(host, awaited), "a speculative probe alone never changes scheduling")
     Assert.equal(queue:poll(awaited), "pending", "promotion alone dispatches nothing")
     queue:promote(awaited, "demand")
     Assert.equal(queue:poll(awaited), "pending", "the promoted frontier still waits on its reply")
-    Assert.isTrue(
-      requestWasPushedFor(host, awaited),
-      "promoting the awaited resource dispatches past the ceiling"
-    )
+    Assert.isTrue(requestWasPushedFor(host, awaited), "promoting the awaited resource dispatches past the ceiling")
 
     local awaitedIndex = requestChannelIndexFor(host, awaited)
     responseChannelFor(host, awaitedIndex):push(meshResponse(awaited, "geometry/ceiling-awaited.g4mesh"))
@@ -1570,6 +1609,227 @@ function T.a_demand_follower_of_a_prefetched_read_still_dispatches_its_decode()
   end)
 end
 
+-- Demand belongs to the surviving logical consumer, not to whichever token
+-- temporarily owns the shared source read. Cancelling that owner must promote
+-- the oldest heir without losing a later consumer's urgency.
+function T.a_demanded_consumer_survives_source_owner_cancellation_at_the_ceiling()
+  local AssetPreparationQueue = requireQueue()
+  local host = fakeThreadHost()
+  withLove(host.love, function()
+    local queue = newQueue(mixedCacheFs(), { readyPayloadByteLimit = 1, workerSlots = 2 })
+    local path = "pkg/generated/field/30/succession-a.png"
+    local owner = queue:request("image-derivative", path, "prefetch")
+    local olderFollower = queue:request("image-derivative", path, "prefetch")
+    local demanded = queue:request("image-derivative", path, "prefetch")
+    local sourceIndex = assert(requestChannelIndexFor(host, owner), "the shared source read dispatched")
+
+    local filler = queue:request("mesh", "geometry/succession-filler.g4mesh", "prefetch")
+    responseChannelFor(host, filler):push(meshResponse(filler, "geometry/succession-filler.g4mesh"))
+    Assert.equal(queue:poll(filler), "ready", "the ready ceiling is occupied")
+
+    queue:promote(demanded, "demand")
+    queue:cancel(owner)
+    responseChannelFor(host, sourceIndex):push(sourceResponse(owner, path, string.rep("s", 24)))
+    Assert.equal(queue:poll(demanded), "pending", "the source successor still owes its decode")
+    Assert.equal(#pushesFor(host, olderFollower), 1, "the oldest heir dispatches one demanded decode")
+    Assert.equal(pushesFor(host, olderFollower)[1].kind, "image-derivative", "the successor performs the shared decode")
+    Assert.equal(sourcePushCount(host), 1, "succession never duplicates the selected read")
+
+    queue:take(filler)
+    queue:cancel(olderFollower)
+    queue:cancel(demanded)
+    queue:release()
+  end)
+end
+
+function T.a_demand_follower_survives_an_older_prefetch_heir()
+  local AssetPreparationQueue = requireQueue()
+  local host = fakeThreadHost()
+  withLove(host.love, function()
+    local queue = newQueue(mixedCacheFs(), { readyPayloadByteLimit = 1, workerSlots = 2 })
+    local path = "pkg/generated/field/30/succession-b.png"
+    local owner = queue:request("image-derivative", path, "prefetch")
+    local olderFollower = queue:request("image-derivative", path, "prefetch")
+    local demanded = queue:request("image-derivative", path, "demand")
+    local sourceIndex = assert(requestChannelIndexFor(host, owner), "the shared source read dispatched")
+
+    local filler = queue:request("mesh", "geometry/succession-filler-b.g4mesh", "prefetch")
+    responseChannelFor(host, filler):push(meshResponse(filler, "geometry/succession-filler-b.g4mesh"))
+    Assert.equal(queue:poll(filler), "ready", "the ready ceiling is occupied")
+
+    queue:cancel(owner)
+    responseChannelFor(host, sourceIndex):push(sourceResponse(owner, path, string.rep("t", 24)))
+    Assert.equal(queue:poll(demanded), "pending", "the surviving demand waits for its shared decode")
+    Assert.equal(#pushesFor(host, olderFollower), 1, "the older prefetch heir inherits the surviving demand")
+
+    queue:take(filler)
+    queue:cancel(olderFollower)
+    queue:cancel(demanded)
+    queue:release()
+  end)
+end
+
+-- A queued source owner can be cancelled while a different decode selector
+-- still needs the same bytes. The read transfers to that survivor and keeps its
+-- demand without dispatching the cancelled owner's unrelated decode.
+function T.a_queued_source_owner_transfers_the_read_to_a_different_selector()
+  local AssetPreparationQueue = requireQueue()
+  local host = fakeThreadHost()
+  withLove(host.love, function()
+    local queue = newQueue(mixedCacheFs())
+    local running = queue:request("mesh", "geometry/source-selector-running.g4mesh", "demand")
+    local path = "pkg/generated/field/30/shared-bank.g4gx"
+    local owner = queue:request("image-derivative", path, "prefetch")
+    local survivor = queue:request("g4tx", {
+      file = path,
+      textureName = "survivor",
+    }, "demand")
+    Assert.equal(pushCountFor(host, owner), 0, "the speculative source owner is still queued")
+    Assert.equal(pushCountFor(host, survivor), 0, "the demanded selector coalesces on that read")
+
+    queue:cancel(owner)
+    responseChannelFor(host, running):push(meshResponse(running, "geometry/source-selector-running.g4mesh"))
+    Assert.equal(queue:poll(survivor), "pending", "the surviving selector waits for its transferred read")
+    Assert.equal(sourcePushCount(host), 1, "the read dispatches once for the surviving selector")
+    Assert.equal(pushesFor(host, survivor)[1].kind, "source", "the survivor first receives the physical read")
+    Assert.equal(pushCountFor(host, owner), 0, "the cancelled owner never dispatches")
+
+    local sourceIndex = requestChannelIndexFor(host, survivor)
+    responseChannelFor(host, sourceIndex):push(sourceResponse(survivor, path, string.rep("w", 24)))
+    Assert.equal(queue:poll(survivor), "pending", "source settlement starts the survivor's decode")
+    Assert.equal(pushesFor(host, survivor)[2].kind, "g4tx", "only the required selector decode runs")
+    Assert.notNil(pushesFor(host, survivor)[2].data, "the selected decode receives its source bytes")
+
+    queue:take(running)
+    queue:cancel(survivor)
+    queue:release()
+  end)
+end
+
+-- A direct source consumer raises the shared read's priority, but must not
+-- turn the read owner's unrelated speculative decode into demand work.
+function T.source_demand_does_not_promote_an_unrelated_owner_decode()
+  local AssetPreparationQueue = requireQueue()
+  local host = fakeThreadHost()
+  withLove(host.love, function()
+    local queue = newQueue(mixedCacheFs(), { readyPayloadByteLimit = 1, workerSlots = 2 })
+    local path = "pkg/generated/field/30/shared-source.png"
+    local owner = queue:request("image-derivative", path, "prefetch")
+    local sourceIndex = assert(requestChannelIndexFor(host, owner), "the speculative source read dispatched")
+    local sourceConsumer = queue:request("source", path, "demand")
+
+    local filler = queue:request("mesh", "geometry/source-demand-filler.g4mesh", "prefetch")
+    responseChannelFor(host, filler):push(meshResponse(filler, "geometry/source-demand-filler.g4mesh"))
+    Assert.equal(queue:poll(filler), "ready", "the ready ceiling is occupied")
+
+    responseChannelFor(host, sourceIndex):push(sourceResponse(owner, path, string.rep("u", 24)))
+    Assert.equal(queue:poll(sourceConsumer), "ready", "the demanded source completes")
+    Assert.equal(queue:poll(owner), "pending", "the unrelated decode remains speculative")
+    Assert.equal(#pushesFor(host, owner), 1, "source demand does not bypass the ceiling for an unrelated decode")
+
+    queue:take(filler)
+    queue:take(sourceConsumer)
+    queue:cancel(owner)
+    queue:release()
+  end)
+end
+
+-- Two independent reasons to raise one queued selected read -- another
+-- consumer's prerequisite demand and the owner's own decode demand -- still
+-- leave exactly one pending entry: one physical source read dispatches, and
+-- the decode that follows dispatches once for the coalesced requesters.
+function T.one_queued_source_read_promoted_through_both_urgency_paths_dispatches_once()
+  local AssetPreparationQueue = requireQueue()
+  local host = fakeThreadHost()
+  withLove(host.love, function()
+    local queue = newQueue(mixedCacheFs(), { workerSlots = 2 })
+    local blockerA = queue:request("mesh", "geometry/promotion-blocker-a.g4mesh", "demand")
+    local blockerB = queue:request("mesh", "geometry/promotion-blocker-b.g4mesh", "demand")
+    Assert.isTrue(requestWasPushedFor(host, blockerA), "the first slot takes the first blocker")
+    Assert.isTrue(requestWasPushedFor(host, blockerB), "the second slot takes the second blocker")
+    local path = "pkg/generated/field/30/double-promotion.png"
+    local owner = queue:request("image-derivative", path, "prefetch")
+    Assert.equal(#pushesFor(host, owner), 0, "the speculative owner waits for both slots")
+
+    -- A compact consumer raises the shared read's prerequisite urgency.
+    local consumer = queue:request("source", path, "demand")
+    -- The owner's own blocked consumer raises its decode urgency.
+    queue:promote(owner, "demand")
+    Assert.equal(#pushesFor(host, owner), 0, "queued promotions never dispatch by themselves")
+
+    responseChannelFor(host, blockerB):push(meshResponse(blockerB, "geometry/promotion-blocker-b.g4mesh"))
+    responseChannelFor(host, blockerA):push(meshResponse(blockerA, "geometry/promotion-blocker-a.g4mesh"))
+    Assert.equal(queue:poll(blockerA), "ready", "both blockers settle through the shared reply channel")
+    Assert.equal(sourcePushCount(host), 1, "the read promoted through both paths dispatches on one slot")
+    Assert.equal(#pushesFor(host, owner), 1, "no duplicate entry dispatches the same source token twice")
+
+    responseChannelFor(host, requestChannelIndexFor(host, owner)):push(sourceResponse(owner, path, string.rep("x", 24)))
+    Assert.equal(queue:poll(consumer), "ready", "the compact consumer receives the shared read")
+    Assert.equal(queue:poll(owner), "pending", "the owner still owes its coalesced decode")
+    Assert.equal(#pushesFor(host, owner), 2, "exactly one decode follows the one source read")
+    Assert.equal(pushesFor(host, owner)[2].kind, "image-derivative", "the second physical job is the decode")
+
+    responseChannelFor(host, requestChannelIndexFor(host, owner)):push(imageDerivativeResponse(owner, path))
+    Assert.equal(queue:poll(owner), "ready", "the coalesced decode publishes once")
+    local decoded = queue:take(owner)
+    local read = queue:take(consumer)
+    Assert.equal(assert(decoded.value).kind, "image-derivative", "the decode result transfers to the owner")
+    Assert.notNil(assert(read.value).payload, "the read result transfers to the compact consumer")
+    Assert.equal(next(queue._decodeLeases), nil, "the dispatched decode returned exactly its own input lease")
+    local decodedOwner = queue._decoded
+    decodedOwner:returnLease(decoded)
+    decodedOwner:returnLease(read)
+    decodedOwner:returnLease(queue:take(blockerA))
+    decodedOwner:returnLease(queue:take(blockerB))
+    Assert.equal(decodedOwner:stats().pinnedBytes, 0, "every read and decode lease is back with the shared owner")
+    queue:release()
+    decodedOwner:clear()
+  end)
+end
+
+-- A queued decode succession transfers the complete input: the borrowed source
+-- lease and the exact Data it pins must reach the heir together.
+function T.a_queued_decode_heir_receives_the_live_input_and_serves_every_follower()
+  local AssetPreparationQueue = requireQueue()
+  local host = fakeThreadHost()
+  withLove(host.love, function()
+    local queue = newQueue(mixedCacheFs(), { readyPayloadByteLimit = 1, workerSlots = 2 })
+    local path = "pkg/generated/field/30/queued-successor.png"
+    local primary = queue:request("image-derivative", path, "prefetch")
+    local heir = queue:request("image-derivative", path, "prefetch")
+    local follower = queue:request("image-derivative", path, "prefetch")
+    local sourceIndex = assert(requestChannelIndexFor(host, primary), "the selected read dispatched")
+
+    local filler = queue:request("mesh", "geometry/queued-successor-filler.g4mesh", "prefetch")
+    responseChannelFor(host, filler):push(meshResponse(filler, "geometry/queued-successor-filler.g4mesh"))
+    local busy = queue:request("mesh", "geometry/queued-successor-busy.g4mesh", "demand")
+    Assert.equal(queue:poll(filler), "ready", "the ready ceiling is occupied and the second slot takes new work")
+    Assert.isTrue(requestWasPushedFor(host, busy), "the second slot stays occupied")
+    local input = sourceResponse(primary, path, string.rep("v", 24))
+    responseChannelFor(host, sourceIndex):push(input)
+    Assert.equal(queue:poll(primary), "pending", "source settlement leaves the decode queued behind the busy slot")
+    local inputData = assert(queue._tokens[primary].data, "the queued primary owns its decoded input")
+
+    queue:cancel(primary)
+    Assert.equal(#pushesFor(host, heir), 0, "cancellation does not fabricate an idle worker")
+    responseChannelFor(host, busy):push(meshResponse(busy, "geometry/queued-successor-busy.g4mesh"))
+    Assert.equal(queue:poll(heir), "pending", "the speculative heir still respects the ready ceiling")
+    queue:promote(heir, "demand")
+    Assert.equal(queue:poll(heir), "pending", "the heir dispatches when a physical slot becomes free")
+    local dispatched = assert(pushesFor(host, heir)[1], "the promoted heir reaches the worker")
+    Assert.equal(dispatched.kind, "image-derivative", "the heir performs the shared decode")
+    Assert.isTrue(dispatched.data == inputData, "the heir receives the same live Data pinned by the transferred lease")
+
+    responseChannelFor(host, requestChannelIndexFor(host, heir)):push(imageDerivativeResponse(heir, path))
+    Assert.equal(queue:poll(heir), "ready", "the heir publishes the shared result")
+    Assert.equal(queue:poll(follower), "ready", "the remaining follower observes the same completion")
+    Assert.isTrue(queue:take(heir).value == queue:take(follower).value, "both survivors borrow one decoded value")
+    queue:take(busy)
+    queue:take(filler)
+    queue:release()
+  end)
+end
+
 -- A worker's death never returns input bytes another, healthy worker is still
 -- reading: physical decode ownership lasts until that job's own reply (which is
 -- discarded without changing the failed token) or the join in release.
@@ -1615,9 +1875,7 @@ function T.worker_death_keeps_a_healthy_decode_input_pinned_until_release()
     -- The healthy job's late reply is discarded without publishing into the
     -- shared owner, and only then does its physical lease return.
     local pinnedAfterDeath = decoded:stats().pinnedBytes
-    responseChannelFor(host, requestChannelIndexFor(host, tokenA)):push(
-      meshResponse(tokenA, pathA)
-    )
+    responseChannelFor(host, requestChannelIndexFor(host, tokenA)):push(meshResponse(tokenA, pathA))
     Assert.equal(queue:poll(tokenA), "failed", "a late result never revives a failed token")
     Assert.isTrue(
       decoded:stats().pinnedBytes < pinnedAfterDeath,
@@ -1626,6 +1884,69 @@ function T.worker_death_keeps_a_healthy_decode_input_pinned_until_release()
     queue:release()
     Assert.equal(decoded:stats().pinnedBytes, 0, "the release join returns every remaining decode lease")
     Assert.equal(next(queue._decodeLeases), nil, "no borrowed decode lease survives disposal")
+  end)
+end
+
+-- Staged coverage borrows its collision sources without waiting on the
+-- worker: base bytes answer immediately with no worker traffic, a
+-- disk-backed selected source enrolls a pending token the stage polls once
+-- per update, cancelling one waiter never disturbs its sibling, and a ready
+-- take unwraps exactly the selected bytes with single-owner release. The
+-- staged phase keeps its descriptor while pending instead of treating the
+-- wait as missing collision.
+function T.staged_coverage_borrows_selected_sources_without_blocking()
+  local AssetPreparationQueue = requireQueue()
+  local baseHost = fakeThreadHost()
+  withLove(baseHost.love, function()
+    local queue = newQueue(diskCacheFs())
+    Assert.isTrue(
+      type(queue.requestSource) == "function" and type(queue.takeSource) == "function",
+      "staged collision borrows its selected source without waiting on the worker: "
+        .. "the queue lends resolved sources through a cooperative request/take adapter"
+    )
+
+    local baseFs = fakeCacheFs()
+    local baseReference = assert(baseFs:resolveAsset("geometry/base.g4mesh"), "the base member resolves")
+    local baseToken = queue:requestSource(baseReference, "demand")
+    Assert.equal(queue:poll(baseToken), "ready", "base bytes borrow without a worker round trip")
+    Assert.equal(sourcePushCount(baseHost), 0, "base bytes borrow with no worker traffic")
+    local baseLease = queue:takeSource(baseToken)
+    Assert.isTrue(baseLease.value == baseReference.data, "the base lease carries the resolved bytes directly")
+    baseLease:release()
+    Assert.isNil(baseLease.value, "a returned base lease clears its reference")
+    baseLease:release()
+    queue:release()
+  end)
+  local host = fakeThreadHost()
+  withLove(host.love, function()
+    local cacheFs = diskCacheFs()
+    local queue = newQueue(cacheFs)
+    local path = "collision/staged-cell.lua"
+    local reference = assert(cacheFs:resolveAsset(path), "the selected member resolves")
+    local token = queue:requestSource(reference, "demand")
+    Assert.equal(queue:poll(token), "pending", "the selected read pends instead of blocking the stage")
+    local sibling = queue:requestSource(reference, "demand")
+    queue:cancel(sibling)
+    Assert.equal(queue:poll(token), "pending", "cancelling one waiter keeps the survivor pending")
+    Assert.throws(function()
+      queue:takeSource(sibling)
+    end, "a cancelled waiter takes nothing")
+    local requestIndex = requestChannelIndexFor(host, token)
+    Assert.notNil(requestIndex, "the pending selected read dispatches its worker source job")
+    local bytes = string.rep("s", 24)
+    local response = sourceResponse(token, path, bytes)
+    responseChannelFor(host, requestIndex):push(response)
+    Assert.equal(queue:poll(token), "ready", "the settled read answers ready without a second dispatch")
+    local lease = queue:takeSource(token)
+    Assert.isTrue(lease.value == response.payload, "the taken lease unwraps exactly the selected bytes the worker read")
+    Assert.equal(lease.value:getSize(), #bytes, "the unwrapped bytes carry their read length")
+    lease:release()
+    Assert.isNil(lease.value, "a returned selected lease clears its reference")
+    lease:release()
+    Assert.throws(function()
+      queue:takeSource(token)
+    end, "a transferred selected lease takes only once")
+    queue:release()
   end)
 end
 

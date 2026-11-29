@@ -1782,6 +1782,9 @@ local function nativeScreenServices(staging)
   function services.releaseEffectResource(lease)
     return staging.services.releaseEffectResource(lease)
   end
+  services.effectSoundBanks = staging.services.effectSoundBanks
+  services.requireEffectBank = staging.services.requireEffectBank
+  services.releaseEffectBank = staging.services.releaseEffectBank
   return services
 end
 
@@ -1981,6 +1984,148 @@ function T.later_ball_selectors_hold_their_cue_until_staged()
   end
   Assert.equal(#screen._deferredPackets, 0, "the staged ball replays its queued packet")
   Assert.equal(screen:status().mode, "command", "the replayed cue keeps the live command")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- A cold thrown ball holds its packet until its event-only leaf stages:
+-- the attempted GREAT_BALL never appears in the active views, so the
+-- canonical packet union (views plus throw events) must gate admission.
+-- Warm and cold launches admit identically once the leaf stages, and
+-- the staged opening metadata is required rather than falling back to
+-- an untinted throw cell.
+function T.cold_thrown_ball_holds_packet_until_its_event_leaf_stages()
+  local modules = battleScreenModules("cold thrown ball demand", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-cold-throw",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  Assert.isNil(
+    screen._manifest.battleBalls.entries["ball:GREAT_BALL"],
+    "the attempted ball starts unstaged while the view ball stays ready"
+  )
+  local function throwPacket(packetId)
+    return {
+      launchId = "launch-screen-cold-throw",
+      packetId = packetId,
+      events = {
+        {
+          sequence = 1,
+          kind = "throw",
+          cause = { key = "CAPTURE" },
+          audience = "public",
+          actors = { { combatant = 1 } },
+          targets = { { combatant = 2 } },
+          payload = { user = 1, ball = "GREAT_BALL", target = 2 },
+        },
+      },
+      before = nativeView(20),
+      after = nativeView(20),
+    }
+  end
+  screen:presentationPort().present(throwPacket(4243))
+  for _ = 1, 30 do
+    screen:updateFixed(TICK)
+  end
+  Assert.equal(#screen._deferredPackets, 1, "the cold thrown ball holds its delivering packet")
+  local demandedBall = false
+  for _, demand in ipairs(rig.assets.prepared) do
+    for _, selector in ipairs(demand.battleBalls or {}) do
+      demandedBall = demandedBall or selector == "ball:GREAT_BALL"
+    end
+  end
+  Assert.isTrue(demandedBall, "the event-only ball selector reaches the holder before any dereference")
+  -- Stage the attempted leaf with its authored opening metadata: the
+  -- admission gate replays exactly once and the timeline can resolve
+  -- the opening and fade color instead of falling back.
+  screen._manifest.battleBalls.entries["ball:GREAT_BALL"] = {
+    fadeColor = 7,
+    opening = { frames = { { drawableKey = "ball:GREAT_BALL:open:0", durationTicks = 2 } } },
+    frames = { { drawableKey = "ball:GREAT_BALL:throw:0", durationTicks = 1 } },
+  }
+  for _ = 1, 30 do
+    screen:updateFixed(TICK)
+  end
+  Assert.equal(#screen._deferredPackets, 0, "the staged thrown ball replays its queued packet")
+  Assert.equal(screen:status().mode, "command", "the replayed cold throw keeps the live command")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- A deferred cold packet must not publish its after-state early: the
+-- displayed before-state stays intact while the event leaf stages,
+-- readiness holds, and reconciliation happens only after admission.
+function T.deferred_cold_packet_holds_final_checkpoint_until_admission()
+  local modules = battleScreenModules("deferred checkpoint ordering", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-cold-hold",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  local baseline = screen:_snapshot()
+  local baselineHp = nil
+  for _, battler in ipairs(baseline.battlers) do
+    if battler.combatant == 3 then
+      baselineHp = battler.hp
+    end
+  end
+  Assert.notNil(baselineHp, "the live foe publishes its before-state")
+  Assert.isNil(
+    screen._manifest.battleBalls.entries["ball:GREAT_BALL"],
+    "the attempted ball starts unstaged while the view ball stays ready"
+  )
+  local before = nativeView(20)
+  local after = nativeView(10)
+  Assert.isTrue(baselineHp ~= 10, "the fixture distinguishes the deferred after-state")
+  screen:presentationPort().present({
+    launchId = "launch-screen-cold-hold",
+    packetId = 4244,
+    events = {
+      {
+        sequence = 1,
+        kind = "throw",
+        cause = { key = "CAPTURE" },
+        audience = "public",
+        actors = { { combatant = 1 } },
+        targets = { { combatant = 2 } },
+        payload = { user = 1, ball = "GREAT_BALL", target = 2 },
+      },
+    },
+    before = before,
+    after = after,
+  })
+  for _ = 1, 30 do
+    screen:updateFixed(TICK)
+  end
+  Assert.equal(#screen._deferredPackets, 1, "the cold packet waits on its event leaf")
+  Assert.isNil(screen._pendingFinal, "the deferred packet publishes no final checkpoint")
+  Assert.isFalse(screen:_ready(), "readiness holds while a packet waits")
+  local snapshot = screen:_snapshot()
+  local foeHp = nil
+  for _, battler in ipairs(snapshot.battlers) do
+    if battler.combatant == 3 then
+      foeHp = battler.hp
+    end
+  end
+  Assert.equal(foeHp, baselineHp, "the displayed before-state survives the asset wait")
+  screen._manifest.battleBalls.entries["ball:GREAT_BALL"] = {
+    fadeColor = 7,
+    opening = { frames = { { drawableKey = "ball:GREAT_BALL:open:0", durationTicks = 2 } } },
+    frames = { { drawableKey = "ball:GREAT_BALL:throw:0", durationTicks = 1 } },
+  }
+  for _ = 1, 30 do
+    screen:updateFixed(TICK)
+  end
+  Assert.equal(#screen._deferredPackets, 0, "the staged leaf replays its queued packet")
   screen:dispose()
   rig.battle:dispose()
 end
@@ -2576,6 +2721,382 @@ function T.unmodified_redraws_reuse_their_published_view()
   Assert.deepEqual(slideOffsets(), before, "repeated draws keep the same trainer slide offsets")
   rig.screen._snapshot = original
   rig.screen:dispose()
+  rig.battle:dispose()
+end
+
+-- Repeat catches fade the old battle out before replacing it: the
+-- outgoing phase keeps the retired raster while the incoming specimen
+-- scene waits for black, then replaces the main and suppresses the old
+-- narration. The donor portrait must match the committed subject.
+function T.repeat_catch_fades_outgoing_before_specimen_replacement()
+  local modules = battleScreenModules("repeat catch handoff", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-repeat-handoff",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:1",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 0 },
+  }
+  screen._cardFade = 0
+  screen._restoredFadeArmed = false
+  screen._cardFadeSub = 0
+  Assert.isTrue(screen:_postCatchSpecimenActive(), "the repeat completion owns the specimen phase")
+  Assert.isFalse(screen:_postCatchIncomingActive(), "the outgoing battle fades before replacement")
+  local outgoing = screen:_snapshot()
+  Assert.isFalse(outgoing.nicknameScene == true, "the outgoing phase keeps the old battle")
+  local outgoingBackground = outgoing.backgroundRaster
+  local outgoingPlayer = false
+  for _, battler in ipairs(outgoing.battlers) do
+    if type(battler) == "table" and battler.side == 1 and battler.visible ~= false then
+      outgoingPlayer = true
+    end
+  end
+  Assert.isTrue(outgoingPlayer, "the outgoing fade still shows the live player")
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  Assert.isTrue(screen:_postCatchIncomingActive(), "the black hold replaces with the specimen scene")
+  local incoming = screen:_snapshot()
+  Assert.isTrue(incoming.nicknameScene == true, "the incoming scene replaces the battle main")
+  if outgoingBackground ~= nil then
+    Assert.notNil(incoming.backgroundRaster, "the reinitialized BG3 stays visible through the specimen scene")
+  else
+    Assert.isNil(incoming.backgroundRaster, "no staged background stays absent through the specimen scene")
+  end
+  Assert.isNil(incoming.introScene, "the retired intro scene stays retired")
+  Assert.isTrue(type(incoming.message) ~= "string" or incoming.message == "", "the old narration never leaks through the specimen")
+  Assert.isNil(incoming.levelUpStats, "the old level-up window never leaks through the specimen")
+  local specimen = nil
+  for _, battler in ipairs(incoming.battlers) do
+    if type(battler) == "table" and battler.side ~= 1 and type(battler.portraitSelector) == "string" then
+      specimen = battler
+      break
+    end
+  end
+  Assert.notNil(specimen, "the incoming scene shows the centered specimen")
+  assert(specimen ~= nil, "the specimen exists")
+  Assert.isTrue(
+    (specimen.portraitSelector --[[@as string]]):match("^EEVEE/") ~= nil,
+    "the donor portrait binds the committed EEVEE identity"
+  )
+  -- Repeat catches fade a fresh Pokepic from black alongside the restored
+  -- BG: the held specimen carries the incoming palette coefficient.
+  local fade = specimen.paletteFade --[[@as table<string, unknown>?]]
+  Assert.notNil(fade, "the repeat specimen fades in from black")
+  assert(fade ~= nil, "the repeat fade exists")
+  Assert.equal(fade.intensity, 16, "the held repeat specimen starts fully faded")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- The repeat nickname question owns no input until the handoff settles:
+-- an immediate confirm/cancel behind the outgoing fade consumes nothing,
+-- and the prompt stays hidden until the incoming fade completes.
+function T.repeat_catch_blocks_nickname_input_until_handoff_settles()
+  local modules = battleScreenModules("repeat input gate", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-repeat-gate",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:gate",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 0 },
+  }
+  screen._cardFade = 0
+  screen._restoredFadeArmed = false
+  screen._cardFadeSub = 0
+  -- Initial zero is outgoing, not settled: no rows offered, no answer consumed.
+  Assert.isFalse(screen:_captureHandoffSettled(), "initial zero is outgoing, not settled")
+  Assert.isNil(screen:_completionChildView(nil) and screen:_completionChildView(nil).rows, "no rows offered behind the outgoing fade")
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.isNil(screen._completionResult, "an immediate confirm consumes nothing")
+  Assert.equal(screen._completion.stage, "question", "the question stays open behind the fade")
+  screen:_consumeCompletion({ type = "cancel" })
+  Assert.isNil(screen._completionResult, "an immediate cancel consumes nothing")
+  -- Partial outgoing still gates.
+  screen._cardFade = 8
+  screen._restoredFadeArmed = false
+  Assert.isFalse(screen:_captureHandoffSettled(), "partial outgoing never settles")
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.isNil(screen._completionResult, "outgoing confirm consumes nothing")
+  -- Black hold still gates.
+  screen._cardFade = 16
+  screen._restoredFadeArmed = false
+  Assert.isFalse(screen:_captureHandoffSettled(), "the black hold never settles")
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.isNil(screen._completionResult, "hold confirm consumes nothing")
+  -- Partial incoming still gates.
+  screen._cardFade = 8
+  screen._restoredFadeArmed = true
+  Assert.isFalse(screen:_captureHandoffSettled(), "partial incoming never settles")
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.isNil(screen._completionResult, "incoming confirm consumes nothing")
+  -- Pointer edges gate the same way in the outcome narration: an early
+  -- press never arms and its release consumes nothing.
+  screen._mode = "outcome"
+  screen._cardFade = 8
+  screen._restoredFadeArmed = false
+  screen._cardFadeSub = 0
+  screen._armed = nil
+  screen:_consume({ type = "battle_press", control = { scope = "two-option", id = "confirm" }, pointerId = "touch:0" })
+  Assert.isNil(screen._armed, "an early pointer press never arms behind the fade")
+  Assert.isNil(screen._completionResult, "an early pointer press consumes nothing")
+  screen:_consume({
+    type = "battle_activate",
+    control = { scope = "two-option", id = "confirm" },
+    pointerId = "touch:0",
+  })
+  Assert.isNil(screen._completionResult, "an early pointer release consumes nothing")
+  -- Settled handoff offers rows and accepts the answer.
+  screen._cardFade = 0
+  screen._restoredFadeArmed = true
+  Assert.isTrue(screen:_captureHandoffSettled(), "zero with the hold armed settles")
+  local view = screen:_completionChildView(nil)
+  Assert.notNil(view and view.rows, "settled handoff offers the Yes/No rows")
+  -- A settled pointer tap arms and answers through the same gate.
+  screen._armed = nil
+  screen:_consume({ type = "battle_press", control = { scope = "two-option", id = "confirm" }, pointerId = "touch:1" })
+  Assert.notNil(screen._armed, "a settled pointer press arms the Yes/No cell")
+  screen:_consume({
+    type = "battle_activate",
+    control = { scope = "two-option", id = "confirm" },
+    pointerId = "touch:1",
+  })
+  local answered = screen._completionResult ~= nil
+    or screen._completion.stage ~= "question"
+    or screen._completionChild ~= nil
+  Assert.isTrue(answered, "a settled pointer release answers the question")
+  -- Reset the question to prove the keyboard edge through the same gate.
+  screen._completion = {
+    completionId = "repeat:gate",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 0 },
+  }
+  screen._completionResult = nil
+  screen._completionChild = nil
+  screen._cardFade = 0
+  screen._restoredFadeArmed = true
+  screen._armed = nil
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.notNil(screen._completionResult, "settled confirm seals an answer")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- A mismatched donor never stands in for the caught mon: the snapshot
+-- fails loudly instead of publishing the old battle roster as a plausible
+-- specimen scene.
+function T.repeat_catch_rejects_mismatched_donor_instead_of_old_roster()
+  local modules = battleScreenModules("mismatched donor", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-mismatched-donor",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:mismatch",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "TOTODILE", form = 0 },
+  }
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  local ok, err = pcall(function()
+    return screen:_snapshot()
+  end)
+  Assert.isFalse(ok, "a mismatched donor fails instead of publishing the old roster")
+  Assert.isTrue(
+    tostring(err):match("donor portrait") ~= nil,
+    "the mismatch names the donor contract: " .. tostring(err)
+  )
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- Numeric capture subjects resolve through the canonical species key
+-- (never display metadata), and donor selectors parse the full
+-- canonical format including mod-safe keys with dots and lowercase.
+function T.repeat_catch_matches_numeric_subject_and_mod_key_donor()
+  local modules = battleScreenModules("donor identity", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-donor-identity",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  -- Canonical selectors admit mod-safe keys: the production
+  -- picture-attributes lookup parses dots and lowercase as one species
+  -- segment, unlike a narrow uppercase-only format.
+  local BattleScene = require("libs.hgss.src.presentation.BattleScene")
+  local probeManifest = {
+    pictures = {
+      selectors = {
+        ["pokemon/custom.alpha/form-0/male/front"] = {
+          species = "custom.alpha",
+          form = 0,
+          gender = "male",
+          facing = "front",
+          attributes = "probe-attr",
+        },
+      },
+      attributes = { ["probe-attr"] = { marker = "probe" } },
+    },
+    battlefield = { slots = {} },
+  }
+  local probe = BattleScene.pictureAttributes(probeManifest, "custom.alpha/f0/male/plain")
+  Assert.notNil(probe, "the production lookup resolves mod-safe donor keys")
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:numeric",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = 133, form = 0 },
+  }
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  local incoming = screen:_snapshot()
+  Assert.isTrue(incoming.nicknameScene == true, "the numeric subject still replaces the battle main")
+  local specimen = nil
+  for _, battler in ipairs(incoming.battlers) do
+    if type(battler) == "table" and battler.side ~= 1 and type(battler.portraitSelector) == "string" then
+      specimen = battler
+      break
+    end
+  end
+  Assert.notNil(specimen, "the numeric subject binds a staged donor portrait")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- A form mismatch never stands in: the staged EEVEE donor is form 0,
+-- so a form-1 subject fails instead of publishing the old roster.
+function T.repeat_catch_rejects_form_mismatch_instead_of_old_roster()
+  local modules = battleScreenModules("form mismatch", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-form-mismatch",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:form-mismatch",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 1 },
+  }
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  local ok, err = pcall(function()
+    return screen:_snapshot()
+  end)
+  Assert.isFalse(ok, "a form mismatch fails instead of publishing the old roster")
+  Assert.isTrue(
+    tostring(err):match("donor portrait") ~= nil,
+    "the form mismatch names the donor contract: " .. tostring(err)
+  )
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- First catches keep the already-lit centered picture while the restored
+-- BG fades in (no second Pokepic fade); repeats fade a fresh picture.
+function T.first_catch_keeps_lit_specimen_while_repeat_fades()
+  local modules = battleScreenModules("first lit specimen", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-first-lit",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "first:lit",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 0 },
+  }
+  screen._registrationComplete = true
+  screen._cardFade = 8
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  local snapshot = screen:_snapshot()
+  local specimen = nil
+  for _, battler in ipairs(snapshot.battlers) do
+    if type(battler) == "table" and battler.side ~= 1 and type(battler.portraitSelector) == "string" then
+      specimen = battler
+      break
+    end
+  end
+  Assert.notNil(specimen, "the first-catch scene shows the centered specimen")
+  assert(specimen ~= nil, "the first specimen exists")
+  Assert.isNil(specimen.paletteFade, "the first-catch specimen stays lit while the BG fades in")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- Pal Park captures never enter the nickname specimen scene: native
+-- skips the nickname completion there, so the battle main stays even
+-- with a staged capture-nickname completion behind the wrong kind.
+function T.pal_park_captures_never_enter_specimen_scene()
+  local modules = battleScreenModules("pal-park never specimens", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-pal-park",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._kind = "pal-park"
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "palpark:1",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 0 },
+  }
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  Assert.isFalse(screen:_postCatchSpecimenActive(), "pal-park never owns the specimen scene")
+  Assert.isFalse(screen:_postCatchIncomingActive(), "pal-park never replaces the battle main")
+  screen:dispose()
   rig.battle:dispose()
 end
 
