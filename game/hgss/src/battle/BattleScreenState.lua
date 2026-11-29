@@ -4097,12 +4097,18 @@ end
 -- and the sealed answer until the host takes it. Unlike the question
 -- predicate, the scene persists past question resolution so the old
 -- battle cannot reappear under the announcement, the popup, or the
--- naming controls. Any wild-like capture (wild, safari, pal-park) may
--- enter here; trainer captures never produce a nickname completion.
--- Contest/tutorial keep their own paths and never enter here.
+-- naming controls. Only wild and safari captures enter here; trainer
+-- captures never produce a nickname completion. Native skips the
+-- nickname completion for Pal Park/tutorial and already-caught
+-- bug-contest mon (battle_command 6792-6808); first-caught contest
+-- exits through its own path. Contest keeps its own path and never
+-- enters here.
 ---@return boolean active true while the centered specimen replaces the battle main
 function BattleScreenState:_postCatchSpecimenActive()
   if self._tutorial then
+    return false
+  end
+  if self._kind == "pal-park" then
     return false
   end
   local completion = self._completion

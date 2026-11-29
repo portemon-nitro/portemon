@@ -2847,12 +2847,53 @@ function T.repeat_catch_blocks_nickname_input_until_handoff_settles()
   Assert.isFalse(screen:_captureHandoffSettled(), "partial incoming never settles")
   screen:_consumeCompletion({ type = "confirm" })
   Assert.isNil(screen._completionResult, "incoming confirm consumes nothing")
+  -- Pointer edges gate the same way in the outcome narration: an early
+  -- press never arms and its release consumes nothing.
+  screen._mode = "outcome"
+  screen._cardFade = 8
+  screen._restoredFadeArmed = false
+  screen._cardFadeSub = 0
+  screen._armed = nil
+  screen:_consume({ type = "battle_press", control = { scope = "two-option", id = "confirm" }, pointerId = "touch:0" })
+  Assert.isNil(screen._armed, "an early pointer press never arms behind the fade")
+  Assert.isNil(screen._completionResult, "an early pointer press consumes nothing")
+  screen:_consume({
+    type = "battle_activate",
+    control = { scope = "two-option", id = "confirm" },
+    pointerId = "touch:0",
+  })
+  Assert.isNil(screen._completionResult, "an early pointer release consumes nothing")
   -- Settled handoff offers rows and accepts the answer.
   screen._cardFade = 0
   screen._restoredFadeArmed = true
   Assert.isTrue(screen:_captureHandoffSettled(), "zero with the hold armed settles")
   local view = screen:_completionChildView(nil)
   Assert.notNil(view and view.rows, "settled handoff offers the Yes/No rows")
+  -- A settled pointer tap arms and answers through the same gate.
+  screen._armed = nil
+  screen:_consume({ type = "battle_press", control = { scope = "two-option", id = "confirm" }, pointerId = "touch:1" })
+  Assert.notNil(screen._armed, "a settled pointer press arms the Yes/No cell")
+  screen:_consume({
+    type = "battle_activate",
+    control = { scope = "two-option", id = "confirm" },
+    pointerId = "touch:1",
+  })
+  local answered = screen._completionResult ~= nil
+    or screen._completion.stage ~= "question"
+    or screen._completionChild ~= nil
+  Assert.isTrue(answered, "a settled pointer release answers the question")
+  -- Reset the question to prove the keyboard edge through the same gate.
+  screen._completion = {
+    completionId = "repeat:gate",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 0 },
+  }
+  screen._completionResult = nil
+  screen._completionChild = nil
+  screen._cardFade = 0
+  screen._restoredFadeArmed = true
+  screen._armed = nil
   screen:_consumeCompletion({ type = "confirm" })
   Assert.notNil(screen._completionResult, "settled confirm seals an answer")
   screen:dispose()
@@ -2938,6 +2979,41 @@ function T.repeat_catch_matches_numeric_subject_and_mod_key_donor()
   rig.battle:dispose()
 end
 
+-- A form mismatch never stands in: the staged EEVEE donor is form 0,
+-- so a form-1 subject fails instead of publishing the old roster.
+function T.repeat_catch_rejects_form_mismatch_instead_of_old_roster()
+  local modules = battleScreenModules("form mismatch", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-form-mismatch",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:form-mismatch",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 1 },
+  }
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  local ok, err = pcall(function()
+    return screen:_snapshot()
+  end)
+  Assert.isFalse(ok, "a form mismatch fails instead of publishing the old roster")
+  Assert.isTrue(
+    tostring(err):match("donor portrait") ~= nil,
+    "the form mismatch names the donor contract: " .. tostring(err)
+  )
+  screen:dispose()
+  rig.battle:dispose()
+end
+
 -- First catches keep the already-lit centered picture while the restored
 -- BG fades in (no second Pokepic fade); repeats fade a fresh picture.
 function T.first_catch_keeps_lit_specimen_while_repeat_fades()
@@ -2973,6 +3049,37 @@ function T.first_catch_keeps_lit_specimen_while_repeat_fades()
   Assert.notNil(specimen, "the first-catch scene shows the centered specimen")
   assert(specimen ~= nil, "the first specimen exists")
   Assert.isNil(specimen.paletteFade, "the first-catch specimen stays lit while the BG fades in")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- Pal Park captures never enter the nickname specimen scene: native
+-- skips the nickname completion there, so the battle main stays even
+-- with a staged capture-nickname completion behind the wrong kind.
+function T.pal_park_captures_never_enter_specimen_scene()
+  local modules = battleScreenModules("pal-park never specimens", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-pal-park",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._kind = "pal-park"
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "palpark:1",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 0 },
+  }
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  Assert.isFalse(screen:_postCatchSpecimenActive(), "pal-park never owns the specimen scene")
+  Assert.isFalse(screen:_postCatchIncomingActive(), "pal-park never replaces the battle main")
   screen:dispose()
   rig.battle:dispose()
 end
