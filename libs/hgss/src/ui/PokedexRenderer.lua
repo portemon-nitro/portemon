@@ -949,8 +949,9 @@ local function flushObjCommands(graphics, metaShader, commands, surfaces, sorted
         end)
       end
     end
-  end)
-  pcall(function()
+    -- Restoration runs inside the protection so a cleanup failure
+    -- surfaces with the body error instead of being swallowed: the
+    -- outer push still restores the host stack on every exit.
     if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
       graphics.setBlendMode(previousMode[1], previousMode[2])
     end
@@ -2863,7 +2864,10 @@ end
 -- plane (erase-to-blank behind the moving cells, never the settled copy
 -- underneath). Controls replays MAIN layers 0/2; information replays its
 -- SUB pair so upper and lower pixels move together under one progress value.
-local RETRACT_CELL_LAYERS = { controls = { 0, 2 }, information = { 2, 3 } }
+-- Native search-summary cells: MAIN cells replay on MAIN BG0/BG2 while SUB
+-- cells 11/12 replay on SUB BG1/BG2 (layers 1/2 of the information pane),
+-- never BG2/BG3.
+local RETRACT_CELL_LAYERS = { controls = { 0, 2 }, information = { 1, 2 } }
 
 -- Resolves the active retract displacement in native pixels: the single
 -- published offset over the already-composed layers, never a generated
@@ -3039,6 +3043,22 @@ local function runSerialPasses(graphics, assets, view, role, paneId, surfaces, c
   graphics.push("all")
   graphics.origin()
   local ok, err = pcall(function()
+    -- Scratch BG planes are native scratch surfaces: normalize inherited
+    -- host state inside the protection so a caller scissor/replace/additive
+    -- blend cannot leak into the raster. Host scissor applies only at final
+    -- composition, never here.
+    if type(graphics.setColor) == "function" then
+      graphics.setColor(1, 1, 1, 1)
+    end
+    if type(graphics.setShader) == "function" then
+      graphics.setShader()
+    end
+    if type(graphics.setScissor) == "function" then
+      graphics.setScissor()
+    end
+    if type(graphics.setBlendMode) == "function" then
+      graphics.setBlendMode("alpha")
+    end
     for _, surface in ipairs(surfaces) do
       clearSurface(graphics, surface)
     end
@@ -3417,11 +3437,12 @@ function PokedexRenderer:drawRegistration(prepared, plan)
           end
           graphics.setCanvas(outerCanvas)
         end)
-        pcall(function()
-          if type(graphics.setCanvas) == "function" then
-            graphics.setCanvas(outerCanvas)
-          end
-        end)
+        -- Restoration participates in the protected body so failures
+        -- surface instead of being swallowed; the outer push still
+        -- restores the host stack on every exit.
+        if type(graphics.setCanvas) == "function" then
+          graphics.setCanvas(outerCanvas)
+        end
         if type(graphics.pop) == "function" then
           graphics.pop()
         end

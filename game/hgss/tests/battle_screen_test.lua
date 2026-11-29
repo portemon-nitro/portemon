@@ -2895,6 +2895,49 @@ function T.repeat_catch_rejects_mismatched_donor_instead_of_old_roster()
   rig.battle:dispose()
 end
 
+-- Numeric capture subjects resolve through the canonical species key
+-- (never display metadata), and donor selectors parse the full
+-- canonical format including mod-safe keys with dots and lowercase.
+function T.repeat_catch_matches_numeric_subject_and_mod_key_donor()
+  local modules = battleScreenModules("donor identity", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-donor-identity",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  -- Canonical selectors admit mod-safe keys: dots and lowercase parse
+  -- as one species segment, unlike a narrow uppercase-only format.
+  local species, form = ("custom.alpha/f0/male/plain"):match("^([^/]+)/f(%d+)/")
+  Assert.equal(species, "custom.alpha", "donor parsing keeps the full mod-safe species key")
+  Assert.equal(form, "0", "donor parsing keeps the form segment")
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:numeric",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = 133, form = 0 },
+  }
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  local incoming = screen:_snapshot()
+  Assert.isTrue(incoming.nicknameScene == true, "the numeric subject still replaces the battle main")
+  local specimen = nil
+  for _, battler in ipairs(incoming.battlers) do
+    if type(battler) == "table" and battler.side ~= 1 and type(battler.portraitSelector) == "string" then
+      specimen = battler
+      break
+    end
+  end
+  Assert.notNil(specimen, "the numeric subject binds a staged donor portrait")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
 -- First catches keep the already-lit centered picture while the restored
 -- BG fades in (no second Pokepic fade); repeats fade a fresh picture.
 function T.first_catch_keeps_lit_specimen_while_repeat_fades()

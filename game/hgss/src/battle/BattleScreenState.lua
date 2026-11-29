@@ -2790,14 +2790,11 @@ function BattleScreenState:_snapshot(borrowStatic)
       subjectSpecies = subject.species
     elseif type(subject.species) == "number" then
       local catalog = assert(self._monCatalog, "numeric capture subjects resolve through the mon catalog")
-      local ok, facts = pcall(function()
-        return catalog:speciesByNativeId(subject.species)
+      local ok, key = pcall(function()
+        return catalog:speciesKeyByNativeId(subject.species)
       end)
-      assert(
-        ok and type(facts) == "table" and type(facts.name) == "string",
-        "numeric capture subjects resolve to a species"
-      )
-      subjectSpecies = facts.name
+      assert(ok and type(key) == "string", "numeric capture subjects resolve to a species key")
+      subjectSpecies = key
     else
       error("capture subjects carry their species", 0)
     end
@@ -2810,7 +2807,11 @@ function BattleScreenState:_snapshot(borrowStatic)
     for _, candidate in ipairs(battlers) do
       if type(candidate) == "table" and candidate.side ~= 1 and type(candidate.portraitSelector) == "string" then
         local selector = candidate.portraitSelector --[[@as string]]
-        local species, form = selector:match("^([A-Z0-9_]+)/f(%d+)/")
+        -- Canonical portrait selectors are `<speciesKey>/f<form>/<gender>/<finish>[/back]`
+        -- where species keys are nonempty and may contain lowercase,
+        -- dots, and other mod-safe characters. Split on "/" instead of
+        -- inventing a narrower uppercase-only format.
+        local species, form = selector:match("^([^/]+)/f(%d+)/")
         assert(species ~= nil, "donor portraits carry a canonical species/form selector")
         if species ~= subjectSpecies then
           -- A different species never stands in for the caught mon.

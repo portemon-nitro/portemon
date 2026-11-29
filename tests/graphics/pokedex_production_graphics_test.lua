@@ -432,11 +432,25 @@ end
 ---@param events table fixed-tick batch for the controller
 local function press(controller, events)
   controller:updateFixed(events, { readyKey = controller:view().key })
-  if type(controller) == "table" and controller._pendingEditor ~= nil then
-    for _ = 1, 4 do
-      controller:updateFixed({}, { readyKey = controller:view().key })
+end
+
+-- Advances fixed updates until the published view opens the requested
+-- editor. Tests needing the settled editor call this explicitly; press
+-- itself never skips the flash phase.
+---@param controller table live browser controller under test
+---@param criterion string expected editor criterion
+local function waitForEditor(controller, criterion)
+  for _ = 1, 8 do
+    local view = controller:view()
+    if type(view) == "table" and view.page == "search" and type(view.search) == "table" then
+      local editor = view.search.editor
+      if type(editor) == "table" and editor.criterion == criterion then
+        return
+      end
     end
+    controller:updateFixed({}, { readyKey = controller:view().key })
   end
+  error("the " .. tostring(criterion) .. " editor did not open", 0)
 end
 
 ---@param controller table live browser controller under test
@@ -3843,6 +3857,7 @@ function T.search_shape_grid_paints_placed_choice_art(scope)
     idle(controller, 6)
     Assert.equal(controller:view().page, "search", "the grid opens its search criteria")
     press(controller, { { type = "activate", action = "criterion", value = "shape" } })
+    waitForEditor(controller, "shape")
     idle(controller, 2)
     local view = controller:view()
     Assert.equal(
@@ -4004,6 +4019,7 @@ function T.prepared_page_sprites_draw_without_realizing_new_objects(scope)
     idle(controller, 6)
     Assert.equal(controller:view().page, "search", "the grid opens its search criteria")
     press(controller, { { type = "activate", action = "criterion", value = "shape" } })
+    waitForEditor(controller, "shape")
     idle(controller, 2)
     local view = controller:view()
     Assert.equal(
@@ -4285,6 +4301,7 @@ function T.native_search_and_entry_text_paints_source_glyphs(scope)
       end
     end
     press(controller, { { type = "activate", action = "criterion", value = "order" } })
+    waitForEditor(controller, "order")
     idle(controller, 2)
     do
       local assets = drawCurrent("search.order")
@@ -4667,6 +4684,7 @@ function T.entry_rows_and_slider_values_paint_their_prepared_source_content(scop
       Assert.isTrue(weightMin:find(".", 1, true) ~= nil, "the weight floor paints its decimal mark")
     end
     press(controller, { { type = "activate", action = "criterion", value = "height" } })
+    waitForEditor(controller, "height")
     idle(controller, 2)
     do
       local assets, view = drawCurrent("search.height")
@@ -4690,6 +4708,7 @@ function T.entry_rows_and_slider_values_paint_their_prepared_source_content(scop
     press(controller, { { type = "cancel" } })
     idle(controller, 2)
     press(controller, { { type = "activate", action = "criterion", value = "weight" } })
+    waitForEditor(controller, "weight")
     idle(controller, 2)
     do
       local assets, view = drawCurrent("search.weight")

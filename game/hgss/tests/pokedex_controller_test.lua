@@ -143,12 +143,27 @@ end
 ---@param events table semantic batch applied with matching readiness
 local function press(controller, events)
   tick(controller, events)
-  -- The criteria flash holds the root for four ticks before the editor
-  -- opens; complete the pending handoff so editor assertions observe the
-  -- settled editor instead of the flashing root.
-  if type(controller) == "table" and controller._pendingEditor ~= nil then
-    idle(controller, 4)
+end
+
+-- Advances fixed updates until the published view opens the requested
+-- editor, or fails after a bounded wait. Tests needing the settled
+-- editor call this explicitly; press itself never skips the flash phase.
+---@param controller table browser under test
+---@param criterion string expected editor criterion
+---@param count integer? maximum ticks to wait, default 8
+local function waitForEditor(controller, criterion, count)
+  local limit = type(count) == "number" and count or 8
+  for _ = 1, limit do
+    local view = controller:view()
+    if type(view) == "table" and view.page == "search" and type(view.search) == "table" then
+      local editor = view.search.editor
+      if type(editor) == "table" and editor.criterion == criterion then
+        return
+      end
+    end
+    tick(controller, {})
   end
+  error("the " .. tostring(criterion) .. " editor did not open", 0)
 end
 
 -- Marker sprite choices carry the silhouette plus the row's source palette
@@ -485,6 +500,7 @@ function T.empty_results_retract_before_accepting_fresh_edges()
   openGrid(controller)
   press(controller, { { type = "y" } })
   press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   press(controller, { { type = "activate", action = "editor-choice", value = "Z" } })
   idle(controller, 5)
   press(controller, { { type = "activate", action = "editor-ok" } })
@@ -686,6 +702,7 @@ local function reachEmptyWait(controller)
   openGrid(controller)
   press(controller, { { type = "y" } })
   press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   press(controller, { { type = "activate", action = "editor-choice", value = "Z" } })
   idle(controller, 5)
   press(controller, { { type = "activate", action = "editor-ok" } })
@@ -775,28 +792,39 @@ function T.entry_key_tabs_follow_the_retail_per_screen_map()
   openEntry(controller, "EEVEE")
   controller:drainEffects()
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "size", "area right reaches size on a caught entry")
   Assert.isTrue(hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"), "the area tab key plays the cursor tone")
   press(controller, { { type = "navigate", direction = "left" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "area", "size left returns to area")
   press(controller, { { type = "navigate", direction = "left" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "return", "area left reaches the back tab")
   Assert.isTrue(hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"), "the back tab key plays the cursor tone")
   press(controller, { { type = "navigate", direction = "left" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "forms", "back left reaches forms")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "return", "forms right reaches the back tab")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "area", "back right returns to area")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "size", "area right reaches size again")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "forms", "size right reaches forms")
   press(controller, { { type = "navigate", direction = "left" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "size", "forms left reaches size on a caught entry")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "forms", "size right reaches forms again")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "return", "forms right reaches the back tab again")
   press(controller, { { type = "confirm" } })
   idle(controller, 40)
@@ -806,12 +834,16 @@ function T.entry_key_tabs_follow_the_retail_per_screen_map()
   openGrid(seenOnly)
   openEntry(seenOnly, "CHIKORITA")
   press(seenOnly, { { type = "navigate", direction = "right" } })
+  idle(seenOnly, 5)
   Assert.equal(seenOnly:view().page, "forms", "a seen-only entry skips its unavailable size tab")
   press(seenOnly, { { type = "navigate", direction = "left" } })
+  idle(seenOnly, 5)
   Assert.equal(seenOnly:view().page, "area", "forms left falls back to area without size")
   press(seenOnly, { { type = "navigate", direction = "right" } })
+  idle(seenOnly, 5)
   Assert.equal(seenOnly:view().page, "forms", "area right still skips size")
   press(seenOnly, { { type = "navigate", direction = "right" } })
+  idle(seenOnly, 5)
   Assert.equal(seenOnly:view().page, "return", "forms right reaches back without size")
   press(seenOnly, { { type = "activate", action = "return-list" } })
   idle(seenOnly, 40)
@@ -1017,6 +1049,7 @@ function T.active_slider_drag_settles_while_new_generation_is_pending()
   press(controller, { { type = "y" } })
   Assert.equal(controller:view().page, "search", "grid Y reaches the search root")
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   Assert.notNil(controller:view().search.editor, "the height editor opens")
   local committed = controller:view().key
   tick(controller, { { type = "drag", target = "height-min", phase = "begin", value = 10 } })
@@ -1082,6 +1115,7 @@ function T.search_keyboard_focus_traverses_criteria_and_confirms()
   end
   Assert.equal(controller:view().search.focus, "letter", "search focus returns to the letter criterion")
   press(controller, { { type = "confirm" } })
+  waitForEditor(controller, "letter")
   local editorView = controller:view().search.editor
   Assert.notNil(editorView, "confirm opens the focused criterion editor")
   Assert.equal(editorView.criterion, "letter", "confirm opens the focused letter editor")
@@ -1109,6 +1143,7 @@ function T.search_reset_restores_criteria_without_leaving_search()
   openGrid(controller)
   press(controller, { { type = "y" } })
   press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   press(controller, {
     { type = "activate", action = "editor-choice", value = "C" },
     { type = "activate", action = "editor-ok" },
@@ -1130,6 +1165,7 @@ function T.search_editor_projects_its_option_list_for_touch_selection()
   openGrid(controller)
   press(controller, { { type = "y" } })
   press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   local editor = controller:view().search.editor
   Assert.notNil(editor, "the letter editor opens")
   Assert.notNil(editor.options, "the editor projects its touch option list")
@@ -1153,6 +1189,7 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
   -- A pointer-shaped choice of the first published type stages it.
   press(controller, { { type = "activate", action = "criterion", value = "type" } })
+  waitForEditor(controller, "type")
   local editor = controller:view().search.editor
   Assert.notNil(editor, "the type editor opens")
   Assert.notNil(editor.options, "the type editor projects its option list")
@@ -1164,6 +1201,7 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   Assert.equal(controller:view().search.criteria.type1, "normal", "the pointer choice stages the first type")
   -- A keyboard step from that staged choice stages the next published type.
   press(controller, { { type = "activate", action = "criterion", value = "type" } })
+  waitForEditor(controller, "type")
   press(controller, { { type = "navigate", direction = "right" } })
   Assert.equal(controller:view().search.editor.focus, "fighting", "the keyboard step reaches the second published type")
   press(controller, { { type = "confirm" } })
@@ -1173,6 +1211,7 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   Assert.equal(staged.type2, "fighting", "the keyboard choice stages the second type")
   -- The last published shape clears its filter by pointer.
   press(controller, { { type = "activate", action = "criterion", value = "shape" } })
+  waitForEditor(controller, "shape")
   local shapeEditor = controller:view().search.editor
   Assert.notNil(shapeEditor, "the shape editor opens")
   Assert.notNil(shapeEditor.options, "the shape editor projects its option list")
@@ -1184,6 +1223,7 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   -- The search still runs through the unchanged evaluator for a staged letter.
   press(controller, { { type = "activate", action = "search-reset" } })
   press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   press(controller, {
     { type = "activate", action = "editor-choice", value = "C" },
     { type = "activate", action = "editor-ok" },
@@ -1206,6 +1246,7 @@ function T.search_pointer_and_keyboard_choose_the_same_published_option()
   openGrid(locked)
   press(locked, { { type = "y" } })
   press(locked, { { type = "activate", action = "criterion", value = "area" } })
+  waitForEditor(locked, "area")
   press(locked, { { type = "activate", action = "editor-choice", value = "kanto" } })
   Assert.isNil(locked:view().search.criteria.area, "the locked scope never stages through pointer input")
   press(locked, { { type = "activate", action = "editor-choice", value = "unknown" } })
@@ -1341,6 +1382,7 @@ function T.search_option_editors_list_their_source_choices()
   press(controller, { { type = "y" } })
   local function openEditor(kind)
     press(controller, { { type = "activate", action = "criterion", value = kind } })
+    waitForEditor(controller, kind)
     Assert.equal(controller:view().search.editor.criterion, kind, "the " .. kind .. " editor opens")
     local slots = {}
     for _, slot in ipairs(controller:view().text) do
@@ -1426,6 +1468,7 @@ function T.editor_start_commits_without_running_the_search()
   openGrid(controller)
   press(controller, { { type = "y" } })
   press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   press(controller, { { type = "activate", action = "editor-choice", value = "C" } })
   controller:drainEffects()
   press(controller, { { type = "start" } })
@@ -1515,8 +1558,11 @@ function T.entry_area_reports_its_daypart_region_and_return_actions()
   end
   Assert.equal(night["area.time"].messageId, 131, "the night selector moves to the night mark")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "return", "cycling reaches the back tab")
   local back = {}
   for _, slot in ipairs(controller:view().text) do
@@ -1549,6 +1595,7 @@ function T.entry_forms_reports_selected_rows_and_comparison_names()
   openGrid(controller)
   openEntry(controller, "PICHU")
   press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "forms", "the entry tab reaches the forms page")
   local function roles()
     checkTextSlots(controller:view())
@@ -1598,6 +1645,7 @@ function T.entry_size_reports_trainer_backed_measurements()
   openGrid(controller)
   openEntry(controller, "EEVEE")
   press(controller, { { type = "activate", action = "entry-tab", value = "size" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "size", "the entry tab reaches the size page")
   checkTextSlots(controller:view())
   local sized = {}
@@ -1617,6 +1665,7 @@ function T.entry_size_reports_trainer_backed_measurements()
   openGrid(unnamed)
   openEntry(unnamed, "EEVEE")
   press(unnamed, { { type = "activate", action = "entry-tab", value = "size" } })
+  idle(unnamed, 4)
   checkTextSlots(unnamed:view())
   local anonymous = {}
   for _, slot in ipairs(unnamed:view().text) do
@@ -1856,7 +1905,7 @@ function T.entry_tab_cursor_tracks_the_active_tab()
     Assert.equal(tab.x, 32 + 64 * pages[page], "the " .. page .. " tab keeps its native column")
     Assert.equal(tab.y, 176, "the tab cursor keeps its native row")
     press(controller, { { type = "navigate", direction = "right" } })
-    idle(controller, 2)
+    idle(controller, 6)
   end
   controller:dispose()
 end
@@ -1924,11 +1973,12 @@ function T.size_subjects_follow_figures_and_pans()
       break
     end
     press(controller, { { type = "navigate", direction = "right" } })
+    idle(controller, 5)
   end
   press(controller, { { type = "confirm" } })
   idle(controller, 40)
   press(controller, { { type = "navigate", direction = "right" } })
-  idle(controller, 2)
+  idle(controller, 6)
   local view = controller:view()
   Assert.equal(view.page, "size", "the caught entry reaches its size")
   local left = assert(findObject(view.objects, "pan-left"), "the size projects its left pan")
@@ -1990,6 +2040,7 @@ function T.search_slider_subjects_follow_both_handles_and_digits()
   openGrid(controller)
   press(controller, { { type = "y" } })
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   local view = controller:view()
   Assert.notNil(view.search.editor, "the height editor opens")
   local maxHandle = assert(findObject(view.objects, "slider-max"), "the editor projects its max handle")
@@ -2067,6 +2118,7 @@ function T.shape_icon_and_results_mark_follow_only_their_visible_pages()
   end
   Assert.isNil(iconOf(controller:view()), "no staged shape projects no icon")
   press(controller, { { type = "activate", action = "criterion", value = "shape" } })
+  waitForEditor(controller, "shape")
   press(controller, { { type = "activate", action = "editor-choice", value = "quadruped" } })
   press(controller, { { type = "activate", action = "editor-ok" } })
   Assert.isNil(controller:view().search.editor, "confirming the shape choice returns to the root")
@@ -2077,6 +2129,7 @@ function T.shape_icon_and_results_mark_follow_only_their_visible_pages()
   Assert.equal(rootIcon.x, 224, "the root icon keeps its native column")
   Assert.equal(rootIcon.y, 72, "the root icon keeps its native row")
   press(controller, { { type = "activate", action = "criterion", value = "shape" } })
+  waitForEditor(controller, "shape")
   local shapeIcon = assert(iconOf(controller:view()), "the shape editor keeps its icon")
   checkIntentShape(shapeIcon)
   Assert.equal(shapeIcon.choice, "quadruped", "the shape editor names the staged shape")
@@ -2086,6 +2139,7 @@ function T.shape_icon_and_results_mark_follow_only_their_visible_pages()
   Assert.isNil(controller:view().search.editor, "cancelling the shape editor returns to the root")
   for _, kind in ipairs({ "order", "letter", "type", "height", "weight", "area" }) do
     press(controller, { { type = "activate", action = "criterion", value = kind } })
+    waitForEditor(controller, kind)
     Assert.notNil(controller:view().search.editor, "the " .. kind .. " editor opens")
     Assert.isNil(iconOf(controller:view()), "the " .. kind .. " editor hides the staged shape")
     press(controller, { { type = "cancel" } })
@@ -2214,6 +2268,7 @@ function T.forms_list_names_the_same_variant_the_cursor_selects()
   openGrid(controller)
   openEntry(controller, "PICHU")
   press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "forms", "the entry tab reaches the forms list")
   local function roles()
     checkTextSlots(controller:view())
@@ -2285,6 +2340,7 @@ function T.slider_windows_show_physical_quantities_through_source_templates()
   checkPhysical(root["search.value-weight-min"], 38, "0", "0", "root weight floor")
   checkPhysical(root["search.value-weight-max"], 38, "9999", "0", "root weight ceiling")
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   local height = slots()
   checkPhysical(height["search.current-height-min"], 175, "0", "00", "editor height floor")
   checkPhysical(height["search.current-height-max"], 175, "99", "00", "editor height ceiling")
@@ -2293,6 +2349,7 @@ function T.slider_windows_show_physical_quantities_through_source_templates()
   checkPhysical(slots()["search.current-height-min"], 175, "3", "03", "a moved height bound follows its physical value")
   press(controller, { { type = "activate", action = "editor-ok" } })
   press(controller, { { type = "activate", action = "criterion", value = "weight" } })
+  waitForEditor(controller, "weight")
   local weight = slots()
   checkPhysical(weight["search.current-weight-min"], 38, "0", "0", "editor weight floor")
   checkPhysical(weight["search.current-weight-max"], 38, "9999", "0", "editor weight ceiling")
@@ -2337,6 +2394,7 @@ function T.slider_digits_keep_trailing_positions_when_leading_slots_hide()
   openGrid(controller)
   press(controller, { { type = "y" } })
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   local view = controller:view()
   Assert.notNil(view.search.editor, "the height editor opens on its floor and ceiling")
   local function intents()
@@ -2387,6 +2445,7 @@ function T.slider_digits_keep_trailing_positions_when_leading_slots_hide()
   )
   press(controller, { { type = "cancel" } })
   press(controller, { { type = "activate", action = "criterion", value = "weight" } })
+  waitForEditor(controller, "weight")
   local weight = intents()
   Assert.isNil(weight["digit-min-1"], "a tiny weight hides its thousands")
   Assert.isNil(weight["digit-min-2"], "a tiny weight hides its hundreds")
@@ -2425,6 +2484,7 @@ function T.slider_display_leaves_search_membership_and_failures_closed()
   local after = controller._search:run()
   Assert.deepEqual(after, before, "projecting the display text changes no member")
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   tick(controller, { { type = "drag", target = "height-min", phase = "begin", value = 10 } })
   tick(controller, { { type = "drag", target = "height-min", phase = "end", value = 10 } })
   local narrowed = controller._search:run()
@@ -2692,6 +2752,7 @@ function T.retail_cancel_paths_play_the_cancel_tone()
   openGrid(controller)
   press(controller, { { type = "y" } })
   press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  waitForEditor(controller, "letter")
   Assert.notNil(controller:view().search.editor, "the letter editor opens")
   controller:drainEffects()
   press(controller, { { type = "cancel" } })
@@ -2732,8 +2793,10 @@ function T.retail_cancel_paths_play_the_cancel_tone()
   press(controller, { { type = "confirm" } })
   idle(controller, 40)
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "forms", "a seen-only entry skips its missing size tab")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "return", "cycling reaches the back tab")
   controller:drainEffects()
   press(controller, { { type = "confirm" } })
@@ -2746,7 +2809,9 @@ function T.retail_cancel_paths_play_the_cancel_tone()
   press(controller, { { type = "confirm" } })
   idle(controller, 40)
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 4)
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "return", "cycling reaches the back tab again")
   controller:drainEffects()
   press(controller, { { type = "activate", action = "return-list" } })
@@ -2822,6 +2887,7 @@ function T.retail_entry_pages_play_key_and_touch_tones()
     "switching regions by shoulder key plays the cursor tone"
   )
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "size", "the caught entry cycles into size")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN03"),
@@ -2836,6 +2902,7 @@ function T.retail_entry_pages_play_key_and_touch_tones()
     "touching the size restart plays the touch tone"
   )
   press(controller, { { type = "activate", action = "entry-tab", value = "return" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "return", "the touch tab reaches the back panel")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
@@ -2874,6 +2941,7 @@ function T.retail_forms_and_comparison_play_key_and_touch_tones()
   openGrid(controller)
   openEntry(controller, "PICHU")
   press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 4)
   Assert.equal(controller:view().page, "forms", "the entry tab reaches the forms page")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
@@ -2966,6 +3034,7 @@ function T.retail_forms_and_comparison_play_key_and_touch_tones()
   openGrid(pair)
   openEntry(pair, "PICHU")
   press(pair, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(pair, 4)
   Assert.equal(#pair:view().forms.variants, 2, "the pair list carries two seen forms")
   press(pair, { { type = "activate", action = "compare" } })
   Assert.notNil(pair:view().forms.comparison, "the touch compare opens the two-form comparison")
@@ -2983,6 +3052,7 @@ function T.retail_forms_and_comparison_play_key_and_touch_tones()
   openGrid(single)
   openEntry(single, "EEVEE")
   press(single, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(single, 4)
   single:drainEffects()
   press(single, { { type = "confirm" } })
   Assert.isNil(single:view().forms.comparison, "confirming a single form opens no comparison")
@@ -2999,6 +3069,7 @@ function T.size_confirm_always_restarts_the_finished_weight_check()
   openGrid(controller)
   openEntry(controller, "EEVEE")
   press(controller, { { type = "navigate", direction = "right" } })
+  idle(controller, 5)
   Assert.equal(controller:view().page, "size", "area right reaches size on a caught entry")
   idle(controller, 60)
   for _ = 1, 2000 do
@@ -3109,6 +3180,7 @@ function T.retail_search_plays_key_and_touch_tones_with_found_chime()
     "moving the search focus plays the cursor tone"
   )
   press(controller, { { type = "confirm" } })
+  waitForEditor(controller, "letter")
   Assert.notNil(controller:view().search.editor, "confirm opens the focused letter editor")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
@@ -3131,6 +3203,7 @@ function T.retail_search_plays_key_and_touch_tones_with_found_chime()
     "cancelling the editor plays the cancel tone"
   )
   press(controller, { { type = "activate", action = "criterion", value = "height" } })
+  waitForEditor(controller, "height")
   Assert.notNil(controller:view().search.editor, "the height editor opens")
   Assert.isTrue(
     hasSoundRole(drainSoundRoles(controller), "SEQ_SE_GS_ZKN04"),
@@ -3307,11 +3380,12 @@ function T.size_weight_figure_rides_its_pan()
       break
     end
     press(controller, { { type = "navigate", direction = "right" } })
+    idle(controller, 5)
   end
   press(controller, { { type = "confirm" } })
   idle(controller, 40)
   press(controller, { { type = "navigate", direction = "right" } })
-  idle(controller, 2)
+  idle(controller, 6)
   local view = controller:view()
   Assert.equal(view.page, "size", "the caught entry reaches its size")
   local portrait, figure = nil, nil
@@ -3421,14 +3495,14 @@ function T.entry_tab_switch_fades_and_flashes_the_pressed_tab()
   openEntry(controller, "EEVEE")
   press(controller, { { type = "activate", action = "entry-tab", value = "size" } })
   local view = controller:view()
-  Assert.equal(view.page, "size", "the tab switch lands on the size page")
-  Assert.equal(view.visual.transition.phase, "fade", "the tab switch starts the fade envelope")
-  Assert.equal(#view.visual.paletteFades, 2, "the fade publishes both pane fades")
-  Assert.isTrue(view.visual.paletteFades[1].coeff > 0, "the fade starts away from zero")
-  Assert.isTrue(view.visual.flash.active, "the pressed tab flashes")
+  Assert.isTrue(view.visual.flash.active, "the pressed tab flashes on the source page")
   Assert.equal(view.visual.flash.target, "entry-tab:size", "the flash names the pressed tab")
+  Assert.equal(view.page, "area", "the source page holds through the tab flash")
   idle(controller, 4)
   Assert.isFalse(controller:view().visual.flash.active, "the pressed flash clears after 4 ticks")
+  view = controller:view()
+  Assert.equal(view.page, "size", "the tab switch lands on the size page after the flash")
+  Assert.equal(view.visual.transition.phase, "fade", "the tab switch starts the fade envelope")
   idle(controller, 8)
   local settled = controller:view().visual
   Assert.equal(settled.transition.phase, "rest", "the fade envelope settles back to rest")
@@ -3485,6 +3559,7 @@ function T.unmoved_comparison_gestures_stay_silent()
   openGrid(controller)
   openEntry(controller, "PICHU")
   press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 4)
   Assert.equal(#controller:view().forms.variants, 2, "the pair list carries two seen forms")
   press(controller, { { type = "activate", action = "compare" } })
   Assert.notNil(controller:view().forms.comparison, "the touch compare opens the two-form comparison")
@@ -3517,6 +3592,7 @@ function T.moved_comparison_gestures_keep_their_key_and_touch_tones()
   openGrid(controller)
   openEntry(controller, "PICHU")
   press(controller, { { type = "activate", action = "entry-tab", value = "forms" } })
+  idle(controller, 4)
   Assert.equal(#controller:view().forms.variants, 3, "the pichu list carries three seen forms")
   press(controller, { { type = "confirm" } })
   Assert.notNil(controller:view().forms.comparison, "confirming the list opens the comparison")
@@ -3963,6 +4039,107 @@ function T.pressed_feedback_publishes_source_cell_motion_and_palette_flash_state
   Assert.isTrue(
     landed.visual == nil or landed.visual.informationClip ~= true,
     "committing the summary clears the temporary clip"
+  )
+  controller:dispose()
+end
+
+
+-- The criterion flash owns its deferred editor atomically: no editor
+-- before the fourth tick, no interleaved second criterion or run/START,
+-- and cancel discards the pair without ever opening on the grid page.
+function T.search_criterion_flash_owns_its_deferred_editor_atomically()
+  local PokedexController = requirePresent("criterion flash ownership")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true })
+  observe(owner, monCatalog, { species = "CHIKORITA", personality = 0 })
+  observe(owner, monCatalog, { species = "TOTODILE", personality = 0 })
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  press(controller, { { type = "y" } })
+  Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
+  press(controller, { { type = "activate", action = "criterion", value = "letter" } })
+  local flash = controller:view().visual.flash
+  Assert.isTrue(flash.active, "the pressed criterion raises its flash")
+  Assert.isNil(controller:view().search.editor, "no editor opens before the flash edge")
+  -- A second criterion and run/START interleave nothing while pending.
+  press(controller, { { type = "activate", action = "criterion", value = "type" } })
+  press(controller, { { type = "start" } })
+  Assert.isNil(controller:view().search.editor, "interleaved input opens nothing early")
+  Assert.equal(controller:view().page, "search", "interleaved input leaves the search root")
+  idle(controller, 3)
+  local editor = controller:view().search.editor
+  Assert.notNil(editor, "the deferred editor commits at the fourth tick")
+  Assert.equal(editor.criterion, "letter", "the first criterion wins; the interleaved one drops")
+  Assert.equal(controller:view().page, "search", "the editor opens on the still-owning search page")
+  controller:dispose()
+  -- Cancelling during the flash discards the pair: no hidden editor
+  -- survives the return to grid, even after the full interval passes.
+  local cancelled = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(cancelled)
+  press(cancelled, { { type = "y" } })
+  press(cancelled, { { type = "activate", action = "criterion", value = "letter" } })
+  press(cancelled, { { type = "cancel" } })
+  Assert.equal(cancelled:view().page, "grid", "cancelling the root returns to grid")
+  Assert.isFalse(cancelled:view().visual.flash.active, "cancel clears the flash with the pending editor")
+  idle(cancelled, 8)
+  Assert.equal(cancelled:view().page, "grid", "no hidden editor reopens after the interval")
+  local afterCancel = cancelled:view()
+  Assert.isTrue(
+    afterCancel.search == nil or afterCancel.search.editor == nil,
+    "cancelled editors never publish"
+  )
+  cancelled:dispose()
+end
+
+-- Grid turns preserve settled detail, hide only the selected-name
+-- window, animate the travel arrow with its moving sequence, and move
+-- the thumb by the native truncating step (a sub-15-pixel delta holds
+-- still during motion, then syncs at commit).
+function T.grid_turn_keeps_detail_and_moves_thumb_natively()
+  local PokedexController = requirePresent("grid turn detail and thumb")
+  local monCatalog, catalog = catalogs()
+  local owner = ownerWithFlags(monCatalog, catalog, { dexEnabled = true, nationalDex = true })
+  for _, key in ipairs(PokedexDexFixture.DISPLAY_ORDER) do
+    observe(owner, monCatalog, { species = key, personality = 0 }, "caught")
+  end
+  local controller = PokedexController.new(baseArgs(owner, monCatalog, catalog))
+  openGrid(controller)
+  Assert.equal(controller:view().grid.lastPage >= 1, true, "the observed history spans pages")
+  local settledFlavor = false
+  for _, slot in ipairs(controller:view().text or {}) do
+    if slot.role == "grid.flavor" then
+      settledFlavor = true
+    end
+  end
+  Assert.isTrue(settledFlavor, "the settled grid publishes flavor detail")
+  press(controller, { { type = "r" } })
+  local turning = controller:view()
+  Assert.notNil(turning.grid.turn, "the page edge enters the turn phase")
+  local seenName, seenFlavor = false, false
+  for _, slot in ipairs(turning.text or {}) do
+    if slot.role == "grid.selected-name" then
+      seenName = true
+    end
+    if slot.role == "grid.flavor" then
+      seenFlavor = true
+    end
+  end
+  Assert.isFalse(seenName, "the turn hides only the selected-name window")
+  Assert.isTrue(seenFlavor, "settled flavor detail survives until commit")
+  local up, down = nil, nil
+  for _, intent in ipairs(turning.objects or {}) do
+    if intent.subject == "arrow-up" then
+      up = intent
+    end
+    if intent.subject == "arrow-down" then
+      down = intent
+    end
+  end
+  Assert.notNil(up, "the turn projects the up arrow")
+  Assert.notNil(down, "the turn projects the down arrow")
+  Assert.isTrue(
+    up.choice == "moving" or down.choice == "moving",
+    "the travel direction animates its moving sequence"
   )
   controller:dispose()
 end

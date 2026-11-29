@@ -179,15 +179,24 @@ local function listLayers(buttonCells)
   }
 end
 
--- MAIN BG1 bottom-button strip (NCGR4 + NSCR69) and entry tab strip
--- (NCGR4 + NSCR11), both placed at tile y20 over a cleared plane. The
--- compiler composes these cells through the shared cell path so the base
--- art preserves source tile IDs, flips and transparency.
-local searchBottomCells = { { screen = 69, x = 0, y = 20 } }
+-- MAIN BG1 bottom-button strips: menu uses cell 6 (NCGR4 + NSCR69),
+-- criterion editors use cell 7 (NCGR4 + NSCR70); entry tabs use
+-- cell 16 (NCGR4 + NSCR11). All placed at tile y20 over a cleared plane.
+-- The compiler composes these cells through the shared cell path so the
+-- base art preserves source tile IDs, flips and transparency.
+local searchMenuBottomCells = { { screen = 69, x = 0, y = 20 } }
+local searchEditorBottomCells = { { screen = 70, x = 0, y = 20 } }
 local entryTabCells = { { screen = 11, x = 0, y = 20 } }
 
-local searchBaseLayers = {
-  { pane = "controls", layer = 1, char = 4, palette = 2, cells = searchBottomCells },
+local searchMenuBaseLayers = {
+  { pane = "controls", layer = 1, char = 4, palette = 2, cells = searchMenuBottomCells },
+  { pane = "controls", layer = 3, char = 3, palette = 2 },
+  { pane = "information", layer = 2, char = 58, screen = 60, palette = 18 },
+  { pane = "information", layer = 3, char = 58, screen = 59, palette = 18 },
+}
+
+local searchEditorBaseLayers = {
+  { pane = "controls", layer = 1, char = 4, palette = 2, cells = searchEditorBottomCells },
   { pane = "controls", layer = 3, char = 3, palette = 2 },
   { pane = "information", layer = 2, char = 58, screen = 60, palette = 18 },
   { pane = "information", layer = 3, char = 58, screen = 59, palette = 18 },
@@ -195,14 +204,24 @@ local searchBaseLayers = {
 
 ---@param screenMember integer
 ---@return { pane: string, layer: integer, char: integer, screen: integer|nil, screenJapanese: integer|nil, screenNational: integer|nil, screenEmpty: integer|nil, screenPatch: integer|nil, palette: integer }[]
-local function searchLayers(screenMember)
+local function searchLayersWith(screenMember, baseLayers)
   local layers = {
     { pane = "controls", layer = 2, char = 58, screen = screenMember, palette = 2 },
   }
-  for _, entry in ipairs(searchBaseLayers) do
+  for _, entry in ipairs(baseLayers) do
     layers[#layers + 1] = entry
   end
   return layers
+end
+
+---@param screenMember integer
+local function searchLayers(screenMember)
+  return searchLayersWith(screenMember, searchMenuBaseLayers)
+end
+
+---@param screenMember integer
+local function searchEditorLayers(screenMember)
+  return searchLayersWith(screenMember, searchEditorBaseLayers)
 end
 
 PokedexSources.pageLayers = {
@@ -210,13 +229,13 @@ PokedexSources.pageLayers = {
   grid = listLayers({ { screen = 9, x = 0, y = 15 }, { screen = 6, x = 0, y = 19 } }),
   results = listLayers({ { screen = 9, x = 0, y = 15 }, { screen = 71, x = 0, y = 19 } }),
   ["search.criteria"] = searchLayers(57),
-  ["search.order"] = searchLayers(62),
-  ["search.name"] = searchLayers(63),
-  ["search.type"] = searchLayers(64),
-  ["search.height"] = searchLayers(65),
-  ["search.weight"] = searchLayers(66),
-  ["search.area"] = searchLayers(67),
-  ["search.shape"] = searchLayers(68),
+  ["search.order"] = searchEditorLayers(62),
+  ["search.name"] = searchEditorLayers(63),
+  ["search.type"] = searchEditorLayers(64),
+  ["search.height"] = searchEditorLayers(65),
+  ["search.weight"] = searchEditorLayers(66),
+  ["search.area"] = searchEditorLayers(67),
+  ["search.shape"] = searchEditorLayers(68),
   ["entry.area"] = {
     { pane = "controls", layer = 0, char = 83, screen = 80, screenNational = 81, palette = 2 },
     { pane = "controls", layer = 1, char = 4, palette = 2, cells = entryTabCells },
@@ -309,6 +328,37 @@ local entryTabFlashes = {
   },
 }
 
+local searchEditorFlashes = {
+  {
+    action = "editor-ok",
+    pane = "controls",
+    layer = 1,
+    char = 4,
+    cells = searchEditorBottomCells,
+    palette = 2,
+    x = 88,
+    y = 160,
+    width = 80,
+    height = 32,
+    bankRows = { 20, 21, 22, 23 },
+    flashBank = 5,
+  },
+  {
+    action = "editor-cancel",
+    pane = "controls",
+    layer = 1,
+    char = 4,
+    cells = searchEditorBottomCells,
+    palette = 2,
+    x = 176,
+    y = 160,
+    width = 80,
+    height = 32,
+    bankRows = { 20, 21, 22, 23 },
+    flashBank = 5,
+  },
+}
+
 PokedexSources.pageFlashes = {
   ["search.criteria"] = {
     {
@@ -316,7 +366,7 @@ PokedexSources.pageFlashes = {
       pane = "controls",
       layer = 1,
       char = 4,
-      cells = searchBottomCells,
+      cells = searchMenuBottomCells,
       palette = 2,
       x = 0,
       y = 160,
@@ -330,7 +380,7 @@ PokedexSources.pageFlashes = {
       pane = "controls",
       layer = 1,
       char = 4,
-      cells = searchBottomCells,
+      cells = searchMenuBottomCells,
       palette = 2,
       x = 88,
       y = 160,
@@ -344,7 +394,7 @@ PokedexSources.pageFlashes = {
       pane = "controls",
       layer = 1,
       char = 4,
-      cells = searchBottomCells,
+      cells = searchMenuBottomCells,
       palette = 2,
       x = 176,
       y = 160,
@@ -452,6 +502,13 @@ PokedexSources.pageFlashes = {
       flashBank = 3,
     },
   },
+  ["search.order"] = searchEditorFlashes,
+  ["search.name"] = searchEditorFlashes,
+  ["search.type"] = searchEditorFlashes,
+  ["search.height"] = searchEditorFlashes,
+  ["search.weight"] = searchEditorFlashes,
+  ["search.area"] = searchEditorFlashes,
+  ["search.shape"] = searchEditorFlashes,
   ["entry.area"] = entryTabFlashes,
   ["entry.size"] = entryTabFlashes,
   ["entry.forms"] = entryTabFlashes,
@@ -2111,10 +2168,12 @@ local gridSubjects = {
   ["arrow-up"] = {
     enabled = { cells = 13, anims = 14, seq = 6, pane = "controls" },
     disabled = { cells = 13, anims = 14, seq = 8, pane = "controls" },
+    moving = { cells = 13, anims = 14, seq = 7, pane = "controls" },
   },
   ["arrow-down"] = {
     enabled = { cells = 13, anims = 14, seq = 9, pane = "controls" },
     disabled = { cells = 13, anims = 14, seq = 11, pane = "controls" },
+    moving = { cells = 13, anims = 14, seq = 10, pane = "controls" },
   },
   scrollbar = {
     size0 = { cells = 13, anims = 14, seq = 12, pane = "controls" },
