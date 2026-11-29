@@ -720,6 +720,18 @@ local CASES = {
     end,
     { op = "set_object_facing", actor = "elm", direction = "east" },
   },
+  set_object_facing_draw = {
+    function()
+      return S.setObjectFacingDraw({ actor = "elm", direction = "east" })
+    end,
+    { op = "set_object_facing_draw", actor = "elm", direction = "east" },
+  },
+  set_object_default_facing = {
+    function()
+      return S.setObjectDefaultFacing({ actor = "elm", direction = "east" })
+    end,
+    { op = "set_object_default_facing", actor = "elm", direction = "east" },
+  },
   set_object_movement_type = {
     function()
       return S.setObjectMovementType({ actor = "elm", movementType = "stationary" })

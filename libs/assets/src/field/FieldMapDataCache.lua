@@ -32,6 +32,21 @@ local APRICORN_KEYS = {
   WHT_APRICORN = true,
   BLK_APRICORN = true,
 }
+-- The native regions a map header reports, in the source's own zero-based
+-- order; the field's encounter-music policy selects the matching variant.
+local REGIONS = { JOHTO = 0, KANTO = 1 }
+-- A produced trainer object carries the closed subject record the runtime
+-- engagement owner reads: its native trainer identity, which engagement slot
+-- of a double pair it fills, its authored sight, and the shared approach scene
+-- it starts. Malformed or extra keys are generated-data corruption.
+local TRAINER_KEYS = {
+  trainerId = true,
+  partner = true,
+  sightType = true,
+  sightRange = true,
+  approachScript = true,
+}
+local TRAINER_PARTNERS = { first = true, second = true }
 
 ---@param value unknown
 ---@return boolean
@@ -59,6 +74,36 @@ local function isMovementRange(value)
     and value ~= -math.huge
     and value % 1 == 0
     and value >= -1
+end
+
+-- A trainer object's produced subject record. Absent on every other object.
+---@param object table<string, unknown>
+---@return boolean
+local function hasTrainerSubject(object)
+  local trainer = object.trainer
+  if trainer == nil then
+    return true
+  end
+  return type(trainer) == "table"
+    and hasOnlyKeys(trainer, TRAINER_KEYS)
+    and Validate.isNonNegativeInteger(trainer.trainerId)
+    and trainer.trainerId >= 1
+    and type(trainer.partner) == "string"
+    and TRAINER_PARTNERS[trainer.partner] == true
+    and type(trainer.sightType) == "number"
+    and trainer.sightType % 1 == 0
+    and trainer.sightType >= 0
+    and trainer.sightType <= 3
+    and Validate.isNonNegativeInteger(trainer.sightRange)
+    and trainer.sightRange <= 0xFFFF
+    and hasString(trainer.approachScript)
+    and hasString(object.scriptId)
+end
+
+---@param region unknown
+---@return boolean
+function FieldMapDataCache.hasRegion(region)
+  return type(region) == "string" and REGIONS[region] ~= nil
 end
 
 local function hasInitScripts(field)
@@ -311,6 +356,7 @@ function FieldMapDataCache.beginRequiredEventsValidation(events)
             and FieldObjectMovement.isType(value.movementType)
             and isMovementRange(value.xRange)
             and isMovementRange(value.yRange)
+            and hasTrainerSubject(value)
           if self._valid and value.apricorn ~= nil then
             local apricorn = value.apricorn
             self._valid = value.scriptId == "common.apricorn_tree"
@@ -482,6 +528,40 @@ function FieldMapDataCache.hasBlackoutDestinations(spawns)
     end
   end
   return true
+end
+
+-- The fly landings the spawn index carries beside the cited spawn records:
+-- region-map flypoint identities to the same destination shape. An absent or
+-- malformed block is corrupt generated data, never an empty feature.
+---@param flypoints unknown
+---@return boolean
+function FieldMapDataCache.hasFlypointDestinations(flypoints)
+  if type(flypoints) ~= "table" then
+    return false
+  end
+  local count = 0
+  for key, destination in pairs(flypoints) do
+    if type(key) ~= "string" or key == "" then
+      return false
+    end
+    if
+      type(destination) ~= "table"
+      or type(destination.map) ~= "string"
+      or destination.map == ""
+      or type(destination.spawnKey) ~= "string"
+      or destination.spawnKey == ""
+      or type(destination.fieldX) ~= "number"
+      or destination.fieldX % 1 ~= 0
+      or destination.fieldX < 0
+      or type(destination.fieldZ) ~= "number"
+      or destination.fieldZ % 1 ~= 0
+      or destination.fieldZ < 0
+    then
+      return false
+    end
+    count = count + 1
+  end
+  return count > 0
 end
 
 -- The setter-written special relocation records the current schema
@@ -703,6 +783,41 @@ function FieldMapDataCache.spawnDestination(cacheFs, spawnKey)
   return { map = destination.map, fieldX = destination.fieldX, fieldZ = destination.fieldZ }
 end
 
+-- Resolve one confirmed flypoint to its landing destination: the retail fly
+-- destination's own cited spawn record, never a guessed tile, with the spawn
+-- identity the source also stamps as the special-spawn record a later Dig or
+-- Teleport returns to. An unknown flypoint answers nil (the caller refuses
+-- loudly); a missing or malformed index is corrupt generated data and raises.
+---@param cacheFs CacheFs
+---@param flypointKey string
+---@return table<string, unknown>? a fresh { map, fieldX, fieldZ, specialSpawnKey } record
+function FieldMapDataCache.flypointDestination(cacheFs, flypointKey)
+  assert(type(flypointKey) == "string" and flypointKey ~= "", "fly landing resolution needs a flypoint key")
+  local index = cacheFs:loadLua(FieldMapDataCache.spawnIndexPath()) ---@type table?
+  if
+    type(index) ~= "table"
+    or index.schema ~= FieldMapDataCache.SPAWN_INDEX_SCHEMA
+    or not FieldMapDataCache.hasFlypointDestinations(index.flypoints)
+  then
+    Errors.raise(SPAWN_INDEX_INVALID, "fly landing index is missing or malformed; rebuild the derived cache", {
+      flypoint = flypointKey,
+    })
+  end
+  local spawnIndex = index --[[@as table<string, unknown>]]
+  local destinations = spawnIndex.flypoints --[[@as table<string, table<string, unknown>>]]
+  local destination = destinations[flypointKey]
+  if destination == nil then
+    return nil
+  end
+  assert(type(destination) == "table", "fly landings are records")
+  return {
+    map = destination.map,
+    fieldX = destination.fieldX,
+    fieldZ = destination.fieldZ,
+    specialSpawnKey = destination.spawnKey,
+  }
+end
+
 function FieldMapDataCache.marker(romSha1, mapId, dependencyHash)
   return string.format("%s:%s:%d:%s", FieldMapDataCache.FORMAT, romSha1, mapId, dependencyHash)
 end
@@ -757,6 +872,7 @@ function FieldMapDataCache.isReady(cacheFs, mapId, expectedMarker)
     or not FieldMapDataCache.hasRenderEnvironment(field.renderEnvironment)
     or not FieldMapDataCache.hasBattleBackground(field.battleBackground)
     or not FieldMapDataCache.hasEncounterMember(field.wildEncounterMemberId)
+    or not FieldMapDataCache.hasRegion(field.region)
     or not FieldMapDataCache.hasRockSmash(field.rockSmash)
     or not FieldMapDataCache.hasHeadbutt(field.headbutt)
   then

@@ -328,6 +328,7 @@ local FIELD_RUNTIME_JOBS = {
   "field-font:global",
   "actors:global",
   "mon-catalog:global",
+  "pokemon-care:global",
   "mon-layout:global",
   "items:global",
   "follower-interactions:global",
@@ -343,6 +344,7 @@ local FIELD_RUNTIME_JOBS = {
   "pokedex-data:global",
   "easy-chat-data:global",
   "mart:global",
+  "bank:global",
   "summary:global",
   "spawns:global",
   "starter-choice:global",
@@ -468,7 +470,7 @@ local function scriptSessionFor(context, generationKey, producerFingerprint)
   return plan, session
 end
 
----@param compile fun(): table<string, unknown>?, unknown
+---@param compile fun(): (table<string, unknown>?, unknown?)
 ---@param label string
 ---@return table<string, unknown>
 local function compileOrRaise(compile, label)
@@ -559,6 +561,16 @@ local function executeFieldWeather(artifact, context)
     return Compiler.compile(romFs)
   end, "field weather")
   return Writer.stage(artifact, bundle)
+end
+
+local function executeEnding(artifact, context)
+  local EndingAssetCompiler = require("romdump.src.digest.ending.EndingAssetCompiler")
+  local EndingCacheWriter = require("romdump.src.digest.ending.EndingCacheWriter")
+  local romFs = assert(context.romFs, "ending jobs require a source reader")
+  local bundle = compileOrRaise(function()
+    return EndingAssetCompiler.compile(romFs)
+  end, "League ending")
+  return EndingCacheWriter.stage(artifact, bundle)
 end
 
 local function executeFieldEffects(artifact, context)
@@ -972,6 +984,53 @@ local function executeSummary(artifact, context)
     return SummaryAssetCompiler.compile(romFs, catalog, portraits)
   end, "summary")
   return SummaryCacheWriter.stage(artifact, bundle)
+end
+
+-- The care family stages the source breeding tables as one semantic catalog
+-- (the PMS egg-species table and the personal egg-move list with the source
+-- incense pairs) beside the hatch application's own generated presentation
+-- (its art, particle resources, and message lines). Both payloads resolve
+-- through the shared producer catalogs, so the job carries no compiled-mon
+-- prerequisite.
+---@param artifact table<string, unknown>
+---@param context table<string, unknown>
+---@return string compiler marker for the receipt
+local function executePokemonCare(artifact, context)
+  local Hashing = require("romdump.src.digest.Hashing")
+  local PokemonCareAssetCompiler = require("romdump.src.digest.ui.PokemonCareAssetCompiler")
+  local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
+  local PokemonCareCacheWriter = require("romdump.src.digest.ui.PokemonCareCacheWriter")
+  local PokemonCareCatalogCompiler = require("romdump.src.digest.mons.PokemonCareCatalogCompiler")
+  local romFs = assert(context.romFs, "care jobs require a source reader")
+  local catalog = compileOrRaise(function()
+    return PokemonCareCatalogCompiler.compile(romFs)
+  end, "care catalog")
+  local hatch = compileOrRaise(function()
+    return PokemonCareAssetCompiler.compileHatch(romFs)
+  end, "care hatch presentation")
+  local trade = compileOrRaise(function()
+    return PokemonCareAssetCompiler.compileTrade(romFs)
+  end, "care trade presentation")
+  local reminder = compileOrRaise(function()
+    return PokemonCareAssetCompiler.compileReminder(romFs)
+  end, "care reminder presentation")
+  local marker = PokemonCareCache.marker(
+    romFs:metadata().sha1,
+    Hashing.hashLua({
+      catalog = catalog,
+      hatch = hatch.manifest,
+      trade = trade.manifest,
+      reminder = reminder.manifest,
+    })
+  )
+  return PokemonCareCacheWriter.stage(artifact, catalog, hatch, trade, reminder, marker)
+end
+
+---@param check ArtifactJobs.ReadinessCheck
+---@return boolean
+local function validatePokemonCare(check)
+  local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
+  return PokemonCareCache.isReady(check.cacheFs, check.marker)
 end
 
 local function executeSpawnDestinations(artifact, context)
@@ -1407,6 +1466,17 @@ end
 
 ---@param check ArtifactJobs.ReadinessCheck
 ---@return boolean
+local function validateEnding(check)
+  local EndingAssetCache = require("libs.assets.src.ending.EndingAssetCache")
+  return EndingAssetCache.isReady(check.cacheFs, check.marker)
+end
+
+local function dependenciesEnding(key)
+  assert(key == "global", "ending family only has the global job")
+  local EndingAssetCompiler = require("romdump.src.digest.ending.EndingAssetCompiler")
+  return EndingAssetCompiler.dependencies(), true
+end
+
 local function validateFieldEffects(check)
   local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
   return FieldEffectAssetCache.isReady(check.cacheFs, check.marker)
@@ -1508,6 +1578,21 @@ end
 local function validateApricornBox(check)
   local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
   return ApricornBoxAssetCache.isReady(check.cacheFs, check.marker)
+end
+
+local function executeBank(artifact, context)
+  local BankAssetCompiler = require("romdump.src.digest.ui.BankAssetCompiler")
+  local BankCacheWriter = require("romdump.src.digest.ui.BankCacheWriter")
+  local romFs = assert(context.romFs, "bank jobs require a source reader")
+  local bundle = compileOrRaise(function()
+    return BankAssetCompiler.compile(romFs)
+  end, "bank")
+  return BankCacheWriter.stage(artifact, bundle)
+end
+
+local function validateBank(check)
+  local BankCache = require("libs.assets.src.BankCache")
+  return BankCache.isReady(check.cacheFs, check.marker)
 end
 
 local function validateMart(check)
@@ -2142,11 +2227,26 @@ DESCRIPTORS = {
     execute = executeApricornBox,
     validate = validateApricornBox,
   },
+  -- The League ending's bundle: one selector-free artifact whose sections read
+  -- the registration, showcase and credit-roll message banks.
+  ending = {
+    size = "normal",
+    dependencies = dependenciesEnding,
+    execute = executeEnding,
+    validate = validateEnding,
+  },
   mart = {
     size = "normal",
     dependencies = dependenciesMart,
     execute = executeMart,
     validate = validateMart,
+  },
+  -- The Mom bank keypad reads only its own a/2/3/6 archive and bank-196
+  -- labels, so the job carries no cross-family dependency edge.
+  bank = {
+    size = "normal",
+    execute = executeBank,
+    validate = validateBank,
   },
   party = {
     size = "normal",
@@ -2202,6 +2302,13 @@ DESCRIPTORS = {
     dependencies = dependenciesSummary,
     execute = executeSummary,
     validate = validateSummary,
+  },
+  -- The care family: one global semantic catalog of the source breeding
+  -- tables, staged from the personal and breeding archives alone.
+  ["pokemon-care"] = {
+    size = "normal",
+    execute = executePokemonCare,
+    validate = validatePokemonCare,
   },
   -- Teleport landing index: one family-level record, no prerequisite.
   spawns = {
@@ -2439,6 +2546,7 @@ local COMPLETE_STATIC_GLOBALS = {
   "bag",
   "move-icons",
   "apricorn-box",
+  "ending",
   "party",
   "pc",
   "pokegear",
@@ -2451,6 +2559,7 @@ local COMPLETE_STATIC_GLOBALS = {
   "spawns",
   "mon-catalog",
   "mon-layout",
+  "pokemon-care",
   "audio-catalog",
   "startup-loader:global",
   "startup-title",

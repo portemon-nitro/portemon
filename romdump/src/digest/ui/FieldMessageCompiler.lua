@@ -17,6 +17,7 @@ local charmap = require("romdump.src.catalog.hgss.charmap")
 local MapCatalog = require("romdump.src.digest.map.MapCatalog")
 local ScriptMembers = require("romdump.src.catalog.hgss.script_members")
 local manifest = require("romdump.src.config.FieldMessages")
+local BattleSources = require("romdump.src.config.BattleSources")
 
 -- Oak's scripted opening introduction reads its dialogue directly from this
 -- bank (game/hgss/src/newgame/OakIntroComposition.lua). The opening script bank is
@@ -205,8 +206,16 @@ function FieldMessageCompiler.requiredBankIds()
   set[211] = true
   set[30] = true
   set[435] = true
+  -- Trainer field speech is addressed by trainer/message-kind pair rather than
+  -- any map header or script bank (src/trainer_data.c::GetTrainerMessageByIdPair
+  -- reads msgdata bank 728 through the trainer message table).
+  set[BattleSources.trainerFieldMessages.messageBank] = true
   -- Apricorn Box labels are addressed directly by the generated source manifest.
   set[APRICORN_BOX_MESSAGE_BANK] = true
+  -- The field's type-name buffer reads msgdata bank 735 by native type identity
+  -- (src/message_format.c::BufferTypeName, reached by ScrCmd_BufferTypeName),
+  -- so the bank carries no map header or script association.
+  set[735] = true
   -- The Kurt confirm header pluralizes through bank 224
   -- (BufferItemNamePlural, ItemSources.messageBanks.namePlural), addressed
   -- by native item identity rather than any map header or script bank.

@@ -57,6 +57,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field starterChoice table<string, unknown>? the modal starter-choice surface; while active the tick's UI events route to the script scheduler
 ---@field partySelection table<string, unknown>? the modal script-party surface; while active the tick's UI events route to the script scheduler
 ---@field martHost table<string, unknown>? the modal script-mart surface; while active the tick's UI events route to the script scheduler
+---@field bankHost table<string, unknown>? the modal Mom bank amount screen; while active the tick's pointer events route to the script scheduler
 ---@field kurtBoxHost table<string, unknown>? the modal Kurt selector; while active UI events route to its blocking task
 ---@field registeredItemUse (fun(slot: integer): boolean)? uses the key item registered to a slot (true when the use claimed the field)
 ---@field monNaming table<string, unknown>? the script-owned mon Naming Screen surface
@@ -65,6 +66,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field pcApplications table<string, unknown> script-owned PC child host
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host; absent sessions route no companion lane
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host; absent sessions route no editor lane
+---@field pokemonCare table<string, unknown>? script-owned care child host; while active the tick's input routes to the script scheduler
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
 ---@field playerAvatar FieldPlayerAvatarState? surf-phase owner stepped once per fixed tick
@@ -73,11 +75,17 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string) }?
 ---@field navigationBoundary table<string, unknown>?
 ---@field fieldMoves FieldSession.FieldMoves? validated push/disembark port; absent sessions bump boulders
+---@field gymMechanism FieldSession.GymMechanism? completed-step claim of the active gym mechanism; absent sessions claim no mechanism step
+---@field roamerTransitions FieldSession.RoamerTransitions? connection-form roamer transition publication; absent sessions move no roamer
 ---@field overworld table<string, unknown>? lifecycle owner; absent sessions keep script scheduling but suspend ordinary field work
 ---@field initController table<string, unknown>|nil
 ---@field enterMapActors fun()?
 ---@field autoAcknowledgePresentation boolean?
 ---@field incomingCalls FieldSession.IncomingCalls? ambient incoming-call collaborator; absent sessions offer no phone opportunity
+---@field trainerSightClaim (fun(): boolean)? session-owned ordinary-input sight admission; the concrete composition supplies the retail coordinator
+
+---@class FieldSession.RoamerTransitions
+---@field connection fun(sourceMapId: integer, destinationMapId: integer) the source connection-entry roamer transition
 
 ---@class FieldSession.Interactions
 ---@field resolve fun(self: FieldSession.Interactions, snapshot: InteractionResolverSnapshot): InteractionIntent?
@@ -88,6 +96,11 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field requestDisembark fun(self: FieldSession.FieldMoves): table<string, unknown>
 ---@field clearTransient fun(self: FieldSession.FieldMoves)
 ---@field requestWaterfallDescent fun(self: FieldSession.FieldMoves): table<string, unknown>
+
+-- The active gym mechanism's completed-step claim: the one place a committed
+-- step asks before ordinary step and warp work runs.
+---@class FieldSession.GymMechanism
+---@field tryClaimCompletedStep fun(self: FieldSession.GymMechanism, step: table<string, unknown>): boolean
 
 ---@class FieldSession.IncomingCalls
 ---@field onOpportunity fun(self: FieldSession.IncomingCalls, args: table<string, unknown>)
@@ -130,6 +143,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field starterChoice table<string, unknown>? the modal starter-choice surface; while active the tick's UI events route to the script scheduler
 ---@field partySelection table<string, unknown>? the modal script-party surface; while active the tick's UI events route to the script scheduler
 ---@field martHost table<string, unknown>? the modal script-mart surface; while active the tick's UI events route to the script scheduler
+---@field bankHost table<string, unknown>? the modal Mom bank amount screen; while active the tick's pointer events route to the script scheduler
 ---@field kurtBoxHost table<string, unknown>? the modal Kurt selector; while active UI events route to its blocking task
 ---@field registeredItemUse (fun(slot: integer): boolean)? uses the key item registered to a slot (true when the use claimed the field)
 ---@field monNaming table<string, unknown>? the script-owned mon Naming Screen surface
@@ -138,6 +152,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field pcApplications table<string, unknown> script-owned PC child host
 ---@field pokegearApplications FieldSession.PokegearHost? script-owned companion host behind calls and town-map opens
 ---@field easyChatScriptHost FieldSession.EasyChatHost? script-owned word editor host behind editor commands
+---@field pokemonCareApplications table<string, unknown>? script-owned care child host behind hatch/trade/reminder/Summary opens
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field terrainEffects FieldTerrainEffectController?
 ---@field playerAvatar FieldPlayerAvatarState? surf-phase owner stepped once per fixed tick
@@ -149,7 +164,9 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field mapEntryMode FieldMapEntryMode? read-only mode of the most recent map entry, kept after it completes
 ---@field mapEntryController FieldMapEntryController
 ---@field private fieldMoves FieldSession.FieldMoves? validated push/disembark port; absent sessions bump boulders
+---@field gymMechanism FieldSession.GymMechanism? completed-step claim of the active gym mechanism; absent sessions claim no mechanism step
 ---@field private overworld table<string, unknown>|nil
+---@field roamerTransitions FieldSession.RoamerTransitions? connection-form roamer transition publication; absent sessions move no roamer
 ---@field incomingCalls FieldSession.IncomingCalls? ambient incoming-call collaborator; absent sessions offer no phone opportunity
 ---@field private fieldCallHandle table<string, unknown>? private foreground call handle this field session steps and releases
 ---@field childResumePending boolean
@@ -163,6 +180,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field _boundaryMovementDirection FieldDirection?
 ---@field _actorLocked fun(actorId: string): boolean
 ---@field _tickScratch FieldSession.TickScratch
+---@field _trainerSightClaim (fun(): boolean)? session-owned ordinary-input sight admission
 local FieldSession = {}
 
 ---@param self FieldSession
@@ -409,6 +427,18 @@ function FieldSession.new(options)
     "field event resolver required"
   )
   assert(options.eventState and options.eventState.getVar, "field event state required")
+  if options.gymMechanism ~= nil then
+    assert(
+      type(options.gymMechanism.tryClaimCompletedStep) == "function",
+      "field session gym mechanism port requires its completed-step claim"
+    )
+  end
+  if options.roamerTransitions ~= nil then
+    assert(
+      type(options.roamerTransitions.connection) == "function",
+      "field session roamer transitions fault a port requires its connection publication"
+    )
+  end
   if options.fieldMoves ~= nil then
     assert(
       type(options.fieldMoves.tryStrengthPush) == "function" and type(options.fieldMoves.discardPending) == "function",
@@ -486,6 +516,7 @@ function FieldSession.new(options)
     starterChoice = options.starterChoice,
     partySelection = options.partySelection,
     martHost = options.martHost,
+    bankHost = options.bankHost,
     kurtBoxHost = options.kurtBoxHost,
     registeredItemUse = options.registeredItemUse,
     monNaming = options.monNaming,
@@ -517,14 +548,18 @@ function FieldSession.new(options)
     _committedStep = nil,
     navigationBoundary = options.navigationBoundary,
     fieldMoves = options.fieldMoves,
+    gymMechanism = options.gymMechanism,
+    roamerTransitions = options.roamerTransitions,
     overworld = options.overworld,
     incomingCalls = options.incomingCalls,
     pokegearApplications = options.pokegearApplications,
     easyChatScriptHost = options.easyChatScriptHost,
+    pokemonCareApplications = options.pokemonCare,
     fieldCallHandle = nil,
     tick = 0,
     accumulator = 0,
     _boundaryMovementDirection = nil,
+    _trainerSightClaim = options.trainerSightClaim,
   }, FieldSession)
   -- One lock predicate for the session lifetime: it consults the scheduler
   -- at invocation time and never caches a lock result.
@@ -536,14 +571,45 @@ function FieldSession.new(options)
   return session
 end
 
+-- The single session-owned ordinary-input admission for ambient trainer
+-- sight, supplied by the concrete composition. The claim runs immediately
+-- after a refused on-frame script and before lower-priority step/input work,
+-- matching the source FieldInput_Process order (on-frame table, then
+-- TryGetSeenByNpcTrainers). Advancement of an already engaged approach
+-- stays with the coordinator's own fixed update; only new-sight admission
+-- rides this arbiter, so a simultaneously eligible on-frame script keeps the
+-- tick and no second on-frame evaluation exists.
+---@param claim (fun(): boolean)? returns true when sight consumed the tick
+function FieldSession:setTrainerSightClaim(claim)
+  assert(claim == nil or type(claim) == "function", "the trainer sight claim is a function or nil")
+  self._trainerSightClaim = claim
+end
+
+-- Announces the map the entry is installing to the actor owner before the
+-- on-transition lifecycle advances: the source loads the destination's
+-- object-event table first (fieldmap.c::FieldSystem_InitMapOnEnter) and
+-- creates its objects afterwards, so a transition script may write an object's
+-- default movement or facing for the object the field creates later.
+---@param self FieldSession
+function FieldSession:_announceEntryMap()
+  local actors = self.actors
+  if actors ~= nil and actors.beginEntry ~= nil then
+    actors:beginEntry(self.currentMap)
+  end
+end
+
 -- Source FieldSystem_ResetStateOnWarp and _OnMapConnection clear the
--- Strength enablement whenever a map is entered by warp or connection.
-function FieldSession:beginMapEntry()
+-- Strength enablement whenever a map is entered by warp or connection. A load
+-- (a restored game opening the field on its saved map) is not a map-enter: it
+-- runs the map's load and resume scripts without its transition scripts.
+---@param mode FieldMapEntryMode? defaults to a warp entry
+function FieldSession:beginMapEntry(mode)
   if self.fieldMoves ~= nil then
     self.fieldMoves:clearTransient()
   end
   self:validateSurfSpawn()
-  self.mapEntryController:begin("full")
+  self:_announceEntryMap()
+  self.mapEntryController:begin(mode or "full")
   self._entryTerrainPending = true
 end
 
@@ -647,6 +713,59 @@ function FieldSession:isForegroundHoldActive()
   return self.foregroundHold == true
 end
 
+-- The one session-owned ordinary-input admission for ambient sight: true only
+-- when no transition, entry, suspension, or modal owns the tick against
+-- ordinary field work. Trainer selection hangs off this boundary (not a
+-- parallel predicate) so Start Menu, foreground hold, PC/Mart/Kurt Box,
+-- script-owned modals, and an absent world refuse sight exactly like they
+-- refuse the player's own step.
+---@return boolean
+function FieldSession:admitsTrainerSight()
+  if self.transition.phase ~= FieldTransition.PHASES.idle then
+    return false
+  end
+  if self.mapEntryController ~= nil and self.mapEntryController:isActive() then
+    return false
+  end
+  if self:_gameplaySuspended() then
+    return false
+  end
+  if self.applicationHost ~= nil and self.applicationHost:isActive() then
+    return false
+  end
+  if self.kurtBoxHost ~= nil and self.kurtBoxHost:isBrowseActive() then
+    return false
+  end
+  if not self:isRoamingFree() then
+    return false
+  end
+  if self.yesNoHost ~= nil and self.yesNoHost:isModal() then
+    return false
+  end
+  if self.starterChoice ~= nil and self.starterChoice:isActive() then
+    return false
+  end
+  if self.partySelection ~= nil and self.partySelection:isActive() then
+    return false
+  end
+  if self.martHost ~= nil and self.martHost:isActive() then
+    return false
+  end
+  if self.bankHost ~= nil and self.bankHost:isActive() then
+    return false
+  end
+  if self.monNaming ~= nil and self.monNaming:isActive() then
+    return false
+  end
+  if self.pcApplications ~= nil and self.pcApplications:isActive() then
+    return false
+  end
+  if self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() then
+    return false
+  end
+  return true
+end
+
 -- Reports the latest completed step no higher-priority owner claimed,
 -- exactly once. Turning, bumping, interpolation, and steps consumed by
 -- a coordinate script, warp, zone change, modal, or battle launch never
@@ -747,7 +866,10 @@ function FieldSession:_phoneClaimed()
   if hostModal(self.yesNoHost) or hostModal(self.starterChoice) or hostModal(self.partySelection) then
     return true
   end
-  if hostModal(self.martHost) or hostModal(self.monNaming) or hostModal(self.pcApplications) then
+  if hostModal(self.martHost) or hostModal(self.bankHost) or hostModal(self.monNaming) then
+    return true
+  end
+  if hostModal(self.pcApplications) then
     return true
   end
   if hostModal(self.pokegearApplications) or self.fieldCallHandle ~= nil then
@@ -1164,10 +1286,12 @@ end
 ---@field naming boolean
 ---@field party boolean
 ---@field mart boolean
+---@field bank boolean the Mom bank amount screen owns the lane
 ---@field kurt boolean
 ---@field pc boolean
 ---@field pokegear boolean
 ---@field easyChat boolean script-owned word editor child
+---@field care boolean script-owned care child (hatch/trade/reminder/Summary) owns the lane
 
 -- One modal-status snapshot per tick edge: each host is probed exactly
 -- once per snapshot, and the currently prohibited combinations fail here
@@ -1181,8 +1305,10 @@ local function snapshotModalStatus(self)
   local starterChoice = self.starterChoice
   local partySelection = self.partySelection
   local martHost = self.martHost
+  local bankHost = self.bankHost
   local kurtBoxHost = self.kurtBoxHost
   local monNaming = self.monNaming
+  local careHost = self.pokemonCareApplications
   local status = {
     menu = self.menuHost:isModal(),
     contextChoice = self.contextChoice:isActive(),
@@ -1191,10 +1317,12 @@ local function snapshotModalStatus(self)
     naming = monNaming ~= nil and monNaming:isActive(),
     party = partySelection ~= nil and partySelection:isActive(),
     mart = martHost ~= nil and martHost:isActive(),
+    bank = bankHost ~= nil and bankHost:isActive(),
     kurt = kurtBoxHost ~= nil and kurtBoxHost:isActive(),
     pc = self.pcApplications:isActive(),
     pokegear = self.pokegearApplications ~= nil and self.pokegearApplications:isActive() or false,
     easyChat = self.easyChatScriptHost ~= nil and self.easyChatScriptHost:isActive() or false,
+    care = careHost ~= nil and careHost:isActive() or false,
   }
   assert(
     not (status.yesNo and status.contextChoice),
@@ -1203,6 +1331,10 @@ local function snapshotModalStatus(self)
   assert(not (status.starterChoice and status.naming), "script-owned field modals are mutually exclusive")
   assert(
     not (status.mart and (status.starterChoice or status.naming or status.party or status.pc)),
+    "script-owned field modals are mutually exclusive"
+  )
+  assert(
+    not (status.bank and (status.starterChoice or status.naming or status.party or status.pc or status.mart)),
     "script-owned field modals are mutually exclusive"
   )
   assert(
@@ -1231,6 +1363,24 @@ local function snapshotModalStatus(self)
           or status.kurt
           or status.pc
           or status.pokegear
+          or status.care
+        )
+      ),
+    "script-owned field modals are mutually exclusive"
+  )
+  assert(
+    not (
+        status.care
+        and (
+          status.starterChoice
+          or status.naming
+          or status.party
+          or status.mart
+          or status.bank
+          or status.kurt
+          or status.pc
+          or status.pokegear
+          or status.easyChat
         )
       ),
     "script-owned field modals are mutually exclusive"
@@ -1255,6 +1405,9 @@ local function captureOwner(status)
   if status.mart then
     return "mart"
   end
+  if status.bank then
+    return "bank"
+  end
   if status.pc then
     return "pc"
   end
@@ -1266,6 +1419,9 @@ local function captureOwner(status)
   end
   if status.easyChat then
     return "easyChat"
+  end
+  if status.care then
+    return "care"
   end
   return nil
 end
@@ -1285,6 +1441,10 @@ local function runScriptPhase(self, inputSnapshot)
   -- them to time the text-speed hold cadence on its script-owned boxes.
   schedulerInput.actionDown = inputSnapshot.actionDown
   schedulerInput.cancelDown = inputSnapshot.cancelDown
+  -- The source START key: menu hosts translate it into their own events, and
+  -- a source surface that owns the field directly (the League ending's credit
+  -- roll) reads the raw edge here.
+  schedulerInput.menuPressed = inputSnapshot.menuPressed
   schedulerInput.menuEvents = nil
   schedulerInput.uiEvents = nil
   -- The script-owned starter modal routes the same normalized UI events to
@@ -1300,11 +1460,13 @@ local function runScriptPhase(self, inputSnapshot)
     or before.starterChoice
     or before.party
     or before.mart
+    or before.bank
     or kurtBoxModal
     or before.pc
     or before.naming
     or before.pokegear
     or before.easyChat
+    or before.care
     or self.dialogue:isModal()
     or self.signpost:isModal()
     or self.applicationHost:isActive()
@@ -1322,16 +1484,20 @@ local function runScriptPhase(self, inputSnapshot)
     or before.naming
     or before.party
     or before.mart
+    or before.bank
     or before.kurt
     or before.pc
     or before.yesNo
     or before.pokegear
     or before.easyChat
+    or before.care
   then
     local uiEvents = nil
     local easyChatHost = self.easyChatScriptHost
     if before.easyChat and easyChatHost ~= nil then
       uiEvents = self.input:uiSnapshot(self.tick + 1, easyChatHost:activeUiInput())
+    elseif before.bank then
+      uiEvents = self.input:uiSnapshot(self.tick + 1, { buttons = { start = true } })
     else
       uiEvents = self.input:uiSnapshot(self.tick + 1)
     end
@@ -1355,9 +1521,31 @@ local function runScriptPhase(self, inputSnapshot)
     else
       schedulerInput.uiEvents = uiEvents
     end
-    schedulerInput.pressedDirection = nil
-    schedulerInput.pressedAction = nil
-    schedulerInput.pressedCancel = nil
+    -- The care application keeps its raw scheduler edges: hatch, trade and
+    -- reminder scenes read pressedDirection/Action/Cancel directly, while
+    -- the Summary adapter also forwards the ordered uiEvents batch (which
+    -- carries the pointer queue). Every other modal suppresses the raw
+    -- field edges for its tick so they cannot leak through to the field.
+    local careOnly = before.care
+      and not (
+        before.menu
+        or before.contextChoice
+        or before.starterChoice
+        or before.naming
+        or before.party
+        or before.mart
+        or before.bank
+        or before.kurt
+        or before.pc
+        or before.yesNo
+        or before.pokegear
+        or before.easyChat
+      )
+    if not careOnly then
+      schedulerInput.pressedDirection = nil
+      schedulerInput.pressedAction = nil
+      schedulerInput.pressedCancel = nil
+    end
   end
   self.scriptScheduler:step(self.tick + 1, schedulerInput)
   self.menuHost:advance(self.tick + 1)
@@ -1486,6 +1674,7 @@ function FieldSession:updateFixed(inputSnapshot)
         and not (self.starterChoice ~= nil and self.starterChoice:isActive())
         and not (self.partySelection ~= nil and self.partySelection:isActive())
         and not (self.martHost ~= nil and self.martHost:isActive())
+        and not (self.bankHost ~= nil and self.bankHost:isActive())
         and not self.pcApplications:isActive()
         and not (self.monNaming ~= nil and self.monNaming:isActive())
         and not isForegroundActive(self.scriptScheduler),
@@ -1613,6 +1802,45 @@ function FieldSession:updateFixed(inputSnapshot)
     self:_advanceTick()
     return
   end
+  -- A pending child resume owns the tick before any new claim: it is an
+  -- already-active owner, not a fresh edge.
+  if self.childResumePending then
+    self:_advanceTick()
+    return
+  end
+  -- Retail ordinary-input order (field_control.c FieldInput_Process):
+  -- on-frame map scripts, then trainer sight, each consuming the tick on
+  -- success, before ordinary movement/input work. Both run after the
+  -- active-owner gates above and the settled idle boundary, and before
+  -- fresh lower-priority edges (registered item, Start menu, incoming
+  -- phone call) so a trainer standing in a sight ray cannot be postponed
+  -- by opening the menu on the same tick. World presentation has not
+  -- stepped yet, so a successful claim freezes actors/player/camera.
+  if self.initController and self.initController.startLifecycle then
+    local evaluateFrame = self.initController.evaluateFrame
+    -- On-frame map scripts start only on a settled player boundary. A script
+    -- that took the field mid-step would freeze the unfinished step (its
+    -- follower trail included) and could then never move a player that is
+    -- still physically walking. The next step boundary always offers the rule
+    -- again, because the committed tile ends its tick with an idle motion.
+    if evaluateFrame and self.player.motion == "idle" and evaluateFrame(self.initController, self.tick + 1) then
+      self:_advanceTick()
+      return
+    end
+  end
+  -- Retail sight admission, immediately after a refused on-frame script and
+  -- before lower-priority fresh input. A successful claim consumes the tick
+  -- so the same edge cannot also start movement. The claim itself owns the
+  -- modal/field-ready gates through admitsTrainerSight plus the
+  -- coordinator's script/battle guards; a held tick keeps its
+  -- higher-priority owner. Thrown invariant failures propagate: a missing
+  -- trainer encounter must never masquerade as a refused sighting.
+  if not inputSuppressedThisTick and self._trainerSightClaim ~= nil then
+    if self._trainerSightClaim() == true then
+      self:_advanceTick()
+      return
+    end
+  end
   if
     inputSnapshot.registeredSlotPressed
     and kurtBoxHost ~= nil
@@ -1676,24 +1904,6 @@ function FieldSession:updateFixed(inputSnapshot)
   actorContext.playerCandidates = self.player:collisionCandidatesInto(self._tickScratch.collisionCandidates)
   self.actors:step(self.tick + 1, actorContext)
   self:emitCommittedActorSteps()
-
-  if self.childResumePending then
-    self:_advanceTick()
-    return
-  end
-
-  if self.initController and self.initController.startLifecycle then
-    local evaluateFrame = self.initController.evaluateFrame
-    -- On-frame map scripts start only on a settled player boundary. A script
-    -- that took the field mid-step would freeze the unfinished step (its
-    -- follower trail included) and could then never move a player that is
-    -- still physically walking. The next step boundary always offers the rule
-    -- again, because the committed tile ends its tick with an idle motion.
-    if evaluateFrame and self.player.motion == "idle" and evaluateFrame(self.initController, self.tick + 1) then
-      self:_advanceTick()
-      return
-    end
-  end
 
   if inputSuppressedThisTick then
     -- A held tick belongs to its higher-priority owner: an ambient ring
@@ -1796,15 +2006,23 @@ function FieldSession:updateFixed(inputSnapshot)
         -- and runs it during this tick. There is no fallback client: the
         -- binding audit at load time guarantees every interactable event is
         -- bound, so an unmapped intent here is a composition fault, not a
-        -- silent absorption.
+        -- silent absorption. An intent whose raw script id addresses a global
+        -- standard script the composition does not carry has nothing to run
+        -- and claims nothing.
         local result = self.scriptClient:consume(intent, self.tick + 1)
         local results = ScriptInteractionClient.RESULTS
-        assert(
-          result == results.started or result == results.blocked,
-          "an interactable event must be bound: " .. tostring(intent.mapId)
-        )
-        self:_advanceTick()
-        return
+        if result == results.unavailable then
+          -- The intent addresses a global standard script this composition
+          -- does not carry yet: there is no runnable script to start, so the
+          -- press claims nothing and the tick runs on.
+        else
+          assert(
+            result == results.started or result == results.blocked,
+            "an interactable event must be bound: " .. tostring(intent.mapId)
+          )
+          self:_advanceTick()
+          return
+        end
       end
     end
 
@@ -1948,6 +2166,7 @@ function FieldSession:updateFixed(inputSnapshot)
       local boundaryResult = self.navigationBoundary:afterCommittedMove(self.currentMap, self.player, self.camera)
       if boundaryResult and boundaryResult.newMapId then
         zoneChanged = true
+        local sourceMapId = self.currentMap.mapId
         self.currentMap = self.navigationBoundary.zoneController.currentMap
         self.transition.suppression = {
           mapId = boundaryResult.newMapId,
@@ -1962,6 +2181,12 @@ function FieldSession:updateFixed(inputSnapshot)
         if self.fieldMoves ~= nil then
           self.fieldMoves:clearTransient()
         end
+        -- The source connection entry records the arrival and the map the
+        -- player left, then moves every active roamer along the route graph.
+        if self.roamerTransitions ~= nil then
+          self.roamerTransitions.connection(sourceMapId, boundaryResult.newMapId)
+        end
+        self:_announceEntryMap()
         self.mapEntryController:begin("connection")
       end
     end
@@ -1970,6 +2195,24 @@ function FieldSession:updateFixed(inputSnapshot)
       self.audio:updateField()
     end
     if not zoneChanged then
+      -- The one gym mechanism owner is asked first: the source tries its
+      -- completed-step action straight after the physical move and before the
+      -- coordinate event, warp and ordinary-step owners run. A claimed step
+      -- finishes this tick without publishing an ordinary step.
+      if
+        self.gymMechanism ~= nil
+        and self.gymMechanism:tryClaimCompletedStep({
+          mapId = self.currentMap.mapId,
+          fieldX = self.player.fieldX,
+          fieldZ = self.player.fieldZ,
+          surfaceId = self.player.surfaceId,
+          worldY = self.player.worldY,
+          facing = self.player.facing,
+        })
+      then
+        self:_advanceTick()
+        return
+      end
       local coordinateIntent = resolveCoordinate(self)
       if coordinateIntent then
         consumeCoordinateIntent(self, coordinateIntent)

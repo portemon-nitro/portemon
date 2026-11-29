@@ -9,6 +9,7 @@
 
 local Errors = require("libs.errors.src.Errors")
 local Validate = require("libs.assets.src.Validate")
+local FieldObjectMovement = require("libs.assets.src.field.FieldObjectMovement")
 
 ---@class BattleDataSchema
 local BattleDataSchema = {}
@@ -260,6 +261,8 @@ local function assertTrainerRecord(trainerIndex, record)
     prizeMoney = true,
     messageSelectors = true,
     loseSpeechSelector = true,
+    encounterMusic = true,
+    fieldMessages = true,
   }, context, "BATTLE_DATA_INVALID", "trainer " .. tostring(trainerIndex))
   checkInt(record.trainerClass, 0, nil, context, "BATTLE_DATA_INVALID", "trainer class")
   assertNameReference(record.nameReference, context)
@@ -300,6 +303,28 @@ local function assertTrainerRecord(trainerIndex, record)
   then
     fail("BATTLE_DATA_INVALID", "trainer lose speech uses an opaque semantic selector", context)
   end
+  -- The source eyes-meet selector answers one canonical sequence per native
+  -- region (src/field_bgm.c::FieldBGM_GetEyesMeetForTrainer).
+  checkRecord(
+    record.encounterMusic,
+    { johto = true, kanto = true },
+    context,
+    "BATTLE_DATA_INVALID",
+    "trainer encounterMusic"
+  )
+  checkNonEmptyString(record.encounterMusic.johto, context, "BATTLE_DATA_INVALID", "trainer encounterMusic.johto")
+  checkNonEmptyString(record.encounterMusic.kanto, context, "BATTLE_DATA_INVALID", "trainer encounterMusic.kanto")
+  -- Native field speech: source message kind to the msgdata bank message index
+  -- the pair archive selects. A trainer without pairs carries none.
+  if record.fieldMessages ~= nil then
+    if type(record.fieldMessages) ~= "table" then
+      fail("BATTLE_DATA_INVALID", "trainer fieldMessages must be a record when present", context)
+    end
+    for kind, messageIndex in pairs(record.fieldMessages) do
+      checkInt(kind, 0, 20, context, "BATTLE_DATA_INVALID", "trainer field message kind")
+      checkInt(messageIndex, 0, nil, context, "BATTLE_DATA_INVALID", "trainer field message index")
+    end
+  end
 end
 
 -- Projected trainer catalog: one version plus every trainer record keyed by
@@ -310,6 +335,8 @@ function BattleDataSchema.assertTrainerCatalog(compiled)
     schema = true,
     version = true,
     trainers = true,
+    nativeMovementByType = true,
+    fieldMessageBank = true,
   }, context, "BATTLE_DATA_INVALID", "trainer catalog")
   checkNonEmptyString(compiled.schema, context, "BATTLE_DATA_INVALID", "trainer catalog schema")
   checkRecord(compiled.version, { id = true }, context, "BATTLE_DATA_INVALID", "trainer catalog version")
@@ -320,6 +347,29 @@ function BattleDataSchema.assertTrainerCatalog(compiled)
       fail("BATTLE_DATA_INVALID", "trainer keys must be integer identities", context)
     end
     assertTrainerRecord(trainerIndex, record)
+  end
+  -- The closed inverse of the producer's source movement selectors: a semantic
+  -- movement profile maps back to exactly one native selector in 0..56.
+  checkRecord(
+    compiled.nativeMovementByType,
+    nil,
+    context,
+    "BATTLE_DATA_INVALID",
+    "trainer catalog nativeMovementByType"
+  )
+  checkInt(compiled.fieldMessageBank, 0, nil, context, "BATTLE_DATA_INVALID", "trainer message bank")
+  local seen = {}
+  for semanticType, rawMovement in pairs(compiled.nativeMovementByType) do
+    if type(semanticType) ~= "string" or not FieldObjectMovement.isType(semanticType) then
+      fail("BATTLE_DATA_INVALID", "native movement keys name source movement profiles", context)
+    end
+    if not Validate.isNonNegativeInteger(rawMovement) or rawMovement > 56 then
+      fail("BATTLE_DATA_INVALID", "native movement selectors stay in the source's 0..56 range", context)
+    end
+    if seen[rawMovement] == true then
+      fail("BATTLE_DATA_INVALID", "native movement selectors map from exactly one profile", context)
+    end
+    seen[rawMovement] = true
   end
   return true
 end
@@ -410,6 +460,64 @@ local function assertEncounterTable(memberId, mapTable)
   end
 end
 
+-- The source roamer graph beside the member tables: the four created slots
+-- with their species/level and in-region bounds, plus the eligible route list
+-- and the adjacency table addressed by the same route indexes.
+function BattleDataSchema.assertEncounterRoamers(roamers)
+  local context = {}
+  checkRecord(
+    roamers,
+    { slots = true, routes = true, adjacency = true },
+    context,
+    "BATTLE_DATA_INVALID",
+    "encounter roamers"
+  )
+  if type(roamers.routes) ~= "table" then
+    fail("BATTLE_DATA_INVALID", "encounter roamer routes must be a list", context)
+  end
+  for index, route in ipairs(roamers.routes) do
+    checkNonEmptyString(route, context, "BATTLE_DATA_INVALID", "encounter roamer route " .. index)
+  end
+  if type(roamers.adjacency) ~= "table" or #roamers.adjacency ~= #roamers.routes then
+    fail("BATTLE_DATA_INVALID", "encounter roamer adjacency covers every route", context)
+  end
+  for index, neighbours in ipairs(roamers.adjacency) do
+    if type(neighbours) ~= "table" or #neighbours == 0 then
+      fail("BATTLE_DATA_INVALID", "encounter roamer adjacency names its neighbours", context)
+    end
+    for _, neighbour in ipairs(neighbours) do
+      checkInt(neighbour, 0, #roamers.routes - 1, context, "BATTLE_DATA_INVALID", "encounter roamer neighbour")
+      if neighbour == index - 1 then
+        fail("BATTLE_DATA_INVALID", "encounter roamer adjacency never names its own route", context)
+      end
+    end
+  end
+  if type(roamers.slots) ~= "table" or #roamers.slots == 0 then
+    fail("BATTLE_DATA_INVALID", "encounter roamer slots must be a list", context)
+  end
+  for index, slot in ipairs(roamers.slots) do
+    checkRecord(
+      slot,
+      { slot = true, key = true, species = true, level = true, regionMin = true, regionCount = true },
+      context,
+      "BATTLE_DATA_INVALID",
+      "encounter roamer slot " .. index
+    )
+    checkInt(slot.slot, 0, #roamers.slots - 1, context, "BATTLE_DATA_INVALID", "encounter roamer slot index")
+    if slot.slot ~= index - 1 then
+      fail("BATTLE_DATA_INVALID", "encounter roamer slots keep their source order", context)
+    end
+    checkNonEmptyString(slot.key, context, "BATTLE_DATA_INVALID", "encounter roamer slot key")
+    checkNonEmptyString(slot.species, context, "BATTLE_DATA_INVALID", "encounter roamer slot species")
+    checkInt(slot.level, 1, 100, context, "BATTLE_DATA_INVALID", "encounter roamer slot level")
+    checkInt(slot.regionMin, 0, #roamers.routes - 1, context, "BATTLE_DATA_INVALID", "encounter roamer region start")
+    checkInt(slot.regionCount, 1, #roamers.routes, context, "BATTLE_DATA_INVALID", "encounter roamer region size")
+    if slot.regionMin + slot.regionCount > #roamers.routes then
+      fail("BATTLE_DATA_INVALID", "encounter roamer region stays inside the route graph", context)
+    end
+  end
+end
+
 -- Projected encounter catalog: one version plus every map member table keyed
 -- by its native member identity with ordered per-method slots.
 function BattleDataSchema.assertEncounterCatalog(compiled)
@@ -418,6 +526,7 @@ function BattleDataSchema.assertEncounterCatalog(compiled)
     schema = true,
     version = true,
     tables = true,
+    roamers = true,
   }, context, "BATTLE_DATA_INVALID", "encounter catalog")
   checkNonEmptyString(compiled.schema, context, "BATTLE_DATA_INVALID", "encounter catalog schema")
   checkRecord(compiled.version, { id = true }, context, "BATTLE_DATA_INVALID", "encounter catalog version")
@@ -428,6 +537,9 @@ function BattleDataSchema.assertEncounterCatalog(compiled)
       fail("BATTLE_DATA_INVALID", "encounter table keys must be integer identities", context)
     end
     assertEncounterTable(memberId, mapTable)
+  end
+  if compiled.roamers ~= nil then
+    BattleDataSchema.assertEncounterRoamers(compiled.roamers)
   end
   return true
 end

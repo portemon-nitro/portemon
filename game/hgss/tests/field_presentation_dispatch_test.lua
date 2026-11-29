@@ -431,7 +431,7 @@ local function compositionRuntime()
       },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = {},
+    fieldEffectAssets = { effects = {} },
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },
@@ -523,6 +523,24 @@ local function compositionRuntime()
     local current = runtime.easyChatPreparation
     if current ~= nil and current.id == binding then
       runtime.easyChatPreparation = nil
+    end
+  end
+  -- The care presentation binding follows the same late-bound shape the
+  -- presented field installs for the hatch scene.
+  runtime.pokemonCareBindCalls = {}
+  runtime.pokemonCareUnbindCalls = {}
+  runtime.bindPokemonCarePresentation = function(_, acquire)
+    assert(type(acquire) == "function", "care preparation binding requires its acquire function")
+    assert(runtime.pokemonCarePreparation == nil, "one care preparation binding owns the presented lifetime")
+    runtime.pokemonCareBindCalls[#runtime.pokemonCareBindCalls + 1] = acquire
+    runtime.pokemonCarePreparation = { id = #runtime.pokemonCareBindCalls, acquire = acquire }
+    return runtime.pokemonCarePreparation.id
+  end
+  runtime.unbindPokemonCarePresentation = function(_, binding)
+    runtime.pokemonCareUnbindCalls[#runtime.pokemonCareUnbindCalls + 1] = binding
+    local current = runtime.pokemonCarePreparation
+    if current ~= nil and current.id == binding then
+      runtime.pokemonCarePreparation = nil
     end
   end
   -- The recording Mail seam mirrors the production runtime binding:
@@ -2489,6 +2507,9 @@ local function hostForTransitionChild(child)
     end,
     createPhotoAlbum = function()
       error("photo album unused", 0)
+    end,
+    createHallOfFame = function()
+      error("Hall of Fame is unused", 0)
     end,
   })
 end

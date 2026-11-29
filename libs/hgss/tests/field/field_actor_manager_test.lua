@@ -4083,4 +4083,153 @@ function T.repositioning_a_source_identified_actor_onto_its_own_cell_is_stable()
   mgr:dispose()
 end
 
+-- The Day Care's two reserved yard objects: an install replaces any existing
+-- object of the same reserved id, the semantic sprite stays the caller's
+-- following-mon record while the presentation visual is the resolved one, the
+-- reserved objects are never captured as source objects, and an ordinary solid
+-- actor keeps its own capture and occupancy behavior.
+function T.reserved_day_care_objects_replace_without_capturing()
+  local objects = { object({ objectEventId = 0, x = 2, z = 3, eventFlag = 0 }) }
+  local assets = fakeAssets({ [99] = true, [20153] = true, [20154] = true })
+  local mgr = manager(objects, { assets = assets })
+  local descriptor = { visualId = 20153, size = 4, objectParam = 1024 }
+  local first = assert(mgr:installReservedObject({
+    mapId = 61,
+    numericId = 250,
+    sprite = descriptor,
+    visualId = 20153,
+    fieldX = 5,
+    fieldZ = 5,
+    facing = "south",
+    movementType = "look_north_south_east",
+  }))
+  Assert.equal(first, "map:61:object:250")
+  local actor = assert(mgr:getById(first))
+  Assert.equal(actor.spriteId, descriptor, "the semantic sprite is the caller's following-mon record")
+  Assert.equal(actor.visualId, 20153, "the presentation visual is the descriptor's own id")
+  Assert.equal(actor:isSolid(), false, "a yard object never blocks")
+  Assert.deepEqual(actor:getFieldPosition(), { fieldX = 5, fieldZ = 5 })
+  Assert.equal(actor.facing, "south", "source direction 1 is south")
+
+  local replaced = assert(mgr:installReservedObject({
+    mapId = 61,
+    numericId = 250,
+    sprite = descriptor,
+    visualId = 20154,
+    fieldX = 5,
+    fieldZ = 5,
+    facing = "south",
+    movementType = "look_north_south_east",
+  }))
+  Assert.equal(replaced, first, "the replacement keeps the reserved identity")
+  local live = {}
+  for _, entry in ipairs(mgr:actorsOf(61)) do
+    if entry.objectEventId == 250 then
+      live[#live + 1] = entry
+    end
+  end
+  Assert.equal(#live, 1, "repeating the install never duplicates the yard object")
+  Assert.equal(assets:total(), 2, "the replacement released the previous visual exactly once")
+
+  local captured = mgr:captureObjects()
+  for actorId in pairs(captured.actors or {}) do
+    Assert.isTrue(
+      actorId ~= first,
+      "derived yard objects are never captured as source objects"
+    )
+  end
+  Assert.notNil(captured.actors["map:61:object:0"], "an ordinary source actor still captures")
+
+  Assert.equal(mgr:clearReservedObject(250), first)
+  Assert.isNil(mgr:getById(first))
+  Assert.isNil(mgr:clearReservedObject(250), "clearing an absent yard object is a no-op")
+  mgr:dispose()
+end
+
+function T.reserved_day_care_objects_reject_unknown_ids()
+  local objects = { object({ objectEventId = 0, x = 2, z = 3 }) }
+  local mgr = manager(objects)
+  throwsCode("ACTOR_PARTNER_ID_INVALID", function()
+    mgr:installReservedObject({
+      mapId = 61,
+      numericId = 3,
+      sprite = { visualId = 20153 },
+      visualId = 20153,
+      fieldX = 5,
+      fieldZ = 5,
+      facing = "south",
+      movementType = "look_north_south_east",
+    })
+  end)
+  Assert.throws(function()
+    mgr:clearReservedObject(3)
+  end, "an ordinary object id is not a reserved yard object")
+  mgr:dispose()
+end
+
+-- Source object-event defaults written before a map's objects exist
+-- (Field_SetEventDefaultMovement/Field_SetEventDefaultDirection): the write is
+-- staged on the entering map view, applied when the field creates the object,
+-- rejected for an identity that view does not declare, cleared with the entry,
+-- and never persisted.
+function T.staged_object_event_defaults_apply_when_the_entry_creates_the_object()
+  local activeObjects = { object({ objectEventId = 0 }) }
+  local enteringObjects = { object({ objectEventId = 0 }), object({ objectEventId = 1, x = 4, z = 5 }) }
+  local mgr = manager(activeObjects)
+  local entering = runtimeMap(enteringObjects, 62)
+  local eventState = FieldEventState.new()
+
+  mgr:beginEntry(entering)
+  Assert.isTrue(
+    mgr:setEventDefaultMovementType(1, "wander_around"),
+    "the entering map declares the object, so its default movement stages"
+  )
+  Assert.isTrue(mgr:setEventDefaultFacing(1, "east"), "the entering map declares the object, so its facing stages")
+  Assert.isFalse(
+    mgr:setEventDefaultMovementType(5, "wander_around"),
+    "an object the entering map does not declare stages nothing"
+  )
+  Assert.isFalse(mgr:setEventDefaultFacing(5, "east"), "an undeclared object stages no facing")
+
+  mgr:enterMap(entering, eventState, nil)
+  local actor = assert(mgr:getById("map:62:object:1"), "the entry creates the declared object")
+  Assert.equal(actor.movementType, "wander_around", "the created object takes the staged default movement")
+  Assert.equal(mgr:getFacing("map:62:object:1"), "east", "the created object takes the staged default facing")
+  local untouched = assert(mgr:getById("map:62:object:0"))
+  Assert.equal(untouched.movementType, "stationary", "an object without a staged default keeps its source movement")
+  Assert.equal(mgr:getFacing("map:62:object:0"), "south", "an object without a staged default keeps its source facing")
+  Assert.equal(
+    assert(enteringObjects[2]).movementType,
+    "stationary",
+    "the shared generated map record is never mutated"
+  )
+
+  local captured = mgr:captureObjects()
+  Assert.isNil(captured.eventDefaults, "staged defaults never reach the persisted snapshot")
+  Assert.isNil(FieldObjectSave.validate(captured).eventDefaults, "the validated snapshot carries no defaults")
+
+  mgr:leaveMap(62)
+  Assert.isNil(mgr.eventDefaults[entering], "retiring the map entry clears its staged defaults")
+  mgr:dispose()
+end
+
+-- The live-object path stays exactly as it was: a live actor's movement and
+-- facing change at once and stage nothing.
+function T.live_object_writes_stage_no_defaults()
+  local objects = { object({ objectEventId = 0 }) }
+  local mgr = manager(objects)
+  local entering = runtimeMap(objects, 61)
+  mgr:beginEntry(entering)
+  mgr:setMovementType("map:61:object:0", "wander_around")
+  mgr:setFacing("map:61:object:0", "west")
+  local actor = assert(mgr:getById("map:61:object:0"))
+  Assert.equal(actor.movementType, "wander_around", "the live actor takes the movement at once")
+  Assert.equal(mgr:getFacing("map:61:object:0"), "west", "the live actor takes the facing at once")
+  Assert.isNil(
+    mgr.eventDefaults[entering],
+    "a live-object write stages no object-event default"
+  )
+  mgr:dispose()
+end
+
 return { tests = T }

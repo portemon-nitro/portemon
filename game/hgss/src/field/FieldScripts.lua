@@ -26,6 +26,8 @@ local MapInitScriptController = require("libs.hgss.src.field.MapInitScriptContro
 local FollowerInteractionEngine = require("libs.hgss.src.field.FollowerInteractionEngine")
 local FieldMoveCue = require("game.hgss.src.field.FieldMoveCue")
 local FieldMoneyBox = require("game.hgss.src.field.FieldMoneyBox")
+local FieldNpcServices = require("game.hgss.src.field.FieldNpcServices")
+local FieldPointsBox = require("game.hgss.src.field.FieldPointsBox")
 local FieldFloorWindow = require("game.hgss.src.field.FieldFloorWindow")
 
 -- The player facade the script services consume: position/facing/gender/name
@@ -250,7 +252,7 @@ local MoneyService = {}
 MoneyService.__index = MoneyService
 
 ---@param amount unknown
-local function checkSourceAmount(amount)
+local function checkMoneyAmount(amount)
   assert(
     type(amount) == "number" and amount % 1 == 0 and amount >= 0,
     "a source money amount must be a non-negative integer"
@@ -266,20 +268,20 @@ end
 
 ---@param amount integer
 function MoneyService:add(amount)
-  checkSourceAmount(amount)
+  checkMoneyAmount(amount)
   self._profile.money = math.min(PlayerData.MAX_MONEY, self._profile.money + amount)
 end
 
 ---@param amount integer
 function MoneyService:subtract(amount)
-  checkSourceAmount(amount)
+  checkMoneyAmount(amount)
   self._profile.money = math.max(0, self._profile.money - amount)
 end
 
 ---@param amount integer
 ---@return boolean
 function MoneyService:hasEnough(amount)
-  checkSourceAmount(amount)
+  checkMoneyAmount(amount)
   local money = self._profile.money --[[@as integer]]
   return money >= amount
 end
@@ -296,6 +298,169 @@ end
 
 function MoneyService:hideBox()
   self._box:hide()
+end
+
+-- The script Battle Point operations: the source arithmetic over the one saved
+-- wallet plus the statistics the source records beside it, and window
+-- mutations delegated to the field points box. The wallet saturates at its
+-- source maximum and floors at zero, while the requested amount still reaches
+-- the statistics (ScrCmd_GiveBattlePoints/TakeBattlePoints), so both owners
+-- stage and publish together: the wallet balance, its statistics and the drawn
+-- window never describe different transactions.
+---@class BattlePointsService
+---@field private _wallet table<string, unknown>
+---@field private _stats table<string, unknown>
+---@field private _box FieldPointsBox
+local BattlePointsService = {}
+BattlePointsService.__index = BattlePointsService
+
+-- The requested amount is a source u16 script operand.
+local MAX_REQUESTED_AMOUNT = 0xFFFF
+
+---@param amount unknown
+---@return integer
+local function checkSourceAmount(amount)
+  assert(
+    type(amount) == "number" and amount % 1 == 0 and amount >= 0 and amount <= MAX_REQUESTED_AMOUNT,
+    "a source Battle Point amount must be an unsigned 16-bit operand"
+  )
+  return amount
+end
+
+---@param wallet table<string, unknown>
+---@param stats table<string, unknown>
+---@param box FieldPointsBox
+---@return BattlePointsService
+function BattlePointsService.new(wallet, stats, box)
+  return setmetatable({ _wallet = wallet, _stats = stats, _box = box }, BattlePointsService)
+end
+
+---@return integer
+function BattlePointsService:balance()
+  return self._wallet:balance()
+end
+
+-- Stages one wallet replacement and its recorded statistic, then publishes
+-- both: the source adds the requested amount to GAME_STAT_BATTLE_POINTS_
+-- RECEIVED/SPENT first and applies the wallet action afterwards, so a
+-- saturated grant or a floored charge still counts what the script asked for.
+---@param observationKind "battle_points_received"|"battle_points_spent"
+---@param balance integer the balance the source action produces
+---@param amount integer the requested amount
+function BattlePointsService:_stage(observationKind, balance, amount)
+  local stats = self._stats:prepareChanges({ observations = { { kind = observationKind, amount = amount } } })
+  local wallet = self._wallet:prepare(balance)
+  assert(stats.isCurrent(), "the staged Battle Point statistic became stale")
+  assert(wallet.isCurrent(), "the staged Battle Point balance became stale")
+  stats.publish()
+  wallet.publish()
+end
+
+---@param amount integer
+function BattlePointsService:give(amount)
+  local requested = checkSourceAmount(amount)
+  local wallet = self._wallet
+  self:_stage("battle_points_received", math.min(wallet.MAX, wallet:balance() + requested), requested)
+end
+
+---@param amount integer
+function BattlePointsService:take(amount)
+  local requested = checkSourceAmount(amount)
+  local wallet = self._wallet
+  self:_stage("battle_points_spent", math.max(0, wallet:balance() - requested), requested)
+end
+
+---@param amount integer
+---@return boolean
+function BattlePointsService:hasEnough(amount)
+  local requested = checkSourceAmount(amount)
+  local balance = self._wallet:balance() --[[@as integer]]
+  return balance >= requested
+end
+
+---@param valueType integer
+---@param tileX integer
+---@param tileY integer
+function BattlePointsService:showBox(valueType, tileX, tileY)
+  self._box:show(valueType, tileX, tileY)
+end
+
+---@param valueType integer
+function BattlePointsService:updateBox(valueType)
+  self._box:update(valueType)
+end
+
+function BattlePointsService:hideBox()
+  self._box:hide()
+end
+
+-- The saved Game Corner wallet behind the source coin commands. The balance
+-- lives on the one live player profile, so this facade owns no state: it only
+-- presents the profile's own source arithmetic to the script runtime.
+---@class CoinsService
+---@field private _profile table<string, unknown>
+local CoinsService = {}
+CoinsService.__index = CoinsService
+
+---@param profile table<string, unknown>
+---@return CoinsService
+function CoinsService.new(profile)
+  return setmetatable({ _profile = profile }, CoinsService)
+end
+
+---@return integer
+function CoinsService:balance()
+  return PlayerData.coinBalance(self._profile)
+end
+
+---@param amount integer
+---@return boolean
+function CoinsService:give(amount)
+  return PlayerData.giveCoins(self._profile, amount)
+end
+
+---@param amount integer
+---@return boolean
+function CoinsService:take(amount)
+  return PlayerData.takeCoins(self._profile, amount)
+end
+
+---@param amount integer
+---@return boolean
+function CoinsService:canGive(amount)
+  return PlayerData.canGiveCoins(self._profile, amount)
+end
+
+-- The saved Athlete Point wallet behind the source Pokéathlon commands: the
+-- same mart bucket balance the shop prices read, so a script grant and a
+-- Pokéathlon purchase can never disagree.
+---@class AthletePointsService
+---@field private _wallet table<string, unknown>
+local AthletePointsService = {}
+AthletePointsService.__index = AthletePointsService
+
+---@param wallet table<string, unknown> the live mart service
+---@return AthletePointsService
+function AthletePointsService.new(wallet)
+  assert(type(wallet.athletePoints) == "function", "the Athlete Point wallet answers its balance")
+  return setmetatable({ _wallet = wallet }, AthletePointsService)
+end
+
+---@return integer
+function AthletePointsService:balance()
+  return self._wallet:athletePoints()
+end
+
+---@param amount integer
+---@return boolean
+function AthletePointsService:give(amount)
+  return self._wallet:giveAthletePoints(amount)
+end
+
+---@param amount integer
+---@return boolean
+function AthletePointsService:take(amount)
+  return self._wallet:takeAthletePoints(amount)
 end
 
 ---@class FieldScriptsOptions
@@ -331,6 +496,7 @@ end
 ---@field playerAvatar table<string, unknown>|nil avatar transition owner wired into the player facade (required together with avatarApplier)
 ---@field avatarApplier (fun(): table<string, unknown>|nil)|nil pending-transition materializer wired into the player facade (required together with playerAvatar)
 ---@field mons table<string, unknown>|nil the live HGSS mon service for mon/party script operations and text (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field daycare table<string, unknown>|nil the live Day Care service behind the care command family (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field pokedex table<string, unknown>|nil the narrow dex count and grant service for dex script operations (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field specialMonGifts table<string, unknown>|nil the game-side special-gift host for the Spiky-Ear Pichu opcode (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field items table<string, unknown>|nil the live HGSS Bag service for generic Bag/item script operations (absent -> SCRIPT_SERVICE_MISSING on use)
@@ -340,13 +506,22 @@ end
 ---@field partySelection table<string, unknown>|nil the modal script-party surface the blocking selection task opens and closes (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field mart table<string, unknown>|nil the script-owned mart child host (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field travel table<string, unknown>|nil the durable travel owner for spawn updates (absent -> SCRIPT_SERVICE_MISSING on use)
----@field gameStats table<string, unknown>|nil the live game-stats owner behind script score events (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field gameStats table<string, unknown>|nil the live game-stats owner behind script score events and the Battle Point statistics (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field battlePoints table<string, unknown>|nil the saved Battle Point wallet behind its script commands and window (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field athletePoints table<string, unknown>|nil the saved Athlete Point wallet behind the Pokéathlon commands (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field bank table<string, unknown>|nil the script-owned Mom bank host behind the transfer, savings window and balance queries (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field mailbox table<string, unknown>|nil the canonical mailbox behind the Kenya mailbox scan (absent -> the scan answers the party only)
+---@field dexHeights (fun(species: string): integer?)|nil the generated dex heights behind the size record (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field fieldMoves table<string, unknown>|nil the field-move runtime for task execution (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field fieldMoveAftermath table<string, unknown>|nil the Rock Smash / Headbutt aftermath service (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field sweetScent table<string, unknown>|nil the Sweet Scent host seam for the scent task (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field fishing table<string, unknown>|nil the fishing rod host seam for the fishing task (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field bicycle table<string, unknown>|nil the bike mount/dismount service (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field monNaming table<string, unknown>|nil the shared field naming host behind nickname and rival naming commands (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field pokemonCare table<string, unknown>|nil the script-owned care child host behind the hatch application (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field npcTrade table<string, unknown>|nil the NPC exchange and loan owner behind the trade commands (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field moveTutor table<string, unknown>|nil the ordered relearn/teaching owner behind the Summary and reminder commands (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field lottery table<string, unknown>|nil the field's daily dispatcher and lottery owner behind the lottery commands (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field followingMon table<string, unknown>|nil the live following-mon controller for follower script operations (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field celebiCinematic table<string, unknown>|nil runtime-owned Celebi scene service used by the time-travel task
 ---@field legendCutscene table<string, unknown>|nil runtime-owned legend cutscene command state
@@ -363,9 +538,11 @@ end
 ---@field phoneCalls table<string, unknown>|nil the field's phone call manager behind staged and forced calls (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field phoneContactIndex table<string, unknown>|nil the compiled phonebook index { byId, byTrainer } for number resolution (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field pokegearState table<string, unknown>|nil the durable companion state behind card and trigger writes (absent -> SCRIPT_SERVICE_MISSING on use)
----@field phoneGifts table<string, unknown>|nil the contact and parent gift query adapter (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field phoneContacts table<string, unknown>|nil the contact gift, contact message and parent gift query adapter (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field radioMusic table<string, unknown>|nil the audio-derived radio music query (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field battle table<string, unknown>|nil the battle host for script battle tasks (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field roamers table<string, unknown>|nil the field roamer owner behind native slot creation (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field monPicture table<string, unknown>|nil the field Pokémon picture window behind opcodes 452/453 (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field versionId string|nil the selected game version (heartgold/soulsilver) behind GetGameVersion
 ---@field sysInfo table<string, unknown>|nil the live sysInfo owner behind SetMysteryGiftActive (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field timeOfDay table<string, unknown> RTC-derived time-of-day service
@@ -380,6 +557,11 @@ end
 ---@field easyChatScriptHost table<string, unknown>? the script-owned word editor child host
 ---@field easyChatContexts table<string, unknown>? explicit parent command envelopes for deferred features
 ---@field propAnimations table<string, unknown>|nil the map-scoped one-shot prop slot owner
+---@field gymMechanism table<string, unknown>|nil the active gym mechanism the gym task drives (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field trainerEncounter table<string, unknown>|nil the field trainer engagement owner the standard trainer commands read (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field rocketHideout table<string, unknown>|nil the field's Rocket effect owner the trap and alarm tasks drive (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field legendEvents table<string, unknown>|nil the field's legendary-story scene owner the scene task drives (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field gameClear table<string, unknown>|nil the League ending's transaction owner behind 163 (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field blackout { loader: table<string, unknown>, sourceMap: fun(): table<string, unknown> }? blackout flow construction inputs
 ---@field blackoutFlow FieldBlackoutFlow? runtime-owned whiteout presentation and recovery flow
 
@@ -402,6 +584,8 @@ end
 ---@field initController MapInitScriptController
 ---@field blackoutFlow FieldBlackoutFlow?
 ---@field moneyBox FieldMoneyBox the one transient source money window the field draw renders
+---@field pointsBox FieldPointsBox the one transient points window the field draw renders
+---@field savingsBox FieldSavingsBox? the one transient savings window the field draw renders
 ---@field mapSource RuntimeFieldMap the active runtime map map-scoped script state is bound to
 ---@field propAnimations table<string, unknown>|nil
 ---@field floorWindow FieldFloorWindow the source floor box the field presents and releases
@@ -641,6 +825,110 @@ function FieldScripts.new(opts)
     moneyService = MoneyService.new(opts.profile, moneyBox)
   end
 
+  -- The transient points window and its script facade. The box borrows the
+  -- live wallet for the displayed balance and the message provider for the
+  -- source row; without a wallet no facade is synthesized, so the commands and
+  -- the window keep their missing-service fault instead of painting a scratch
+  -- balance.
+  -- The window paints whichever source wallet row the script names, so each
+  -- row reads its own canonical owner: the saved coins on the profile, the
+  -- saved Battle Points and the saved Athlete Points.
+  local coinsWallet = nil
+  if opts.profile ~= nil then
+    local function coinBalance()
+      return PlayerData.coinBalance(opts.profile --[[@as table<string, unknown>]])
+    end
+    coinsWallet = { balance = coinBalance }
+  end
+  local athletePointsService = nil
+  local athleteWallet = nil
+  if opts.athletePoints ~= nil then
+    athletePointsService = AthletePointsService.new(opts.athletePoints)
+    local function athleteBalance()
+      return athletePointsService --[[@as AthletePointsService]]:balance()
+    end
+    athleteWallet = { balance = athleteBalance }
+  end
+  local pointsBox = FieldPointsBox.new({
+    messages = opts.messageProvider,
+    coins = coinsWallet,
+    battlePoints = opts.battlePoints,
+    athletePoints = athleteWallet,
+  })
+  local battlePointsService = nil
+  if opts.battlePoints ~= nil then
+    battlePointsService = BattlePointsService.new(
+      opts.battlePoints,
+      assert(opts.gameStats, "Battle Point commands need the game-stats owner"),
+      pointsBox
+    )
+  end
+  local coinsService = nil
+  if opts.profile ~= nil then
+    coinsService = CoinsService.new(opts.profile)
+  end
+  -- The specialty-NPC leaf: the size record, ribbon reads/names, effort-value
+  -- total, Kenya Mail checks, stat judge and Hidden Power type over the live
+  -- party, the NPC trade service and the generated dex and summary data. The
+  -- dex heights and the summary ribbon table are generated artifacts, so both
+  -- resolve lazily: a composition that never runs an NPC query never loads
+  -- them.
+  local summaryManifest = nil
+  local function generatedSummary()
+    if summaryManifest == nil then
+      local SummaryCache = require("libs.assets.src.SummaryCache")
+      summaryManifest = SummaryCache.loadManifest(opts.cacheFs)
+    end
+    return summaryManifest
+  end
+  local npcServices = nil
+  if opts.mons ~= nil then
+    local function npcDexHeight(species)
+      local heights = opts.dexHeights
+      if type(heights) ~= "function" then
+        return nil
+      end
+      return heights(species)
+    end
+    local function npcMessageText(bankId, messageId)
+      return scopedMessageText(opts.messageProvider, bankId, messageId)
+    end
+    local function isMailItem(itemKey)
+      if opts.itemCatalog == nil then
+        return itemKey:find("MAIL", 1, true) ~= nil
+      end
+      local catalog = assert(opts.itemCatalog, "the item pocket query needs the shared item catalog")
+      local ok, item = pcall(catalog.item, catalog, itemKey)
+      if not ok or type(item) ~= "table" then
+        return false
+      end
+      return item.pocket == "mail"
+    end
+    local function summaryRibbonEntries()
+      local manifest = generatedSummary()
+      return assert(manifest.ribbons and manifest.ribbons.entries, "the summary family carries ribbons")
+    end
+    local function summaryRibbonName(entry)
+      local manifest = generatedSummary()
+      local labels = assert(manifest.text and manifest.text.labels, "the summary family carries text labels")
+      local text = labels[assert(entry.name, "ribbon entries carry their name row")]
+      assert(type(text) == "string" and text ~= "", "the ribbon name resolves display text")
+      return text
+    end
+    npcServices = FieldNpcServices.new({
+      mons = opts.mons,
+      npcTrade = opts.npcTrade,
+      mailbox = opts.mailbox,
+      bag = opts.items,
+      world = worldState,
+      dexHeight = npcDexHeight,
+      resolveText = npcMessageText,
+      isMailItem = isMailItem,
+      ribbonEntries = summaryRibbonEntries,
+      ribbonNameFor = summaryRibbonName,
+    })
+  end
+
   -- The generated rival default name is wired only when the runtime knows the
   -- selected edition: without one there is no row to read, and the naming task
   -- keeps its missing-service fault.
@@ -668,6 +956,8 @@ function FieldScripts.new(opts)
     mapSource = opts.sourceMap,
     propAnimations = opts.propAnimations,
     moneyBox = moneyBox,
+    pointsBox = pointsBox,
+    savingsBox = opts.bank ~= nil and opts.bank.savingsBox or nil,
     floorWindow = floorWindowHost,
   }, FieldScripts)
   if opts.propAnimations ~= nil then
@@ -740,6 +1030,11 @@ function FieldScripts.new(opts)
       floorWindow = { show = floorWindowShow },
       overworld = opts.overworld,
       propAnimations = opts.propAnimations,
+      gymMechanism = opts.gymMechanism,
+      trainerEncounter = opts.trainerEncounter,
+      rocketHideout = opts.rocketHideout,
+      legendEvents = opts.legendEvents,
+      gameClear = opts.gameClear,
       -- Optional backends: an absent service faults the operation that
       -- needs it (SCRIPT_SERVICE_MISSING) instead of silently succeeding.
       -- The production game wires real audio/camera/screen/events here when
@@ -761,6 +1056,7 @@ function FieldScripts.new(opts)
       effects = opts.effects,
       terrainEffects = opts.effects,
       mons = opts.mons,
+      daycare = opts.daycare,
       pokedex = opts.pokedex,
       specialMonGifts = opts.specialMonGifts,
       items = opts.items,
@@ -769,6 +1065,11 @@ function FieldScripts.new(opts)
       partySelection = opts.partySelection,
       mart = opts.mart,
       money = moneyService,
+      coins = coinsService,
+      battlePoints = battlePointsService,
+      athletePoints = athletePointsService,
+      bank = opts.bank,
+      npcServices = npcServices,
       travel = opts.travel,
       gameStats = opts.gameStats,
       fieldMoves = opts.fieldMoves,
@@ -778,6 +1079,10 @@ function FieldScripts.new(opts)
       bicycle = opts.bicycle,
       fieldMoveCue = FieldMoveCue.new(opts.mons),
       monNaming = opts.monNaming,
+      pokemonCare = opts.pokemonCare,
+      npcTrade = opts.npcTrade,
+      moveTutor = opts.moveTutor,
+      lottery = opts.lottery,
       rivalDefaultName = rivalDefaultName,
       followingMon = opts.followingMon,
       celebiCinematic = opts.celebiCinematic,
@@ -798,9 +1103,11 @@ function FieldScripts.new(opts)
       phoneCalls = opts.phoneCalls,
       phoneContactIndex = opts.phoneContactIndex,
       pokegearState = opts.pokegearState,
-      phoneGifts = opts.phoneGifts,
+      phoneContacts = opts.phoneContacts,
       radioMusic = opts.radioMusic,
       battle = opts.battle,
+      roamers = opts.roamers,
+      monPicture = opts.monPicture,
       gameVersion = opts.versionId,
       versionId = opts.versionId,
       sysInfo = opts.sysInfo,
@@ -853,14 +1160,18 @@ local function rebindMapContext(self, sourceMap)
 end
 
 -- Rebind the facade and warp source after a map swap (the player and the
--- current map are replaced by the transition). The transient source money
--- window belongs to the map that opened it, so a swap closes it exactly once
--- before the destination map publishes.
+-- current map are replaced by the transition). The transient source money,
+-- points and savings windows belong to the map that opened them, so a swap
+-- closes them exactly once before the destination map publishes.
 ---@param player FieldPlayer
 ---@param sourceMap RuntimeFieldMap
 function FieldScripts:onMapSwap(player, sourceMap)
   self.player:setPlayer(player)
   self.moneyBox:dispose()
+  self.pointsBox:dispose()
+  if self.savingsBox ~= nil then
+    self.savingsBox:dispose()
+  end
   rebindMapContext(self, sourceMap)
 end
 

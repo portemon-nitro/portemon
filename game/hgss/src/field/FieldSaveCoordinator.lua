@@ -79,9 +79,18 @@ end
 
 ---@param self FieldSaveCoordinator
 ---@param allowMenu boolean
+---@param endingOwner boolean? the ending's own publication path
 ---@return table<string, unknown>?, string|table<string, unknown>?
-function FieldSaveCoordinator:capture(allowMenu)
+function FieldSaveCoordinator:_capture(allowMenu, endingOwner)
   local runtime = self.runtime
+  -- The League ending owns the field from its first source tick until it
+  -- publishes or the application closes: no ordinary capture may describe its
+  -- half-applied world. The ending's own transaction is the one caller that
+  -- captures while it runs.
+  local gameClear = runtime.gameClear
+  if endingOwner ~= true and gameClear ~= nil and gameClear:isActive() then
+    return nil, "Save deferred: the League ending owns the field"
+  end
   local pcHost = runtime.pcApplicationHost
   if pcHost ~= nil and pcHost:isActive() then
     return nil, "Save deferred: a PC application is active"
@@ -92,6 +101,18 @@ function FieldSaveCoordinator:capture(allowMenu)
   local easyChatHost = runtime.easyChatScriptHost
   if easyChatHost ~= nil and easyChatHost:isActive() then
     return nil, "Save deferred: a word editor is active"
+  end
+  -- A claimed hatch owns the field from the committed step that converted the
+  -- egg until its receipt published: the converted mon, the spent statistic and
+  -- the unfinished memo must never compose a record that describes neither
+  -- state. The care host extends that denial across its child's own lifetime.
+  local daycare = runtime.daycare
+  if daycare ~= nil and daycare:activeHatch() ~= nil then
+    return nil, "Save deferred: an egg hatch is in progress"
+  end
+  local careHost = runtime.pokemonCareHost
+  if careHost ~= nil and not careHost:isStableForSave() then
+    return nil, "Save deferred: a Pokemon care application is active"
   end
   -- The composed companion feature denies capture while its script host
   -- holds the feature lease (an accepted or staged call, a town-map
@@ -124,15 +145,53 @@ function FieldSaveCoordinator:capture(allowMenu)
   then
     return nil, "Save deferred: a field operation is pending or active"
   end
+  -- A live gym transport owns the player, the follower presentation and a
+  -- source sound sequence: it publishes no record until its arrival stop.
+  local gymMechanism = runtime.gymMechanism
+  if gymMechanism ~= nil and not gymMechanism:isStableForSave() then
+    return nil, "Save deferred: a gym transport is active"
+  end
+  -- A live Rocket hideout effect owns a presented model, the alarm overlay and
+  -- a source sound: it publishes no record until its own script released it.
+  local rocket = runtime.rocketHideoutEffects
+  if rocket ~= nil and not rocket:isStableForSave() then
+    return nil, "Save deferred: a Rocket hideout effect is active"
+  end
+  -- A running legend scene owns presented models, a screen cover and a
+  -- child-script handoff: capture while it runs would describe a field
+  -- whose scene has not returned control. The scene's own predicate owns
+  -- this boundary; settled scenes capture normally. The ending's own
+  -- detached checkpoint bypasses this gate like it bypasses the League
+  -- ownership gate.
+  if endingOwner ~= true then
+    local legend = runtime.legendEventScene
+    if legend ~= nil and legend.isStableForSave ~= nil and not legend:isStableForSave() then
+      return nil, "Save deferred: a legend event scene is active"
+    end
+  end
   if not canCapture(runtime.session, allowMenu == true) then
     return nil, "Save deferred: movement, transition, map entry, or modal state is active"
   end
   if hostIsActive(runtime) then
     return nil, "Save deferred: a mart transaction is active"
   end
+  -- The bank owns the field from its amount screen's open until the transfer
+  -- closes: a record captured inside it could describe a half-published move.
+  local bankHost = runtime.bankHost
+  if bankHost ~= nil and bankHost:isActive() then
+    return nil, "Save deferred: a bank transfer is active"
+  end
   local kurtBoxHost = runtime.kurtBoxHost
   if kurtBoxHost ~= nil and kurtBoxHost:isActive() then
     return nil, "Save deferred: Kurt's Apricorn selector is active"
+  end
+  -- A live trainer sight/approach owns transient slots no snapshot restores:
+  -- capture is denied while the engagement holds them, exactly like the
+  -- gym/legend/care owners. An active trainer battle stays under the battle
+  -- gate; this gate covers sight, approach and the trainer scene itself.
+  local trainerEncounter = runtime.trainerEncounter
+  if trainerEncounter ~= nil and not trainerEncounter:isStableForSave() then
+    return nil, "Save deferred: a trainer engagement is active"
   end
   if runtime.playerAvatar and not runtime.playerAvatar:isStableForSave() then
     return nil, "Save deferred: avatar transition state is not stable"
@@ -169,13 +228,18 @@ function FieldSaveCoordinator:capture(allowMenu)
     bag = runtime.bagService:capture(),
     mart = assert(runtime.martService, "field runtime has no mart service"):capture(),
     sysInfo = assert(runtime.sysInfo, "field runtime has no sysInfo state"):capture(),
+    hallOfFame = assert(runtime.hallOfFame, "field runtime has no Hall of Fame history"):capture(),
     mailbox = assert(runtime.mailbox, "field runtime has no mailbox"):capture(),
     photoAlbum = assert(runtime.photoAlbum, "field runtime has no photo album"):capture(),
     fieldPoison = FieldPoisonSave.capture(assert(runtime.fieldPoison, "field runtime has no poison counter")),
+    daycare = assert(runtime.daycare, "field runtime has no Day Care state"):capture(),
+    battlePoints = assert(runtime.battlePoints, "field runtime has no Battle Point wallet"):capture(),
     encounters = EncounterSave.capture(assert(runtime.roamerState, "field runtime has no roamer state")),
     pokedex = assert(runtime.dexKnowledge, "field runtime has no dex knowledge"):bucket(),
     gameStats = assert(runtime.gameStats, "field runtime has no game stats"):bucket(),
     easyChat = assert(runtime.easyChatState, "field runtime has no word state"):capture(),
+    gymmick = assert(runtime.gymMechanism, "field runtime has no gym mechanism"):capture(),
+    followingMon = assert(runtime.followingMonState, "field runtime has no follower inhibit state"):capture(),
   }
   -- The runtime-owned companion bucket rides alongside the existing
   -- domains. The owner is required: capture never manufactures a default
@@ -192,6 +256,20 @@ function FieldSaveCoordinator:capture(allowMenu)
   end
 
   return snapshot
+end
+
+---@param self FieldSaveCoordinator
+---@param allowMenu boolean
+---@return table<string, unknown>?, string|table<string, unknown>?
+function FieldSaveCoordinator:capture(allowMenu)
+  return self:_capture(allowMenu, false)
+end
+
+-- The ending's own one-shot candidate: the same settled capture, taken while
+-- the ending owns the field because the ending is its requester.
+---@return table<string, unknown>?, string|table<string, unknown>?
+function FieldSaveCoordinator:captureEndingCandidate()
+  return self:_capture(false, true)
 end
 
 ---@param self FieldSaveCoordinator

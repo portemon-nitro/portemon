@@ -59,6 +59,11 @@ local DOMAINS = {
     "IntroAssetCache",
     "NewGameInitCache",
   },
+  -- Hall of Fame registration and credits presentation, produced from the
+  -- ending digest domain.
+  ending = {
+    "EndingAssetCache",
+  },
   battle = {
     "BattleAnimationSchema",
     "BattleDataCache",
@@ -76,6 +81,8 @@ local SHARED = {
   "BagHeroValidation",
   "BagInteractiveValidation",
   "BagManifestChecks",
+  "BankAssetSchema",
+  "BankCache",
   "DerivedAssetContract",
   "ErrorCodes",
   "ItemAssetSchema",
@@ -95,6 +102,8 @@ local SHARED = {
   "PcCache",
   "PokegearAssetSchema",
   "PokegearCache",
+  "PokemonCareAssetSchema",
+  "PokemonCareCache",
   "EasyChatAssetSchema",
   "EasyChatCache",
   "PokedexAssetSchema",

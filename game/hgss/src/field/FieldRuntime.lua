@@ -29,18 +29,25 @@ local PlayerProgression = require("libs.hgss.src.save.PlayerProgression")
 local FieldPlayerVisual = require("libs.hgss.src.actors.FieldPlayerVisual")
 local FieldZoneIdentity = require("libs.hgss.src.world.FieldZoneIdentity")
 local FollowingMonController = require("libs.hgss.src.field.FollowingMonController")
+local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
+local GymMechanism = require("libs.hgss.src.field.GymMechanism")
+local GymMechanismGeometry = require("libs.hgss.src.field.GymMechanismGeometry")
+local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
+local RocketHideoutEffects = require("libs.hgss.src.field.RocketHideoutEffects")
 local GameSave = require("libs.hgss.src.save.GameSave")
 local FieldPoison = require("libs.hgss.src.field.FieldPoison")
 local FieldPoisonEffect = require("libs.hgss.src.field.FieldPoisonEffect")
 local FieldPoisonSave = require("libs.hgss.src.save.FieldPoisonSave")
 local FashionCaseState = require("libs.hgss.src.save.FashionCaseState")
 local SysInfoState = require("libs.hgss.src.save.SysInfoState")
+local HallOfFameState = require("libs.hgss.src.save.HallOfFameState")
 local PlayTime = require("libs.hgss.src.save.PlayTime")
 local FieldScriptScreenFade = require("libs.hgss.src.transition.FieldScriptScreenFade")
 local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
 local Personality = require("libs.mons.src.gen4.Personality")
 local MonCache = require("libs.assets.src.MonCache")
+local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
 local MonCatalog = require("libs.mons.src.MonCatalog")
 local ItemCache = require("libs.assets.src.ItemCache")
 local ItemCatalog = require("libs.items.src.ItemCatalog")
@@ -568,6 +575,10 @@ end
 ---@field screenTopology ScreenTopology?
 ---@field fieldPixelScale FieldPixelScale
 ---@field saveStatus string?
+---@field returnToMainMenu (fun())? the host's own main-menu route the League ending hands back
+---@field endingPresentation table<string, unknown>? the ending's prepared presentation bundle owner
+---@field gameClear table<string, unknown>? the League ending coordinator (nil before composition / after teardown)
+---@field private _endingUi boolean? whether the League ending owns the field's modal input lane
 ---@field saveStore FieldRuntimeSaveStore? global publication owner
 ---@field savePublished boolean whether the reserved record has been published
 ---@field saveCoordinator FieldSaveCoordinator required save capture/publication owner
@@ -583,12 +594,21 @@ end
 ---@field _partyPrefetchRevision integer? last warmed party revision, nil before the first warmup
 ---@field _partyPrefetchCooldown number? seconds until a deferred party warmup retries, failing closed at zero
 ---@field fashionCase FashionCaseState live accessory inventory restored from the save
----@field sysInfo SysInfoState live system-info state (mystery-gift flag) restored from the save
+---@field sysInfo SysInfoState live system-info state (mystery-gift flag and first clear) restored from the save
+---@field hallOfFame HallOfFameState live Hall of Fame history restored from the save
+---@field daycare DaycareService? the one Day Care custody/step/service owner (nil before composition / after teardown)
+---@field npcTrade NpcTradeService? the one NPC exchange and loan owner (nil before composition / after teardown)
+---@field moveTutor MoveTutorService? the ordered relearn query and teaching owner (nil before composition / after teardown)
+---@field battlePoints BattlePointsState? the saved Battle Point wallet (nil before composition / after teardown)
+---@field pointsBox FieldPointsBox? the transient source points window the field draw renders
 ---@field followerInteractionCatalog table<string, unknown> generated follower interaction rules
 ---@field followerReactionTicks table<string, integer> follower reaction emote kind -> emote action duration
 ---@field bagService HgssBagService the live bag/inventory service
 ---@field martService MartService the live mart inventory/session service
+---@field dailyEvents table<string, unknown>? the one ordered daily dispatcher and lottery owner (nil after teardown)
 ---@field martHost table<string, unknown> the one script-owned mart child host
+---@field savingsBox table<string, unknown>? the transient source savings window the field draw renders
+---@field bankHost table<string, unknown>? the one script-owned Mom bank transfer host
 ---@field kurtBoxHost table<string, unknown> the one script-owned Kurt selector host
 ---@field moneyBox FieldMoneyBox? the transient source money window the field draw renders
 ---@field apricornTreePresentation table<string, function>? presentation assets invalidation owner
@@ -598,9 +618,11 @@ end
 ---@field pendingEncounter table<string, unknown>? prepared unconsumed encounter
 ---@field _trainerCatalog table<string, unknown>? composed immutable trainer template catalog (nil before composition)
 ---@field _trainerFactory table<string, unknown>? composed native trainer party materializer (nil before composition)
+---@field trainerEncounter TrainerEncounterCoordinator? the source trainer engagement owner (nil before composition)
 ---@field _encounterCatalog table<string, unknown>? composed immutable encounter table catalog (nil before composition)
 ---@field _battleHost table<string, unknown>? narrow battle host for script battle tasks
 ---@field roamerState table<string, unknown>? the owned roamer and encounter persistence
+---@field pendingWarpForm string? the source form of the warp currently starting (nil for an ordinary warp)
 ---@field pokedexCatalog table<string, unknown>? the borrowed generated dex catalog behind knowledge (nil after teardown)
 ---@field dexKnowledge table<string, unknown>? the owned dex knowledge
 ---@field gameStats table<string, unknown>? the owned game-stats owner
@@ -610,6 +632,7 @@ end
 ---@field pokegearManifest table<string, unknown>? the compiled companion family (nil after teardown)
 ---@field pokegearCatalog table<string, unknown>? the borrowed compiled contact catalog (nil after teardown)
 ---@field pokegear table<string, unknown>? the composed companion feature bundle (nil after teardown)
+---@field pokegearApplications table<string, unknown>? the companion script host the feature composes (nil after teardown)
 ---@field incomingCalls table<string, unknown>? the owned ambient incoming-call coordinator (nil after teardown)
 ---@field playerDataContext table<string, unknown>? the generated charmap and frame-index context behind player validation
 ---@field bagCursor BagCursor the runtime-only field bag cursor
@@ -674,6 +697,9 @@ end
 ---@field fieldEntranceIndicator FieldEntranceIndicator
 ---@field fieldEntranceIndicatorAsset table<string, unknown>
 ---@field fieldEffectAssets table<string, unknown>
+---@field pokemonCareHost PokemonCareScriptHost? the one script-owned care child host
+---@field _pokemonCarePresentation { id: integer, acquire: fun(request: table<string, unknown>): table<string, unknown> }? presented care asset binding
+---@field _pokemonCareBindingId integer? care binding identity counter
 ---@field pokemonCenterHeal PokemonCenterHealFlow? source-owned Pokémon Center choreography
 ---@field blackoutFlow FieldBlackoutFlow? runtime-owned whiteout presentation and recovery flow
 ---@field fieldPoison FieldPoison? the overworld poison step counter behind field damage ticks
@@ -846,6 +872,11 @@ local function composePhysicalMap(logicalMap, coverage)
     runtimeMap.terrainDependencyHash = coverage.terrainDependencyHash
     runtimeMap.coordinateOrigin = { x = coverage.origin.x, z = coverage.origin.z }
     runtimeMap.physicalOrigin = coverage.origin
+    -- The composed terrain and permission owners were just replaced: a runtime
+    -- projection the field installed over them re-installs over these.
+    if runtimeMap.reprojectFieldGeometry ~= nil then
+      runtimeMap.reprojectFieldGeometry()
+    end
   end
   runtimeMap:syncPhysicalFields()
   return runtimeMap
@@ -1100,6 +1131,10 @@ function FieldRuntime:_loadRuntimeAssets(boot, loadOptions)
   local monRoot = MonCache.loadCatalog(boot.cacheFs)
   self.itemCatalog = ItemCatalog.new(ItemCache.loadCatalog(boot.cacheFs))
   self.martCatalog = MartCache.loadCatalog(boot.cacheFs)
+  -- The compiled care catalog carries the source breeding tables the Day Care
+  -- resolves eggs against: the PMS egg-species table, the personal egg-move
+  -- list, and the source incense pairs.
+  self.careCatalog = PokemonCareCache.loadCatalog(boot.cacheFs)
   self.monCatalog = MonCatalog.new(monRoot, self.itemCatalog)
   self.monLanguage = monRoot.version.language
   boot.monRoot = monRoot
@@ -1210,6 +1245,12 @@ function FieldRuntime:_loadInitialWorld(boot)
   if self.game.schema == GameSave.SCHEMA then
     entryGame = self.game
     assert(entryGame.versionId == self.versionId, "loaded game belongs to another version")
+    -- The saved coin balance is a strict present field of the canonical
+    -- profile: its owner refuses a stored value outside the source range here
+    -- instead of the runtime clamping it into a plausible wallet.
+    local savedProfile = entryGame.playerData and entryGame.playerData.profile
+    assert(type(savedProfile) == "table", "a loaded game carries its canonical player profile")
+    PlayerData.validateCoinBalance(savedProfile)
   else
     assert(self.game.playerData, "finalized game player data is required")
     local validPlayerData, playerDataErr = PlayerData.validate(self.game.playerData, boot.playerDataContext)
@@ -1219,7 +1260,41 @@ function FieldRuntime:_loadInitialWorld(boot)
   boot.loadedGame = entryGame
   boot.activeGame = entryGame or self.game
   self.savePublished = entryGame ~= nil
-  self.runtimeMap, self.entryLocation = loadGameLocation(boot.activeGame, self.mapLoader, boot.composeInitialMap)
+  -- The gym mechanism union and the follower inhibit bit are saved owners: a
+  -- Continue restores the settled union here, and the dynamic terrain plate it
+  -- implies is projected over the loaded map before the entry position is
+  -- sampled, so a settled lift's height is the first height the player holds.
+  -- A saved record always carries both buckets (v14 is strict); a finalized
+  -- new-game candidate that carries neither starts from the same initial
+  -- owners NewGame composes.
+  local function entryBucket(name)
+    if entryGame ~= nil then
+      return assert(boot.activeGame[name], "a saved game carries its " .. name .. " bucket")
+    end
+    return boot.activeGame[name]
+  end
+  self.gymMechanismState = GymMechanismState.restore(entryBucket("gymmick"))
+  self.followingMonState = FollowingMonState.restore(entryBucket("followingMon"))
+  -- The saved Battle Point wallet: a saved record always carries it (v18 is
+  -- strict), and a finalized new-game candidate that carries none starts from
+  -- its owner's initial balance.
+  local BattlePointsState = require("libs.hgss.src.save.BattlePointsState")
+  self.battlePoints = BattlePointsState.restore(entryBucket("battlePoints"))
+  self.gymMechanismGeometry = GymMechanismGeometry.new()
+  local composeInitialMap = boot.composeInitialMap
+  local function composeAndDecorateInitialMap(logicalMap, position)
+    local runtimeMap = composeInitialMap(logicalMap, position)
+    local mechanismState = self.gymMechanismState
+    self.gymMechanismGeometry:restoreViolet(
+      mechanismState:kind() == GymMechanismState.VIOLET and mechanismState:violetRaised() or false
+    )
+    self.gymMechanismGeometry:setBlackthornPlatforms(
+      mechanismState:kind() == GymMechanismState.BLACKTHORN and mechanismState:blackthornPlatforms() or nil
+    )
+    self.gymMechanismGeometry:bindMap(runtimeMap)
+    return runtimeMap
+  end
+  self.runtimeMap, self.entryLocation = loadGameLocation(boot.activeGame, self.mapLoader, composeAndDecorateInitialMap)
   self.mapLoader:protectMap(self.runtimeMap.mapId, true)
 
   self.playerData = boot.activeGame.playerData
@@ -1517,6 +1592,29 @@ function FieldRuntime:_composeFieldUi(boot)
   -- host clock at creation time.
 end
 
+-- One mon-service construction path: the live party and the ending's detached
+-- healing copy are the same owner over different buckets and the same
+-- catalogs, policy and met context.
+---@param bucket table<string, unknown>
+---@param charmap table<string, unknown>
+---@param mapSection fun(): integer
+---@param date fun(): { year: integer, month: integer, day: integer }
+---@return table<string, unknown>
+function FieldRuntime:_newMonService(bucket, charmap, mapSection, date)
+  return HgssMonService.new({
+    catalog = self.monCatalog,
+    bucket = bucket,
+    profile = self.playerData.profile,
+    game = self.versionId,
+    language = self.monLanguage,
+    charmap = charmap,
+    mapSection = mapSection,
+    date = date,
+    dex = assert(self.dexKnowledge, "the mon service needs the composed dex knowledge"),
+    stats = assert(self.gameStats, "the mon service needs the composed statistics owner"),
+  })
+end
+
 -- Bind the live mon, Bag, follower, and script services.
 ---@param boot table<string, unknown>
 function FieldRuntime:_composeFieldServices(boot)
@@ -1542,22 +1640,21 @@ function FieldRuntime:_composeFieldServices(boot)
   )
   self:_composeGameStats(boot.loadedGame, assert(boot.monRoot, "mon catalog root is required for game stats"))
   self:_composeEasyChat(boot.loadedGame, boot.cacheFs)
-  self.monService = HgssMonService.new({
-    catalog = self.monCatalog,
-    bucket = monBucket,
-    profile = self.playerData.profile,
-    game = self.versionId,
-    language = self.monLanguage,
-    charmap = boot.fontDef.charmap,
-    mapSection = monMetMapSection,
-    date = monMetDate,
-    dex = assert(self.dexKnowledge, "field runtime composes dex knowledge before the mon service"),
-    stats = assert(self.gameStats, "field runtime composes game stats before the mon service"),
-  })
+  self.monService = self:_newMonService(monBucket, boot.fontDef.charmap, monMetMapSection, monMetDate)
+  -- The field Pokémon picture window (452/453) borrows the generated portrait
+  -- family and publishes its sighting through the one dex owner.
+  self:_composeMonPictureWindow(boot.cacheFs)
   self.sysInfo = SysInfoState.new(
     boot.loadedGame and boot.loadedGame.sysInfo
       or assert(boot.activeGame.sysInfo, "finalized game sysInfo bucket is required")
   )
+  -- The recorded League history: a save without the bucket is the source's
+  -- missing history chunk, which records nothing until the next clear.
+  local hallOfFameBucket = boot.loadedGame ~= nil and boot.loadedGame.hallOfFame or nil
+  if hallOfFameBucket == nil and boot.loadedGame == nil and boot.activeGame ~= nil then
+    hallOfFameBucket = boot.activeGame.hallOfFame
+  end
+  self.hallOfFame = HallOfFameState.restore(hallOfFameBucket)
   self.mailbox = Mailbox.new(
     boot.loadedGame and boot.loadedGame.mailbox
       or assert(boot.activeGame.mailbox, "finalized game mailbox bucket is required"),
@@ -1579,15 +1676,18 @@ function FieldRuntime:_composeFieldServices(boot)
   self:_composePokegear(boot.loadedGame, boot.cacheFs)
   self:_composePokegearFeature(boot)
   self:_composeBag(boot.activeGame, boot.loadedGame)
+  -- Encounter and trainer data load once during boot from the same cache:
+  -- a missing or invalid payload fails the boot instead of leaving
+  -- the battle owners absent. The roamer owner reads the source roamer graph
+  -- from the same compiled catalog the encounter service consumes.
+  local compiledEncounters = BattleDataCache.loadEncounters(boot.cacheFs)
   self:_composeBattleState(
     boot.loadedGame,
     assert(boot.monRoot, "mon catalog root is required for battle state"),
-    boot.world
+    boot.world,
+    compiledEncounters
   )
-  -- Encounter and trainer data compose during boot from the same cache:
-  -- a missing or invalid payload fails the boot instead of leaving
-  -- the battle owners absent.
-  self:composeEncounters(BattleDataCache.loadEncounters(boot.cacheFs))
+  self:composeEncounters(compiledEncounters)
   self:composeTrainers(BattleDataCache.loadTrainers(boot.cacheFs))
   local martBucket = boot.loadedGame and boot.loadedGame.mart
     or assert(self.game.mart, "finalized game mart bucket is required")
@@ -1599,7 +1699,25 @@ function FieldRuntime:_composeFieldServices(boot)
     bucket = martBucket,
   })
   self:_composeMart(boot)
-  self:_processApricornDate()
+  self:_composeBank()
+  self:_processApricornDate(self.localClock:nowLocal())
+  -- The one ordered daily/lottery owner: the field's day handlers over the
+  -- calendar observation the incoming-call manager already took, plus the
+  -- source lottery the radio-tower script drives. Composed before the script
+  -- platform so its commands resolve it as their injected service.
+  local FieldDailyEvents = require("game.hgss.src.field.FieldDailyEvents")
+  local function regrowApricorns(date)
+    self:_processApricornDate(date)
+  end
+  self.dailyEvents = FieldDailyEvents.new({
+    world = self.eventState,
+    state = self.pokegearState,
+    mons = self.monService,
+    mart = self.martService,
+    calls = self.incomingCalls,
+    random = self.pokegearRandom,
+    regrowApricorns = regrowApricorns,
+  })
   -- The one following-mon controller: derived follower presentation over
   -- the live party, driven once per fixed tick after the session update.
   -- The player accessor tracks warp rebinds, so the controller never holds
@@ -1617,6 +1735,27 @@ function FieldRuntime:_composeFieldServices(boot)
     end
     return self.mapLoader:get(mapId)
   end
+  -- The mechanism reads the session player once it resumes and the boot
+  -- player before the first map binds, so its own lookup stays separate
+  -- from the follower's map-only player view.
+  local function currentMechanismPlayer()
+    return self.session ~= nil and self.session.player or self.player
+  end
+  -- The camera object is replaced on every world swap while the mechanism
+  -- survives, so the mechanism resolves it per activation like the player.
+  local function currentMechanismCamera()
+    return self.session ~= nil and self.session.camera or self.camera
+  end
+  local function currentForegroundScriptId()
+    return self.scripts ~= nil and self.scripts.scheduler:foregroundScriptId() or nil
+  end
+  -- The candle commands read the source script environment's
+  -- engaged-trainer attribute. The trainer engagement owner is composed
+  -- after this mechanism, so the attribute reads the live owner on demand.
+  local function engagedTrainerActor()
+    local engagement = self.trainerEncounter
+    return engagement ~= nil and engagement:engagedActor() or nil
+  end
   -- The one follower-transition owner: composed before the following-mon
   -- controller so the controller can hold it as its required
   -- recall-transition collaborator.
@@ -1628,10 +1767,207 @@ function FieldRuntime:_composeFieldServices(boot)
     playerOf = currentPlayer,
     mapOf = currentMap,
     transition = self.followingMonTransition,
+    inhibitState = self.followingMonState,
+  })
+  self.gymMechanism = GymMechanism.new({
+    state = self.gymMechanismState,
+    geometry = self.gymMechanismGeometry,
+    playerOf = currentMechanismPlayer,
+    actors = self.actors,
+    followingMon = self.followingMon,
+    audio = self.audio or (self.scriptHosts and self.scriptHosts.audio),
+    cameraOf = currentMechanismCamera,
+    foregroundScript = currentForegroundScriptId,
+    trainerEngagement = { engagedActor = engagedTrainerActor },
+  })
+  -- The initial map's own union decides which runtime-loaded source props the
+  -- mechanism presents, exactly like the source map init loading them.
+  self.gymMechanism:bindMap(self.runtimeMap)
+  -- The Rocket hideout's own effects: the trap and alarm animations those
+  -- scripts block on, and the powered-prop projection its map init asks for.
+  -- The owner reads the live map, player and world store, so a warp never leaves
+  -- it with a stale anchor and its map event key writes land in the executing
+  -- script's own variable store. The script platform is composed after this
+  -- owner, so the world facade resolves it on each call instead of capturing it.
+  local function scriptsWorldState()
+    assert(self.scripts ~= nil, "the Rocket hideout effects need the script platform")
+    return assert(self.scripts.worldState, "the Rocket hideout effects need the world store")
+  end
+  -- The hideout owner calls its world facade with method syntax, so these
+  -- take the facade as their own discarded receiver.
+  local function isWorldFlagSet(_, id)
+    return scriptsWorldState():isFlagSet(id)
+  end
+  local function setWorldVariable(_, id, value)
+    return scriptsWorldState():setVar(id, value)
+  end
+  local rocketWorld = {
+    isFlagSet = isWorldFlagSet,
+    setVar = setWorldVariable,
+  }
+  local function currentRuntimeMap()
+    return self.session ~= nil and self.session.currentMap or self.runtimeMap
+  end
+  self.rocketHideoutEffects = RocketHideoutEffects.new({
+    playerOf = currentMechanismPlayer,
+    runtimeMapOf = currentRuntimeMap,
+    -- The effect owner plays every trap and alarm sound itself, so it needs the
+    -- source audio host the field composes or its recording script adapter.
+    audio = assert(
+      self.audio or (self.scriptHosts and self.scriptHosts.audio),
+      "the Rocket hideout effects need the source audio host"
+    ),
+    world = rocketWorld,
+    mapEventKeyVariableBase = assert(
+      FieldScriptSymbols.variablesByName.VAR_UNK_4036,
+      "the map event key variable identity is required"
+    ),
+    electrodeFlagBase = assert(
+      FieldScriptSymbols.flagsByName.FLAG_UNK_96B,
+      "the powered prop flag identity is required"
+    ),
+    foregroundScript = currentForegroundScriptId,
+  })
+  self.rocketHideoutEffects:bindMap()
+  -- The source legendary-story scenes: the wing effect with its own looping
+  -- clips and map child, Lance's departure, the Sinjoh Unown circle and egg
+  -- cutscenes, and the Arceus montage. One owner per live field; a scene only
+  -- presents the generated definitions the field-effect bundle published, and
+  -- a missing one faults before the scene claims anything.
+  local LegendEventScene = require("libs.hgss.src.field.LegendEventScene")
+  local function currentScriptBankId()
+    local runtimeMap = self.session ~= nil and self.session.currentMap or self.runtimeMap
+    local fieldData = runtimeMap ~= nil and runtimeMap.fieldData or nil
+    local bankId = type(fieldData) == "table" and fieldData.scriptBankId or nil
+    return type(bankId) == "number" and bankId or nil
+  end
+  local effectDefinitions = assert(
+    self.fieldEffectAssets and self.fieldEffectAssets.effects,
+    "the legendary-story scenes require the generated field-effect bundle"
+  )
+  -- The source machine effect anchors on a map prop's own translation
+  -- (FieldSystem_FindMapProp over the build model). The active map's compiled
+  -- placements carry that identity, so the scene reads the anchor from here.
+  local function propAnchor(memberId)
+    local runtimeMap = self.session ~= nil and self.session.currentMap or self.runtimeMap
+    local mapProps = runtimeMap ~= nil and runtimeMap.mapProps or nil
+    if mapProps == nil then
+      return nil
+    end
+    for _, placement in ipairs(mapProps.placements) do
+      if FieldScriptPropAnimations.sourceMemberId(placement.modelKey) == memberId then
+        local transform = assert(placement.transform, "a compiled placement carries its transform")
+        return { x = transform[13], y = transform[14], z = transform[15] }
+      end
+    end
+    return nil
+  end
+  self.legendEventScene = LegendEventScene.new({
+    definitions = effectDefinitions,
+    audio = assert(
+      self.audio or (self.scriptHosts and self.scriptHosts.audio),
+      "the legend scenes need the source audio host"
+    ),
+    screen = self.screenFade,
+    actors = self.actors,
+    playerOf = currentMechanismPlayer,
+    foregroundScript = currentForegroundScriptId,
+    currentScriptBankId = currentScriptBankId,
+    anchorOf = propAnchor,
+    cameraOf = currentMechanismCamera,
   })
   self.starterBalls = composeStarterBalls(self)
   self.partySelection = buildPartySelectionHost(self, boot.cacheFs)
+  -- The one Day Care owner: the saved custody state restored through the mon
+  -- service's own canonical validator, then the feature service over the live
+  -- mon, Bag, statistics, and actor owners. The stored bucket resolves from the
+  -- loaded record or the finalized new-game candidate, so a fresh game starts
+  -- from its own constructor instead of a runtime fallback.
+  local DaycareState = require("libs.hgss.src.save.DaycareState")
+  local DaycareService = require("libs.hgss.src.field.DaycareService")
+  local daycareBucket = boot.loadedGame and boot.loadedGame.daycare
+    or assert(boot.activeGame.daycare, "finalized game Day Care bucket is required")
+  self.daycareState = DaycareState.restore(daycareBucket, function(mon)
+    return self.monService:validateStoredMon(mon)
+  end)
+  local function currentDaycareMap()
+    return self.session ~= nil and self.session.currentMap or self.runtimeMap
+  end
+  local function drawBreedingLc()
+    return self.monService:drawLcRandom()
+  end
+  -- Breeding continues the mon generation stream for its linear draws and
+  -- the companion draw pair for its source 32-bit personality draws, so no
+  -- second generator exists anywhere in the field.
+  local function drawBreedingMt()
+    return assert(self.pokegearRandom, "the Day Care needs the companion draw pair"):mt("daycare_egg_personality")
+  end
+  -- The hatch matcher reads the current language and game the same way the
+  -- source compares them against the saved mon, and the hatched original gift
+  -- raises Elm's call plus its story flag.
+  local function daycareHasPenalty()
+    local clock = self.weatherClock
+    if clock == nil or type(clock.hasPenalty) ~= "function" then
+      return false
+    end
+    return clock:hasPenalty() == true
+  end
+  self.daycare = DaycareService.new({
+    state = self.daycareState,
+    hasPenalty = daycareHasPenalty,
+    mons = self.monService,
+    bag = self.bagService,
+    stats = self.gameStats,
+    actors = self.actors,
+    catalog = self.monCatalog,
+    care = self.careCatalog,
+    profile = self.playerData.profile,
+    date = monMetDate,
+    lc = drawBreedingLc,
+    mt = drawBreedingMt,
+    identity = { language = self.monLanguage, game = self.versionId },
+    phone = {
+      state = assert(self.pokegearState, "the Day Care needs the companion state"),
+      eggTriggerKey = self:_pokegearTriggerKey(5),
+      eggHatchedTriggerKey = self:_pokegearTriggerKey(0),
+    },
+    events = {
+      state = assert(self.eventState, "the Day Care needs the field event state"),
+      togepiFlagId = FieldScriptSymbols.flagsByName.FLAG_SYS_HATCHED_TOGEPI_EGG,
+    },
+    currentMap = currentDaycareMap,
+  })
   self:_composePartyMenu(boot.cacheFs)
+  -- The one NPC exchange and loan owner: the generated trade records, the
+  -- created offered record and the loan/letter receipts over the canonical mon
+  -- service. The meeting memo of a loan reads the map section of the source map
+  -- id operand through the generated world manifest.
+  local NpcTradeService = require("libs.hgss.src.field.NpcTradeService")
+  local function mapSectionOfMapId(mapId)
+    assert(type(mapId) == "number" and mapId % 1 == 0, "a loan map operand names a map identity")
+    local world = self.mapLoader and self.mapLoader.world or nil
+    assert(type(world) == "table", "the loan memo needs the generated world manifest")
+    local index = world.byId[mapId]
+    local record = index ~= nil and world.maps[index] or nil
+    assert(type(record) == "table", "the loan memo needs a generated record for map " .. tostring(mapId))
+    local section = record.mapSectionNativeId
+    assert(type(section) == "number" and section % 1 == 0, "a loan map carries its native map section")
+    return section
+  end
+  self.npcTrade = NpcTradeService.new({
+    trades = assert(self.careCatalog.trades, "the care catalog carries the NPC trade records"),
+    mons = self.monService,
+    identity = { language = self.monLanguage, game = self.versionId },
+    mapSectionOf = mapSectionOfMapId,
+    date = monMetDate,
+  })
+  -- The one relearn/teaching owner: the source's ordered current-form
+  -- eligibility over the canonical party and the single teaching publication.
+  local MoveTutorService = require("libs.hgss.src.field.MoveTutorService")
+  self.moveTutor = MoveTutorService.new({
+    mons = self.monService,
+    tutors = assert(self.careCatalog.tutors, "the care catalog carries the source move tutors"),
+  })
   local ApricornBoxHost = require("game.hgss.src.apricorn.ApricornBoxHost")
   self.kurtBoxHost = ApricornBoxHost.new({
     makeApricornBox = assert(
@@ -1651,10 +1987,32 @@ function FieldRuntime:_composeFieldServices(boot)
   local function createPhotoAlbum()
     return self.partyMenu.makePhotoAlbumChild()
   end
+  -- The source Hall of Fame showcase child: the immutable recorded history
+  -- snapshotted at open and its own presentation owner. The generated
+  -- presentation bundle is admitted at open when the artifact is ready and
+  -- retries through the presented preparation until it is; a cold bundle
+  -- leaves the child unready and input-gated until the artifact arrives.
+  local function createHallOfFame()
+    local HallOfFameScreenState = require("game.hgss.src.ending.HallOfFameScreenState")
+    local HallOfFamePresentation = require("game.hgss.src.ending.HallOfFamePresentation")
+    local presentation = HallOfFamePresentation.new(nil)
+    if self.derivedAssets ~= nil and type(self.derivedAssets.requestEnding) == "function" then
+      pcall(self.derivedAssets.requestEnding, "required")
+    end
+    -- Admission stays with the per-tick showcase preparation path, which owns
+    -- the pending/ready/failed contract. An eager admit here would ignore its
+    -- terminal outcome and could mark the presentation ready before its
+    -- required images are validated.
+    return HallOfFameScreenState.new({ app = "hallOfFame" }, {
+      hallOfFame = assert(self.hallOfFame, "the PC showcase needs the saved Hall of Fame history"),
+      presentation = presentation,
+    })
+  end
   self.pcApplicationHost = PcApplicationHost.new({
     createStorage = createStorage,
     createMailbox = createMailbox,
     createPhotoAlbum = createPhotoAlbum,
+    createHallOfFame = createHallOfFame,
   })
   local PcTerminal = require("game.hgss.src.pc.PcTerminal")
   local function resolveTerminalProp(propRef)
@@ -1663,6 +2021,7 @@ function FieldRuntime:_composeFieldServices(boot)
   self.pcTerminal = PcTerminal.new({
     mailbox = self.mailbox,
     photoAlbum = self.photoAlbum,
+    hallOfFame = assert(self.hallOfFame, "the PC terminal needs the saved Hall of Fame history"),
     sourcePolicy = self.partyMenu.pcManifest.terminal,
     resolveTerminalProp = resolveTerminalProp,
   })
@@ -1672,6 +2031,95 @@ function FieldRuntime:_composeFieldServices(boot)
   -- single child, its readiness, and its result lease.
   local EasyChatScriptHost = require("game.hgss.src.easychat.EasyChatScriptHost")
   self.easyChatScriptHost = EasyChatScriptHost.new({ runtime = self })
+  -- The one script-owned care child host: the hatch task owns the source
+  -- lifecycle, this host owns the child, its presentation lease and its
+  -- terminal result.
+  local PokemonCareScriptHost = require("game.hgss.src.field.PokemonCareScriptHost")
+  self.pokemonCareHost = PokemonCareScriptHost.new({ runtime = self })
+  -- The one trainer engagement owner: source sight, the two engagement slots,
+  -- their approaches, and the trainer-script queries. Composed before the
+  -- script platform so the standard trainer scene resolves it as its service.
+  local TrainerEncounterCoordinator = require("game.hgss.src.field.TrainerEncounterCoordinator")
+  local function currentPlayerFacing()
+    return self.player
+  end
+  local function currentTrainerMap()
+    return self.session ~= nil and self.session.currentMap or self.runtimeMap
+  end
+  local function sessionTick()
+    return self.session ~= nil and self.session.tick or 0
+  end
+  local function currentTrainerCatalog()
+    return self._trainerCatalog
+  end
+  local function trainerWorldState()
+    local scripts = self.scripts
+    assert(scripts ~= nil, "trainer engagement needs the script platform")
+    return scripts.worldState
+  end
+  local function startTrainerScene(scriptId)
+    if self.scripts == nil then
+      return false
+    end
+    return self.scripts.client:startSceneScript(scriptId, sessionTick()) ~= nil
+  end
+  local function trainerScriptActive()
+    return self.scripts ~= nil and self.scripts.scheduler:foregroundEnvironmentId() ~= nil
+  end
+  local function trainerBattleActive()
+    return self.battleCoordinator ~= nil
+      and (self.battleCoordinator:activeBattle() ~= nil or self.battleCoordinator:hasLaunch())
+  end
+  local function trainerDoublesEligible()
+    return self.monService:countAliveMons() >= 2
+  end
+  -- The source checks trainer sight from the field's own ordinary-input
+  -- arbitration, before new player movement (TryGetSeenByNpcTrainers runs at
+  -- the head of the field input frame). The session owns that arbitration,
+  -- so sight hangs off its one admission seam instead of a parallel list.
+  local function trainerFieldReady()
+    local session = self.session
+    if session == nil then
+      return false
+    end
+    if type(session.admitsTrainerSight) == "function" then
+      return session:admitsTrainerSight()
+    end
+    return false
+  end
+  local function currentTrainerRegion()
+    local map = currentTrainerMap()
+    local region = map ~= nil and map.fieldData ~= nil and map.fieldData.region or nil
+    assert(type(region) == "string", "the live map carries its native region")
+    return region == "KANTO" and "kanto" or "johto"
+  end
+  local function currentTerrainEffects()
+    return self.fieldTerrainEffectController
+  end
+  local function trainerForegroundId()
+    if self.scripts == nil or self.scripts.scheduler == nil then
+      return nil
+    end
+    return self.scripts.scheduler:foregroundEnvironmentId()
+  end
+  self.trainerEncounter = TrainerEncounterCoordinator.new({
+    actors = self.actors,
+    catalog = currentTrainerCatalog,
+    playerOf = currentPlayerFacing,
+    currentMap = currentTrainerMap,
+    world = trainerWorldState,
+    startScene = startTrainerScene,
+    scriptActive = trainerScriptActive,
+    battleActive = trainerBattleActive,
+    doublesEligible = trainerDoublesEligible,
+    fieldReady = trainerFieldReady,
+    region = currentTrainerRegion,
+    effects = currentTerrainEffects,
+    foregroundEnvironmentId = trainerForegroundId,
+  })
+  -- The League ending's transaction owner composes before the script platform:
+  -- the platform forwards it as the injected service behind 163.
+  self:_composeGameClear()
   local scriptComposition = require("game.hgss.src.field.FieldScriptComposition").compose(self, {
     cacheFs = boot.cacheFs,
     layoutMessage = boot.layoutMessage,
@@ -1685,9 +2133,14 @@ function FieldRuntime:_composeFieldServices(boot)
     starterChoice = self.starterChoice,
     partySelection = self.partySelection,
     mart = self.martHost,
+    bank = self.bankHost,
+    athletePoints = self.martService,
     travel = self.fieldTravel,
     fieldMoves = self.partyMenu.fieldMoves,
     monNaming = self.monNaming,
+    pokemonCare = self.pokemonCareHost,
+    npcTrade = self.npcTrade,
+    moveTutor = self.moveTutor,
     followingMon = self.followingMon,
     followerInteractionCatalog = self.followerInteractionCatalog,
     followerReactionTicks = self.followerReactionTicks,
@@ -1703,9 +2156,183 @@ function FieldRuntime:_composeFieldServices(boot)
   scriptComposition.restore()
 end
 
-function FieldRuntime:_processApricornDate()
-  local now = self.localClock:nowLocal()
-  local result = self.martService:processApricornDate({ year = now.year, month = now.month, day = now.day })
+-- The League ending: one transaction owner over the canonical owners it stages
+-- (the world flags, party, statistics, first-clear stamp, recorded history and
+-- travel state) and the one route the host granted the field.
+function FieldRuntime:_composeGameClear()
+  local GameClearCoordinator = require("game.hgss.src.ending.GameClearCoordinator")
+  local HallOfFamePresentation = require("game.hgss.src.ending.HallOfFamePresentation")
+  self.endingPresentation = HallOfFamePresentation.new(nil)
+  local function scriptsWorldState()
+    return assert(self.scripts ~= nil and self.scripts.worldState, "the League ending needs the world store")
+  end
+  local function locate(mapSymbol, localX, localZ, facing)
+    local runtimeMap = assert(self.mapLoader, "the League ending needs the field map loader"):load(mapSymbol)
+    local position = assert(self.mapLoader):globalPosition(mapSymbol, localX, localZ)
+    local mapX, mapZ = FieldCoordinates.fieldToLocal(runtimeMap, position.x, position.z)
+    local surface = closestSurface(runtimeMap, mapX, mapZ, 0)
+    -- The destination checkpoint resolves its own effective weather through
+    -- the existing field/location/weather owner, never the origin map's
+    -- weather and never a hardcoded bedroom literal. Resolution is
+    -- mandatory: a destination without effective weather refuses staging
+    -- instead of committing a durable checkpoint with stale map weather.
+    local renderEnvironment =
+      assert(runtimeMap.renderEnvironment, "the ending destination carries its render environment")
+    local baseWeatherId = assert(renderEnvironment.baseWeatherId, "the ending destination carries its base weather")
+    local weatherId =
+      FieldWeatherResolver.resolve(assert(self.weatherCatalog, "the ending needs its weather catalog"), {
+        mapId = runtimeMap.mapId,
+        baseWeatherId = baseWeatherId,
+        eventState = assert(self.eventState, "the ending needs its event state"),
+        date = self.weatherClock:today(),
+        hasPenalty = self.weatherClock:hasPenalty(),
+      })
+    assert(type(weatherId) == "number", "the ending destination resolves its effective weather")
+    return {
+      mapSymbol = mapSymbol,
+      mapId = runtimeMap.mapId,
+      localX = localX,
+      localZ = localZ,
+      fieldX = position.x,
+      fieldZ = position.z,
+      worldY = surface.worldY,
+      surfaceId = surface.surfaceId,
+      terrainDependencyHash = runtimeMap.terrainDependencyHash,
+      facing = facing,
+      weatherId = weatherId,
+    }
+  end
+  local function nowLocal()
+    local now = assert(self.localClock, "the League ending needs the host clock"):nowLocal()
+    return { year = now.year, month = now.month, day = now.day }
+  end
+  local function detachedMonService(bucket)
+    local function metSection()
+      local currentMap = self.session and self.session.currentMap or self.runtimeMap
+      return assert(currentMap and currentMap.mapSectionNativeId, "a detached party needs the active map section")
+    end
+    return self:_newMonService(
+      bucket,
+      assert(self.playerDataContext, "the party needs its charmap").charmap,
+      metSection,
+      nowLocal
+    )
+  end
+  local function captureEndingCandidate()
+    return assert(self.saveCoordinator, "the ending needs the save coordinator"):captureEndingCandidate()
+  end
+  local function publishEndingRecord(record)
+    return self:_publishEndingRecord(record)
+  end
+  local function setSaveStatus(text)
+    self.saveStatus = text
+  end
+  local function isEndingFlagSet(_, id)
+    return scriptsWorldState():isFlagSet(id)
+  end
+  local function requestEndingAssets(urgency)
+    if self.derivedAssets == nil or type(self.derivedAssets.requestEnding) ~= "function" then
+      return nil
+    end
+    return self.derivedAssets.requestEnding(urgency)
+  end
+  local function loadEndingPresentation()
+    return self:_loadEndingPresentation()
+  end
+  self.gameClear = GameClearCoordinator.new({
+    capture = captureEndingCandidate,
+    publish = publishEndingRecord,
+    setSaveStatus = setSaveStatus,
+    worldState = {
+      isFlagSet = isEndingFlagSet,
+    },
+    monService = self.monService,
+    detachedMonService = detachedMonService,
+    date = nowLocal,
+    locate = locate,
+    -- The ending's own presentation admits the generated bundle on demand
+    -- and retries until it is ready; congratulations and the roll hold
+    -- their phases meanwhile instead of playing with no surfaces.
+    -- Headless compositions (no display owner) advance on bundle readiness
+    -- alone: the coordinator still validates the bundle, but the state
+    -- never waits for a GPU/icon receipt without a surface.
+    headless = not self.presentation,
+    presentation = self.endingPresentation,
+    requestAssets = requestEndingAssets,
+    loadPresentation = loadEndingPresentation,
+    audio = self.audio or (self.scriptHosts and self.scriptHosts.audio),
+  })
+end
+
+-- Admit the generated ending bundle into one presentation owner through the
+-- one feature-local preparation path the PC showcase shares: the semantic
+-- ending demand's terminal receipt first, then bundle validation plus every
+-- published image the presented phase draws. Pending stays pending with no
+-- failure; a terminal demand failure, a malformed bundle, or a missing image
+-- attributes its failure. Ready is published only after validation and the
+-- actually required draw resources are admitted; a failure publishes no
+-- partial readiness. The terminal receipt is kept: callers must not retry a
+-- known failed demand as if it were a cold cache.
+---@param presentation table<string, unknown>|nil the presentation owner to prepare
+---@return table<string, unknown>|nil presentation
+---@return string? failure terminal preparation failure, nil while pending or ready
+function FieldRuntime:_prepareEndingPresentation(presentation)
+  if presentation == nil then
+    return nil, nil
+  end
+  local EndingPresentationLoader = require("game.hgss.src.ending.EndingPresentationLoader")
+  local requestEnding
+  if self.derivedAssets ~= nil and type(self.derivedAssets.requestEnding) == "function" then
+    requestEnding = self.derivedAssets.requestEnding
+  end
+  return EndingPresentationLoader.prepare(presentation, {
+    cacheFs = self.cacheFs,
+    requestEnding = requestEnding,
+    requiredSections = EndingPresentationLoader.ENDING_SECTIONS,
+  })
+end
+
+-- Admit the generated ending bundle into the ending's own presentation owner.
+---@return string? failure terminal preparation failure, nil while pending or ready
+function FieldRuntime:_loadEndingPresentation()
+  local _, failure = self:_prepareEndingPresentation(self.endingPresentation)
+  return failure
+end
+
+-- Publish the ending's one candidate: the same record identity the ordinary
+-- save path uses, first publication when nothing is catalog-visible yet.
+---@param record table<string, unknown>
+---@return boolean
+function FieldRuntime:_publishEndingRecord(record)
+  local Errors = require("libs.errors.src.Errors")
+  local GameSaveErrors = require("libs.hgss.src.save.GameSaveErrors")
+  local store = assert(self.saveStore, "the League ending needs its save store")
+  if self.savePublished then
+    store:save(record)
+    return true
+  end
+  local ok, err = pcall(store.publishFirst, store, record)
+  if ok then
+    self.savePublished = true
+    return true
+  end
+  if Errors.is(err) and err.code == GameSaveErrors.GAME_SAVE_ALREADY_PUBLISHED then
+    store:save(record)
+    self.savePublished = true
+    return true
+  end
+  error(err, 0)
+end
+
+-- The Apricorn date pass behind FieldSystem_RegrowApricornTrees: the mart
+-- service owns the saved day and the harvested mask, and the field clears the
+-- daily ball-making flag and republishes the presented trees on the day the
+-- owner actually regrows. The daily dispatcher calls it at the source's own
+-- position in the day order, and boot calls it once so a fresh bucket carries
+-- its current day without regrowing anything.
+---@param date { year: integer, month: integer, day: integer }
+function FieldRuntime:_processApricornDate(date)
+  local result = self.martService:processApricornDate(date)
   if result.advanced then
     self.eventState:clearFlag(FieldScriptSymbols.flagsByName.FLAG_DAILY_KURT_MAKING_BALLS)
     local treePresentation = self.apricornTreePresentation
@@ -1975,6 +2602,9 @@ function FieldRuntime:_startFieldSession(boot)
     local itemKey = self.bagService:registeredItems()[slot]
     return itemKey ~= nil and self:useKeyItem(itemKey, true)
   end
+  local function publishRoamerConnection(sourceMapId, destinationMapId)
+    self:publishRoamerTransition("connection", sourceMapId, destinationMapId)
+  end
   self.session = FieldSession.new({
     versionId = self.versionId,
     currentMap = self.runtimeMap,
@@ -1995,6 +2625,7 @@ function FieldRuntime:_startFieldSession(boot)
     starterChoice = self.starterChoice,
     partySelection = self.partySelection,
     martHost = self.martHost,
+    bankHost = self.bankHost,
     kurtBoxHost = self.kurtBoxHost,
     registeredItemUse = useRegisteredItem,
     fieldMoves = self.partyMenu.fieldMoves,
@@ -2021,20 +2652,39 @@ function FieldRuntime:_startFieldSession(boot)
     incomingCalls = assert(self.incomingCalls, "the field session routes the ambient phone opportunity"),
     pokegearApplications = self.pokegear and self.pokegear.scriptHost or nil,
     easyChatScriptHost = self.easyChatScriptHost,
+    pokemonCare = self.pokemonCareHost,
     enterMapActors = enterMapActors,
     autoAcknowledgePresentation = not self.presentation,
     terrainEffects = self.fieldTerrainEffectController,
     playerAvatar = self.playerAvatar,
     progression = PlayerProgression.new(self.playerData.profile),
     partyKnowsMove = partyKnowsMove,
+    gymMechanism = self.gymMechanism,
+    roamerTransitions = {
+      connection = publishRoamerConnection,
+    },
   })
-
+  -- New-sight admission rides the session's single ordinary-input arbiter,
+  -- immediately after a refused on-frame script (FieldInput_Process order).
+  -- Approach advancement stays here in the outer fixed loop; only admission
+  -- moves into the session so a simultaneously eligible script keeps the tick.
+  if self.trainerEncounter ~= nil and type(self.session.setTrainerSightClaim) == "function" then
+    local coordinator = assert(self.trainerEncounter, "the trainer coordinator owns sight admission")
+    self.session:setTrainerSightClaim(function()
+      return coordinator:tryEngage()
+    end)
+  end
+  -- Native trainer sight runs inside the session's authoritative ordinary-input
   if boot.loadedGame and boot.loadedGame.weatherId ~= nil then
     self:_setLiveWeather(self.runtimeMap, boot.loadedGame.weatherId)
   else
     self:_applyEffectiveWeather(self.runtimeMap)
   end
-  self.session:beginMapEntry()
+  -- A restored game opens the field on its saved map: the source loads that map
+  -- with INIT_SCRIPT_ON_LOAD and INIT_SCRIPT_ON_RESUME and reaches
+  -- INIT_SCRIPT_ON_TRANSITION only through a warp, so a Continue never re-runs
+  -- the map's transition scripts.
+  self.session:beginMapEntry(boot.loadedGame ~= nil and "load" or "full")
   self.playTime = boot.loadedGame and PlayTime.new(boot.loadedGame.playTimeSeconds) or self.game.playTime
   assert(self.playTime and self.playTime.start and self.playTime.advance, "game play time is required")
   self.playTime:start()
@@ -2069,6 +2719,8 @@ function FieldRuntime.new(game, options)
     cacheFs = options.cacheFs,
     saveStore = options.saveStore,
     savePublished = false,
+    returnToMainMenu = options.returnToMainMenu,
+    endingPresentation = nil,
     localClock = options.localClock or LocalClock.system(),
     weatherClock = options.weatherClock,
     presentationOverrides = options.presentationOverrides,
@@ -2214,20 +2866,72 @@ function FieldRuntime:update(dt)
     if self.pokemonCenterHeal then
       self.pokemonCenterHeal:updateFixed()
     end
-    self:_processApricornDate()
+    -- The mechanism's presented source props advance their own clip clocks on
+    -- the same fixed tick, and the one gameplay mechanism the field drives
+    -- without a script - the Blackthorn platform action - advances here too;
+    -- gameplay state is untouched by the presentation half.
+    if self.gymMechanism then
+      self.gymMechanism:updatePresentation()
+      self.gymMechanism:updateFixed()
+    end
+    if self.rocketHideoutEffects then
+      self.rocketHideoutEffects:updatePresentation()
+    end
+    if self.legendEventScene then
+      self.legendEventScene:updatePresentation()
+    end
     -- The transient banner advances one fixed tick before the session so a
     -- request created during this tick keeps its initial source displacement
     -- until the next tick, even while a transition holds input.
     if self.mapNameBanner then
       self.mapNameBanner:updateFixed()
     end
+    -- Advancing an already engaged approach rides the outer fixed loop.
+    -- New-sight admission rides the session's ordinary-input arbiter after
+    -- a refused on-frame script, so the coordinator never preempts a
+    -- simultaneously eligible map script. The gate still borrows the
+    -- session's exact ordinary-input admission decision.
+    if self.trainerEncounter then
+      self.trainerEncounter:updateFixed()
+    end
     -- The shortcut cluster slides out while the start menu is open and
     -- whenever a cutscene, dialogue, or other modal holds the field.
     if self.shortcutSlide then
       self.shortcutSlide:updateFixed(self.applicationHost:isActive() or not self.session:isRoamingFree())
     end
-    self.session:updateFixed()
+    local inputSnapshot = self.input:snapshot()
+    self.session:updateFixed(inputSnapshot)
     self.fishingHost:updateFixed()
+    -- The League ending owns the field from 163 until it published and rolled
+    -- the source credits: it is one blocking application, so it acquires the
+    -- field's modal input lane and advances on this same fixed tick from that
+    -- lane's canonical edges. A completed ending releases the suspended source
+    -- script before it could resume, then hands the host its main-menu route.
+    if self.gameClear ~= nil and self.gameClear:isActive() then
+      if not self._endingUi then
+        self.input:beginUi(self.session.tick + 1)
+        self._endingUi = true
+      end
+      -- The full phase receipt admits in FieldState before this fixed tick
+      -- (images, text, icons, party names); the state holds its clock on
+      -- the draw receipt so catch-up ticks cannot run ahead of the
+      -- surface. Headless compositions without a presentation owner keep
+      -- the explicit headless timeline via GameClearState.
+      local endingStatus = self.gameClear:updateFixed({
+        actionPressed = inputSnapshot.actionPressed == true,
+        cancelPressed = inputSnapshot.cancelPressed == true,
+        menuPressed = inputSnapshot.menuPressed == true,
+        uiEvents = self.input:uiSnapshot(self.session.tick + 1),
+      })
+      if endingStatus == "complete" then
+        self:_finishLeagueEnding()
+      end
+    elseif self._endingUi then
+      -- The ending closed without completing (the application exited): its
+      -- modal lifetime ends with it.
+      self.input:clearUi()
+      self._endingUi = false
+    end
     if self.hoOhAppearanceScene then
       self.hoOhAppearanceScene:updateFixed()
     end
@@ -2237,6 +2941,7 @@ function FieldRuntime:update(dt)
     -- launch (and its input/foreground hold) synchronously, so the next
     -- tick in this same update already sees the held field.
     self:_consumeCommittedStep()
+    self:_settleEggHatchClaim()
     -- The follower reconciles once per fixed tick, after player and
     -- transition commits inside the session update and before the next
     -- tick's actor finalization and draw reads. The follower transition
@@ -2400,7 +3105,9 @@ end
 -- Samples the host-local civil clock into the incoming-call owner once
 -- per field update, never from rendering or the displayed clock. The
 -- sample pauses while a higher-priority owner holds the field, matching
--- the source advancement that only runs without a field task.
+-- the source advancement that only runs without a field task. The one
+-- returned observation then drives the field's ordered daily handlers, so a
+-- day advances exactly once and a retired report is never replayed.
 function FieldRuntime:_pumpIncomingClock()
   local calls = self.incomingCalls
   local session = self.session
@@ -2436,19 +3143,13 @@ function FieldRuntime:_pumpIncomingClock()
       return
     end
   end
-  local report = calls:onFieldClock(self.localClock:nowLocal())
+  local sample = self.localClock:nowLocal()
+  local report = calls:onFieldClock(sample)
   if type(report) ~= "table" then
     return
   end
-  -- The Route16 daily word gate clears on a positive civil-day advance
-  -- only: same-day reloads preserve the use, and backward adjustments
-  -- never reopen the gate. Learned words are never cleared.
-  if report.backward ~= true and type(report.dayAdvance) == "number" and report.dayAdvance > 0 then
-    local world = self.scripts ~= nil and self.scripts.worldState or nil
-    if world ~= nil then
-      world:clearFlag(FieldScriptSymbols.flagsByName.FLAG_UNK_ABA)
-    end
-  end
+  local FieldDailyEvents = require("game.hgss.src.field.FieldDailyEvents")
+  FieldDailyEvents.apply(self, sample, report)
 end
 
 -- Every semantic-input entry point below needs the same live-input guard;
@@ -2458,16 +3159,22 @@ local function requireLiveInput(self)
   return assert(self.input, "field runtime is disposed")
 end
 
+-- A menu direction names the same physical edge as the field direction it
+-- maps to: the input owner feeds both lanes from one press, exactly like a
+-- keyboard or stick host does, so a host driving semantic input may name
+-- either vocabulary.
+local RUNTIME_MENU_DIRECTIONS = { up = "north", down = "south", left = "west", right = "east" }
+
 -- Semantic input keeps the non-rendering runtime independent of keyboard and
 -- gamepad event translation. Hosts drive these edges directly.
 ---@param direction string
 function FieldRuntime:press(direction)
-  requireLiveInput(self):press(direction)
+  requireLiveInput(self):press(RUNTIME_MENU_DIRECTIONS[direction] or direction)
 end
 
 ---@param direction string
 function FieldRuntime:release(direction)
-  requireLiveInput(self):release(direction)
+  requireLiveInput(self):release(RUNTIME_MENU_DIRECTIONS[direction] or direction)
 end
 
 function FieldRuntime:pressAction()
@@ -2580,6 +3287,55 @@ function FieldRuntime:unbindEasyChatPreparation(binding)
   if current ~= nil and current.id == binding then
     self._easyChatPreparation = nil
   end
+end
+
+-- Installs the care presentation factory for the presented lifetime: the
+-- gameplay host resolves it per application because presentation resources
+-- postdate the runtime. A headless composition installs nothing, so the scene
+-- runs its source frames with no renderer.
+---@param acquire fun(request: table<string, unknown>): table<string, unknown>
+---@return integer binding identity for the presented lifetime
+function FieldRuntime:bindPokemonCarePresentation(acquire)
+  assert(type(acquire) == "function", "care presentation binding requires its acquire function")
+  assert(self._pokemonCarePresentation == nil, "one care presentation binding owns the presented lifetime")
+  self._pokemonCareBindingId = (self._pokemonCareBindingId or 0) + 1
+  self._pokemonCarePresentation = { id = self._pokemonCareBindingId, acquire = acquire }
+  return self._pokemonCareBindingId
+end
+
+-- Removes only the matching binding: a stale unbind never drops a replacement
+-- owner.
+---@param binding integer binding identity from bindPokemonCarePresentation
+function FieldRuntime:unbindPokemonCarePresentation(binding)
+  local current = self._pokemonCarePresentation
+  if current ~= nil and current.id == binding then
+    self._pokemonCarePresentation = nil
+  end
+end
+
+-- Acquires one care presentation lease through the installed binding, or nil
+-- when this composition presents nothing.
+---@param request table<string, unknown> care application request
+---@return table<string, unknown>? presentation lease
+function FieldRuntime:acquirePokemonCarePresentation(request)
+  local binding = self._pokemonCarePresentation
+  if binding == nil then
+    return nil
+  end
+  return binding.acquire(request)
+end
+
+-- Acquires one summary preparation lease through the installed binding, or
+-- nil when this composition presents nothing. The script-owned Summary and
+-- reminder children resolve their presentation through the same owner the
+-- menus use, so no second summary family is realized.
+---@return table<string, unknown>? presentation lease
+function FieldRuntime:acquireSummaryPreparation()
+  local binding = self._summaryPreparation
+  if binding == nil then
+    return nil
+  end
+  return binding.acquire()
 end
 
 -- Installs the Mail stationery preparation factory for the presented
@@ -2907,6 +3663,36 @@ function FieldRuntime:_captureManualSaveFromMenu()
   return assert(self.saveCoordinator, "field runtime has no save coordinator"):captureManual()
 end
 
+-- The completed League ending: the published save is durable, the suspended
+-- source script must never resume its own tail (the native path resets the
+-- system instead), so the ending releases that environment, the ending's own
+-- leases, and only then hands the host its main-menu route. The field is
+-- disposed by that route's own state transition, never here.
+function FieldRuntime:_finishLeagueEnding()
+  if self._endingUi then
+    self.input:clearUi()
+    self._endingUi = false
+  end
+  local coordinator = assert(self.gameClear, "a completed ending owns its coordinator")
+  local scheduler = self.session ~= nil and self.session.scriptScheduler or nil
+  if scheduler ~= nil then
+    local environmentId = scheduler:foregroundEnvironmentId()
+    if environmentId ~= nil then
+      scheduler:cancelEnvironment(environmentId, "the League ending completed")
+    end
+  end
+  coordinator:finish()
+  local presentation = self.endingPresentation
+  if presentation ~= nil then
+    presentation:dispose()
+    self.endingPresentation = nil
+  end
+  local route = self.returnToMainMenu
+  if route ~= nil then
+    route()
+  end
+end
+
 -- Composes the one authoritative dex owner before the mon service: the
 -- generated catalog loads from the already-ready data scope, then Continue
 -- restores the nested bucket (even when absent) with story flag 107 and
@@ -2997,7 +3783,8 @@ end
 ---@param loadedGame table<string, unknown>?
 ---@param monRoot table<string, unknown>
 ---@param world table<string, unknown>
-function FieldRuntime:_composeBattleState(loadedGame, monRoot, world)
+---@param compiledEncounters table<string, unknown> the compiled encounter catalog
+function FieldRuntime:_composeBattleState(loadedGame, monRoot, world, compiledEncounters)
   local HgssRoamerState = require("libs.hgss.src.encounters.HgssRoamerState")
   local speciesRefs = {}
   for key in pairs(assert(monRoot.species, "mon catalog root carries its species")) do
@@ -3007,14 +3794,28 @@ function FieldRuntime:_composeBattleState(loadedGame, monRoot, world)
   for mapId in pairs(assert(world.byId, "world catalog carries its map index")) do
     mapRefs[mapId] = true
   end
+  local mapIdBySymbol = assert(world.bySymbol, "world catalog carries its symbol index")
+  assert(
+    type(compiledEncounters) == "table" and type(compiledEncounters.roamers) == "table",
+    "the compiled encounter catalog carries its roamer graph"
+  )
+  local roamerData = compiledEncounters.roamers --[[@as table<string, unknown>]]
+  local refs = { species = speciesRefs, maps = mapRefs, mapIdBySymbol = mapIdBySymbol }
   if loadedGame ~= nil and loadedGame.encounters ~= nil then
-    self.roamerState = HgssRoamerState.restore(loadedGame.encounters, { species = speciesRefs, maps = mapRefs })
+    self.roamerState = HgssRoamerState.restore(loadedGame.encounters, refs, roamerData)
   else
-    self.roamerState = HgssRoamerState.new({ records = {}, species = speciesRefs, maps = mapRefs })
+    self.roamerState = HgssRoamerState.new({
+      records = {},
+      species = speciesRefs,
+      maps = mapRefs,
+      native = roamerData,
+      mapIdBySymbol = mapIdBySymbol,
+    })
   end
   self.battleCoordinator = FieldBattleCoordinator.new(self)
   self.pendingEncounterId = nil
   self.pendingEncounter = nil
+  self.pendingWarpForm = nil
   -- The narrow battle host for script battle tasks: launch, status, and
   -- result reads delegate to the runtime's battle face. The adapter (not
   -- the whole runtime) is what scheduler services carry.
@@ -3044,8 +3845,53 @@ end
 -- runtime holds the state as a required owner; the draw pair and calendar
 -- are transient adapters released at field shutdown. Field samples reach
 -- the calendar through explicit observations, never through polling here.
----@param loadedGame table<string, unknown>?
----@param cacheFs table<string, unknown> CacheFs-shaped
+-- The Mom bank: the transient savings window whose two balances are the
+-- script's own view of the saved wallet and Mom's savings, and the one
+-- transfer host behind the source amount screen. Both borrow the canonical
+-- profile and phone state; neither stores a balance.
+function FieldRuntime:_composeBank()
+  local FieldSavingsBox = require("game.hgss.src.field.FieldSavingsBox")
+  local BankScreenState = require("game.hgss.src.bank.BankScreenState")
+  local BankTransactionHost = require("game.hgss.src.bank.BankTransactionHost")
+  self.savingsBox = FieldSavingsBox.new({
+    profile = self.playerData.profile,
+    pokegearState = self.pokegearState,
+    messages = self.messageProvider,
+  })
+  -- The generated keypad presentation loads on the first transfer only: a
+  -- field that never talks to Mom never reads the bank family, and a cold
+  -- family fails the transfer (closing the screen) instead of painting art
+  -- that does not exist.
+  local function measureDisplay()
+    return self.presentationDisplay
+  end
+  local function createInterface()
+    local BankCache = require("libs.assets.src.BankCache")
+    local cacheFs = assert(self.cacheFs, "the bank presentation needs the version cache")
+    local BankInterface = require("game.hgss.src.bank.BankInterface")
+    return BankInterface.new({
+      manifest = BankCache.loadManifest(cacheFs),
+      measureDisplay = measureDisplay,
+    })
+  end
+  local function createScreen(maxAmount)
+    return BankScreenState.new(maxAmount)
+  end
+  local function clearBankUi()
+    self.input:clearUi()
+  end
+  self.bankHost = BankTransactionHost.new({
+    profile = self.playerData.profile,
+    pokegearState = self.pokegearState,
+    savingsBox = self.savingsBox,
+    createScreen = createScreen,
+    createInterface = createInterface,
+    clearUi = clearBankUi,
+  })
+end
+
+---@param loadedGame table<string, unknown>? the restored companion bucket's game record
+---@param cacheFs table<string, unknown> the version cache reader
 function FieldRuntime:_composePokegear(loadedGame, cacheFs)
   local PokegearState = require("libs.hgss.src.save.PokegearState")
   local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
@@ -3669,7 +4515,25 @@ function FieldRuntime:_composePokegearFeature(boot)
     messages = phoneGreetingRefs(catalog, self.messageProvider, self.playerData.profile, self.fontDef, self),
   })
   self.pokegear = bundle
+  self.pokegearApplications = assert(bundle.scriptHost, "companion feature carries its script host")
   self.incomingCalls = assert(bundle.incoming, "companion feature carries its incoming owner")
+end
+
+-- One compiled phone-trigger key by its source slot: slot 5 is the Day-Care
+-- call the committed-step check raises when it produces an egg, and slot 0 the
+-- call the hatched original gift raises.
+---@param slot integer
+---@return string
+function FieldRuntime:_pokegearTriggerKey(slot)
+  local catalog = assert(self.pokegearCatalog, "the Day Care needs the companion trigger catalog")
+  local key = nil
+  for _, trigger in ipairs(assert(catalog.callTriggers, "the companion catalog carries its call triggers")) do
+    if trigger.slot == slot then
+      key = trigger.key
+    end
+  end
+  assert(type(key) == "string" and key ~= "", "the companion catalog carries phone trigger " .. tostring(slot))
+  return key
 end
 
 -- The companion seed boundary: the validated trainer identity when the
@@ -3713,6 +4577,20 @@ function FieldRuntime:buildBattleScenario(request)
   assert(type(request) == "table" and type(request.kind) == "string", "scenario builds need their request")
   local scenario = self:_buildBattleScenarioFragment(request)
   local followMonSlot = self:_launchFollowMonSlot()
+  local payload = request.payload
+  local selector = type(payload) == "table" and (payload --[[@as table<string, unknown>]]).followSlot or nil
+  if
+    type(selector) == "number"
+    and selector ~= 0
+    and (payload --[[@as table<string, unknown>]]).partner == nil
+  then
+    -- src/encounter.c::SetupAndStartTrainerBattle: a deliberate send-out
+    -- selector names the follower's own party slot for the position the
+    -- battle type selects (the single player position). A multi battle names
+    -- the ally position instead, which never shares the player's roster here,
+    -- so only the single-opponent branch rewrites the player's own send-out.
+    followMonSlot = 0
+  end
   if type(followMonSlot) == "number" then
     scenario.followMonSlot = followMonSlot
   end
@@ -3775,7 +4653,7 @@ function FieldRuntime:_buildBattleScenarioFragment(request)
     -- encounter. Prepared encounters already carry full records and skip
     -- this; without the composed catalogs the descriptor rides through
     -- untouched and fails loudly only if it ever settles, as before.
-    if type(payload.species) == "string" then
+    if type(payload.species) == "string" or type(payload.species) == "number" then
       local grown = self:_materializeDescriptorFoe(payload --[[@as table<string, unknown>]])
       if grown ~= nil then
         local staged = {}
@@ -3862,24 +4740,61 @@ function FieldRuntime:_wildMetContext()
   }
 end
 
+-- The field Pokémon picture window behind Screen 452/453: one borrowed
+-- generated portrait family, the mon catalog that resolves a source species
+-- number, and the one dex owner that records the shown species as seen.
+---@param cacheFs CacheFs
+function FieldRuntime:_composeMonPictureWindow(cacheFs)
+  local MonAssetSchema = require("libs.assets.src.MonAssetSchema")
+  local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
+  local portraits = assert(
+    cacheFs:loadLua(MonCache.portraitManifestPath()),
+    "the field picture window requires the generated portrait manifest"
+  )
+  assert(MonAssetSchema.isValidPortraitManifest(portraits), "the portrait manifest satisfies its current schema")
+  local catalog = assert(self.monCatalog, "the picture window resolves source species through the mon catalog")
+  local dex = assert(self.dexKnowledge, "the picture window publishes sightings through the dex owner")
+  local function markSeen(species)
+    local receipt = dex:prepareChanges({ seen = { species } })
+    if receipt.isCurrent() ~= true then
+      return false
+    end
+    receipt.publish()
+    return true
+  end
+  local function speciesKeyByNativeId(nativeId)
+    return catalog:speciesKeyByNativeId(nativeId)
+  end
+  self.monPicture = FieldMonPictureWindow.new({
+    portraits = portraits,
+    speciesKeyByNativeId = speciesKeyByNativeId,
+    markSeen = markSeen,
+  })
+end
+
 -- Materializes one bare species/level foe into a full mon record through
 -- the existing wild factory, drawing identity on the world stream exactly
--- like a scripted static encounter. Nil unless every composed catalog and
--- the world generator are present; production always carries them.
----@param payload table<string, unknown> wild launch payload naming its species and level
----@return table<string, unknown>? full foe record, nil when uncomposable
-function FieldRuntime:_materializeDescriptorFoe(payload)
+-- like a scripted static encounter. The authored species rides either as its
+-- catalog key or as the source's own native species number (ScriptGetVar reads
+-- a literal species id), which the mon catalog maps to that key. Nil unless
+-- every composed catalog and the world generator are present; production always
+-- carries them.
+---@return table<string, unknown>? factory, table<string, unknown>? stream, table<string, unknown>? profile
+function FieldRuntime:_staticWildKit()
   local catalog = self.monCatalog
   local items = self.itemCatalog
   local cacheFs = self.cacheFs
   if catalog == nil or items == nil or cacheFs == nil or self.monLanguage == nil then
     return nil
   end
-  if type(payload.level) ~= "number" then
-    return nil
-  end
   local scripts = self.scripts
   if scripts == nil or scripts.worldState == nil or scripts.worldState.rng == nil then
+    return nil
+  end
+  local profile = self.playerData ~= nil and self.playerData.profile or nil
+  local session = self.session
+  local sessionMap = session ~= nil and session.currentMap or nil
+  if sessionMap == nil or type(profile) ~= "table" then
     return nil
   end
   local WildMonFactory = require("libs.hgss.src.encounters.WildMonFactory")
@@ -3897,22 +4812,44 @@ function FieldRuntime:_materializeDescriptorFoe(payload)
   local function drawWorldU16(_, _, _)
     return worldRng:nextRaw() % 65536
   end
-  local stream = {
-    nextU16 = drawWorldU16,
-  }
-  local session = self.session
-  local sessionMap = session ~= nil and session.currentMap or nil
-  local profile = self.playerData ~= nil and self.playerData.profile or nil
-  if sessionMap == nil or type(profile) ~= "table" then
+  return factory, { nextU16 = drawWorldU16 }, profile
+end
+
+---@param payload table<string, unknown> wild launch payload naming its species and level
+---@return table<string, unknown>? full foe record, nil when uncomposable
+function FieldRuntime:_materializeDescriptorFoe(payload)
+  if type(payload.level) ~= "number" then
+    return nil
+  end
+  local catalog = assert(self.monCatalog, "the wild factory requires the composed mon catalog")
+  local species = payload.species
+  if type(species) == "number" then
+    species = catalog:speciesKeyByNativeId(species)
+    if type(species) ~= "string" then
+      return nil
+    end
+  end
+  if type(species) ~= "string" then
+    return nil
+  end
+  local factory, stream, profile = self:_staticWildKit()
+  if factory == nil then
     return nil
   end
   local met = self:_wildMetContext()
-  return factory:createStatic(payload.species --[[@as string]], payload.level --[[@as integer]], stream, {
+  -- The source wild-battle operand selects the forced shiny identity, and the
+  -- fateful launch marks the created foe. Both are authored launch facts, not
+  -- presentation choices.
+  local args = payload.args
+  local forcedShiny = type(args) == "table" and args[1] == 1
+  return factory:createStatic(species, payload.level --[[@as integer]], stream, {
     profile = profile,
     ball = "POKE_BALL",
     location = met.location,
     terrain = met.terrain,
     date = met.date,
+    forcedShiny = forcedShiny,
+    fateful = payload.fateful == true,
   })
 end
 
@@ -3939,13 +4876,28 @@ end
 -- materializer into detached bundles retaining the native identity, class,
 -- ordered party, and controller metadata. Unknown identities fail before
 -- any battle publishes; nothing here invents a party.
+--
+-- The payload's two opponent identities follow
+-- src/encounter.c::SetupAndStartTrainerBattle: a second identity naming a
+-- different trainer fields two opponents, the same identity fields the native
+-- one-trainer double, and no second identity keeps the single-opponent battle.
 ---@param payload table<string, unknown>
 ---@return table<string, unknown> scenario-ready trainer payload
 function FieldRuntime:_trainerPayload(payload)
   assert(type(payload) == "table", "trainer launches carry their payload")
   local source = payload.trainers
   if source == nil then
-    source = { { id = payload.trainer, party = payload.party } }
+    local second = payload.trainer2
+    local doubles = type(second) == "number" and second ~= 0
+    if doubles and second == payload.trainer then
+      -- One native trainer on both opponent slots: a marked single entry,
+      -- never two generated copies of the same party.
+      source = { { id = payload.trainer, party = payload.party, doubleBattle = true } }
+    elseif doubles then
+      source = { { id = payload.trainer, party = payload.party }, { id = second } }
+    else
+      source = { { id = payload.trainer, party = payload.party } }
+    end
   end
   assert(type(source) == "table" and #source > 0, "trainer battles field at least one trainer")
   local factory = assert(self._trainerFactory, "trainer launches require their composed trainer materializer")
@@ -3998,15 +4950,37 @@ function FieldRuntime:_trainerPayload(payload)
         prizeMoney = bundle.prizeMoney,
         aiPasses = bundle.aiPasses,
         items = bundle.items,
-        doubleBattle = bundle.doubleBattle,
+        -- The launch's own double mark (one trainer on both opponent slots)
+        -- survives beside the trainer record's own mark.
+        doubleBattle = item.doubleBattle == true or bundle.doubleBattle,
       }
     end
+  end
+  local partner = nil
+  local partnerId = payload.partner
+  if type(partnerId) == "number" and partnerId ~= 0 then
+    local bundle = factory:build({
+      trainerKey = partnerId,
+      rivalName = rivalName,
+      storyVariant = payload.storyVariant,
+      rng = stream,
+    })
+    partner = {
+      id = partnerId,
+      class = bundle.trainerClass,
+      name = bundle.name,
+      party = bundle.mons,
+      partyLevels = bundle.partyLevels,
+      aiPasses = bundle.aiPasses,
+      items = bundle.items,
+    }
   end
   return {
     attemptId = payload.attemptId,
     id = payload.id,
     format = payload.format,
     trainers = resolved,
+    partner = partner,
     inventories = payload.inventories,
     environment = payload.environment,
     formatState = payload.formatState,
@@ -4033,7 +5007,7 @@ end
 ---@param launch table<string, unknown>? the active field launch, when present
 ---@param battle table<string, unknown> the matching live battle
 ---@param status table<string, unknown> terminal battle status
----@return { result: string, sourceResult: integer, receipt: table<string, unknown>, successful: boolean }
+---@return { result: string, sourceResult: integer, nativeOutcome: integer, receipt: table<string, unknown>, successful: boolean }
 function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
   assert(self.battleCoordinator:activeBattle() == battle, "only the owned battle can settle its field launch")
   assert(status.phase == "complete", "only a complete battle can be accepted")
@@ -4041,14 +5015,36 @@ function FieldRuntime:acceptCommittedBattleStatus(launch, battle, status)
   assert(type(receipt) == "table" and receipt.committed == true, "battle completed without a committed outcome receipt")
   local result = assert(status.result, "committed battle status requires its result")
   local sourceResult = assert(status.sourceResult, "committed battle status requires its source result")
+  local nativeOutcome = assert(status.nativeOutcome, "committed battle status requires its native outcome code")
   if launch ~= nil then
     launch.result = result
     launch.sourceResult = sourceResult
+    launch.nativeOutcome = nativeOutcome
+    -- The committed consequence plan rides the launch record so the
+    -- settled battle publishes one observable receipt.
+    launch.rewards = receipt.rewards
     self.battleCoordinator:adoptCommittedPlayerMoney(launch, receipt)
   end
+  -- A committed roaming battle publishes its lifecycle word in this same
+  -- publication step: 0 while roaming, 1 caught and 2 defeated. A rejected or stale
+  -- outcome never returns a receipt, so it reaches no variable and leaves the
+  -- stored record on its last known-good state.
+  local settledRoamer = receipt.roamer
+  if type(settledRoamer) == "table" then
+    self:_publishRoamerStatus(settledRoamer --[[@as table<string, unknown>]])
+  end
+  -- The native post-wild-battle step relocates active slots standing on the
+  -- player's current map, before reveal and before a new field capture is
+  -- possible. A roaming battle always relocates its co-located peers; an
+  -- ordinary wild battle takes the source 30% gate. Trainer battles never
+  -- move roamers. Exactly one relocation runs per accepted battle: the
+  -- lifecycle disposes the battle after this step, so duplicate receipt
+  -- polls cannot move twice.
+  self:_relocateRoamersAfterBattle(launch, receipt)
   return {
     result = result,
     sourceResult = sourceResult,
+    nativeOutcome = nativeOutcome,
     receipt = receipt,
     successful = result ~= "loss" and result ~= "draw",
   }
@@ -4078,6 +5074,183 @@ end
 
 function FieldRuntime:cancelPendingEncounter()
   return self.battleCoordinator:cancelPendingEncounter()
+end
+
+-- The one roamer transition publication: the source records the arrival
+-- and the map the player left, then connects a connection entry's roamer
+-- movement, randomizes every active roamer on the explicit fly warp, and
+-- moves nothing on an ordinary warp. The world random stream is the one
+-- shared generator. Called only from a committed transition, so a failed
+-- or abandoned transition mutates nothing.
+---@param form string connection, ordinary or fly
+---@param sourceMapId integer the map the player left
+---@param destinationMapId integer the map the player entered
+function FieldRuntime:publishRoamerTransition(form, sourceMapId, destinationMapId)
+  local roamers = self.roamerState
+  if type(roamers) ~= "table" then
+    return
+  end
+  local scripts = self.scripts
+  local rng = scripts ~= nil and scripts.worldState ~= nil and scripts.worldState.rng or nil
+  assert(type(rng) == "table", "roamer transitions draw from the world random stream")
+  roamers:notePlayerLocation(form, destinationMapId, sourceMapId)
+  if form == "connection" then
+    roamers:updateOnConnectionEntry(rng)
+  elseif form == "fly" or form == "teleport" then
+    roamers:randomizeLocations(rng)
+  end
+end
+
+-- The source status word per roamer lifecycle
+-- (field_roamer.c::VAR_ROAMER_*_STATUS): a roaming slot reads 0, a captured
+-- one 1 and a defeated one 2. The same publication that records the slot
+-- writes its word, so a script reading the word sees its own committed state.
+local ROAMER_STATUS_BY_LIFECYCLE = { roaming = 0, caught = 1, defeated = 2 }
+
+-- The source variable identity of one roamer lifecycle word, resolved through
+-- the compiled field symbols by the slot's own species. Only the four source
+-- slots own a word: a custom roamer species answers nil.
+---@param species string the roamer's species key
+---@return integer? the source lifecycle variable, nil without one
+local function roamerStatusVariable(species)
+  local id = FieldScriptSymbols.variablesByName["VAR_ROAMER_" .. species .. "_STATUS"]
+  if type(id) ~= "number" then
+    return nil
+  end
+  return id --[[@as integer]]
+end
+
+-- Publishes one roamer's lifecycle word through the script world. Called from
+-- the same step that commits the record, so no second publication exists.
+-- Only the native slot that owns a source lifecycle word publishes it:
+-- custom records of the same species leave the retail variable untouched.
+---@param record table<string, unknown> the committed roamer record
+function FieldRuntime:_publishRoamerStatus(record)
+  local native = record.native
+  if type(native) ~= "table" or type(native.slot) ~= "number" then
+    return
+  end
+  local species = assert(record.mon.species, "roamer records carry their species")
+  assert(type(species) == "string", "roamer species are catalog keys")
+  local status = assert(ROAMER_STATUS_BY_LIFECYCLE[assert(record.lifecycle)], "roamer records carry a known lifecycle")
+  -- Assert the native slot/species combination through the compiled slot
+  -- fact when the roamer owner is composed: a slot whose source species
+  -- differs from the record never writes the retail word.
+  local roamers = self.roamerState
+  if roamers ~= nil and type(roamers.nativeSlot) == "function" then
+    local ok, fact = pcall(roamers.nativeSlot, roamers, native.slot)
+    if not ok or type(fact) ~= "table" or fact.species ~= species then
+      return
+    end
+  end
+  local variable = roamerStatusVariable(species)
+  if variable == nil then
+    return
+  end
+  local world = assert(self.scripts and self.scripts.worldState, "roamer status publishes through the script world")
+  world:setVar(variable, status)
+end
+
+-- The source post-wild-battle relocation (field_move_cut_in_effects.c::
+-- Roamers_UpdateAfterBattle): a roaming battle relocates every active slot
+-- on the player's current map, and an ordinary wild battle takes the
+-- source 30% gate for the same relocation. The world RNG is the one shared
+-- generator, drawn at this native boundary before reveal.
+---@param launch table<string, unknown>? the accepted field launch, when present
+---@param receipt table<string, unknown> the committed outcome receipt
+function FieldRuntime:_relocateRoamersAfterBattle(launch, receipt)
+  local roamers = self.roamerState
+  if type(roamers) ~= "table" or type(roamers.relocateFromMap) ~= "function" then
+    return
+  end
+  local isRoamerBattle = type(receipt.roamer) == "table"
+  local isWildBattle = false
+  if launch ~= nil and type(launch.request) == "table" then
+    isWildBattle = launch.request.kind == "wild"
+  end
+  if not isRoamerBattle and not isWildBattle then
+    return
+  end
+  local session = self.session
+  local map = session ~= nil and session.currentMap or nil
+  local mapId = type(map) == "table" and map.mapId or nil
+  if type(mapId) ~= "number" then
+    return
+  end
+  local scripts = self.scripts
+  local rng = scripts ~= nil and scripts.worldState ~= nil and scripts.worldState.rng or nil
+  if type(rng) ~= "table" then
+    return
+  end
+  if isRoamerBattle then
+    roamers:relocateFromMap(mapId, rng)
+    return
+  end
+  -- Ordinary wild battles consume the source relocation gate draw: a value
+  -- below 30 in 100 relocates the co-located slots.
+  local raw = rng.nextRaw
+  if type(raw) ~= "function" then
+    return
+  end
+  if (raw(rng) % 100) < 30 then
+    roamers:relocateFromMap(mapId, rng)
+  end
+end
+
+-- Materializes one native roamer's identity through the ordinary static
+-- creation owner: the source generates a fresh identity, individual values and
+-- held item on the one world stream, exactly like a scripted static encounter.
+---@param fact { species: string, level: integer }
+---@return table<string, unknown>? the created mon, nil when uncomposable
+function FieldRuntime:_materializeNativeRoamer(fact)
+  local factory, stream, profile = self:_staticWildKit()
+  if factory == nil then
+    return nil
+  end
+  local met = self:_wildMetContext()
+  return factory:createStatic(fact.species, fact.level, stream, {
+    profile = profile,
+    ball = "POKE_BALL",
+    location = met.location,
+    terrain = met.terrain,
+    date = met.date,
+  })
+end
+
+-- Source ScrCmd_CreateRoamer: creates one native roamer slot from the compiled
+-- source slot facts. The roamer owner admits the target first, the roaming mon
+-- materializes once through the ordinary creation owner, the owner records it
+-- with its route and full battle health, and the slot's status word publishes
+-- in the same step. A defeated slot is the ending's legitimate recreation
+-- target; a roaming or captured one is never silently created twice.
+---@param slot integer source slot index
+---@return table<string, unknown> the created record
+function FieldRuntime:createNativeRoamer(slot)
+  local roamers = assert(self.roamerState, "roamer creation requires the field roamer owner")
+  local scripts = assert(self.scripts, "roamer creation requires the field scripts")
+  local rng = assert(scripts.worldState and scripts.worldState.rng, "roamer creation draws from the world stream")
+  local record = roamers:createNativeSlot(slot, function(fact)
+    return assert(self:_materializeNativeRoamer(fact), "roamer creation requires the composed mon catalogs")
+  end, rng)
+  self:_publishRoamerStatus(record)
+  return record
+end
+
+-- Marks the warp that is about to start as the source's Fly warp. The
+-- world-swap commit consumes the mark: a Fly warp records the raw arrival
+-- and departure identities and randomizes every active roamer, while an
+-- ordinary warp only records the history.
+function FieldRuntime:beginFlyWarp()
+  assert(self.pendingWarpForm == nil, "a field warp already names its source form")
+  self.pendingWarpForm = "fly"
+end
+
+-- The source teleport return warp randomizes every active roamer like fly,
+-- with its own transition identity so return moves stay distinguishable
+-- from ordinary warps and from Dig, which moves nothing.
+function FieldRuntime:beginTeleportWarp()
+  assert(self.pendingWarpForm == nil, "a field warp already names its source form")
+  self.pendingWarpForm = "teleport"
 end
 
 -- Composes the concrete encounter service over a compiled encounter
@@ -4465,6 +5638,16 @@ function FieldRuntime:_consumeCommittedStep()
   if self:_tickFieldPoison() == "survive" then
     return
   end
+  -- The one Day Care step feed: every occupied parent advances its stored step
+  -- counter once for this committed, unclaimed walking step, after the poison
+  -- tick and before any repel or encounter attempt. Loaded steps never reached
+  -- this seam, so this is the whole counter.
+  if self.daycare ~= nil then
+    if self.daycare:noteCommittedStep() then
+      self:_claimEggHatchStep()
+      return
+    end
+  end
   local map = session.currentMap --[[@as table<string, unknown>]]
   local method = self:_stepEncounterMethod(map, self.player)
   -- One repel tick per committed step that reaches method resolution,
@@ -4500,24 +5683,34 @@ function FieldRuntime:_consumeCommittedStep()
   end
   local arrival = self:arrivalBehavior(map, self.player)
   local leadFacts = self:_encounterLeadFacts()
+  -- The source roamer gate meets the roaming slots standing on the player's
+  -- map after the tile rolls: the service owns the gate's draws from the
+  -- same stream, so the world generator advances in source order (tile
+  -- opportunity, then roamer gate, then ordinary slot). The attempt names
+  -- the resolved land or water method with the raw map identity for the
+  -- gate; a selected roamer replaces the ordinary table encounter with its
+  -- borrowed identity, and a repel-suppressed roamer ends the attempt.
+  local rawMapId = map.mapId --[[@as integer]]
+  local modifiers = {
+    radio = self:_currentRadioEffect(),
+    swarm = self:_stepSwarmActive(),
+    locomotion = self:_stepLocomotion(),
+    veryTallGrass = arrival ~= nil and MetatileBehavior.isVeryTallGrass(arrival) or false,
+    facing = self.player.facing,
+    repel = repelSteps > 0,
+    repelSteps = repelSteps,
+    leadAbility = leadFacts.leadAbility,
+    leadNature = leadFacts.leadNature,
+    leadGender = leadFacts.leadGender,
+    followActive = self:_isFollowActive(leadFacts.firstAlive ~= nil),
+    roamerMapId = rawMapId,
+  }
   local result = self:attemptEncounter({
     eventId = session.tick,
     mapId = memberId,
     method = method,
     movement = "step",
-    modifiers = {
-      radio = self:_currentRadioEffect(),
-      swarm = self:_stepSwarmActive(),
-      locomotion = self:_stepLocomotion(),
-      veryTallGrass = arrival ~= nil and MetatileBehavior.isVeryTallGrass(arrival) or false,
-      facing = self.player.facing,
-      repel = repelSteps > 0,
-      repelSteps = repelSteps,
-      leadAbility = leadFacts.leadAbility,
-      leadNature = leadFacts.leadNature,
-      leadGender = leadFacts.leadGender,
-      followActive = self:_isFollowActive(leadFacts.firstAlive ~= nil),
-    },
+    modifiers = modifiers,
     lead = leadFacts.lead,
     firstAlive = leadFacts.firstAlive,
     environment = { weather = self:_encounterWeather(map) },
@@ -4530,7 +5723,53 @@ function FieldRuntime:_consumeCommittedStep()
   if not self.battleCoordinator:hasPresentationFactory() then
     return
   end
-  self:_admitStepEncounter(result.encounter --[[@as table<string, unknown>]], method)
+  local roamerKey = result.roamerKey
+  if type(result.encounter) == "table" and result.encounter.roamerKey ~= nil then
+    roamerKey = result.encounter.roamerKey
+  end
+  if roamerKey ~= nil then
+    assert(type(roamerKey) == "string", "roamer encounters name their record key")
+  end
+  self:_admitStepEncounter(result.encounter --[[@as table<string, unknown>]], method, roamerKey)
+end
+
+-- The committed step that completes an egg's last cycle claims the step: the
+-- hatch statistic and its source score event publish once, the standard hatch
+-- scene takes the field, and no later step effect -- repel, friendship or a
+-- delayed encounter -- runs for this step. The Day Care owner already
+-- converted the egg in the publication that advanced the cycle. The standard
+-- script identity is std_hatch_egg 2021 (include/constants/std_script.h) as the
+-- compiled corpus names it.
+function FieldRuntime:_claimEggHatchStep()
+  local stats = assert(self.gameStats, "the hatch claim requires the statistics owner")
+  local prepared = stats:prepareChanges({ observations = { { kind = "egg_hatched" } } })
+  prepared.publish()
+  local session = assert(self.session, "the hatch claim requires the field session")
+  local client = assert(self.scripts and self.scripts.client, "the hatch claim requires the script client")
+  local instanceId = client:startSceneScript("common.hatch_egg", session.tick + 1)
+  assert(instanceId ~= nil, "the hatch claim starts the source hatch scene")
+end
+
+-- The hatch claim's teardown: while the standard hatch scene owns the field
+-- the claim stays live, and once that scene ends -- normally, by failure, or
+-- because an interruption cancelled its environment before the care task ever
+-- ran -- the receipt publishes exactly once and the claim releases. The
+-- converted mon and the spent statistic are already committed, so no path may
+-- leave the record half-hatched or the field unsavable.
+function FieldRuntime:_settleEggHatchClaim()
+  local daycare = self.daycare
+  if daycare == nil then
+    return
+  end
+  if daycare:activeHatch() == nil then
+    return
+  end
+  local scheduler = self.scripts and self.scripts.scheduler
+  if scheduler ~= nil and scheduler:foregroundScriptId() == "common.hatch_egg" then
+    return
+  end
+  daycare:finishHatch()
+  daycare:releaseHatch()
 end
 
 -- The launch details that identify one prepared wild encounter to the
@@ -4610,7 +5849,8 @@ end
 -- (land or surf), nothing where the tile carries none. The scent always
 -- draws an encounter from a table with a rate. Unlike rock smash and
 -- headbutt, the scripted check applies the live swarm and radio-sound
--- replacements, matching the native land/surf generation paths.
+-- replacements, matching the native land/surf generation paths. The forced
+-- land/surf check includes the same roamer gate (no rate roll, no repel).
 ---@return table<string, unknown>? attempt result, nil when the tile allows no encounter
 function FieldRuntime:attemptSweetScentEncounter()
   local session = assert(self.session, "sweet scent requires the field session")
@@ -4618,10 +5858,12 @@ function FieldRuntime:attemptSweetScentEncounter()
   if method == nil then
     return nil
   end
+  local map = session.currentMap --[[@as table<string, unknown>]]
   return self:attemptFieldMoveEncounter(method, {
     sweetScent = true,
     radio = self:_currentRadioEffect(),
     swarm = self:_stepSwarmActive(),
+    roamerMapId = map.mapId,
   })
 end
 
@@ -4689,12 +5931,37 @@ end
 -- existing policy.
 ---@param encounter table<string, unknown> prepared encounter carrying its mon
 ---@param method string encounter method for the arrival tile
-function FieldRuntime:_admitStepEncounter(encounter, method)
+---@param roamerKey string? the standing roaming record a roamer launch borrowed
+function FieldRuntime:_admitStepEncounter(encounter, method, roamerKey)
   local details = self:wildLaunchDetails(encounter)
   local launchId = self.battleCoordinator:nextLaunchIdentity("wild")
   local request = { id = launchId, kind = "wild", payload = details }
+  if roamerKey ~= nil then
+    request.roamer = self:_roamerBattleSpec(roamerKey)
+    request.roamerBattle = true
+  end
   self.battleCoordinator:clearReceipt()
   self.battleCoordinator:launchPresentedBattle(launchId, request, method)
+end
+
+-- The staged roamer settlement identity behind one roaming wild launch: the
+-- record the encounter borrowed, its revision at launch, and the route the
+-- battle opens on. The battle owns the outcome and the settled battle health;
+-- the source relocates the slot in its own post-battle step, so the delta the
+-- battle stages keeps the route the player met it on.
+---@param roamerKey string the borrowed roaming record
+---@return table<string, unknown> roamer settlement spec for the battle commit
+function FieldRuntime:_roamerBattleSpec(roamerKey)
+  local roamers = assert(self.roamerState, "roaming launches name their owner")
+  local borrowed = roamers:prepareEncounter(roamerKey)
+  local revision = assert(borrowed.revision, "roamer records carry their revision")
+  assert(type(revision) == "number", "roamer revisions are numbers")
+  return {
+    owner = roamers,
+    key = roamerKey,
+    expectedRevision = revision,
+    details = { location = borrowed.location },
+  }
 end
 
 -- The encounter time of day behind step attempts and evolution gating:
@@ -5091,6 +6358,16 @@ function FieldRuntime:_admitFieldAction(actionId, request)
   if composition.fieldTravel ~= nil then
     travel = composition.fieldTravel:capture()
   end
+  -- Fly is the one field move that needs the region-map facts: the source
+  -- selector needs the live map context and the player's confirmed flypoint
+  -- set, both read from the composed companion feature. Other moves ignore
+  -- them.
+  local mapContext, destinations = nil, nil
+  if flowRequest.move == "fly" then
+    local gear = assert(self.pokegear, "fly admission requires the composed companion feature")
+    mapContext = gear.mapContext()
+    destinations = gear.flyDestinations()
+  end
   local queued = fieldMoves:queue({
     move = flowRequest.move,
     slot = flowRequest.slot,
@@ -5098,6 +6375,8 @@ function FieldRuntime:_admitFieldAction(actionId, request)
     partyRevision = flowRequest.partyRevision,
     context = context,
     travel = travel,
+    mapContext = mapContext,
+    destinations = destinations,
   })
   local session = assert(self.session, "field admission requires the field session")
   local client = assert(self.scripts and self.scripts.client, "field admission requires the script client")
@@ -5187,6 +6466,9 @@ function FieldRuntime:_setLiveWeather(runtimeMap, weatherId)
   runtimeMap.effectiveWeatherId = weatherId
   self.lastEffectiveWeatherId = weatherId
   environment.fog = preset
+  if self.gymMechanism ~= nil then
+    self.gymMechanism:applyEnvironment(runtimeMap)
+  end
 end
 
 -- Advance the active map's field lighting from the injected local clock,
@@ -5584,9 +6866,22 @@ function FieldRuntime:_releaseAll()
   if self.martHost then
     self.martHost:dispose()
   end
+  -- The bank transfer and its transient savings window are field-transient:
+  -- a half-open amount screen never outlives the field.
+  if self.bankHost then
+    self.bankHost:dispose()
+  end
+  if self.savingsBox then
+    self.savingsBox:dispose()
+  end
   if self.pcApplicationHost then
     self.pcApplicationHost:dispose()
   end
+  if self.pokemonCareHost ~= nil then
+    self.pokemonCareHost:dispose()
+    self.pokemonCareHost = nil
+  end
+  self._pokemonCarePresentation, self._pokemonCareBindingId = nil, nil
   if self.easyChatScriptHost ~= nil then
     self.easyChatScriptHost:dispose()
   end
@@ -5598,6 +6893,10 @@ function FieldRuntime:_releaseAll()
     -- it so no window outlives the field that opened it.
     self.moneyBox:dispose()
   end
+  if self.pointsBox then
+    -- The transient points window belongs to the same presentation lifetime.
+    self.pointsBox:dispose()
+  end
   if self.pcTerminal then
     self.pcTerminal:releaseEffect()
   end
@@ -5606,6 +6905,7 @@ function FieldRuntime:_releaseAll()
   self.martHost = nil
   self.kurtBoxHost = nil
   self.moneyBox = nil
+  self.pointsBox = nil
   self.applications = nil
   self.displayContext, self.presentationDisplay, self.presentationOverrides = nil, nil, nil
   self._displayTopology = nil
@@ -5619,6 +6919,24 @@ function FieldRuntime:_releaseAll()
     self.residency:dispose()
   end
   self.residency = nil
+  if self.rocketHideoutEffects then
+    self.rocketHideoutEffects:unbind()
+  end
+  self.rocketHideoutEffects = nil
+  if self.trainerEncounter then
+    self.trainerEncounter:dispose()
+  end
+  if self.session ~= nil and type(self.session.setTrainerSightClaim) == "function" then
+    pcall(self.session.setTrainerSightClaim, self.session, nil)
+  end
+  self.trainerEncounter = nil
+  if self.gymMechanism then
+    self.gymMechanism:unbind()
+  end
+  self.gymMechanism = nil
+  self.gymMechanismGeometry = nil
+  self.gymMechanismState = nil
+  self.followingMonState = nil
   if self.followingMon then
     self.followingMon:dispose()
   end
@@ -5689,17 +7007,28 @@ function FieldRuntime:_releaseAll()
   self.playerAvatar = nil
   self.windowStyles, self.uiManifest, self.fontDef, self.weatherCatalog = nil, nil, nil, nil
   self.monCatalog, self.monLanguage, self.monService = nil, nil, nil
+  self.monPicture = nil
+  if self.legendEventScene ~= nil then
+    self.legendEventScene:cancel("the field retired")
+  end
+  self.legendEventScene = nil
   self.easyChatCatalog, self.easyChatState = nil, nil
   self._easyChatPreparation, self._easyChatBindingId = nil, nil
   self.pokedexCatalog, self.dexKnowledge, self.gameStats = nil, nil, nil
   self.bagService, self.bagCursor = nil, nil
   self.martService = nil
+  self.dailyEvents = nil
+  self.bankHost, self.savingsBox = nil, nil
   self.mailbox, self.photoAlbum, self.sysInfo = nil, nil, nil
+  self.hallOfFame = nil
   self.fieldPoison, self.poisonEffect, self.poisonCure = nil, nil, nil
+  self.daycare, self.daycareState, self.careCatalog, self.npcTrade, self.moveTutor = nil, nil, nil, nil, nil
+  self.battlePoints = nil
   if self.pokegear ~= nil then
     self.pokegear:dispose()
   end
   self.pokegear = nil
+  self.pokegearApplications = nil
   self.incomingCalls = nil
   self.pokegearManifest, self.pokegearCatalog = nil, nil
   self.pokegearState, self.pokegearRandom, self.pokegearCalendar = nil, nil, nil

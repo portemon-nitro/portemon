@@ -551,6 +551,62 @@ function SceneProp:stop(animation)
   return self.instance:stop(animation)
 end
 
+-- Stop every clip the prop's own model defines. The source removes a prop's
+-- whole registered animation set before replaying it from the first frame
+-- (src/field/gymmick/cianwood.c::CianwoodGymmick_RebindAnims).
+---@return integer removed
+function SceneProp:stopAll()
+  if not self.instance then
+    return 0
+  end
+  local removed = 0
+  for _, category in ipairs(ANIMATION_CATEGORIES) do
+    for _, attachment in ipairs(self.instance.animationState:attachments(category)) do
+      removed = removed + self.instance:stop(attachment)
+    end
+  end
+  return removed
+end
+
+-- Start every clip the prop's model publishes under `name`. One build-model
+-- animation record carries one clip per Nitro channel kind under a shared name
+-- (the waterfall's texture SRT and pattern swap are one source animation
+-- record), and the source starts the whole record, so all of its clips begin
+-- together. Returns the live attachment handles.
+---@param name string
+---@param opts table<string, unknown>?
+---@return table<string, unknown>[] handles
+function SceneProp:playAll(name, opts)
+  if not self.instance then
+    return {}
+  end
+  local definition = self.instance.definition
+  local handles = {}
+  for _, clip in ipairs(definition.animations or {}) do
+    if clip.name == name then
+      handles[#handles + 1] = self.instance:play(clip.id, opts)
+    end
+  end
+  if #handles == 0 then
+    raiseUnknown(definition, name)
+  end
+  return handles
+end
+
+-- Whether every one of these plays reached the end of its clip. A prop with no
+-- live instance presents no animation clock, so the caller waits for nothing.
+---@param handles table<string, unknown>[]
+---@return boolean
+function SceneProp:arePlaysFinished(handles)
+  for _, handle in ipairs(handles) do
+    local player = handle.player
+    if player ~= nil and not player:isComplete() then
+      return false
+    end
+  end
+  return true
+end
+
 -- The player's single checked-advance completion for the prop's play of
 -- `animation` (a once-clip finishes exactly when its frame reaches numFrame *
 -- FRAME_UNIT), or nil when nothing is playing (a static prop, or no play

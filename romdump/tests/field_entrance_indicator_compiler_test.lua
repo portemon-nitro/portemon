@@ -126,6 +126,69 @@ local function installHoOhCompilerMock()
   }
 end
 
+-- The mechanism-prop compiler decodes its own map archives; this suite owns
+-- the bundle merge, so the source compilation is mocked here and covered
+-- against the real archive by the ROM source suites.
+local function installStoryEffectCompilerMock()
+  local function descriptor(key)
+    return {
+      schema = "g4-model-v1",
+      key = "field-effect:" .. key,
+      kind = "nitro-dynamic",
+      dynamic = {
+        nodes = {},
+        transformProgram = {},
+        batches = { { geometry = "assets/generated/maps/geometry/mesh.g4mesh" } },
+      },
+      materials = { { id = 0, name = "effect", texture = "assets/generated/maps/textures/texture.png" } },
+      animations = { { id = key, name = key, category = "joint", kind = "trs", frameCount = 8 } },
+    }
+  end
+  -- The mock answers every mechanism prop the source selection declares, so the
+  -- compiler's own coverage of that list never has to be restated here.
+  package.loaded["romdump.src.digest.field.StoryEffectAssetCompiler"] = {
+    compile = function(_, meshes, textures)
+      assert(type(meshes) == "table" and type(textures) == "table", "mechanism props share the asset accumulators")
+      local definitions, memberHashes = {}, {}
+      for _, source in ipairs(SourceFieldEffects.mechanismPropModels) do
+        definitions[source.key] = { model = descriptor(source.key) }
+        memberHashes[#memberHashes + 1] = { memberId = source.modelMemberId, sha1 = source.key .. "-model" }
+      end
+      for _, source in ipairs(SourceFieldEffects.hideoutTrapModels) do
+        definitions[source.key] = { model = descriptor(source.key) }
+        memberHashes[#memberHashes + 1] = { memberId = source.memberId, sha1 = source.key .. "-model" }
+      end
+      local overlay = SourceFieldEffects.hideoutAlarmOverlay
+      definitions[overlay.key] = {
+        overlay = {
+          texture = "assets/generated/maps/textures/overlay.png",
+          width = 256,
+          height = 256,
+        },
+      }
+      memberHashes[#memberHashes + 1] = { memberId = overlay.screenMemberId, sha1 = "alarm-overlay" }
+      -- The legendary-story scenes travel in the same story-effect bundle with
+      -- their own member provenance, so the mock answers every kind the effect
+      -- root publishes.
+      for index, kind in ipairs(FieldEffectAssetCache.LEGEND_SCENE_KINDS) do
+        definitions[kind] = { parts = { { model = descriptor(kind), clips = {} } } }
+        memberHashes[#memberHashes + 1] = { memberId = 900 + index, sha1 = kind .. "-source" }
+      end
+      definitions.lance_departure = {
+        model = descriptor("lance_departure"),
+        clipIds = { "lance.departure.joint" },
+        trainerSequences = {
+          [1] = { frames = { {} } },
+          [3] = { frames = { {} } },
+        },
+        flyer = {},
+      }
+      memberHashes[#memberHashes + 1] = { memberId = 950, sha1 = "lance-departure-source" }
+      return { definitions = definitions, memberHashes = memberHashes }
+    end,
+  }
+end
+
 local function installLugiaCompilerMock()
   package.loaded["romdump.src.digest.field.LugiaAppearanceAssetCompiler"] = {
     compile = function()
@@ -145,6 +208,7 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
     "romdump.src.digest.field.CelebiTimeTravelAssetCompiler",
     "romdump.src.digest.field.HoOhAppearanceAssetCompiler",
     "romdump.src.digest.field.LugiaAppearanceAssetCompiler",
+    "romdump.src.digest.field.StoryEffectAssetCompiler",
     "libs.nds.src.nitro.g3d.Nsbmd",
     "libs.nds.src.nitro.g3d.Nsbtx",
     "libs.nds.src.nitro.g3d.NitroAnimation",
@@ -229,6 +293,24 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
         },
       },
     },
+    hallOfFame = SourceFieldEffects.hallOfFame,
+    mechanismPropModels = {
+      { key = "violet_gym_car", mapSymbol = "MAP_VIOLET_GYM", modelMemberId = 111 },
+      { key = "azalea_gym_spinarak", mapSymbol = "MAP_AZALEA_GYM", modelMemberId = 118 },
+      { key = "hall_of_fame_ball", mapSymbol = "MAP_POKEMON_LEAGUE_HALL_OF_FAME", modelMemberId = 107 },
+    },
+    hideoutEffectArchive = SourceFieldEffects.hideoutEffectArchive,
+    hideoutTrapModels = {
+      {
+        key = "rocket_trap_electric",
+        id = "electric",
+        memberId = 10,
+        animations = {
+          { memberId = 11, format = "NSBCA", id = "rocket.trap.electric.joint", category = "joint", kind = "trs" },
+        },
+      },
+    },
+    hideoutAlarmOverlay = SourceFieldEffects.hideoutAlarmOverlay,
     followerReactions = SourceFieldEffects.followerReactions,
     followerReactionBase = SourceFieldEffects.followerReactionBase,
   }
@@ -236,6 +318,7 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   installCelebiCompilerMock()
   installHoOhCompilerMock()
   installLugiaCompilerMock()
+  installStoryEffectCompilerMock()
   package.loaded["libs.nds.src.nitro.g3d.Nsbmd"] = {
     decode = function(_, context)
       assert(context and context.section, "Nsbmd.decode context.section is required")
@@ -411,6 +494,15 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
     { 104, 129 },
     "follower-transition-effect"
   )
+  Assert.equal(result.effects.violet_gym_car.model.key, "field-effect:violet_gym_car")
+  Assert.equal(result.effects.azalea_gym_spinarak.model.key, "field-effect:azalea_gym_spinarak")
+  Assert.equal(result.index.effects.violet_gym_car.kind, "animated_model")
+  Assert.equal(result.index.effects.azalea_gym_spinarak.kind, "animated_model")
+  Assert.equal(
+    result.index.effects.violet_gym_car.path,
+    FieldEffectAssetCache.definitionPath("violet_gym_car"),
+    "the mechanism props publish their own definition paths"
+  )
   Assert.equal(result.effects.warp_entrance.model.kind, "static")
   Assert.isNil(result.effects.warp_entrance.model.animations)
   local animation = result.effects.tall_grass.model.animations[1]
@@ -519,6 +611,29 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
     drawIndex = 0,
   })
 
+  -- The League ending's Hall of Fame machine: the ball model travels alone
+  -- with its one source clip, and the machine itself is the room's placement.
+  local hallOfFame = result.effects.hall_of_fame_machine
+  Assert.equal(result.index.effects.hall_of_fame_machine.kind, "hall_of_fame")
+  Assert.equal(result.index.effects.hall_of_fame_machine.definition, "hall_of_fame_machine")
+  Assert.equal(result.index.effects.lance_departure.kind, "lance_departure")
+  Assert.equal(result.index.effects.lance_departure.definition, "lance_departure")
+  Assert.equal(hallOfFame.machineModelMemberId, 38)
+  Assert.equal(#hallOfFame.models, 1)
+  Assert.equal(hallOfFame.models[1].key, "field-effect:hall_of_fame_ball")
+  Assert.equal(hallOfFame.ballAnimation, "hall_of_fame_ball")
+  Assert.equal(hallOfFame.ballAnimationFrameCount, 8)
+  Assert.equal(hallOfFame.spawnIntervalSourceFrames, 15)
+  Assert.equal(hallOfFame.placementSound, "SEQ_SE_DP_BOWA")
+  Assert.equal(#hallOfFame.ballPositions, 6)
+  Assert.deepEqual(
+    hallOfFame.ballPositions[1],
+    { role = "northwest", offset = { x = -0.28125, y = 0.75, z = -0.28125 } }
+  )
+  for _, kind in ipairs(FieldEffectAssetCache.LEGEND_SCENE_KINDS) do
+    Assert.notNil(result.effects[kind], kind .. " is published as an effect definition")
+  end
+
   invalidSelector = true
   local invalidOk, invalidErr = pcall(compiler.compile, romFs)
   Assert.isFalse(invalidOk)
@@ -532,6 +647,7 @@ T.tests["rewrites compiled geometry and texture references into the effect root"
     "romdump.src.digest.field.CelebiTimeTravelAssetCompiler",
     "romdump.src.digest.field.HoOhAppearanceAssetCompiler",
     "romdump.src.digest.field.LugiaAppearanceAssetCompiler",
+    "romdump.src.digest.field.StoryEffectAssetCompiler",
     "libs.nds.src.nitro.g3d.Nsbmd",
     "libs.nds.src.nitro.g3d.Nsbtx",
     "libs.nds.src.nitro.g3d.NitroAnimation",
@@ -660,6 +776,7 @@ T.tests["rewrites compiled geometry and texture references into the effect root"
   installCelebiCompilerMock()
   installHoOhCompilerMock()
   installLugiaCompilerMock()
+  installStoryEffectCompilerMock()
   package.loaded["romdump.src.digest.field.FieldEntranceIndicatorCompiler"] = nil
 
   local ok, result = pcall(function()

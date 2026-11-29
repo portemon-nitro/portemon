@@ -4,6 +4,7 @@
 
 local GameSave = require("libs.hgss.src.save.GameSave")
 local BagSave = require("libs.hgss.src.save.BagSave")
+local DaycareState = require("libs.hgss.src.save.DaycareState")
 local MartSave = require("libs.hgss.src.save.MartSave")
 local Mailbox = require("libs.hgss.src.save.Mailbox")
 local PhotoAlbum = require("libs.hgss.src.save.PhotoAlbum")
@@ -12,6 +13,8 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 local FieldTravelState = require("libs.hgss.src.field.FieldTravelState")
 local FashionCaseState = require("libs.hgss.src.save.FashionCaseState")
 local FieldPoisonSave = require("libs.hgss.src.save.FieldPoisonSave")
+local FollowingMonState = require("libs.hgss.src.save.FollowingMonState")
+local GymMechanismState = require("libs.hgss.src.field.GymMechanismState")
 local SysInfoState = require("libs.hgss.src.save.SysInfoState")
 local MonsSave = require("libs.mons.src.MonsSave")
 local U32 = require("libs.codec.src.U32")
@@ -190,7 +193,7 @@ function NewGame.createCandidate(options)
       fieldZ = options.mapIdentity.fieldZ,
       facing = options.mapIdentity.facing,
     },
-    profileDraft = { money = 3000 },
+    profileDraft = { money = 3000, coins = 0 },
     options = PlayerData.defaultOptions(),
     playTime = PlayTime.new(),
     worldState = options.eventState,
@@ -198,6 +201,14 @@ function NewGame.createCandidate(options)
     playerData = nil,
     mons = mons,
     fieldPoison = FieldPoisonSave.initial(),
+    -- No gym mechanism is active in a new game and the follower is visible:
+    -- both buckets start from their own owning constructors, never from a
+    -- second handwritten schema.
+    gymmick = GymMechanismState.restore(nil):capture(),
+    followingMon = FollowingMonState.new():capture(),
+    -- A new game holds no parent in the Day Care and no egg: the bucket comes
+    -- from its own owner's constructor, never a second handwritten schema.
+    daycare = DaycareState.initial(),
     bag = BagSave.empty(),
     fashionCase = FashionCaseState.empty(),
     sysInfo = SysInfoState.empty(),
@@ -227,6 +238,7 @@ function NewGame.finalize(candidate, confirmation, options)
       gender = confirmation.gender,
       trainerId = 0,
       money = candidate.profileDraft.money,
+      coins = candidate.profileDraft.coins,
       badges = {},
       nationalDex = false,
       runningShoes = false,
@@ -253,6 +265,7 @@ function NewGame.finalize(candidate, confirmation, options)
       gender = draft.profile.gender,
       trainerId = trainerId,
       money = draft.profile.money,
+      coins = draft.profile.coins,
       badges = {},
       nationalDex = false,
       runningShoes = false,

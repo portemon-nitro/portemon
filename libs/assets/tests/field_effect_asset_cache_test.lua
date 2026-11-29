@@ -7,8 +7,7 @@ local HoOhCinematicParts = require("libs.assets.src.field.HoOhCinematicParts")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
 local T = { tests = {} }
-local EXPECTED_MARKER = "field-effect-cache-v17:rom:dep"
-local EXPECTED_MARKER = "field-effect-cache-v17:rom:dep"
+local EXPECTED_MARKER = "field-effect-cache-v18:rom:dep"
 
 local function validModel()
   return {
@@ -128,6 +127,88 @@ local function validDynamicModel()
       },
     },
   }
+end
+
+-- A mechanism prop: one dynamic model carrying its single source clip.
+local function validMechanismPropDefinition(key)
+  local model = validDynamicModel()
+  model.key = "field-effect:" .. key
+  return { model = model }
+end
+
+-- A mechanism prop the source registers no anim-list record for: one plain
+-- static build model, since the mechanism owns all of its motion.
+local function validStaticMechanismPropDefinition(key)
+  local model = validModel()
+  model.key = "field-effect:" .. key
+  return { model = model }
+end
+
+-- The Rocket hideout's script-driven traps keep every clip their own source
+-- records declare: the joint program as a trs clip, and the colour and
+-- texture-srt programs as material clips of the same model
+-- (sElectricTrapAnims, sPoisonTrapAnims, sRockTrapAnims).
+local TRAP_CLIP_KINDS = {
+  rocket_trap_electric = { "trs" },
+  rocket_trap_poison = { "trs", "color" },
+  rocket_trap_rock = { "trs", "color", "texsrt" },
+}
+
+local TRAP_MATERIAL_PAYLOADS = {
+  color = {
+    targets = {
+      {
+        index = 0,
+        name = "grass",
+        channels = {
+          diffuse = { source = "constant", value = 0x3FFFFFFF },
+          ambient = { source = "constant", value = 0 },
+          specular = { source = "constant", value = 0 },
+          emission = { source = "constant", value = 0 },
+          alpha = { source = "constant", value = 0x1F },
+        },
+      },
+    },
+  },
+  texsrt = {
+    targets = {
+      {
+        index = 0,
+        name = "grass",
+        channels = {
+          transS = { source = "constant", value = 0 },
+          transT = { source = "constant", value = 0 },
+          rot = { source = "constant", value = 0x10000000 },
+          scaleS = { source = "constant", value = 0x1000 },
+          scaleT = { source = "constant", value = 0x1000 },
+        },
+      },
+    },
+  },
+}
+
+local function validTrapDefinition(key, kinds)
+  local model = validDynamicModel()
+  model.key = "field-effect:" .. key
+  local template = model.animations[1]
+  model.animations = {}
+  for index, kind in ipairs(kinds) do
+    local clip = {}
+    for field, value in pairs(template) do
+      clip[field] = value
+    end
+    clip.id = key .. ".clip-" .. index
+    clip.name = clip.id
+    clip.semanticNames = { clip.id }
+    if kind ~= "trs" then
+      clip.category = "material"
+      clip.kind = kind
+      clip.tracks = { { target = "grass", targetIndex = 0 } }
+      clip.compiled = TRAP_MATERIAL_PAYLOADS[kind]
+    end
+    model.animations[index] = clip
+  end
+  return { model = model }
 end
 
 local function validReactionModel(selector)
@@ -275,14 +356,95 @@ local function validLugiaDefinition()
   return { models = models }
 end
 
+-- The legendary-story scene definitions this family publishes: the model scenes
+-- and the montage application.
+local function validLegendSceneDefinition(partCount)
+  local parts = {}
+  for index = 1, partCount do
+    local model = validDynamicModel()
+    model.key = "field-effect:legend-part-" .. index
+    parts[index] = {
+      model = model,
+      clips = { joint = { ids = { "joint.trs" }, frames = 3, frameCounts = { ["joint.trs"] = 3 } } },
+    }
+  end
+  return { parts = parts }
+end
+
+local MONTAGE_TEXTURE = "assets/generated/field/effects/textures/0123456789abcdef.png"
+
+local function validArceusDefinition()
+  return {
+    bgm = "SEQ_GS_E_ARCEUS",
+    timeline = { { 12 }, { 6, 0, 58 }, { 0, 2 }, { 19 } },
+    layers = {
+      [58] = { path = MONTAGE_TEXTURE, width = 256, height = 256 },
+    },
+    sprite = { path = MONTAGE_TEXTURE, width = 64, height = 64 },
+  }
+end
+
+local function legendSceneDefinition(kind)
+  if kind == "arceus_cinematic" then
+    return validArceusDefinition()
+  end
+  return validLegendSceneDefinition(kind == "legend_wing" and 2 or 3)
+end
+
 local function isHoOhKind(kind)
   return kind == "ho_oh_appearance" or kind:match("^ho_oh_cinematic_") ~= nil
+end
+
+-- The League ending's Hall of Fame machine definition: the ball model with its
+-- one source clip, the machine's build model, the six source ball placements and
+-- the source 15-frame spacing.
+local function hallOfFameDefinition()
+  local ballModel = validDynamicModel()
+  ballModel.key = "field-effect:hall-of-fame-ball"
+  ballModel.animations[1].id = "hf_mb"
+  ballModel.animations[1].name = "hf_mb"
+  return {
+    machineModelMemberId = 38,
+    models = { ballModel },
+    ballAnimation = "hf_mb",
+    ballAnimationFrameCount = 67,
+    ballPositions = {
+      { role = "northwest", offset = { x = -0.28125, y = 0.75, z = -0.28125 } },
+      { role = "northeast", offset = { x = 0.28125, y = 0.75, z = -0.28125 } },
+      { role = "west", offset = { x = -0.28125, y = 0.75, z = 0 } },
+      { role = "east", offset = { x = 0.28125, y = 0.75, z = 0 } },
+      { role = "southwest", offset = { x = -0.28125, y = 0.75, z = 0.28125 } },
+      { role = "southeast", offset = { x = 0.28125, y = 0.75, z = 0.28125 } },
+    },
+    spawnIntervalSourceFrames = 15,
+    placementSound = "SEQ_SE_DP_BOWA",
+  }
+end
+
+local function lanceDepartureFrame(path, duration)
+  return { path = path or MONTAGE_TEXTURE, width = 64, height = 64, offsetX = -32, offsetY = -64, duration = duration or 1 }
+end
+
+local function lanceDepartureDefinition()
+  local model = validDynamicModel()
+  model.key = "field-effect:lance-departure"
+  model.animations[1].id = "lance.departure.joint"
+  model.animations[1].name = "lance.departure.joint"
+  return {
+    model = model,
+    clipIds = { "lance.departure.joint" },
+    trainerSequences = {
+      [1] = { frames = { lanceDepartureFrame(MONTAGE_TEXTURE, 1) }, playMode = "forward", loopStartFrameIdx = 0 },
+      [3] = { frames = { lanceDepartureFrame(MONTAGE_TEXTURE, 1) }, playMode = "forward", loopStartFrameIdx = 0 },
+    },
+    flyer = { path = MONTAGE_TEXTURE, width = 64, height = 64, offsetX = -32, offsetY = -32 },
+  }
 end
 
 local function cache(model, present, marker, omitLifecycle, omitPlacement, extra)
   extra = extra or {}
   local index = {
-    schema = extra.indexSchema or "g4-field-effect-index-v4",
+    schema = extra.indexSchema or "g4-field-effect-index-v5",
     effects = {},
   }
   for _, kind in ipairs({
@@ -293,15 +455,37 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
     "surf_attachment",
     "follower_transition",
     "pokemon_center_heal",
+    "hall_of_fame_machine",
+    "lance_departure",
+    "violet_gym_car",
+    "azalea_gym_spinarak",
+    "blackthorn_gym_platform_wide",
+    "blackthorn_gym_platform_narrow",
+    "rocket_trap_electric",
+    "rocket_trap_poison",
+    "rocket_trap_rock",
+    "rocket_alarm_overlay",
     "celebi_time_travel",
     "ho_oh_appearance",
     "lugia_appearance",
+    "legend_wing",
+    "sinjoh_stage",
+    "sinjoh_unown",
+    "sinjoh_egg",
+    "arceus_cinematic",
   }) do
     index.effects[kind] = {
-      kind = (kind == "warp_entrance" or kind == "surf_attachment") and "model"
+      kind = (kind == "warp_entrance" or kind == "surf_attachment" or kind:match("^blackthorn_gym_platform_"))
+          and "model"
         or kind == "follower_transition" and "transition"
         or kind == "pokemon_center_heal" and "healing"
+        or kind == "hall_of_fame_machine" and "hall_of_fame"
+        or kind == "lance_departure" and "lance_departure"
+        or kind == "rocket_alarm_overlay" and "overlay"
         or (kind == "celebi_time_travel" or kind == "ho_oh_appearance" or kind == "lugia_appearance") and "cinematic"
+        or kind == "arceus_cinematic" and "montage"
+        or (kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg")
+          and "scene"
         or "animated_model",
       definition = kind,
       path = FieldEffectAssetCache.definitionPath(kind),
@@ -424,6 +608,9 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
             fanfare = "SEQ_ME_ASA",
           }
       end
+      if kind == "hall_of_fame_machine" then
+        return hallOfFameDefinition()
+      end
       if kind == "celebi_time_travel" then
         return extra.celebiDefinition or validCelebiDefinition()
       end
@@ -432,6 +619,36 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
       end
       if kind == "lugia_appearance" then
         return extra.lugiaDefinition or validLugiaDefinition()
+      end
+      if kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg" then
+        if kind == "legend_wing" and extra.legendDefinition ~= nil then
+          return extra.legendDefinition
+        end
+        return legendSceneDefinition(kind)
+      end
+      if kind == "lance_departure" then
+        return extra.lanceDefinition or lanceDepartureDefinition()
+      end
+      if kind == "arceus_cinematic" then
+        return validArceusDefinition()
+      end
+      if kind == "violet_gym_car" or kind == "azalea_gym_spinarak" then
+        return validMechanismPropDefinition(kind)
+      end
+      if kind:match("^blackthorn_gym_platform_") ~= nil then
+        return extra.staticPropDefinition or validStaticMechanismPropDefinition(kind)
+      end
+      if TRAP_CLIP_KINDS[kind] ~= nil then
+        return extra.trapDefinition or validTrapDefinition(kind, TRAP_CLIP_KINDS[kind])
+      end
+      if kind == "rocket_alarm_overlay" then
+        return {
+          overlay = {
+            texture = "assets/generated/field/effects/textures/0123456789abcdef.png",
+            width = 256,
+            height = 256,
+          },
+        }
       end
       if kind == "trainer_reveal" then
         if extra.unknownLifecycleMode then
@@ -477,7 +694,7 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
       return definition
     end,
     exists = function(_, path)
-      return present[path] == true
+      return present[path] == true or path == MONTAGE_TEXTURE
     end,
   }
 end
@@ -604,6 +821,72 @@ T.tests["rejects a missing referenced asset"] = function()
   Assert.isFalse(ready)
 end
 
+T.tests["requires each legendary channel's own duration"] = function()
+  local definition = legendSceneDefinition("legend_wing")
+  definition.parts[1].clips.joint.frameCounts = nil
+  local present = { ["mesh-a"] = true, ["texture-a"] = true, ["texture-variant"] = true, ["grass.mesh"] = true }
+  Assert.isTrue(
+    FieldEffectAssetCache.isReady(
+      cache(validModel(), present, EXPECTED_MARKER, nil, nil, { legendDefinition = legendSceneDefinition("legend_wing") }),
+      EXPECTED_MARKER
+    ),
+    "the complete fixture is ready before the channel duration is removed"
+  )
+  Assert.isFalse(
+    FieldEffectAssetCache.isReady(
+      cache(validModel(), present, EXPECTED_MARKER, nil, nil, { legendDefinition = definition }),
+      EXPECTED_MARKER
+    ),
+    "a scene without per-channel durations cannot drive independent loop completion"
+  )
+end
+
+T.tests["requires static mechanism props without a source clip"] = function()
+  local present = {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }
+  local ready, err = FieldEffectAssetCache.isReady(cache(validModel(), present), EXPECTED_MARKER)
+  Assert.isTrue(ready, tostring(err))
+
+  local dynamicProp = FieldEffectAssetCache.isReady(
+    cache(validModel(), present, EXPECTED_MARKER, false, false, {
+      staticPropDefinition = { model = validDynamicModel() },
+    }),
+    EXPECTED_MARKER
+  )
+  Assert.isFalse(dynamicProp, "a static mechanism prop must not carry a clipped model")
+
+  local animatedProp = validStaticMechanismPropDefinition("blackthorn_gym_platform_wide")
+  animatedProp.model.animations = { { id = "platform.clip" } }
+  local animatedReady = FieldEffectAssetCache.isReady(
+    cache(validModel(), present, EXPECTED_MARKER, false, false, { staticPropDefinition = animatedProp }),
+    EXPECTED_MARKER
+  )
+  Assert.isFalse(animatedReady, "a static mechanism prop must not publish an animation list")
+end
+
+T.tests["requires every source clip of a script-driven trap"] = function()
+  local present = {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }
+  local ready, err = FieldEffectAssetCache.isReady(cache(validModel(), present), EXPECTED_MARKER)
+  Assert.isTrue(ready, tostring(err))
+
+  local clip = validTrapDefinition("rocket_trap_poison", TRAP_CLIP_KINDS.rocket_trap_poison)
+  clip.model.animations = {}
+  local readyWithoutClips = FieldEffectAssetCache.isReady(
+    cache(validModel(), present, EXPECTED_MARKER, false, false, { trapDefinition = clip }),
+    EXPECTED_MARKER
+  )
+  Assert.isFalse(readyWithoutClips, "a trap without its source clips must not read ready")
+end
+
 T.tests["requires all source reaction resources with matching semantic identities"] = function()
   local present = {
     ["mesh-a"] = true,
@@ -660,6 +943,56 @@ T.tests["rejects missing trainer reveal"] = function()
     EXPECTED_MARKER
   )
   Assert.isFalse(ready)
+end
+
+-- The departure's two trainer sequences are required states of one sprite:
+-- a missing or malformed pickup sequence never passes the asset gate, and a
+-- PNG referenced only by sequence 3 is still a hard readiness dependency.
+T.tests["rejects lance departure sequences missing or exclusive to sequence 3"] = function()
+  local present = {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }
+  local EXCLUSIVE = "assets/generated/field/effects/textures/aaaaaaaaaaaaaaaa.png"
+  local function definitionWith(mutator)
+    local definition = lanceDepartureDefinition()
+    definition.trainerSequences[3].frames = { lanceDepartureFrame(EXCLUSIVE, 3) }
+    mutator(definition)
+    return definition
+  end
+  local function readyWith(definition, presentOverride)
+    return FieldEffectAssetCache.isReady(
+      cache(validModel(), presentOverride or present, EXPECTED_MARKER, false, false, { lanceDefinition = definition }),
+      EXPECTED_MARKER
+    )
+  end
+  Assert.isFalse(readyWith(definitionWith(function(definition)
+    definition.trainerSequences[3] = nil
+  end)), "a missing pickup sequence is not ready")
+  Assert.isFalse(readyWith(definitionWith(function(definition)
+    definition.trainerSequences[3].frames = {}
+  end)), "an empty pickup sequence is not ready")
+  Assert.isFalse(readyWith(definitionWith(function(definition)
+    definition.trainerSequences[3].frames[1].duration = -1
+  end)), "an invalid pickup duration is not ready")
+  Assert.isFalse(readyWith(definitionWith(function(definition)
+    definition.trainerSequences[3].frames[1].path = "assets/generated/field/effects/textures/zzz.png"
+  end)), "an invalid pickup path is not ready")
+  -- The exclusive PNG exists only for the valid case: without it the bundle
+  -- is not ready even though sequence 1 is complete.
+  Assert.isFalse(
+    readyWith(definitionWith(function() end)),
+    "a pickup PNG absent from the bundle is not ready"
+  )
+  local withExclusive = {}
+  for key, value in pairs(present) do
+    withExclusive[key] = value
+  end
+  withExclusive[EXCLUSIVE] = true
+  local ready, err = readyWith(definitionWith(function() end), withExclusive)
+  Assert.isTrue(ready, "the complete two-sequence bundle is ready: " .. tostring(err))
 end
 
 T.tests["rejects unknown lifecycle mode"] = function()
@@ -725,9 +1058,8 @@ T.tests["rejects trainer reveal with missing or malformed placement"] = function
   Assert.isFalse(malformed, "trainer reveal with non-finite placement must not be ready")
 end
 
-local SURF_MARKER = "field-effect-cache-v17:rom:dep"
-local SURF_MARKER = "field-effect-cache-v17:rom:dep"
-local SURF_INDEX_SCHEMA = "g4-field-effect-index-v4"
+local SURF_MARKER = "field-effect-cache-v18:rom:dep"
+local SURF_INDEX_SCHEMA = "g4-field-effect-index-v5"
 T.tests["requires the complete generated Pokémon Center healing definition"] = function()
   local present = {
     ["mesh-a"] = true,
@@ -831,6 +1163,51 @@ local function surfCache(surfDefinition, mutateIndex)
         definition = "pokemon_center_heal",
         path = FieldEffectAssetCache.definitionPath("pokemon_center_heal"),
       },
+      hall_of_fame_machine = {
+        kind = "hall_of_fame",
+        definition = "hall_of_fame_machine",
+        path = FieldEffectAssetCache.definitionPath("hall_of_fame_machine"),
+      },
+      violet_gym_car = {
+        kind = "animated_model",
+        definition = "violet_gym_car",
+        path = FieldEffectAssetCache.definitionPath("violet_gym_car"),
+      },
+      azalea_gym_spinarak = {
+        kind = "animated_model",
+        definition = "azalea_gym_spinarak",
+        path = FieldEffectAssetCache.definitionPath("azalea_gym_spinarak"),
+      },
+      blackthorn_gym_platform_wide = {
+        kind = "model",
+        definition = "blackthorn_gym_platform_wide",
+        path = FieldEffectAssetCache.definitionPath("blackthorn_gym_platform_wide"),
+      },
+      blackthorn_gym_platform_narrow = {
+        kind = "model",
+        definition = "blackthorn_gym_platform_narrow",
+        path = FieldEffectAssetCache.definitionPath("blackthorn_gym_platform_narrow"),
+      },
+      rocket_trap_electric = {
+        kind = "animated_model",
+        definition = "rocket_trap_electric",
+        path = FieldEffectAssetCache.definitionPath("rocket_trap_electric"),
+      },
+      rocket_trap_poison = {
+        kind = "animated_model",
+        definition = "rocket_trap_poison",
+        path = FieldEffectAssetCache.definitionPath("rocket_trap_poison"),
+      },
+      rocket_trap_rock = {
+        kind = "animated_model",
+        definition = "rocket_trap_rock",
+        path = FieldEffectAssetCache.definitionPath("rocket_trap_rock"),
+      },
+      rocket_alarm_overlay = {
+        kind = "overlay",
+        definition = "rocket_alarm_overlay",
+        path = FieldEffectAssetCache.definitionPath("rocket_alarm_overlay"),
+      },
       celebi_time_travel = {
         kind = "cinematic",
         definition = "celebi_time_travel",
@@ -845,6 +1222,36 @@ local function surfCache(surfDefinition, mutateIndex)
         kind = "cinematic",
         definition = "lugia_appearance",
         path = FieldEffectAssetCache.definitionPath("lugia_appearance"),
+      },
+      legend_wing = {
+        kind = "scene",
+        definition = "legend_wing",
+        path = FieldEffectAssetCache.definitionPath("legend_wing"),
+      },
+      sinjoh_stage = {
+        kind = "scene",
+        definition = "sinjoh_stage",
+        path = FieldEffectAssetCache.definitionPath("sinjoh_stage"),
+      },
+      sinjoh_unown = {
+        kind = "scene",
+        definition = "sinjoh_unown",
+        path = FieldEffectAssetCache.definitionPath("sinjoh_unown"),
+      },
+      sinjoh_egg = {
+        kind = "scene",
+        definition = "sinjoh_egg",
+        path = FieldEffectAssetCache.definitionPath("sinjoh_egg"),
+      },
+      lance_departure = {
+        kind = "lance_departure",
+        definition = "lance_departure",
+        path = FieldEffectAssetCache.definitionPath("lance_departure"),
+      },
+      arceus_cinematic = {
+        kind = "montage",
+        definition = "arceus_cinematic",
+        path = FieldEffectAssetCache.definitionPath("arceus_cinematic"),
       },
     },
   }
@@ -886,6 +1293,15 @@ local function surfCache(surfDefinition, mutateIndex)
       if kind == "lugia_appearance" then
         return validLugiaDefinition()
       end
+      if kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg" then
+        return legendSceneDefinition(kind)
+      end
+      if kind == "lance_departure" then
+        return lanceDepartureDefinition()
+      end
+      if kind == "arceus_cinematic" then
+        return validArceusDefinition()
+      end
       if kind == "follower_transition" then
         return {
           models = { validModel(), validDynamicModel() },
@@ -901,6 +1317,9 @@ local function surfCache(surfDefinition, mutateIndex)
           model = reaction,
           lifecycle = { mode = "once", frameCount = 4 },
         }
+      end
+      if kind == "hall_of_fame_machine" then
+        return hallOfFameDefinition()
       end
       if kind == "pokemon_center_heal" then
         local ballModel = validDynamicModel()
@@ -928,6 +1347,24 @@ local function surfCache(surfDefinition, mutateIndex)
           fanfare = "SEQ_ME_ASA",
         }
       end
+      if kind == "violet_gym_car" or kind == "azalea_gym_spinarak" then
+        return validMechanismPropDefinition(kind)
+      end
+      if kind:match("^blackthorn_gym_platform_") ~= nil then
+        return validStaticMechanismPropDefinition(kind)
+      end
+      if TRAP_CLIP_KINDS[kind] ~= nil then
+        return validTrapDefinition(kind, TRAP_CLIP_KINDS[kind])
+      end
+      if kind == "rocket_alarm_overlay" then
+        return {
+          overlay = {
+            texture = "assets/generated/field/effects/textures/0123456789abcdef.png",
+            width = 256,
+            height = 256,
+          },
+        }
+      end
       if kind == "trainer_reveal" then
         return {
           model = validDynamicModel(),
@@ -947,7 +1384,7 @@ local function surfCache(surfDefinition, mutateIndex)
       error("unexpected field-effect cache path " .. path)
     end,
     exists = function(_, path)
-      return present[path] == true
+      return present[path] == true or path == MONTAGE_TEXTURE
     end,
   }
 end

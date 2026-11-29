@@ -2200,6 +2200,95 @@ T["source money commands lower to the money operations"] = function()
   }, "variable box coordinates stay value references")
 end
 
+-- The transient points window and the Battle Point wallet: the window takes a
+-- raw type byte plus two ScriptGetVar tile operands, its update repeats the
+-- type byte and its hide carries nothing, and every wallet command reads its
+-- amount through ScriptGetVar before writing its result pointer.
+T["points window and battle point commands lower to their source operands"] = function()
+  local bytes = ScriptFixture.member({
+    scripts = {
+      {
+        offset = 0x20,
+        instructions = {
+          -- 0x20: ShowPointsBox(type 1, 21, 1) (7)
+          { op = 116, args = { { value = 1, width = 1 }, { value = 21, width = 2 }, { value = 1, width = 2 } } },
+          -- 0x27: UpdatePointsBox(type 1) (3)
+          { op = 118, args = { { value = 1, width = 1 } } },
+          -- 0x2A: HidePointsBox (2)
+          { op = 117, args = {} },
+          -- 0x2C: GetBattlePoints(VAR_SPECIAL_x8008) (4)
+          { op = 554, args = { { value = 0x8008, width = 2 } } },
+          -- 0x30: GiveBattlePoints(VAR_0x4000) (4)
+          { op = 555, args = { { value = 0x4000, width = 2 } } },
+          -- 0x34: TakeBattlePoints(32) (4)
+          { op = 556, args = { { value = 32, width = 2 } } },
+          -- 0x38: CheckBattlePoints(VAR_0x4000, VAR_SPECIAL_x8009) (6)
+          { op = 557, args = { { value = 0x4000, width = 2 }, { value = 0x8009, width = 2 } } },
+          { op = 2, args = {} },
+        },
+      },
+    },
+  })
+  for _, opcode in ipairs({ 116, 117, 118, 554, 555, 556, 557 }) do
+    Assert.equal(
+      CommandCatalog.classification(opcode),
+      CommandCatalog.CONTINUE,
+      "source command " .. opcode .. " runs in the same tick"
+    )
+    Assert.equal(CommandCatalog.disposition(opcode), "supported", "source command " .. opcode .. " owns its consumer")
+  end
+  local ir = assert(ScriptBinaryDecoder.parseMember(bytes, 843, "synthetic", { msgBank = 543, catalog = CATALOG }))
+  local lowered = SemanticLowering.lowerScript(ir.scripts[0], ir, { stdCatalog = SourceCatalog.catalog() })
+  Assert.equal(#lowered.unsupported, 0, "no points or wallet command stays unsupported")
+  Assert.deepEqual(lowered.items[1], {
+    op = "points_box",
+    action = "show",
+    valueType = 1,
+    tileX = 21,
+    tileY = 1,
+    provenance = { offsets = { 0x20 }, opcodes = { 116 } },
+  }, "the window opens with its raw type byte and its two source tiles")
+  Assert.deepEqual(lowered.items[2], {
+    op = "points_box",
+    action = "update",
+    valueType = 1,
+    provenance = { offsets = { 0x27 }, opcodes = { 118 } },
+  })
+  Assert.deepEqual(lowered.items[3], {
+    op = "points_box",
+    action = "hide",
+    provenance = { offsets = { 0x2A }, opcodes = { 117 } },
+  }, "hiding carries no operand")
+  Assert.deepEqual(lowered.items[4], {
+    op = "battle_points_read",
+    result = { value = "var", id = "VAR_SPECIAL_x8008" },
+    provenance = { offsets = { 0x2C }, opcodes = { 554 } },
+  })
+  Assert.deepEqual(lowered.items[5], {
+    op = "battle_points_change",
+    action = "give",
+    amount = { value = "var", id = "VAR_0x4000" },
+    provenance = { offsets = { 0x30 }, opcodes = { 555 } },
+  }, "the granted amount stays a value reference")
+  Assert.deepEqual(lowered.items[6], {
+    op = "battle_points_change",
+    action = "take",
+    amount = 32,
+    provenance = { offsets = { 0x34 }, opcodes = { 556 } },
+  }, "a literal charge stays the source literal")
+  Assert.deepEqual(lowered.items[7], {
+    op = "battle_points_check",
+    amount = { value = "var", id = "VAR_0x4000" },
+    result = { value = "var", id = "VAR_0x8009" },
+    provenance = { offsets = { 0x38 }, opcodes = { 557 } },
+  }, "the compare reads its amount before its result pointer")
+
+  local steps = Structurer.structure(lowered, 0)
+  local report = Verifier.verifyScript(steps, ir.scripts[0], ir, lowered.omissions)
+  Assert.isTrue(report.ok, report.problems[1] and report.problems[1].message or "reported")
+  Assert.isTrue(report.complete, "the whole points and wallet slice is supported and verified")
+end
+
 -- The source operand *kind* is the contract for a lowered field command: a
 -- ScriptGetVar operand becomes a variable reference somewhere in the step,
 -- an immediate operand never does. Counting the references proves that
@@ -2561,6 +2650,111 @@ T["the department store floor buffer lowers its byte operands into buffered text
   Assert.isTrue(report.complete, "a buffered floor label is a complete translation")
   Assert.equal(report.unsupportedCount, 0)
   validateSteps("test.source_852", steps)
+end
+
+-- The Violet and Azalea gym mechanism family: the two init commands return in
+-- their own tick and install one closed source kind, while the lift, spider
+-- ride and switch flip block on the mechanism task. The spider selector and
+-- the switch number are literal source bytes, never script variables.
+T["violet and azalea gym mechanism commands lower to their closed source nodes"] = function()
+  Assert.equal(CommandCatalog.classification(324), CommandCatalog.CONTINUE, "the violet init returns in its own tick")
+  Assert.equal(CommandCatalog.classification(326), CommandCatalog.CONTINUE, "the azalea init returns in its own tick")
+  Assert.equal(CommandCatalog.classification(325), CommandCatalog.NATIVE_WAIT, "the lift blocks the script")
+  Assert.equal(CommandCatalog.classification(327), CommandCatalog.NATIVE_WAIT, "the spider ride blocks the script")
+  Assert.equal(CommandCatalog.classification(328), CommandCatalog.NATIVE_WAIT, "the switch waits for its sound")
+
+  local _, violetSteps, violetReport = translateOnly({
+    { op = 324, args = {} },
+    { op = 325, args = {} },
+    { op = 2, args = {} },
+  })
+  Assert.equal(violetSteps[1].op, "gym_init")
+  Assert.equal(violetSteps[1].kind, "violet")
+  Assert.deepEqual(violetSteps[1].provenance, { offsets = { 0x20 }, opcodes = { 324 } })
+  Assert.equal(violetSteps[2].op, "gym_elevator")
+  Assert.deepEqual(violetSteps[2].provenance, { offsets = { 0x22 }, opcodes = { 325 } })
+  Assert.isTrue(violetReport.complete, "the violet mechanism script completes")
+  validateSteps("test.source_324", violetSteps)
+
+  local _, azaleaSteps, azaleaReport = translateOnly({
+    { op = 326, args = {} },
+    { op = 327, args = { { value = 7, width = 1 } } },
+    { op = 328, args = { { value = 1, width = 1 } } },
+    { op = 2, args = {} },
+  })
+  Assert.equal(azaleaSteps[1].op, "gym_init")
+  Assert.equal(azaleaSteps[1].kind, "azalea")
+  Assert.equal(azaleaSteps[2].op, "gym_spinarak")
+  Assert.equal(azaleaSteps[2].selector, 7, "the source endpoint selector is a literal byte")
+  Assert.equal(countVariableReferences(azaleaSteps[2]), 0, "the ride command dereferences no variable")
+  Assert.equal(azaleaSteps[3].op, "gym_switch")
+  Assert.equal(azaleaSteps[3].switchNumber, 1, "the source switch selector is a literal byte")
+  Assert.equal(countVariableReferences(azaleaSteps[3]), 0)
+  Assert.isTrue(azaleaReport.complete, "the azalea mechanism script completes")
+  validateSteps("test.source_326", azaleaSteps)
+end
+
+-- The Ecruteak candle and Cianwood winch family: the two init commands and the
+-- candle binding return in their own tick, the candle's selector is a literal
+-- byte, and the winch reads the output variable its boolean lands in.
+T["ecruteak and cianwood gym commands lower to their closed source nodes"] = function()
+  Assert.equal(CommandCatalog.classification(314), CommandCatalog.CONTINUE, "the ecruteak init returns in its own tick")
+  Assert.equal(CommandCatalog.classification(315), CommandCatalog.CONTINUE, "binding the candle is same-tick")
+  Assert.equal(CommandCatalog.classification(316), CommandCatalog.CONTINUE, "unbinding the candle is same-tick")
+  Assert.equal(CommandCatalog.classification(317), CommandCatalog.NATIVE_WAIT, "extinguishing blocks on its task")
+  Assert.equal(CommandCatalog.classification(318), CommandCatalog.CONTINUE, "the cianwood init returns in its own tick")
+  Assert.equal(CommandCatalog.classification(319), CommandCatalog.NATIVE_WAIT, "the winch blocks on its cutscene")
+
+  local _, ecruteakSteps, ecruteakReport = translateOnly({
+    { op = 314, args = {} },
+    { op = 315, args = {} },
+    { op = 316, args = {} },
+    { op = 317, args = { { value = 1, width = 1 } } },
+    { op = 2, args = {} },
+  })
+  Assert.equal(ecruteakSteps[1].op, "gym_init")
+  Assert.equal(ecruteakSteps[1].kind, "ecruteak")
+  Assert.deepEqual(ecruteakSteps[1].provenance, { offsets = { 0x20 }, opcodes = { 314 } })
+  Assert.equal(ecruteakSteps[2].op, "gym_candle_bind")
+  Assert.equal(ecruteakSteps[3].op, "gym_candle_unbind")
+  Assert.equal(ecruteakSteps[4].op, "gym_candle_extinguish")
+  Assert.equal(ecruteakSteps[4].useLastInteracted, 1, "the source selector is a literal byte")
+  Assert.equal(countVariableReferences(ecruteakSteps[4]), 0, "the selector dereferences no variable")
+  Assert.isTrue(ecruteakReport.complete, "the ecruteak mechanism script completes")
+  validateSteps("test.source_314", ecruteakSteps)
+
+  local _, cianwoodSteps, cianwoodReport = translateOnly({
+    { op = 318, args = {} },
+    { op = 319, args = { { value = 0x4000, width = 2 } } },
+    { op = 2, args = {} },
+  })
+  -- The Blackthorn gym's own init installs its kind with no operands and returns
+  -- in the same tick: its platforms act on completed player steps, not on this
+  -- command.
+  Assert.equal(
+    CommandCatalog.classification(329),
+    CommandCatalog.CONTINUE,
+    "the blackthorn init returns in its own tick"
+  )
+  local _, blackthornSteps, blackthornReport = translateOnly({
+    { op = 329, args = {} },
+    { op = 2, args = {} },
+  })
+  Assert.equal(blackthornSteps[1].op, "gym_init")
+  Assert.equal(blackthornSteps[1].kind, "blackthorn")
+  Assert.deepEqual(blackthornSteps[1].provenance, { offsets = { 0x20 }, opcodes = { 329 } })
+  Assert.isTrue(blackthornReport.complete, "the blackthorn mechanism script completes")
+  validateSteps("test.source_329", blackthornSteps)
+  Assert.equal(cianwoodSteps[1].op, "gym_init")
+  Assert.equal(cianwoodSteps[1].kind, "cianwood")
+  Assert.equal(cianwoodSteps[2].op, "gym_winch")
+  Assert.equal(cianwoodSteps[2].result.value, "var", "the winch writes a variable, not a literal")
+  Assert.isTrue(
+    type(cianwoodSteps[2].result.id) == "string",
+    "the winch writes the variable its command names: " .. tostring(cianwoodSteps[2].result.id)
+  )
+  Assert.isTrue(cianwoodReport.complete, "the cianwood mechanism script completes")
+  validateSteps("test.source_318", cianwoodSteps)
 end
 
 return { tests = T }

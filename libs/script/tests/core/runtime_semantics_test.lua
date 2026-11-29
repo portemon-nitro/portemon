@@ -271,6 +271,7 @@ function T.tests.avatar_operations_without_player_service_fail()
 end
 
 local function stdMessageRun(vars)
+  local RuntimeValues = require("libs.hgss.src.script.RuntimeValues")
   local semantics = {}
   function semantics.evaluateValue(value)
     if type(value) == "table" and value.value == "var" then
@@ -281,6 +282,7 @@ local function stdMessageRun(vars)
   function semantics.resolveIdOperand(value)
     return type(value) == "table" and value.value == "var" and value.id or value
   end
+  semantics.stdMessageBank = RuntimeValues.stdMessageBank
   return {
     instance = { scriptId = "test.stdmsg", instanceId = "stdmsg-1", mode = "foreground", locals = {}, textArgs = {} },
     services = {

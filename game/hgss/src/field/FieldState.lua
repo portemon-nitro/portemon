@@ -21,6 +21,7 @@ local LugiaAppearanceRenderer = require("libs.hgss.src.presentation.LugiaAppeara
 local HoOhAssetPreparer = require("game.hgss.src.field.HoOhAssetPreparer")
 local FieldMoneyBox = require("game.hgss.src.field.FieldMoneyBox")
 local FieldPlayerVisual = require("libs.hgss.src.actors.FieldPlayerVisual")
+local FieldPointsBox = require("game.hgss.src.field.FieldPointsBox")
 
 local KEY_DIRECTIONS =
   { w = "north", up = "north", s = "south", down = "south", a = "west", left = "west", d = "east", right = "east" }
@@ -81,7 +82,7 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field _pollPresentationTopology boolean whether injected topology changes are polled during draw
 ---@field _surfPresentation { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, attachmentOffsetY: number } }
 ---@field _surfAnchor { x: number, y: number, z: number }
----@field worldParts table[][] ordered map, static building, animated building, neighbor, entrance-indicator, actor, movement-emote, and terrain-effect draw arrays
+---@field worldParts table[][] ordered map, static building, animated building, neighbor, entrance-indicator, actor, movement-emote, terrain-effect, and mechanism-prop draw arrays
 ---@field worldActorItems table[] persistent actor items kept in the world raster
 ---@field spriteItems table[] persistent presentation-resolution actor sprites
 ---@field _terrainItems table[] reusable terrain-effect draw storage refilled every frame
@@ -102,6 +103,7 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field displayContext DisplayContext the shared actual-display measurement owner
 ---@field presentationOverrides table<string, table<string, unknown>>? product-root per-case function overrides by application
 ---@field _starterUiSuspended boolean whether modal UI semantics are suspended while the open starter chooser prepares
+---@field _endingPortraitManifestCache FieldState.EndingPortraitManifest? cached ending portrait-manifest projection, nil until the first demand loads it
 local FieldState = {}
 FieldState.__index = FieldState
 
@@ -327,6 +329,127 @@ function FieldState.new(game, options)
 end
 
 function FieldState:update(dt)
+  -- The League ending admits its full phase receipt before the next fixed
+  -- tick can advance its clock: published images upload plus required
+  -- source text warms outside draw, the live party's species/move names
+  -- warm outside draw, and cold icons/names hold their phases exactly like
+  -- cold images/text. A missing published image or message fails instead
+  -- of drawing a partial roll. This runs before runtime fixed ticks so
+  -- catch-up ticks cannot run ahead of the surface.
+  if self.runtime.gameClear ~= nil and self.runtime.gameClear:isActive() then
+    local leaguePresentation = self.runtime.endingPresentation
+    if leaguePresentation ~= nil and leaguePresentation:isReady() then
+      local phase = self.runtime.gameClear:phase()
+      -- The single authoritative receipt comes from the feature-owned
+      -- mapping; the presentation is a required collaborator, so a
+      -- missing mapping fails loudly instead of falling back. Only the
+      -- advancing phase's own resources admit here: Red starting at
+      -- saving never touches portrait/detail loaders, and credits never
+      -- warms party art.
+      local required =
+        assert(leaguePresentation.requiredSectionsForPhase, "the ending presentation owns its phase receipt")(phase)
+      local needsRegistration = false
+      local needsSave = false
+      local needsCredits = false
+      for _, name in ipairs(required) do
+        if name == "registration" then
+          needsRegistration = true
+        elseif name == "save" then
+          needsSave = true
+        elseif name == "credits" then
+          needsCredits = true
+        end
+      end
+      local admitResources = {
+        cacheFs = self.runtime.cacheFs,
+        graphics = love ~= nil and love.graphics or nil,
+        messageProvider = self.runtime.messageProvider,
+        fontDef = self.runtime.fontDef,
+      }
+      local _, admitFailure = leaguePresentation:admitImages(admitResources, required)
+      if admitFailure ~= nil then
+        error("League ending image preparation failed: " .. tostring(admitFailure), 0)
+      end
+      if needsRegistration then
+        local iconsReady, leagueFailure = self:_prepareLeagueEndingIcons()
+        if leagueFailure ~= nil then
+          error("League ending icon preparation failed: " .. tostring(leagueFailure), 0)
+        end
+        if iconsReady then
+          leaguePresentation:noteIconsAdmitted()
+        end
+      end
+      if needsSave then
+        -- Warm the save-result line with the live player name so the
+        -- saving/result surface performs no bank acquisition while drawing.
+        local playerName = nil
+        local playerData = self.runtime.playerData
+        if type(playerData) == "table" and type(playerData.profile) == "table" then
+          playerName = playerData.profile.name
+        end
+        if type(playerName) == "string" and playerName ~= "" then
+          local _, saveFailure = leaguePresentation:admitSaveResult(playerName, admitResources)
+          if saveFailure ~= nil then
+            error("League ending text preparation failed: " .. tostring(saveFailure), 0)
+          end
+        end
+      end
+      -- Warm the live registration party's localized names outside draw so
+      -- a steady congratulations phase performs no bank acquisition. The
+      -- snapshot is the same normalized record draw paints (derived level,
+      -- meeting records, trade kind), so warmed keys always cover drawn lines.
+      if needsRegistration and self.runtime.monService ~= nil then
+        local party =
+          assert(self.presentationResources, "ending detail snapshot needs its resources"):endingRegistrationParty(
+            self.runtime
+          )
+        if #party > 0 then
+          local _, partyFailure = leaguePresentation:admitParty(party, {
+            monCatalog = self.runtime.monCatalog,
+            messageProvider = self.runtime.messageProvider,
+            fontDef = self.runtime.fontDef,
+          })
+          if partyFailure ~= nil then
+            error("League ending text preparation failed: " .. tostring(partyFailure), 0)
+          end
+        else
+          leaguePresentation:invalidateParty()
+          leaguePresentation:admitParty({}, {
+            monCatalog = self.runtime.monCatalog,
+            messageProvider = self.runtime.messageProvider,
+            fontDef = self.runtime.fontDef,
+          })
+        end
+        -- Warm the registration reveal's own art outside draw: the
+        -- recorded party's front/back portrait pages plus the memo
+        -- landmark maps and every member's header/detail lines with real
+        -- names, levels, dates and landmarks.
+        local portraitsOk, portraitsFailure = self:_prepareLeagueEndingPortraits(party)
+        if portraitsFailure ~= nil then
+          error("League ending portrait preparation failed: " .. tostring(portraitsFailure), 0)
+        end
+        if portraitsOk then
+          leaguePresentation:notePortraitsAdmitted()
+        end
+        local detailReady, detailFailure = self:_prepareLeagueEndingDetails(party)
+        if detailFailure ~= nil then
+          error("League ending text preparation failed: " .. tostring(detailFailure), 0)
+        end
+        if detailReady then
+          leaguePresentation:noteDetailsAdmitted()
+        end
+      end
+      if needsCredits then
+        -- The credits cutscenes resolve their player/friend sprites by
+        -- gender: note the live profile once so the choreography builds
+        -- with the same identity the whole-party windows draw.
+        local profile = type(self.runtime.playerData) == "table" and self.runtime.playerData.profile or nil
+        if type(profile) == "table" and type(leaguePresentation.noteCutsceneGender) == "function" then
+          leaguePresentation:noteCutsceneGender(profile.gender == 1 and "female" or "male")
+        end
+      end
+    end
+  end
   self.runtime:update(dt)
   -- Publish committed player-frame changes before presentation: the owned
   -- resources follow the live options with scalar defaults, so the next
@@ -349,7 +472,13 @@ function FieldState:update(dt)
   if pcHost ~= nil and pcHost:isActive() then
     local handle = assert(pcHost:activeHandle(), "active PC host publishes its handle")
     local resources = assert(self.presentationResources, "PC presentation resources are unavailable")
-    local ready, failure = resources:preparePcApplication(assert(pcHost:status()), self.runtime)
+    local hostStatus = assert(pcHost:status(), "active PC host publishes its status")
+    local ready, failure
+    if hostStatus.app == "hallOfFame" then
+      ready, failure = self:_prepareHallOfFameShowcase()
+    else
+      ready, failure = resources:preparePcApplication(hostStatus, self.runtime)
+    end
     pcHost:setPresentationReady(handle, ready == true)
     if failure ~= nil then
       self.runtime:failPcApplicationPresentation("PC application presentation failed: " .. tostring(failure))
@@ -552,6 +681,430 @@ function FieldState:_toggleDevelopmentOverlay()
   self._fpsElapsed = 0
   self._fpsFrames = 0
   self._fps = 0
+end
+
+-- Prepares the open Hall of Fame showcase through its own child: the
+-- generated ending bundle through the shared semantic demand, then the
+-- recorded party's own icon pages plus its required localized names. GPU
+-- upload is selective to the showcase section, but the generated bundle
+-- load still validates all sections; a malformed credits section fails the
+-- showcase as well. A cold bundle stays pending with no failure and input
+-- stays gated; a malformed bundle attributes its failure.
+---@return boolean ready
+---@return string? failure
+function FieldState:_prepareHallOfFameShowcase()
+  local runtime = assert(self.runtime, "Hall of Fame preparation needs its runtime")
+  local pcHost = assert(runtime.pcApplicationHost, "Hall of Fame preparation needs its PC host")
+  local child = assert(pcHost:activeChild(), "active PC host publishes its showcase child")
+  assert(type(child.preparePresentation) == "function", "the Hall of Fame showcase prepares its own presentation")
+  local resources = assert(self.presentationResources, "Hall of Fame preparation needs its resources")
+  local derived = runtime.derivedAssets
+  local requestEnding
+  if derived ~= nil and type(derived.requestEnding) == "function" then
+    requestEnding = derived.requestEnding
+  end
+  local ready, failure = child:preparePresentation({
+    cacheFs = runtime.cacheFs,
+    icons = resources.monIconProvider,
+    monCatalog = runtime.monCatalog,
+    requestEnding = requestEnding,
+  })
+  if ready ~= true or failure ~= nil then
+    return ready, failure
+  end
+  -- Admit the showcase's own required receipt outside draw: required text
+  -- plus the recorded party's icons and localized names. GPU upload is
+  -- selective to showcase art; bundle validation still covers all sections.
+  local presentation = assert(child.presentation, "the showcase child carries its presentation")
+  if type(presentation.admitImages) == "function" then
+    local admitResources = {
+      cacheFs = runtime.cacheFs,
+      graphics = love ~= nil and love.graphics or nil,
+      messageProvider = runtime.messageProvider,
+      fontDef = runtime.fontDef,
+    }
+    local admitted, admitFailure = presentation:admitImages(admitResources, { "showcase" })
+    if admitFailure ~= nil then
+      return false, admitFailure
+    end
+    if not admitted then
+      return false, nil
+    end
+    -- Warm the record header with its real record number/date so the
+    -- showcase draws an expanded header with no bank acquisition.
+    if type(presentation.admitShowcaseHeader) == "function" then
+      local status = child:status()
+      local headerAdmitted, headerFailure = presentation:admitShowcaseHeader(
+        status ~= nil and status.recordNumber or 0,
+        status ~= nil and status.date or nil,
+        admitResources
+      )
+      if headerFailure ~= nil then
+        return false, headerFailure
+      end
+      if not headerAdmitted then
+        return false, nil
+      end
+    end
+  end
+  if type(presentation.admitParty) == "function" then
+    local status = child:status()
+    local party = status ~= nil and status.party or nil
+    if type(party) == "table" and #party > 0 then
+      local partyAdmitted, partyFailure = presentation:admitParty(party, {
+        monCatalog = runtime.monCatalog,
+        messageProvider = runtime.messageProvider,
+        fontDef = runtime.fontDef,
+      })
+      if partyFailure ~= nil then
+        return false, partyFailure
+      end
+      if not partyAdmitted then
+        return false, nil
+      end
+    else
+      presentation:invalidateParty()
+      presentation:admitParty({}, {
+        monCatalog = runtime.monCatalog,
+        messageProvider = runtime.messageProvider,
+        fontDef = runtime.fontDef,
+      })
+    end
+    if type(presentation.noteIconsAdmitted) == "function" then
+      presentation:noteIconsAdmitted()
+    end
+  end
+  -- Admit the showcase's front portraits only: the viewer draws the
+  -- selected front and never draws backs or silhouettes, so demanding
+  -- backs would pin unneeded pages across 30 history records. Fronts for
+  -- the whole open party warm together so cursor movement never stalls;
+  -- history mons carry otId (not origin) and may omit form/personality.
+  do
+    local status = child:status()
+    local party = status ~= nil and status.party or nil
+    local portraitParty = {}
+    if type(party) == "table" then
+      for _, mon in ipairs(party) do
+        if type(mon) == "table" and type(mon.species) == "string" then
+          portraitParty[#portraitParty + 1] = {
+            species = mon.species,
+            form = tonumber(mon.form) or 0,
+            personality = tonumber(mon.personality) or 0,
+            origin = { trainerId = tonumber(mon.otId) or 0 },
+          }
+        end
+      end
+    end
+    if #portraitParty > 0 and type(presentation.admitPortraits) == "function" then
+      -- Enroll all front pages through the one shared demand owner before
+      -- waiting: a ready receipt authorizes byte uploads, and a ready
+      -- receipt with missing bytes is terminal, never an endless pending.
+      local HallOfFamePresentationShowcase = require("game.hgss.src.ending.HallOfFamePresentation")
+      local frontSelectors = {}
+      do
+        local seen = {}
+        for _, mon in ipairs(portraitParty) do
+          local pair = HallOfFamePresentationShowcase.portraitSelectorsFor(mon, runtime.monCatalog)
+          if pair ~= nil and not seen[pair.front] then
+            seen[pair.front] = true
+            frontSelectors[#frontSelectors + 1] = pair.front
+          end
+        end
+      end
+      if #frontSelectors > 0 then
+        local allReady, demandFailure = self:_demandPortraitPages(frontSelectors)
+        if demandFailure ~= nil then
+          return false, demandFailure
+        end
+        if not allReady then
+          return false, nil
+        end
+      end
+      local admitted, admitFailure = presentation:admitPortraits({
+        cacheFs = runtime.cacheFs,
+        graphics = love ~= nil and love.graphics or nil,
+        messageProvider = runtime.messageProvider,
+        fontDef = runtime.fontDef,
+        monCatalog = runtime.monCatalog,
+      }, portraitParty)
+      if admitFailure ~= nil then
+        return false, admitFailure
+      end
+      if not admitted then
+        return false, "Showcase portrait page is ready but its bytes are missing"
+      end
+      if type(presentation.notePortraitsAdmitted) == "function" then
+        presentation:notePortraitsAdmitted()
+      end
+    else
+      if type(presentation.notePortraitsAdmitted) == "function" then
+        presentation:notePortraitsAdmitted()
+      end
+    end
+  end
+  return true, nil
+end
+
+-- Admits the League ending's registration party icons through the shared mon
+-- icon provider. Icons are required draw resources for the mandatory story
+-- sequence: a cold icon page holds its phase like cold images/text, and a
+-- terminal icon demand fails instead of drawing tolerantly.
+---@return boolean ready
+---@return string? failure
+function FieldState:_prepareLeagueEndingIcons()
+  local runtime = assert(self.runtime, "League ending icon preparation needs its runtime")
+  local resources = assert(self.presentationResources, "League ending icon preparation needs its resources")
+  local icons = resources.monIconProvider
+  local catalog = runtime.monCatalog
+  local monService = runtime.monService
+  if icons == nil or catalog == nil or monService == nil then
+    return false, nil
+  end
+  if type(icons.prepareKeys) ~= "function" or type(catalog.iconSelection) ~= "function" then
+    return false, nil
+  end
+  local keys = {}
+  local countOk, count = pcall(monService.partyCount, monService)
+  if not countOk or type(count) ~= "number" then
+    return false, nil
+  end
+  for slot0 = 0, count - 1 do
+    local monOk, mon = pcall(monService.partyMon, monService, slot0)
+    if monOk and type(mon) == "table" and mon.isEgg ~= true and type(mon.species) == "string" then
+      local ok, key = pcall(catalog.iconSelection, catalog, mon)
+      if ok and type(key) == "string" and key ~= "" then
+        keys[#keys + 1] = key
+      end
+    end
+  end
+  if #keys == 0 then
+    return true, nil
+  end
+  local ok, ready, failure = pcall(icons.prepareKeys, icons, keys)
+  if not ok then
+    return false, "League ending icons failed: " .. tostring(ready)
+  end
+  if ready then
+    return true, nil
+  end
+  return false, failure
+end
+
+-- Cached portrait manifest behind ending demands: loaded once per field
+-- lifetime instead of on every fixed-tick admission, so the update holds
+-- its receipt without filesystem churn. A missing cache stays pending;
+-- a malformed manifest attributes terminally.
+--
+-- The ending portrait-manifest projection this state reads: the full
+-- generated manifest carries pages and personalizations, but the demand
+-- path resolves only each selector's page identity.
+---@class FieldState.EndingPortraitEntry
+---@field pageId integer zero-based portrait atlas page the selector resolves to
+
+---@class FieldState.EndingPortraitManifest
+---@field entries table<string, FieldState.EndingPortraitEntry> portrait entries by canonical selector
+---@return FieldState.EndingPortraitManifest? manifest, nil while pending
+---@return string? failure terminal failure, nil while pending
+function FieldState:_endingPortraitManifest()
+  if self._endingPortraitManifestCache ~= nil then
+    return self._endingPortraitManifestCache, nil
+  end
+  local runtime = assert(self.runtime, "ending portrait manifest needs its runtime")
+  local ok, manifest =
+    pcall(runtime.cacheFs.loadLua, runtime.cacheFs, require("libs.assets.src.MonCache").portraitManifestPath())
+  if not ok then
+    -- The manifest is immutable build output with no runtime producer: an
+    -- unreadable artifact can never become ready by waiting.
+    return nil, "League ending portrait manifest is unreadable"
+  end
+  if type(manifest) ~= "table" or type(manifest.entries) ~= "table" then
+    return nil, "League ending portrait manifest is malformed"
+  end
+  self._endingPortraitManifestCache = manifest
+  return manifest, nil
+end
+
+-- Enrolls every required portrait page through the shared provisioner
+-- before waiting: one owner for selector resolution, deduplicated page
+-- enrollment and terminal receipt checking. Never returns early on a
+-- single pending page; independent pages enroll together so one cold page
+-- never serializes the rest. Receipt readiness is authoritative: the
+-- caller must not read/upload pending pages.
+---@param selectors string[] portrait selectors to demand
+---@return boolean allReady true once every page receipt is ready
+---@return string? failure terminal demand failure, nil while pending/ready
+function FieldState:_demandPortraitPages(selectors)
+  local runtime = assert(self.runtime, "portrait demand needs its runtime")
+  local derived = runtime.derivedAssets
+  if derived == nil or type(derived.requestMonPortraitPage) ~= "function" then
+    return false, nil
+  end
+  local manifest, manifestFailure = self:_endingPortraitManifest()
+  if manifestFailure ~= nil then
+    return false, manifestFailure
+  end
+  if manifest == nil then
+    return false, nil
+  end
+  local seenPages = {}
+  local allReady = true
+  for _, selector in ipairs(selectors) do
+    local entry = manifest.entries[selector]
+    if type(entry) ~= "table" then
+      -- The manifest is already admitted and immutable: a missing selector
+      -- can never become valid by waiting.
+      return false, "League ending portrait manifest carries no page for " .. tostring(selector)
+    end
+    if type(entry.pageId) ~= "number" or entry.pageId % 1 ~= 0 or entry.pageId < 0 then
+      return false, "League ending portrait page id is invalid for " .. tostring(selector)
+    end
+    local pageId = entry.pageId
+    if not seenPages[pageId] then
+      seenPages[pageId] = true
+      local okDemand, ready, demandFailure = pcall(derived.requestMonPortraitPage, pageId, "required")
+      if not okDemand then
+        return false, "League ending portrait demand failed: " .. tostring(ready)
+      end
+      if demandFailure ~= nil then
+        return false, tostring(demandFailure)
+      end
+      if ready ~= true then
+        allReady = false
+      end
+    end
+  end
+  return allReady, nil
+end
+
+-- Admits the recorded party's own front/back portrait pages through the
+-- shared mon portrait provider. Selectors resolve through the same
+-- gender/shiny projection draw uses; a missing provider, catalog, or page
+-- stays pending while a malformed selector fails terminally.
+---@param party table<string, unknown>[] live non-Egg party members by value
+---@return boolean ready
+---@return string? failure
+function FieldState:_prepareLeagueEndingPortraits(party)
+  local runtime = assert(self.runtime, "League ending portrait preparation needs its runtime")
+  local leaguePresentation = assert(runtime.endingPresentation, "League ending needs its presentation")
+  local catalog = runtime.monCatalog
+  local monCatalog = catalog
+  if monCatalog == nil then
+    return false, nil
+  end
+  local HallOfFamePresentation = require("game.hgss.src.ending.HallOfFamePresentation")
+  local selectors = {}
+  local seen = {}
+  for _, mon in ipairs(party) do
+    if type(mon) == "table" and type(mon.species) == "string" then
+      local pair = HallOfFamePresentation.portraitSelectorsFor(mon, monCatalog)
+      if pair == nil then
+        return false, "League ending portrait needs its selector: " .. tostring(mon.species)
+      end
+      for _, selector in ipairs({ pair.front, pair.back }) do
+        if not seen[selector] then
+          seen[selector] = true
+          selectors[#selectors + 1] = selector
+        end
+      end
+    end
+  end
+  if #selectors == 0 then
+    return true, nil
+  end
+  -- The provisioner owns compilation; admission below only uploads ready
+  -- bytes. Receipt readiness is authoritative: pending pages hold without
+  -- attempting uploads, so readable bytes never substitute for the receipt.
+  local allReady, demandFailure = self:_demandPortraitPages(selectors)
+  if demandFailure ~= nil then
+    return false, demandFailure
+  end
+  if not allReady then
+    return false, nil
+  end
+  local admitted, failure = leaguePresentation:admitPortraits({
+    cacheFs = runtime.cacheFs,
+    graphics = love ~= nil and love.graphics or nil,
+    messageProvider = runtime.messageProvider,
+    fontDef = runtime.fontDef,
+    monCatalog = runtime.monCatalog,
+  }, party)
+  if failure ~= nil then
+    return false, failure
+  end
+  if admitted == true then
+    return true, nil
+  end
+  -- The provisioner reported every page ready yet bytes are still missing:
+  -- the page is terminally unavailable, not indefinitely pending.
+  return false, "League ending portrait page is ready but its bytes are missing"
+end
+
+-- Warms the registration reveal's text outside draw: the memo landmark
+-- maps, every member's header/detail lines with real names and landmarks,
+-- and the whole-party windows with the live player identity and clock.
+---@param party table<string, unknown>[] live non-Egg party members by value
+---@return boolean ready
+---@return string? failure terminal admission failure, nil while pending
+function FieldState:_prepareLeagueEndingDetails(party)
+  local runtime = assert(self.runtime, "League ending detail preparation needs its runtime")
+  local leaguePresentation = assert(runtime.endingPresentation, "League ending needs its presentation")
+  local admitResources = {
+    cacheFs = runtime.cacheFs,
+    graphics = love ~= nil and love.graphics or nil,
+    messageProvider = runtime.messageProvider,
+    monCatalog = runtime.monCatalog,
+    fontDef = runtime.fontDef,
+  }
+  local _, memoFailure = leaguePresentation:admitMemoMaps(runtime.cacheFs)
+  if memoFailure ~= nil then
+    return false, memoFailure
+  end
+  local memo = leaguePresentation:memoMaps()
+  if memo == nil then
+    return false, nil
+  end
+  local playerName = ""
+  local trainerId = 0
+  local profile = type(runtime.playerData) == "table" and runtime.playerData.profile or nil
+  if type(profile) == "table" then
+    if type(profile.name) == "string" then
+      playerName = profile.name
+    end
+    if type(profile.trainerId) == "number" then
+      trainerId = profile.trainerId
+    end
+  end
+  for _, mon in ipairs(party) do
+    if type(mon) == "table" and type(mon.species) == "string" then
+      local admitted, failure = leaguePresentation:admitRegistrationDetail(mon, admitResources, memo, {
+        name = playerName,
+        trainerId = trainerId,
+      })
+      if failure ~= nil then
+        return false, failure
+      end
+      if not admitted then
+        return false, nil
+      end
+    end
+  end
+  local hours, minutes = 0, 0
+  if runtime.playTime ~= nil and type(runtime.playTime.seconds) == "function" then
+    local okSeconds, seconds = pcall(runtime.playTime.seconds, runtime.playTime)
+    if okSeconds and type(seconds) == "number" then
+      hours = math.floor(seconds / 3600)
+      minutes = math.floor(seconds % 3600 / 60)
+    end
+  end
+  local wholeAdmitted, wholeFailure =
+    leaguePresentation:admitWholePartyLines(playerName, trainerId, hours, minutes, admitResources)
+  if wholeFailure ~= nil then
+    return false, wholeFailure
+  end
+  if not wholeAdmitted then
+    return false, nil
+  end
+  return true, nil
 end
 
 -- Advances the open starter chooser's presentation preparation by one
@@ -999,6 +1552,24 @@ function FieldState:_worldParts(alpha)
     end
     worldParts[15] = NO_DRAWS
   end
+  -- The gym mechanisms' runtime-loaded source props draw from the mechanism's
+  -- own per-tick snapshot; the renderer only applies the transforms it carries.
+  local mechanismRenderer = resources.gymMechanismRenderer
+  local mechanism = self.runtime.gymMechanism
+  worldParts[16] = (mechanismRenderer and mechanism) and mechanismRenderer:drawItems(mechanism:presentation())
+    or NO_DRAWS
+  -- The Rocket hideout's trap model draws from the effect owner's own snapshot
+  -- the same way: the effect owns the anchor and the clip clock, the renderer
+  -- only applies the transform and the source clips.
+  local rocketEffects = self.runtime.rocketHideoutEffects
+  worldParts[17] = (mechanismRenderer and rocketEffects) and mechanismRenderer:drawItems(rocketEffects:presentation())
+    or NO_DRAWS
+  -- The legendary-story scenes publish their own per-tick snapshot: the
+  -- presented source models draw through the world queue and the Arceus
+  -- montage's prepared layers draw under this scene's own blend.
+  local legendScene = self.runtime.legendEventScene
+  worldParts[18] = (mechanismRenderer and legendScene) and mechanismRenderer:drawItems(legendScene:presentation())
+    or NO_DRAWS
   return worldParts
 end
 
@@ -1152,7 +1723,21 @@ function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
     )
   local moneyBox = self.runtime.moneyBox
   local moneyBoxVisible = moneyBox ~= nil and moneyBox:snapshot().visible
-  if not (dialogueModal or yesNo or signpostModal or blackoutMessage or moneyBoxVisible) then
+  local pointsBox = self.runtime.pointsBox
+  local pointsBoxVisible = pointsBox ~= nil and pointsBox:snapshot().visible
+  local savingsBox = self.runtime.savingsBox
+  local savingsBoxVisible = savingsBox ~= nil and savingsBox:snapshot().visible
+  if
+    not (
+      dialogueModal
+      or yesNo
+      or signpostModal
+      or blackoutMessage
+      or moneyBoxVisible
+      or pointsBoxVisible
+      or savingsBoxVisible
+    )
+  then
     return
   end
   local fieldScale = self.runtime.fieldPixelScale:resolvedScale()
@@ -1172,6 +1757,14 @@ function FieldState:_drawFieldAttachedUi(resources, hostStatus, alpha)
     -- The source money window is field-attached presentation beneath the
     -- dialogue and choice layers; it never takes focus from them.
     self:_drawMoneyBox(resources)
+  end
+  if pointsBoxVisible then
+    -- The points window is the same field-attached layer.
+    self:_drawPointsBox(resources)
+  end
+  if savingsBoxVisible then
+    -- The savings window is the same field-attached layer.
+    self:_drawSavingsBox(resources)
   end
   if blackoutMessage and blackoutStatus ~= nil then
     FieldBlackoutRenderer.draw(blackoutStatus, assert(resources.windowRenderer), assert(resources.textRenderer), bounds)
@@ -1227,6 +1820,173 @@ function FieldState:_drawMoneyBox(resources)
     windowRenderer:drawWindow(box, frameIndex, background)
     textRenderer:drawText(label, box.x, box.y)
     textRenderer:drawText(valueText, box.x + FieldMoneyBox.WIDTH - valueWidth, box.y + FieldMoneyBox.MONEY_ROW_Y)
+  end)
+end
+
+-- The source points window paints its own 10x2-tile frame at the source tile
+-- position on the main display; its one row is the expanded message the last
+-- show/update captured, right-aligned inside the frame
+-- (PointsBox_Update draws `80 - width`).
+---@param resources FieldPresentationResources
+function FieldState:_drawPointsBox(resources)
+  local runtime = assert(self.runtime, "field presentation needs its runtime")
+  local pointsBox = runtime.pointsBox
+  if pointsBox == nil then
+    return
+  end
+  local snapshot = pointsBox:snapshot()
+  if not snapshot.visible then
+    return
+  end
+  local windowRenderer = resources.windowRenderer
+  local textRenderer = resources.textRenderer
+  if windowRenderer == nil or textRenderer == nil then
+    return
+  end
+  local tileX = assert(snapshot.tileX, "an open points window carries its source column")
+  local tileY = assert(snapshot.tileY, "an open points window carries its source row")
+  local text = assert(snapshot.text, "an open points window carries its value row")
+  local viewport = assert(runtime.viewport, "field presentation needs its viewport")
+  -- The points window shares the floor window's main-display placement, so its
+  -- source tile coordinates land on the source field tiles at any scale.
+  local placement = FieldPresentationResources.mainDisplayPlacement(
+    assert(viewport.referenceFrame, "the points window draws in the canonical field frame"),
+    runtime.fieldPixelScale:resolvedScale()
+  )
+  local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
+  local box = { x = tileX * 8, y = tileY * 8, width = FieldPointsBox.WIDTH, height = FieldPointsBox.HEIGHT }
+  local textWidth = textRenderer:textWidth(text) or 0
+  local background = textRenderer:windowBackgroundColor()
+  local lg = love.graphics
+  LogicalSurface.draw(lg, placement, function()
+    windowRenderer:drawWindow(box, frameIndex, background)
+    textRenderer:drawText(text, box.x + FieldPointsBox.WIDTH - textWidth, box.y)
+  end)
+end
+
+-- The source savings window paints its own 16x8-tile frame at the source tile
+-- position on the main display: a label and a right-aligned balance on each of
+-- its two rows, both captured by the last show/update (SavingsBox_Update draws
+-- each value at `128 - width`).
+---@param resources FieldPresentationResources
+function FieldState:_drawSavingsBox(resources)
+  local runtime = assert(self.runtime, "field presentation needs its runtime")
+  local savingsBox = runtime.savingsBox
+  if savingsBox == nil then
+    return
+  end
+  local snapshot = savingsBox:snapshot()
+  if not snapshot.visible then
+    return
+  end
+  local windowRenderer = resources.windowRenderer
+  local textRenderer = resources.textRenderer
+  if windowRenderer == nil or textRenderer == nil then
+    return
+  end
+  local tileX = assert(snapshot.tileX, "an open savings window carries its source column")
+  local tileY = assert(snapshot.tileY, "an open savings window carries its source row")
+  local rows = assert(snapshot.rows, "an open savings window carries its two rows")
+  local viewport = assert(runtime.viewport, "field presentation needs its viewport")
+  local placement = FieldPresentationResources.mainDisplayPlacement(
+    assert(viewport.referenceFrame, "the savings window draws in the canonical field frame"),
+    runtime.fieldPixelScale:resolvedScale()
+  )
+  local frameIndex = assert(resources.applicationFrameIndex, "field presentation owns no application frame index")
+  local FieldSavingsBox = require("game.hgss.src.field.FieldSavingsBox")
+  local box = { x = tileX * 8, y = tileY * 8, width = FieldSavingsBox.WIDTH, height = FieldSavingsBox.HEIGHT }
+  local background = textRenderer:windowBackgroundColor()
+  local lg = love.graphics
+  LogicalSurface.draw(lg, placement, function()
+    windowRenderer:drawWindow(box, frameIndex, background)
+    for _, row in ipairs(rows) do
+      textRenderer:drawText(row.label, box.x, box.y + row.labelY)
+      local textWidth = textRenderer:textWidth(row.text) or 0
+      textRenderer:drawText(row.text, box.x + FieldSavingsBox.WIDTH - textWidth, box.y + row.y)
+    end
+  end)
+end
+
+-- The Mom bank keypad paints the source number-entry display on the lower
+-- surface: the composited source layer, the entered digit glyphs, the underline
+-- cursor, the pressed-key feedback and the three button labels. The images are
+-- leased from the shared image owner for the transfer's lifetime and drawn
+-- inside the auxiliary surface's own placement; a transfer whose presentation
+-- is not loaded paints nothing.
+---@param resources FieldPresentationResources
+function FieldState:_drawBankKeypad(resources)
+  local runtime = assert(self.runtime, "field presentation needs its runtime")
+  local host = runtime.bankHost
+  if host == nil or not host:isActive() then
+    return
+  end
+  local presentation = host:presentation()
+  if presentation == nil then
+    return
+  end
+  local interface = presentation.interface --[[@as table<string, unknown>]]
+  local plan = interface:plan(presentation.status)
+  local pool = runtime.imageAssets
+  local text = resources.textRenderer
+  if pool == nil or text == nil then
+    return
+  end
+  local placement = interface:placement("native")
+  local measured = runtime.presentationDisplay
+  local auxiliary = type(measured) == "table" and measured.auxiliary or nil
+  local surface = { x = 0, y = 0, width = placement.width, height = placement.height }
+  if type(auxiliary) == "table" and type(auxiliary.width) == "number" and auxiliary.width > 0 then
+    local scale = math.max(
+      1,
+      math.min(math.floor(auxiliary.width / placement.width), math.floor(auxiliary.height / placement.height))
+    )
+    surface = {
+      x = auxiliary.x + math.floor((auxiliary.width - placement.width * scale) / 2),
+      y = auxiliary.y + math.floor((auxiliary.height - placement.height * scale) / 2),
+      width = placement.width * scale,
+      height = placement.height * scale,
+    }
+  end
+  local BankInterface = require("game.hgss.src.bank.BankInterface")
+  local leases = self._bankLeases
+  if leases == nil then
+    leases = {}
+    self._bankLeases = leases
+  end
+  local function image(path)
+    local lease = leases[path]
+    if lease ~= nil then
+      return lease.image
+    end
+    local token = pool:request(path, POKEGEAR_SAMPLER, "demand")
+    local status = pool:poll(token)
+    if status ~= "ready" then
+      return nil
+    end
+    local acquired = pool:acquire(token)
+    leases[path] = acquired
+    return acquired.image
+  end
+  local lg = love.graphics
+  local surfacePlacement = {
+    frame = { x = surface.x, y = surface.y, width = surface.width, height = surface.height },
+    scale = surface.width / placement.width,
+    logicalWidth = placement.width,
+    logicalHeight = placement.height,
+    pixelRatio = 1,
+  }
+  LogicalSurface.draw(lg, surfacePlacement, function()
+    BankInterface.draw(plan, image)
+    for _, label in ipairs(plan.labels) do
+      local width = text:textWidth(label.text) or 0
+      text:drawText(
+        label.text,
+        label.rect.x + math.floor((label.rect.width - width) / 2),
+        -- The three source windows are two tiles high; the label centers on
+        -- that 16-pixel row.
+        label.rect.y + math.floor((label.rect.height - 16) / 2)
+      )
+    end
   end)
 end
 
@@ -1709,6 +2469,10 @@ function FieldState:draw()
         worldPresented = drawFieldWorld()
       end
       if worldPresented then
+        local departure = self.runtime.legendEventScene and self.runtime.legendEventScene:presentation().departure
+        if departure ~= nil and resources.gymMechanismRenderer ~= nil then
+          resources.gymMechanismRenderer:drawLanceDeparture(departure, self.runtime.viewport)
+        end
         self._presentedRuntimeMap = self.runtime.runtimeMap
         self.runtime:acknowledgeDestinationPresentation()
       end
@@ -1722,6 +2486,34 @@ function FieldState:draw()
       lg.setColor(color, color, color, cinematicStatus.cinematicFadeAlpha)
       lg.rectangle("fill", bounds.x, bounds.y, bounds.width, bounds.height)
       lg.pop()
+    end
+  end
+  -- The hatch application is the field's own screen takeover: the source
+  -- leaves the overworld for it, so its generated scene paints over the
+  -- cleared screen and under nothing else. A pending bundle paints nothing;
+  -- the scene's gameplay path never waits for the renderer.
+  -- The script Summary child and the reminder both ride this takeover: a care
+  -- scene draws through its own renderer, a Summary child through the field's
+  -- summary presentation, and a pending bundle draws nothing.
+  local careHost = self.runtime.pokemonCareHost
+  if careHost ~= nil and careHost:isActive() then
+    local careStatus = careHost:snapshot()
+    if careStatus ~= nil then
+      if careStatus.presentationReady then
+        resources:drawPokemonCare(careStatus)
+      elseif careStatus.presentation ~= nil then
+        resources:drawCareSummary(careStatus)
+      end
+    end
+  end
+  -- The League ending is the field's own screen takeover like the hatch
+  -- application: its prepared registration, save-status, credit roll and
+  -- The End surfaces paint over the cleared screen. A pending bundle draws
+  -- nothing, so the field world stays visible behind the held phases.
+  do
+    local gameClear = self.runtime.gameClear
+    if gameClear ~= nil and gameClear:isActive() then
+      resources:drawEnding(self.runtime)
     end
   end
   -- The retained Start Menu draws first and the foreground child second,
@@ -1768,6 +2560,17 @@ function FieldState:draw()
     if shortcuts.runningShoes ~= nil or #shortcuts.registeredItems > 0 then
       resources:drawFieldShortcuts(shortcuts, shortcutSlide:offset(), self.runtime.viewport.worldViewport)
     end
+  end
+  -- The source Pokémon picture window (opcodes 452/453) owns the species
+  -- picture at its own MAIN-layer tiles above the world and under every modal
+  -- surface until the scene closes it.
+  local monPicture = self.runtime.monPicture
+  if monPicture ~= nil then
+    resources:drawMonPicture(
+      monPicture:status(),
+      self.runtime.viewport.referenceFrame,
+      self.runtime.fieldPixelScale:resolvedScale()
+    )
   end
   -- The source floor box is a non-modal main-display window that outlives the
   -- script that showed it: it draws at its own source tiles above the world and
@@ -1828,6 +2631,7 @@ function FieldState:draw()
     )
   end
   resources:drawMart(self.runtime.martHost)
+  self:_drawBankKeypad(resources)
   if self.runtime.pcApplicationHost:isActive() then
     resources:drawPcApplication(self.runtime.pcApplicationHost, self.runtime)
   end
@@ -1845,6 +2649,13 @@ function FieldState:draw()
     resources:drawEasyChat(assert(easyChatHost:status(), "active word editor host publishes its status"))
   end
   self:_drawEntryCoverIfNeeded(width, height)
+  -- The hideout alarm's own red overlay paints over the world under every
+  -- modal surface and under the script's own screen covers, exactly where the
+  -- source loads it into the main background layer.
+  self:_drawRocketAlarmOverlay(resources)
+  -- The Arceus montage's prepared layers paint over the world like the alarm
+  -- overlay: it is the scene's own screen takeover, presented in-field.
+  self:_drawLegendMontage(resources)
   if not legendCinematic then
     self:_drawScriptScreenFadeIfNeeded()
   end
@@ -1951,6 +2762,40 @@ end
 
 -- The Honey/Sweet Scent tint over the world, then the script screen fade
 -- over everything.
+-- Paint the hideout alarm's prepared source overlay when the effect owner
+-- reports one; the renderer owns the image and the pulse alpha.
+---@param resources FieldPresentationResources
+function FieldState:_drawRocketAlarmOverlay(resources)
+  local effects = self.runtime.rocketHideoutEffects
+  if effects == nil then
+    return
+  end
+  local renderer = resources.gymMechanismRenderer
+  if renderer == nil then
+    return
+  end
+  renderer:drawAlarmOverlay(effects:presentation())
+end
+
+-- Paint the Arceus montage's prepared layers over the world while the scene
+-- presents them; the scene owns which layers are visible and their blend.
+---@param resources FieldPresentationResources
+function FieldState:_drawLegendMontage(resources)
+  local scene = self.runtime.legendEventScene
+  if scene == nil then
+    return
+  end
+  local presentation = scene:presentation()
+  if presentation.cinematic == nil then
+    return
+  end
+  local renderer = resources.gymMechanismRenderer
+  if renderer == nil then
+    return
+  end
+  renderer:drawMontage(presentation.cinematic)
+end
+
 function FieldState:_drawScriptScreenFadeIfNeeded()
   local scentTint = self.runtime.scentTint
   if scentTint ~= nil then
@@ -2656,6 +3501,7 @@ function FieldState:dispose()
     self.worldParts[13] = nil
     self.worldParts[14] = nil
     self.worldParts[15] = nil
+    self.worldParts[16] = nil
   end
   if self._hoOhAppearanceRenderer then
     -- The registry cancels the preparer's jobs before the renderer goes.

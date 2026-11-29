@@ -112,6 +112,111 @@ return {
       },
     },
   },
+  -- Source map props a gym mechanism loads at runtime rather than the map
+  -- scene placing them (MapPropManager_LoadOne in src/field/gymmick/violet.c
+  -- and azalea.c). Both are interior build models of their own map and both
+  -- are listed by that area's build config, so the area loader also registers
+  -- their anim-list records.
+  -- The Ecruteak Gym candle (build model 128, MapPropManager_LoadOne in
+  -- src/field/gymmick/ecruteak.c) stands on each medium trainer object. The
+  -- Cianwood winch's props are the map scene's own placements, so they need no
+  -- role here.
+  -- The Blackthorn Gym loads build model 120 on its two 5x7 platforms and 121 on
+  -- its 4x8 one (GymmickInit_Blackthorn's modelIDs).
+  -- The League ending's Hall of Fame machine effect
+  -- (src/field/field_move_effects.c::HallOfFame_StartBallAnim): the room places
+  -- its machine as build model 38, and the source spawns one Poké Ball build
+  -- model 107 prop per registered party member over the machine's own
+  -- translation, then plays that model's one-shot animation and waits for it.
+  hallOfFame = {
+    mapSymbol = "MAP_POKEMON_LEAGUE_HALL_OF_FAME",
+    machineModelMemberId = 38,
+    ballModelKey = "hall_of_fame_ball",
+    spawnIntervalSourceFrames = 15,
+    placementSound = "SEQ_SE_DP_BOWA",
+    -- gHallOfFameBallOffsets (asm/field_move_effects_data.s), fx32 units where
+    -- one map tile is 16 units: two columns, three depths, above the machine.
+    ballPositionsFx32 = {
+      { role = "northwest", x = -0x4800, y = 0xC000, z = -0x4800 },
+      { role = "northeast", x = 0x4800, y = 0xC000, z = -0x4800 },
+      { role = "west", x = -0x4800, y = 0xC000, z = 0 },
+      { role = "east", x = 0x4800, y = 0xC000, z = 0 },
+      { role = "southwest", x = -0x4800, y = 0xC000, z = 0x4800 },
+      { role = "southeast", x = 0x4800, y = 0xC000, z = 0x4800 },
+    },
+  },
+  mechanismPropModels = {
+    { key = "violet_gym_car", mapSymbol = "MAP_VIOLET_GYM", modelMemberId = 111 },
+    { key = "azalea_gym_spinarak", mapSymbol = "MAP_AZALEA_GYM", modelMemberId = 118 },
+    { key = "ecruteak_gym_candle", mapSymbol = "MAP_ECRUTEAK_GYM", modelMemberId = 128 },
+    { key = "blackthorn_gym_platform_wide", mapSymbol = "MAP_BLACKTHORN_GYM", modelMemberId = 120 },
+    { key = "blackthorn_gym_platform_narrow", mapSymbol = "MAP_BLACKTHORN_GYM", modelMemberId = 121 },
+    -- The League ending's Poké Ball: a transient prop of the Hall of Fame room
+    -- no placement carries, so only its model and source clip travel here.
+    { key = "hall_of_fame_ball", mapSymbol = "MAP_POKEMON_LEAGUE_HALL_OF_FAME", modelMemberId = 107 },
+  },
+  -- Lance's Lake of Rage departure (Task_LanceFliesAway) uses the source
+  -- Dragonite model/animations from field_static_models and the trainer/flyer
+  -- sprite resources from choose_starter_sub_res.
+  lanceDeparture = {
+    modelArchive = "field_static_models",
+    model = {
+      id = "lance_departure",
+      memberId = 131,
+      animations = {
+        { memberId = 165, format = "NSBCA", id = "lance.departure.joint", category = "joint", kind = "trs" },
+        { memberId = 167, format = "NSBMA", id = "lance.departure.color", category = "material", kind = "color" },
+      },
+    },
+    spriteArchive = "NARC_application_choose_starter_choose_starter_sub_res",
+    -- Source cut-in tables for trainerGraphics = 2 (Lance):
+    -- gCutInTrainerCharFiles[2] = 23, gCutInTrainerPlttFiles[1] = 8,
+    -- gCutInTrainerCellFiles[2] = 24, gCutInTrainerAnimFiles[2] = 25.
+    -- The flyer reuses the landing effect's own resources: char 11, cell 12.
+    trainer = { charMemberId = 23, paletteMemberId = 8, cellMemberId = 24, animationMemberId = 25 },
+    flyer = { charMemberId = 11, paletteMemberId = 6, cellMemberId = 12 },
+  },
+  -- The Rocket hideout's own script-driven field effects
+  -- (src/field/script_field_effects.c sTrapEffects and
+  -- Task_ShowHideoutAlarm): the three trap models travel with their own clips
+  -- out of the demo/legend archive, and the alarm's red overlay is that same
+  -- archive's palette, character data and tilemap.
+  hideoutEffectArchive = "NARC_demo_legend",
+  hideoutTrapModels = {
+    {
+      key = "rocket_trap_electric",
+      id = "electric",
+      memberId = 10,
+      animations = {
+        { memberId = 11, format = "NSBCA", id = "rocket.trap.electric.joint", category = "joint", kind = "trs" },
+      },
+    },
+    {
+      key = "rocket_trap_poison",
+      id = "poison",
+      memberId = 3,
+      animations = {
+        { memberId = 4, format = "NSBCA", id = "rocket.trap.poison.joint", category = "joint", kind = "trs" },
+        { memberId = 5, format = "NSBMA", id = "rocket.trap.poison.color", category = "material", kind = "color" },
+      },
+    },
+    {
+      key = "rocket_trap_rock",
+      id = "rock",
+      memberId = 6,
+      animations = {
+        { memberId = 7, format = "NSBCA", id = "rocket.trap.rock.joint", category = "joint", kind = "trs" },
+        { memberId = 8, format = "NSBMA", id = "rocket.trap.rock.color", category = "material", kind = "color" },
+        { memberId = 9, format = "NSBTA", id = "rocket.trap.rock.srt", category = "material", kind = "texsrt" },
+      },
+    },
+  },
+  hideoutAlarmOverlay = {
+    key = "rocket_alarm_overlay",
+    paletteMemberId = 12,
+    charMemberId = 13,
+    screenMemberId = 14,
+  },
   -- The retail ROM's follower reaction callback table
   -- pairs each reaction's BTX0 texture member with a companion four-frame
   -- selector table. Both source identities stay here; generated keys stay semantic.

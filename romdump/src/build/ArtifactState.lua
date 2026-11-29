@@ -49,6 +49,9 @@ ArtifactState.KINDS = {
   -- its own image and marker, and the summary owns only the index,
   -- provenance, and completion.
   ["mon-catalog"] = true,
+  -- One staged care catalog: the source breeding tables the Day Care
+  -- resolves against.
+  ["pokemon-care"] = true,
   ["mon-layout"] = true,
   ["mon-icon-page"] = true,
   ["mon-portrait-page"] = true,
@@ -57,8 +60,14 @@ ArtifactState.KINDS = {
   -- catalog (definitions, pockets, icon atlas with manifest) and the
   -- field-bag/party presentations each own their payload and marker.
   items = true,
+  -- The League ending's own bundle: one selector-free artifact carrying the
+  -- registration/showcase text banks and the credit roll.
+  ending = true,
   ["follower-interactions"] = true,
   mart = true,
+  -- The Mom bank keypad: one selector-free bundle carrying the composited
+  -- number-entry layer, its sprite atlas and the button labels.
+  bank = true,
   bag = true,
   ["move-icons"] = true,
   ["apricorn-box"] = true,
@@ -171,6 +180,10 @@ local function checkKey(kind, key)
   end
   if kind == "easy-chat-data" or kind == "easy-chat" then
     assert(key == "global", "easy chat artifacts require the global key")
+    return
+  end
+  if kind == "ending" then
+    assert(key == "global", "ending artifacts require the global key")
     return
   end
   if kind == "pokedex-data" or kind == "pokedex" then

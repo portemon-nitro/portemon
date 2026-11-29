@@ -28,6 +28,15 @@
 
 local AnimationClip = require("libs.assets.src.model.AnimationClip")
 
+-- One live player: the clip's frame count, its bounded pass count and the
+-- checked-advance position the owner draws from.
+---@class AnimationPlayer
+---@field frameCount integer
+---@field loopCount integer? nil plays unbounded
+---@field loopsDone integer
+---@field frameFx integer the checked-advance position, frame * FRAME_UNIT
+---@field loopMode string "loop" or "once"
+---@field completed boolean
 local AnimationPlayer = {}
 AnimationPlayer.__index = AnimationPlayer
 
@@ -94,8 +103,31 @@ function AnimationPlayer:updateFixed()
   self.frameFx = frameFx
 end
 
+-- Stop an unbounded loop after its current iteration. The player keeps
+-- its present frame and completes at this channel's own next checked terminal.
+function AnimationPlayer:finishCurrentLoop()
+  if self.completed then
+    return
+  end
+  assert(self.loopMode == "loop", "only a looping player can finish its current loop")
+  self.loopCount = self.loopsDone + 1
+end
+
 function AnimationPlayer:isComplete()
   return self.completed
+end
+
+-- A player that already holds the clip's last frame and reports completion:
+-- the source's MapPropAnimationData_GoToLastAnimationFrame applied to a paused
+-- record (a reloaded prop that must stand where its one-shot ended).
+---@param clip { frameCount: integer }
+---@return AnimationPlayer
+function AnimationPlayer.atEnd(clip)
+  local player = AnimationPlayer.new(clip)
+  player.loopMode = "once"
+  player.frameFx = clip.frameCount * AnimationPlayer.FRAME_UNIT
+  player.completed = true
+  return player
 end
 
 return AnimationPlayer

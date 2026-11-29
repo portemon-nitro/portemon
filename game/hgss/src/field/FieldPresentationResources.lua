@@ -18,6 +18,8 @@ local SummaryRenderer = require("libs.hgss.src.ui.SummaryRenderer")
 local EasyChatPresentationResources = require("game.hgss.src.easychat.EasyChatPresentationResources")
 local PokedexPresentationResources = require("game.hgss.src.pokedex.PokedexPresentationResources")
 local FieldPresentationConfig = require("game.hgss.src.field.FieldPresentationConfig")
+local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
+local MonCache = require("libs.assets.src.MonCache")
 local FieldDialogueRenderer = require("libs.hgss.src.ui.FieldDialogueRenderer")
 local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
 local FieldYesNoRenderer = require("libs.hgss.src.ui.FieldYesNoRenderer")
@@ -30,6 +32,10 @@ local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldStaticEffectRenderer = require("libs.hgss.src.presentation.FieldStaticEffectRenderer")
 local FieldActorEmoteRenderer = require("libs.hgss.src.presentation.FieldActorEmoteRenderer")
 local FieldTerrainEffectRenderer = require("libs.hgss.src.presentation.FieldTerrainEffectRenderer")
+local StoryEffectRenderer = require("libs.hgss.src.presentation.StoryEffectRenderer")
+
+-- The hideout's three source trap kinds, in their own selector order.
+local ROCKET_TRAP_KINDS = { "rocket_trap_electric", "rocket_trap_poison", "rocket_trap_rock" }
 local GpuAssetPool = require("libs.hgss.src.presentation.GpuAssetPool")
 local FieldRenderer = require("libs.hgss.src.presentation.FieldRenderer")
 local StartMenuRenderer = require("libs.hgss.src.ui.StartMenuRenderer")
@@ -95,6 +101,12 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field followingMonTransition FollowingMonTransitionController?
 ---@field pokemonCenterHeal PokemonCenterHealFlow? active healing choreography
 ---@field pokemonCenterHealDefinition table<string, unknown>? generated healing-ball asset definition
+---@field gymMechanism GymMechanism? the runtime mechanism whose presented source props this composition owns
+---@field rocketHideoutEffects RocketHideoutEffects? the runtime hideout effects whose presented trap this composition owns
+---@field legendEventScene LegendEventScene? the runtime legend scenes whose presented parts and montage this composition owns
+---@field pokemonCareHost PokemonCareScriptHost? the runtime's script-owned care child host
+---@field bindPokemonCarePresentation fun(runtime: FieldPresentationResourcesRuntime, acquire: fun(request: table<string, unknown>): table<string, unknown>): integer runtime care preparation binding in presented composition
+---@field unbindPokemonCarePresentation fun(runtime: FieldPresentationResourcesRuntime, binding: integer) runtime care preparation unbinding in presented composition
 
 ---@class FieldPresentationResources
 ---@field cacheFs CacheFs generated asset filesystem
@@ -130,6 +142,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field _easyChatBinding integer? installed editor preparation binding identity
 ---@field _mailBinding integer? installed Mail preparation binding identity
 ---@field easyChatResources EasyChatPresentationResources? the one lazily owned field editor preparation leaf
+---@field _pokemonCareBinding integer? installed care presentation binding identity
+---@field pokemonCareResources PokemonCarePresentationResources? the one care presentation leaf
 ---@field itemIconProvider ItemIconAssetProvider the one shared bag item-icon atlas
 ---@field _apricornBoxRenderer ApricornBoxRenderer? owned source graphics and row renderer
 ---@field _battleText table<string, unknown>? memoized battle-style text services
@@ -161,9 +175,11 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field fieldEmotePool GpuAssetPool?
 ---@field fieldEmoteRenderer FieldActorEmoteRenderer?
 ---@field fieldTerrainEffectRenderer FieldTerrainEffectRenderer?
+---@field gymMechanismRenderer StoryEffectRenderer?
 ---@field presenters table<string, FieldPresentationApplicationPresenter>? the per-instance application presenter map
 ---@field _warmPartyRevision integer? last observed live party revision behind the idle selector memo
 ---@field _warmPortraitSelectors string[]? predicted non-egg portrait selectors in stable slot order
+---@field endingTradeKindIds table<string, integer>? in-game trade identities by record species
 ---@field _warmNext string? next idle owner to progress first, summary or pokedex
 ---@field _applicationWarmupFailure string? last idle staging diagnostic, never a demand failure
 local FieldPresentationResources = {}
@@ -718,6 +734,13 @@ function FieldPresentationResources.new(runtime)
     self._easyChatBinding = bindEasyChatPreparation(runtime, function()
       return self:easyChat():acquire()
     end)
+    -- The care presentation binding is installed by the presented field so a
+    -- headless runtime keeps running the hatch scene without a renderer.
+    local bindCarePreparation =
+      assert(runtime.bindPokemonCarePresentation, "presented care requires the runtime preparation binding")
+    self._pokemonCareBinding = bindCarePreparation(runtime, function(request)
+      return self:pokemonCare():acquire(request)
+    end)
     -- Bag presentation resolves eagerly beside the party icons: field entry
     -- boots only when the compiled item/bag caches are present, and the
     -- launch-time capability gate in the FieldRuntime bag factory still
@@ -838,6 +861,119 @@ function FieldPresentationResources.new(runtime)
     local fieldTerrainEffectController =
       assert(runtime.fieldTerrainEffectController, "field terrain-effect controller is unavailable")
     fieldTerrainEffectController:setModelFactory(terrainModelFactory)
+    -- The gym mechanisms load their source props at runtime instead of the map
+    -- scene placing them, so their generated definitions travel with this
+    -- field-effect family and borrow the same pool. A definition-less
+    -- composition keeps the renderer nil and the mechanism presents nothing.
+    local carDefinition = fieldEffectAssets.effects.violet_gym_car
+    local spiderDefinition = fieldEffectAssets.effects.azalea_gym_spinarak
+    local candleDefinition = fieldEffectAssets.effects.ecruteak_gym_candle
+    local widePlatformDefinition = fieldEffectAssets.effects.blackthorn_gym_platform_wide
+    local narrowPlatformDefinition = fieldEffectAssets.effects.blackthorn_gym_platform_narrow
+    local platformDefinitions
+    if widePlatformDefinition ~= nil and narrowPlatformDefinition ~= nil then
+      platformDefinitions = { wide = widePlatformDefinition, narrow = narrowPlatformDefinition }
+    end
+    -- The Rocket hideout's own script-driven effects travel with the same
+    -- generated bundle: its three trap models and the alarm's prepared overlay.
+    local trapDefinitions = {}
+    for _, kind in ipairs(ROCKET_TRAP_KINDS) do
+      if fieldEffectAssets.effects[kind] ~= nil then
+        trapDefinitions[kind] = fieldEffectAssets.effects[kind]
+      end
+    end
+    -- The legendary-story scenes' own models travel with the same bundle: the
+    -- wing effect, the Mystri Stage, the Sinjoh Unown circle and egg cutscenes
+    -- and the Arceus montage's prepared layers and sprite.
+    local legendDefinitions = {}
+    for _, kind in ipairs({
+      "legend_wing",
+      "sinjoh_stage",
+      "sinjoh_unown",
+      "sinjoh_egg",
+      "hall_of_fame_machine",
+      "lance_departure",
+    }) do
+      if fieldEffectAssets.effects[kind] ~= nil then
+        legendDefinitions[kind] = fieldEffectAssets.effects[kind]
+      end
+    end
+    local montageDefinition = fieldEffectAssets.effects.arceus_cinematic
+    local alarmOverlayDefinition = fieldEffectAssets.effects.rocket_alarm_overlay
+    local mechanismRenderer = nil
+    if
+      (carDefinition ~= nil and spiderDefinition ~= nil)
+      or next(trapDefinitions) ~= nil
+      or alarmOverlayDefinition ~= nil
+      or next(legendDefinitions) ~= nil
+      or montageDefinition ~= nil
+    then
+      mechanismRenderer = StoryEffectRenderer.new({
+        car = carDefinition,
+        spider = spiderDefinition,
+        candle = candleDefinition,
+        platform = platformDefinitions,
+        trap = next(trapDefinitions) ~= nil and trapDefinitions or nil,
+        overlay = alarmOverlayDefinition ~= nil and alarmOverlayDefinition.overlay or nil,
+        legend = next(legendDefinitions) ~= nil and legendDefinitions or nil,
+        montage = montageDefinition,
+      }, entrancePool)
+    end
+    if mechanismRenderer ~= nil and runtime.gymMechanism ~= nil then
+      self.gymMechanismRenderer = mechanismRenderer
+      local function newMechanismCar()
+        return mechanismRenderer:newCar()
+      end
+      local function newMechanismSpider(slot)
+        return mechanismRenderer:newSpider(slot)
+      end
+      local function newMechanismCandle(index)
+        return mechanismRenderer:newCandle(index)
+      end
+      local function newMechanismPlatform(slot, kind)
+        return mechanismRenderer:newPlatform(slot, kind)
+      end
+      -- The candle and the platforms load only where their generated
+      -- definitions exist; an absent factory is an absent source prop.
+      runtime.gymMechanism:setModelFactory({
+        car = newMechanismCar,
+        spider = newMechanismSpider,
+        candle = candleDefinition ~= nil and newMechanismCandle or nil,
+        platform = platformDefinitions ~= nil and newMechanismPlatform or nil,
+        sinjohStage = legendDefinitions.sinjoh_stage ~= nil and function(slot)
+          return mechanismRenderer:newSceneModel("sinjoh_stage", slot)
+        end or nil,
+      })
+    end
+    if mechanismRenderer ~= nil and runtime.legendEventScene ~= nil and next(legendDefinitions) ~= nil then
+      self.gymMechanismRenderer = self.gymMechanismRenderer or mechanismRenderer
+      local legendRenderer = mechanismRenderer
+      local function newSceneModel(kind, part, index)
+        return legendRenderer:newSceneModel(kind, index, part)
+      end
+      runtime.legendEventScene:setModelFactory(newSceneModel)
+      runtime.legendEventScene:setDepartureFactory(function(definition, positions)
+        return legendRenderer:newLanceDeparture(definition, positions)
+      end)
+      if montageDefinition ~= nil then
+        runtime.legendEventScene:setMontage(legendRenderer:newMontage(montageDefinition))
+      end
+    end
+    if mechanismRenderer ~= nil and runtime.rocketHideoutEffects ~= nil then
+      self.gymMechanismRenderer = self.gymMechanismRenderer or mechanismRenderer
+      local rocketRenderer = mechanismRenderer
+      local function newTrapModel(kind)
+        return rocketRenderer:newTrap(kind)
+      end
+      runtime.rocketHideoutEffects:setModelFactory(next(trapDefinitions) ~= nil and { trap = newTrapModel } or nil)
+      if alarmOverlayDefinition ~= nil then
+        -- The alarm's overlay is an already-prepared screen image: claiming it
+        -- only marks the pulse as presented.
+        runtime.rocketHideoutEffects:setOverlayFactory(function()
+          return rocketRenderer.overlay
+        end)
+      end
+    end
     self.presenters = buildPresenters(self)
   end)
   if not ok then
@@ -1228,6 +1364,9 @@ function FieldPresentationResources:pcApplicationResources(runtime)
     drawEasyChat = drawEasyChat,
     graphics = assert(love and love.graphics, "PC applications draw through the host graphics namespace"),
     mailViewGeometry = MailViewInterface.TEXT,
+    cacheFs = runtime.cacheFs,
+    versionId = runtime.versionId,
+    messageProvider = runtime.messageProvider,
     icons = assert(self.monIconProvider, "PC applications borrow the shared mon icon provider"),
     itemIcons = assert(self.itemIconProvider, "Storage borrows the shared item icon provider"),
     storageRenderer = assert(self.storageRenderer, "Storage borrows its owned renderer"),
@@ -1257,6 +1396,196 @@ function FieldPresentationResources:drawPcApplication(host, runtime)
       plan
     )
   end
+end
+
+-- Draws the active League ending through its prepared presentation owner:
+-- the registration party, the save-status message, the credit roll and
+-- The End, from the coordinator's immutable snapshot plus the live party
+-- the congratulations phase registers. A pending bundle draws nothing; the
+-- field world stays visible behind it. Draws only from admitted images and
+-- the cached text the admission warmed: static lines admit before the first
+-- draw, party species/move names cache on their first draw and never lease
+-- again, and no new image is ever uploaded mid-frame.
+---@param runtime FieldRuntime the live field runtime owning the ending
+function FieldPresentationResources:drawEnding(runtime)
+  local coordinator = runtime.gameClear
+  if coordinator == nil or not coordinator:isActive() then
+    return
+  end
+  local presentation = runtime.endingPresentation
+  if presentation == nil or not presentation:isReady() then
+    return
+  end
+  local status = coordinator:status()
+  assert(type(status) == "table", "the active ending publishes its status")
+  -- A pending required receipt paints nothing: the field world stays
+  -- visible behind the held phase instead of drawing a partial surface.
+  -- The requirement comes from the one feature-owned mapping; the
+  -- presentation is required, so a missing mapping fails loudly.
+  do
+    local phase = status.phase
+    local required =
+      assert(presentation.requiredSectionsForPhase, "the ending presentation owns its phase receipt")(phase)
+    if not presentation:isDrawReady(required) then
+      return
+    end
+  end
+  status.saveMessage = runtime.saveStatus
+  -- Atomic state-to-render boundary: a ready receipt without its
+  -- initialized immutable scene paints nothing. The scene constructs on
+  -- the first fixed tick after admission; an outer update with a
+  -- cold-to-ready receipt but no fixed tick yet (zero ticks from the
+  -- accumulator) must keep the previous complete view instead of
+  -- asserting in drawRegistration/drawCredits. The clock already holds
+  -- on the missing scene; this holds the surface as well.
+  if status.phase == "congratulations" and type(status.registration) ~= "table" then
+    return
+  end
+  if status.phase == "credits" and type(status.credits) ~= "table" then
+    return
+  end
+  if status.phase == "congratulations" and type(status.party) ~= "table" then
+    status.party = self:endingRegistrationParty(runtime)
+  end
+  status.versionId = runtime.versionId
+  local playerData = runtime.playerData
+  if type(playerData) == "table" and type(playerData.profile) == "table" then
+    status.playerName = playerData.profile.name
+    -- Whole-party and cutscene drawing resolve trainer-conditional text
+    -- and the cutscene player/friend variants from the same profile.
+    if type(playerData.profile.trainerId) == "number" then
+      status.trainerId = playerData.profile.trainerId
+    end
+    status.playerGender = playerData.profile.gender == 1 and "female" or "male"
+  end
+  presentation:draw({
+    graphics = assert(love and love.graphics, "ending drawing requires its host graphics namespace"),
+    textRenderer = assert(self.textRenderer, "ending drawing borrows the field text renderer"),
+    windowRenderer = assert(self.windowRenderer, "ending drawing borrows the shared window renderer"),
+    icons = self.monIconProvider,
+    monCatalog = runtime.monCatalog,
+    messageProvider = runtime.messageProvider,
+    images = self._imagePool,
+    cacheFs = runtime.cacheFs,
+  }, status)
+  -- A painted saving frame is the publication gate: catch-up fixed ticks
+  -- in one outer update must not publish over a surface the player never
+  -- saw. Headless compositions advance without a surface.
+  if status.phase == "saving" and type(coordinator.noteSavingPresented) == "function" then
+    coordinator:noteSavingPresented()
+  end
+end
+
+-- The live non-Egg party the congratulations surface registers, snapshotted
+-- for one draw. The staged candidate owns the durable record; this snapshot
+-- only paints the surface the transaction is about to store.
+---@param runtime FieldRuntime the live field runtime owning the party
+---@return table<string, unknown>[] party
+function FieldPresentationResources:endingRegistrationParty(runtime)
+  local party = {}
+  local monService = runtime.monService
+  if monService == nil or type(monService.partyCount) ~= "function" then
+    return party
+  end
+  local countOk, count = pcall(monService.partyCount, monService)
+  if not countOk or type(count) ~= "number" then
+    return party
+  end
+  local catalog = monService.catalog and monService:catalog() or nil
+  for slot0 = 0, count - 1 do
+    local monOk, mon = pcall(monService.partyMon, monService, slot0)
+    if monOk and type(mon) == "table" and mon.isEgg ~= true and type(mon.species) == "string" then
+      local level = mon.level
+      if type(monService.partyMonDerived) == "function" then
+        local derivedOk, derived = pcall(monService.partyMonDerived, monService, slot0)
+        if derivedOk and type(derived) == "table" and type(derived.level) == "number" then
+          level = derived.level
+        end
+      end
+      local nickname = mon.nickname
+      if (nickname == nil or nickname == "") and catalog ~= nil and type(catalog.species) == "table" then
+        local speciesOk, species = pcall(catalog.species, catalog, mon.species)
+        if speciesOk and type(species) == "table" and type(species.name) == "string" then
+          nickname = species.name
+        end
+      end
+      local otName
+      local origin
+      if type(mon.origin) == "table" then
+        if type(mon.origin.trainerName) == "string" then
+          otName = mon.origin.trainerName
+        end
+        origin = {
+          trainerId = mon.origin.trainerId,
+          trainerName = mon.origin.trainerName,
+          game = mon.origin.game,
+        }
+      end
+      party[#party + 1] = {
+        species = mon.species,
+        level = level,
+        form = mon.form,
+        personality = mon.personality,
+        nickname = nickname or mon.species,
+        otName = otName,
+        origin = origin,
+        met = mon.met,
+        egg = mon.egg,
+        fatefulEncounter = mon.fatefulEncounter == true,
+        tradeKind = self:endingTradeKind(mon, runtime),
+      }
+    end
+  end
+  return party
+end
+
+-- The in-game trade behind one recorded member, matched exactly like the
+-- trade service matches its loans (species, OT identity, personality).
+-- Discovered once from the generated trade records; a missing trade owner
+-- leaves every member on the ordinary link-trade branch.
+---@param mon table<string, unknown> recorded member
+---@param runtime FieldRuntime the live field runtime
+---@return string? "shuckie", "kenya", or nil
+function FieldPresentationResources:endingTradeKind(mon, runtime)
+  local npcTrade = runtime ~= nil and runtime.npcTrade or nil
+  if npcTrade == nil or type(npcTrade.tradeIdentity) ~= "function" then
+    return nil
+  end
+  if self.endingTradeKindIds == nil then
+    local found = {}
+    for tradeId = 0, 31 do
+      local ok, record = pcall(npcTrade.tradeIdentity, npcTrade, tradeId)
+      if not ok or type(record) ~= "table" then
+        break
+      end
+      if record.offeredSpecies == "SHUCKLE" then
+        found.shuckie = tradeId
+      elseif record.offeredSpecies == "SPEAROW" then
+        found.kenya = tradeId
+      end
+    end
+    self.endingTradeKindIds = found
+  end
+  local ids = self.endingTradeKindIds
+  if ids == nil then
+    return nil
+  end
+  if npcTrade == nil or type(npcTrade.isLoanMon) ~= "function" then
+    return nil
+  end
+  if ids.shuckie ~= nil then
+    local ok, isShuckie = pcall(npcTrade.isLoanMon, npcTrade, ids.shuckie, mon)
+    if ok and isShuckie then
+      return "shuckie"
+    end
+  end
+  if ids.kenya ~= nil then
+    local ok, isKenya = pcall(npcTrade.isLoanMon, npcTrade, ids.kenya, mon)
+    if ok and isKenya then
+      return "kenya"
+    end
+  end
+  return nil
 end
 
 ---@param status table<string, unknown> Kurt selector status carrying its resolved plan
@@ -1581,6 +1910,72 @@ function FieldPresentationResources:drawAreaPreview(status, referenceFrame)
   assert(self.areaPreviewRenderer, "field presentation owns no area-preview renderer"):draw(status, referenceFrame)
 end
 
+-- The species picture of one open field picture window (opcodes 452/453): the
+-- generated portrait page the selector belongs to, realized once per page and
+-- kept while it is the live picture. A replaced page releases its image exactly
+-- once; the window only names a selector and a frame.
+---@param pageId integer generated portrait page identity
+---@return love.Image
+function FieldPresentationResources:_monPictureImageFor(pageId)
+  local cached = self._monPictureImage
+  if cached ~= nil and self._monPicturePageId == pageId then
+    return cached
+  end
+  local path = MonCache.portraitPagePath(pageId)
+  local bytes = assert(self.cacheFs:read(path), "missing generated portrait page image " .. path)
+  local graphics = assert(love and love.graphics, "the field picture window needs its graphics namespace")
+  local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+  local filterOk, filterErr = pcall(function()
+    image:setFilter("nearest", "nearest")
+  end)
+  if not filterOk then
+    image:release()
+    error(filterErr, 0)
+  end
+  if cached ~= nil then
+    cached:release()
+  end
+  self._monPictureImage = image
+  self._monPicturePageId = pageId
+  return image
+end
+
+-- Paints the open species picture window at the source's own MAIN-layer tiles:
+-- the portrait frame sits at the window's authored placement and scales with
+-- the field's resolved pixel scale, exactly like the other MAIN-display
+-- windows. A closed window paints nothing.
+---@param status table<string, unknown>? the open picture window status
+---@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
+---@param fieldScale integer the resolved field pixel scale
+function FieldPresentationResources:drawMonPicture(status, referenceFrame, fieldScale)
+  if status == nil then
+    return
+  end
+  assert(type(status) == "table", "the picture window reports a record while open")
+  local frame = assert(status.frame, "the open picture window carries its picture frame")
+  local image = self:_monPictureImageFor(assert(status.pageId, "the open picture window carries its page"))
+  local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
+  local placementFrame = placement.frame
+  local originX = FieldMonPictureWindow.SOURCE_TILE_X * FieldMonPictureWindow.TILE_PIXELS + frame.x
+  local originY = FieldMonPictureWindow.SOURCE_TILE_Y * FieldMonPictureWindow.TILE_PIXELS + frame.y
+  local lg = love.graphics
+  local prevR, prevG, prevB, prevA = lg.getColor()
+  local prevScissorX, prevScissorY, prevScissorW, prevScissorH = lg.getScissor()
+  lg.setColor(1, 1, 1, 1)
+  local x = placementFrame.x + originX * placement.scale
+  local y = placementFrame.y + originY * placement.scale
+  local width = frame.width * placement.scale
+  local height = frame.height * placement.scale
+  lg.setScissor(x, y, width, height)
+  lg.draw(image, x - frame.x * placement.scale, y - frame.y * placement.scale, 0, placement.scale, placement.scale)
+  if prevScissorW ~= nil then
+    lg.setScissor(prevScissorX, prevScissorY, prevScissorW, prevScissorH)
+  else
+    lg.setScissor()
+  end
+  lg.setColor(prevR, prevG, prevB, prevA)
+end
+
 function FieldPresentationResources:dispose()
   self.presenters = nil
   if self._shortcutLayout ~= nil then
@@ -1661,12 +2056,14 @@ function FieldPresentationResources:dispose()
   local summaryBinding = self._summaryBinding
   local pokedexBinding = self._pokedexBinding
   local easyChatBinding = self._easyChatBinding
+  local careBinding = self._pokemonCareBinding
   local mailBinding = self._mailBinding
   local presentationRuntime = self._presentationRuntime
   self._partyIconBinding = nil
   self._summaryBinding = nil
   self._pokedexBinding = nil
   self._easyChatBinding = nil
+  self._pokemonCareBinding = nil
   self._mailBinding = nil
   self._presentationRuntime = nil
   if partyIconBinding ~= nil and presentationRuntime ~= nil then
@@ -1697,6 +2094,13 @@ function FieldPresentationResources:dispose()
     )
     unbindEasyChat(presentationRuntime, easyChatBinding)
   end
+  if careBinding ~= nil and presentationRuntime ~= nil then
+    local unbindCare = assert(
+      presentationRuntime.unbindPokemonCarePresentation,
+      "the installed care binding requires its runtime unbinding"
+    )
+    unbindCare(presentationRuntime, careBinding)
+  end
   if mailBinding ~= nil and presentationRuntime ~= nil then
     local unbindMail =
       assert(presentationRuntime.unbindMailPreparation, "the installed Mail binding requires its runtime unbinding")
@@ -1709,6 +2113,10 @@ function FieldPresentationResources:dispose()
   if self.easyChatResources then
     self.easyChatResources:release()
     self.easyChatResources = nil
+  end
+  if self.pokemonCareResources then
+    self.pokemonCareResources:release()
+    self.pokemonCareResources = nil
   end
   if self.summaryResources then
     self.summaryResources:release()
@@ -1750,6 +2158,11 @@ function FieldPresentationResources:dispose()
     self._previewImage = nil
     self._previewImageKey = nil
   end
+  if self._monPictureImage then
+    self._monPictureImage:release()
+    self._monPictureImage = nil
+    self._monPicturePageId = nil
+  end
   self.fieldEntryManifest = nil
   if self.labelTextRenderer then
     self.labelTextRenderer:release()
@@ -1778,6 +2191,10 @@ function FieldPresentationResources:dispose()
   if self.fieldTerrainEffectRenderer then
     self.fieldTerrainEffectRenderer:dispose()
     self.fieldTerrainEffectRenderer = nil
+  end
+  if self.gymMechanismRenderer then
+    self.gymMechanismRenderer:dispose()
+    self.gymMechanismRenderer = nil
   end
   if self.fieldEntranceIndicatorPool then
     self.fieldEntranceIndicatorPool:release()
@@ -1948,6 +2365,78 @@ function FieldPresentationResources:easyChat()
   })
   self.easyChatResources = created
   return created
+end
+
+-- The lazily owned hatch presentation leaf: one per-open lease over the
+-- generated hatch family, constructed against the presented runtime's cache
+-- and the shared image owner.
+---@return PokemonCarePresentationResources
+function FieldPresentationResources:pokemonCare()
+  local owned = self.pokemonCareResources
+  if owned ~= nil then
+    return owned
+  end
+  local runtime = assert(self._presentationRuntime, "care preparation borrows the presented runtime")
+  local PokemonCarePresentationResources = require("game.hgss.src.field.PokemonCarePresentationResources")
+  -- The reminder draws the source's two screens, so it resolves the pair
+  -- from the same live display facts every other dual-screen child uses.
+  local function measureDisplay()
+    return runtime.presentationDisplay
+  end
+  local created = PokemonCarePresentationResources.new({
+    cacheFs = runtime.cacheFs,
+    graphics = assert(love and love.graphics, "care preparation needs the graphics namespace"),
+    imagePool = assert(self._imagePool, "care preparation borrows the shared image owner"),
+    text = assert(self.textRenderer, "care preparation borrows the field text renderer"),
+    window = assert(self.windowRenderer, "care preparation borrows the window renderer"),
+    fontDef = assert(self.textRenderer.fontDef, "care preparation borrows the field font definition"),
+    frameIndex = runtime.playerData and runtime.playerData.options and runtime.playerData.options.textFrame or nil,
+    measureDisplay = measureDisplay,
+  })
+  self.pokemonCareResources = created
+  return created
+end
+
+-- Draws one hatch snapshot through the committed care bundle. A pending or
+-- failed bundle draws nothing: the scene's own gameplay path never waits for
+-- the renderer.
+---@param status table<string, unknown> the live hatch snapshot
+function FieldPresentationResources:drawPokemonCare(status)
+  assert(type(status) == "table", "the care scene presents its snapshot")
+  if self.pokemonCareResources == nil then
+    return
+  end
+  local runtime = self._presentationRuntime
+  local host = runtime ~= nil and runtime.pokemonCareHost or nil
+  if host == nil then
+    return
+  end
+  local presentation = host:presentation()
+  if presentation == nil then
+    return
+  end
+  presentation.renderer:draw(status, presentation.name)
+end
+
+-- Draws the script-owned Summary child the care host runs: the same summary
+-- family and renderer the menus use, gated on the child's own preparation.
+---@param status table<string, unknown> the child Summary's live status
+function FieldPresentationResources:drawCareSummary(status)
+  local renderer = self.summaryRenderer
+  if renderer == nil then
+    return
+  end
+  if status.preparationState ~= "ready" then
+    return
+  end
+  local plan = assert(status.presentation, "the care summary presents its plan")
+  local hostGraphics = love and love.graphics
+  assert(type(hostGraphics) == "table", "care summary drawing requires its host graphics namespace")
+  ApplicationPresentation.draw(hostGraphics, {
+    graphics = hostGraphics,
+    summaryRenderer = renderer,
+    summaryBundle = assert(status.resources, "the care summary carries its ready bundle"),
+  }, status, plan)
 end
 
 -- Draws the committed editor bundle through the supplied application

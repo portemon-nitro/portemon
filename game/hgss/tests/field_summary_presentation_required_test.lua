@@ -135,7 +135,7 @@ local function compositionRuntime(versionId, helper)
       effects = { surf_attachment = { presentation = {}, model = {} } },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = {},
+    fieldEffectAssets = { effects = {} },
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },
@@ -192,6 +192,25 @@ local function compositionRuntime(versionId, helper)
     local current = runtime._summaryPreparation
     if current ~= nil and current.id == binding then
       runtime._summaryPreparation = nil
+    end
+  end
+  -- The recording care seam mirrors the production runtime binding: one live
+  -- acquire callback with an identity, removed only by its own identity so a
+  -- stale unbind can never drop a replacement owner.
+  runtime.careBindCalls = 0
+  runtime.careUnbindCalls = {}
+  runtime.bindPokemonCarePresentation = function(_, acquire)
+    assert(type(acquire) == "function", "care presentation binding requires its acquire function")
+    assert(runtime._pokemonCarePresentation == nil, "one care presentation binding owns the presented lifetime")
+    runtime.careBindCalls = runtime.careBindCalls + 1
+    runtime._pokemonCarePresentation = { id = runtime.careBindCalls, acquire = acquire }
+    return runtime._pokemonCarePresentation.id
+  end
+  runtime.unbindPokemonCarePresentation = function(_, binding)
+    runtime.careUnbindCalls[#runtime.careUnbindCalls + 1] = binding
+    local current = runtime._pokemonCarePresentation
+    if current ~= nil and current.id == binding then
+      runtime._pokemonCarePresentation = nil
     end
   end
   -- The recording pokedex seam mirrors the production runtime binding:

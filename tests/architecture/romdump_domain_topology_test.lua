@@ -67,6 +67,7 @@ local DOMAINS = {
     "MonCacheWriter",
     "MonCatalogCompiler",
     "MonPresentationCompiler",
+    "PokemonCareCatalogCompiler",
   },
   battle = {
     "BattleAnimationCompiler",
@@ -113,6 +114,7 @@ local DOMAINS = {
     "HgssPermissionGrid",
     "LegendAppearanceCompiler",
     "LugiaAppearanceAssetCompiler",
+    "StoryEffectAssetCompiler",
     "HgssSoundplate",
     "HiddenItemParams",
   },
@@ -122,6 +124,8 @@ local DOMAINS = {
     "BagAssetCompiler",
     "BagCacheWriter",
     "BagPresentationCompiler",
+    "BankAssetCompiler",
+    "BankCacheWriter",
     "FieldFontCacheWriter",
     "FieldFontCompiler",
     "FieldFontDecoder",
@@ -152,6 +156,8 @@ local DOMAINS = {
     "PokegearAssetCompiler",
     "PokegearCacheWriter",
     "PokegearCatalogCompiler",
+    "PokemonCareAssetCompiler",
+    "PokemonCareCacheWriter",
     "EasyChatCacheWriter",
     "EasyChatCompiler",
     "RgbaImage",
@@ -172,6 +178,10 @@ local DOMAINS = {
   },
   particle = {
     "SplEmitterCompiler",
+  },
+  ending = {
+    "EndingAssetCompiler",
+    "EndingCacheWriter",
   },
   startup = {
     "StartupCacheWriter",
@@ -216,6 +226,8 @@ local EXISTING_DOMAINS = {
     "lowering/EasyChatHandlers",
     "lowering/Operands",
     "lowering/PokedexHandlers",
+    "lowering/PokemonCareHandlers",
+    "lowering/StoryHandlers",
   },
 }
 

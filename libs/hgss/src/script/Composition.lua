@@ -47,13 +47,22 @@ local TASK_MODULES = {
   "libs.hgss.src.script.tasks.OverworldLifecycleTask",
   "libs.hgss.src.script.tasks.PropAnimationWaitTask",
   "libs.hgss.src.script.tasks.ElevatorAnimTask",
+  "libs.hgss.src.script.tasks.GymMechanismTask",
+  "libs.hgss.src.script.tasks.LegendEventTask",
+  "libs.hgss.src.script.tasks.GameClearTask",
+  "libs.hgss.src.script.tasks.MonPictureTask",
   "libs.hgss.src.script.tasks.PokemonCenterHealTask",
+  "libs.hgss.src.script.tasks.EggHatchTask",
+  "libs.hgss.src.script.tasks.NpcTradeTask",
+  "libs.hgss.src.script.tasks.MoveRelearnerTask",
+  "libs.hgss.src.script.tasks.SummaryApplicationTask",
   "libs.hgss.src.script.tasks.BattleTask",
   "libs.hgss.src.script.tasks.WhiteoutTask",
   "libs.hgss.src.script.tasks.CelebiTimeTravelTask",
   "libs.hgss.src.script.tasks.ApricornTreeTask",
   "libs.hgss.src.script.tasks.PokegearApplicationTask",
   "libs.hgss.src.script.tasks.EasyChatTask",
+  "libs.hgss.src.script.tasks.BankTransactionTask",
 }
 
 ---@param registry TaskRegistry

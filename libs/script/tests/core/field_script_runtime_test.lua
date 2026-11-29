@@ -334,6 +334,9 @@ function T.nonblocking_message_evaluates_variable_bank_reference_before_host_dis
   local printed = nil
   local run = runState({
     dialogue = {
+      isOpen = function()
+        return false
+      end,
       openMessage = function() end,
       startPrint = function(_, message)
         printed = message
@@ -507,6 +510,378 @@ function T.money_commands_fault_without_a_wallet_owner()
   end
 end
 
+-- The Battle Point family borrows the same kind of injected owner: the
+-- runtime reads the wallet, moves it by the requested amount, answers the
+-- affordability check, and drives the transient points window, while the
+-- source saturation and the recorded statistics stay with the owner.
+local function battlePointsRun(wallet, vars)
+  local values = vars or { VAR_TEMP_x4001 = 32, VAR_TEMP_x4002 = 0 }
+  local run = {
+    instance = { scriptId = "test.battle_points", locals = {}, textArgs = {} },
+    services = {
+      world = {
+        getVar = function(_, id)
+          return values[id]
+        end,
+        setVar = function(_, id, value)
+          values[id] = value
+        end,
+        isFlagSet = function(_, id)
+          return values[id] == true
+        end,
+      },
+      battlePoints = wallet,
+    },
+    semantics = RuntimeValues,
+  }
+  return run, values
+end
+
+-- One recording source wallet with the capability set the runtime may call.
+local function recordingBattlePoints(balance)
+  local wallet = { balance = balance, calls = {} }
+  function wallet:balance()
+    self.calls[#self.calls + 1] = { "balance" }
+    return self.walletBalanceValue or self._balanceValue
+  end
+  function wallet:give(amount)
+    self.calls[#self.calls + 1] = { "give", amount }
+  end
+  function wallet:take(amount)
+    self.calls[#self.calls + 1] = { "take", amount }
+  end
+  function wallet:hasEnough(amount)
+    self.calls[#self.calls + 1] = { "hasEnough", amount }
+    return self._balanceValue >= amount
+  end
+  function wallet:showBox(valueType, tileX, tileY)
+    self.calls[#self.calls + 1] = { "showBox", valueType, tileX, tileY }
+  end
+  function wallet:updateBox(valueType)
+    self.calls[#self.calls + 1] = { "updateBox", valueType }
+  end
+  function wallet:hideBox()
+    self.calls[#self.calls + 1] = { "hideBox" }
+  end
+  wallet._balanceValue = balance
+  return wallet
+end
+
+function T.battle_point_commands_read_move_and_check_the_one_wallet()
+  local wallet = recordingBattlePoints(80)
+  local run, values = battlePointsRun(wallet)
+  Assert.equal(
+    Runtime.executeNode({ op = "battle_points_read", result = { value = "var", id = "VAR_TEMP_x4002" } }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "the source read answers in the same tick"
+  )
+  Assert.equal(values.VAR_TEMP_x4002, 80, "the read writes the saved balance")
+  Assert.equal(
+    Runtime.executeNode({
+      op = "battle_points_change",
+      action = "give",
+      amount = { value = "var", id = "VAR_TEMP_x4001" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(Runtime.executeNode({ op = "battle_points_change", action = "take", amount = 48 }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.deepEqual(wallet.calls, { { "balance" }, { "give", 32 }, { "take", 48 } }, "each command moves the owner once")
+  Assert.isNil(run.blockTaskId, "no Battle Point command blocks on a task")
+end
+
+-- The source reads the amount operand before it writes the result pointer, so
+-- one variable may serve as both.
+function T.battle_point_check_evaluates_an_aliased_amount_before_it_writes_the_result()
+  local wallet = recordingBattlePoints(48)
+  local run, values = battlePointsRun(wallet, { VAR_TEMP_x4001 = 48 })
+  Assert.equal(
+    Runtime.executeNode({
+      op = "battle_points_check",
+      amount = { value = "var", id = "VAR_TEMP_x4001" },
+      result = { value = "var", id = "VAR_TEMP_x4001" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.deepEqual(wallet.calls, { { "hasEnough", 48 } }, "the amount is read before the result is written")
+  Assert.equal(values.VAR_TEMP_x4001, 1, "the exact affordable boundary answers 1")
+  values.VAR_TEMP_x4001 = 49
+  Runtime.executeNode({
+    op = "battle_points_check",
+    amount = { value = "var", id = "VAR_TEMP_x4001" },
+    result = { value = "var", id = "VAR_TEMP_x4001" },
+  }, run)
+  Assert.equal(values.VAR_TEMP_x4001, 0, "one point short answers 0")
+end
+
+function T.the_points_window_passes_the_raw_type_and_evaluated_coordinates()
+  local wallet = recordingBattlePoints(200)
+  local run = battlePointsRun(wallet)
+  Assert.equal(
+    Runtime.executeNode({
+      op = "points_box",
+      action = "show",
+      valueType = 1,
+      tileX = { value = "var", id = "VAR_TEMP_x4001" },
+      tileY = 21,
+    }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "the source window opens in the same tick"
+  )
+  Assert.equal(Runtime.executeNode({ op = "points_box", action = "update", valueType = 1 }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.equal(Runtime.executeNode({ op = "points_box", action = "hide" }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.isNil(run.blockTaskId, "the points window never blocks on a task")
+  Assert.deepEqual(wallet.calls, {
+    { "showBox", 1, 32, 21 },
+    { "updateBox", 1 },
+    { "hideBox" },
+  }, "the window operations arrive in source order with the evaluated coordinates")
+end
+
+function T.battle_point_and_points_window_commands_fault_without_their_owner()
+  for _, node in ipairs({
+    { op = "battle_points_read", result = { value = "var", id = "VAR_TEMP_x4002" } },
+    { op = "battle_points_change", action = "give", amount = 1 },
+    { op = "battle_points_check", amount = 1, result = { value = "var", id = "VAR_TEMP_x4002" } },
+    { op = "points_box", action = "hide" },
+  }) do
+    local run = battlePointsRun(nil)
+    local ok, err = pcall(function()
+      Runtime.executeNode(node, run)
+    end)
+    Assert.isFalse(ok, "a scripted " .. node.op .. " never succeeds without the wallet owner")
+    Assert.isTrue(Errors.is(err), "the missing owner is an attributed fault: " .. tostring(err))
+    ---@cast err Errors.Error
+    Assert.equal(err.code, ScriptErrors.SCRIPT_SERVICE_MISSING, "the fault names the missing service")
+  end
+end
+
+-- The Frontier move tutor family: the page count, the price and the Headbutt
+-- eligibility answer in the same tick through the tutor owner; the list menu
+-- blocks the script on the generated page, whose rows carry the source move
+-- identities, the Next row 0xfffd and the Cancel row 0xfffe.
+local function tutorRun(tutor, mons, vars)
+  local values = vars or { VAR_TEMP_x4001 = 0, VAR_TEMP_x4002 = 1 }
+  local written = {}
+  local run = {
+    instance = { scriptId = "test.tutor", mode = "foreground", locals = {}, textArgs = {} },
+    services = {
+      world = {
+        getVar = function(_, id)
+          return values[id]
+        end,
+        setVar = function(_, id, value)
+          values[id] = value
+        end,
+        isFlagSet = function(_, id)
+          return values[id] == true
+        end,
+      },
+      moveTutor = tutor,
+      mons = mons,
+    },
+    scheduler = {
+      createTask = function(_, taskType, spec)
+        return { type = taskType, spec = spec }
+      end,
+    },
+    semantics = {
+      evaluateValue = function(value)
+        if type(value) == "table" then
+          return values[value.id]
+        end
+        return value
+      end,
+      writeRef = function(ref, value)
+        written[ref.id] = value
+        values[ref.id] = value
+      end,
+    },
+  }
+  return run, values, written
+end
+
+local function recordingTutor()
+  local tutor = { calls = {} }
+  function tutor:tutorPageCount(slot, tutorNpc)
+    self.calls[#self.calls + 1] = { "tutorPageCount", slot, tutorNpc }
+    return 2
+  end
+  function tutor:tutorPage(slot, tutorNpc, page)
+    self.calls[#self.calls + 1] = { "tutorPage", slot, tutorNpc, page }
+    return {
+      rows = {
+        { move = "MUD_SLAP", cost = 32, nativeId = 189 },
+        { move = "SUPERPOWER", cost = 48, nativeId = 276 },
+      },
+      hasNext = true,
+    }
+  end
+  function tutor:tutorPrice(move)
+    self.calls[#self.calls + 1] = { "tutorPrice", move }
+    if move == 189 then
+      return { move = "MUD_SLAP", cost = 32, nativeId = 189 }
+    end
+    return nil
+  end
+  function tutor:canLearnHeadbutt(slot)
+    self.calls[#self.calls + 1] = { "canLearnHeadbutt", slot }
+    return slot == 0
+  end
+  return tutor
+end
+
+local function recordingTutorMons()
+  local mons = { calls = {}, taught = {} }
+  function mons:catalog()
+    return {
+      move = function(_, key)
+        return { nativeId = key == "MUD_SLAP" and 189 or 276, name = key, basePp = 10 }
+      end,
+    }
+  end
+  function mons:setMove(slot, moveSlot, move)
+    self.calls[#self.calls + 1] = { "setMove", slot, moveSlot, move }
+    self.taught[#self.taught + 1] = { slot = slot, moveSlot = moveSlot, move = move }
+  end
+  return mons
+end
+
+function T.tutor_queries_answer_in_the_same_tick()
+  local tutor = recordingTutor()
+  local run, _, written = tutorRun(tutor, recordingTutorMons(), { VAR_TEMP_x4001 = 2, VAR_TEMP_x4002 = 1 })
+  Assert.equal(
+    Runtime.executeNode({
+      op = "tutor_move_page_count",
+      slot = { value = "var", id = "VAR_TEMP_x4001" },
+      tutorNpc = { value = "var", id = "VAR_TEMP_x4002" },
+      result = { value = "var", id = "VAR_TEMP_x4003" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(written.VAR_TEMP_x4003, 2, "the page count answers in the same tick")
+  Assert.equal(
+    Runtime.executeNode({
+      op = "tutor_move_price",
+      move = 189,
+      result = { value = "var", id = "VAR_TEMP_x4004" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(written.VAR_TEMP_x4004, 32, "the price answers the inventory row")
+  Assert.equal(
+    Runtime.executeNode({
+      op = "headbutt_tutor_eligible",
+      slot = { value = "var", id = "VAR_TEMP_x4001" },
+      result = { value = "var", id = "VAR_TEMP_x4005" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(written.VAR_TEMP_x4005, 0, "an ineligible party slot answers 0")
+  Assert.deepEqual(tutor.calls, {
+    { "tutorPageCount", 2, 1 },
+    { "tutorPrice", 189 },
+    { "canLearnHeadbutt", 2 },
+  })
+end
+
+function T.the_tutor_price_query_faults_on_a_move_outside_the_inventory()
+  local run = tutorRun(recordingTutor(), recordingTutorMons())
+  local ok, err = pcall(function()
+    Runtime.executeNode({ op = "tutor_move_price", move = 9999, result = { value = "var", id = "VAR_TEMP_x4004" } }, run)
+  end)
+  Assert.isFalse(ok, "an unoffered move never prices at zero")
+  Assert.isTrue(Errors.is(err), "the refusal is an attributed fault: " .. tostring(err))
+  ---@cast err Errors.Error
+  Assert.equal(err.code, ScriptErrors.SCRIPT_TUTOR_MOVE_UNKNOWN)
+end
+
+function T.the_tutor_teaching_command_writes_the_answered_row_once()
+  local mons = recordingTutorMons()
+  local run = tutorRun(recordingTutor(), mons, { VAR_TEMP_x4001 = 0, VAR_TEMP_x4002 = 3, VAR_TEMP_x4003 = 189 })
+  Assert.equal(
+    Runtime.executeNode({
+      op = "tutor_move_teach",
+      slot = { value = "var", id = "VAR_TEMP_x4001" },
+      moveSlot = { value = "var", id = "VAR_TEMP_x4002" },
+      move = { value = "var", id = "VAR_TEMP_x4003" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.deepEqual(
+    mons.taught,
+    { { slot = 0, moveSlot = 3, move = 189 } },
+    "the answered row receives the selected source move exactly once"
+  )
+end
+
+function T.the_tutor_list_blocks_on_its_generated_page()
+  local tutor = recordingTutor()
+  local run, _, written = tutorRun(tutor, recordingTutorMons(), { VAR_TEMP_x4001 = 0, VAR_TEMP_x4002 = 1, VAR_TEMP_x4004 = 0 })
+  local outcome = Runtime.executeNode({
+    op = "tutor_choose_move",
+    slot = { value = "var", id = "VAR_TEMP_x4001" },
+    tutorNpc = { value = "var", id = "VAR_TEMP_x4002" },
+    page = { value = "var", id = "VAR_TEMP_x4004" },
+    result = { value = "var", id = "VAR_TEMP_x4003" },
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_BLOCK, "the source list blocks the script")
+  Assert.equal(run.blockTaskId.type, "menu", "the list rides the shared source menu task")
+  local items = run.blockTaskId.spec.menu.items
+  Assert.equal(#items, 4, "two moves plus the Next and Cancel rows")
+  Assert.equal(items[1].value, 189, "a row carries the source move identity")
+  Assert.equal(items[2].value, 276, "the second row carries its own identity")
+  Assert.equal(items[3].value, 0xFFFD, "the Next row carries the source sentinel")
+  Assert.equal(items[4].value, 0xFFFE, "the Cancel row carries the source sentinel")
+  Assert.isTrue(items[1].text:find("32", 1, true) ~= nil, "a row prints the source price beside the move name")
+  Assert.equal(written.VAR_TEMP_x4003, 0xEEEE, "the open list publishes the source pending answer")
+  Assert.deepEqual(run.blockResultRef, { value = "var", id = "VAR_TEMP_x4003" }, "the completed row writes its own target")
+  Assert.deepEqual(tutor.calls, { { "tutorPage", 0, 1, 0 } })
+end
+
+function T.battle_point_and_tutor_nodes_carry_source_operands_only()
+  local function validate(step)
+    return S.validate({ api = 1, id = "test.battle_points_schema", steps = { step } })
+  end
+  Assert.equal(validate({ op = "battle_points_read", result = { value = "var", id = "VAR_TEMP_x4002" } }), true)
+  Assert.equal(validate({ op = "battle_points_change", action = "give", amount = 32 }), true)
+  Assert.equal(validate({ op = "battle_points_change", action = "take", amount = { value = "var", id = "V" } }), true)
+  Assert.equal(validate({ op = "battle_points_check", amount = 48, result = { value = "var", id = "V" } }), true)
+  Assert.equal(validate({ op = "points_box", action = "show", valueType = 1, tileX = 21, tileY = 1 }), true)
+  Assert.equal(validate({ op = "points_box", action = "update", valueType = 1 }), true)
+  Assert.equal(validate({ op = "points_box", action = "hide" }), true)
+  Assert.equal(
+    validate({
+      op = "tutor_move_page_count",
+      slot = 0,
+      tutorNpc = 1,
+      result = { value = "var", id = "V" },
+    }),
+    true
+  )
+  Assert.equal(
+    validate({
+      op = "tutor_choose_move",
+      slot = 0,
+      tutorNpc = 1,
+      page = 0,
+      result = { value = "var", id = "V" },
+    }),
+    true
+  )
+  Assert.equal(validate({ op = "tutor_move_teach", slot = 0, moveSlot = 3, move = 189 }), true)
+  Assert.equal(validate({ op = "tutor_move_price", move = 189, result = { value = "var", id = "V" } }), true)
+  Assert.equal(validate({ op = "headbutt_tutor_eligible", slot = 0, result = { value = "var", id = "V" } }), true)
+
+  Assert.isNil(validate({ op = "battle_points_change", action = "restore", amount = 1 }), "two wallet actions")
+  Assert.isNil(validate({ op = "battle_points_read" }), "a wallet read names its result variable")
+  Assert.isNil(validate({ op = "points_box", action = "show", valueType = 1 }), "show needs both coordinates")
+  Assert.isNil(validate({ op = "points_box", action = "update", valueType = 1, tileX = 1 }), "only show carries a tile")
+  Assert.isNil(validate({ op = "points_box", action = "update" }), "a repaint names its source type")
+  Assert.isNil(validate({ op = "points_box", action = "hide", valueType = 1 }), "hiding carries no type")
+  Assert.isNil(validate({ op = "tutor_choose_move", slot = 0, tutorNpc = 1, result = {} }), "the page is required")
+  Assert.isNil(validate({ op = "tutor_move_price", move = 189 }), "the price names its result variable")
+end
+
 function T.money_operations_carry_source_operands_only()
   local function validate(step)
     return S.validate({ api = 1, id = "test.money_schema", steps = { step } })
@@ -530,6 +905,548 @@ function T.money_operations_carry_source_operands_only()
   Assert.isNil(validate({ op = "money_check", amount = 1 }), "a money check requires its result variable")
   Assert.isNil(validate({ op = "money_box", action = "show" }), "the source money box opens at two tile coordinates")
   Assert.isNil(validate({ op = "money_box", action = "update", tileX = 3 }), "no box action carries a coordinate")
+end
+
+-- The gym mechanism nodes: the init command is a same-tick union write, and
+-- every ride/switch command blocks on the one registered mechanism task with
+-- its evaluated operands. The runtime never drives the mechanism itself.
+function T.gym_mechanism_nodes_dispatch_their_source_operands()
+  local written = {}
+  local initialized = {}
+  local called = {}
+  local run = runState({
+    gymMechanism = {
+      initialize = function(_, kind)
+        initialized[#initialized + 1] = kind
+      end,
+      bindCandle = function()
+        called[#called + 1] = "bindCandle"
+      end,
+      unbindCandle = function()
+        called[#called + 1] = "unbindCandle"
+      end,
+    },
+  }, written)
+  Assert.equal(Runtime.executeNode({ op = "gym_init", kind = "violet" }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.equal(Runtime.executeNode({ op = "gym_init", kind = "azalea" }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.deepEqual(initialized, { "violet", "azalea" }, "each init command installs its own closed kind")
+
+  local outcome = Runtime.executeNode({ op = "gym_elevator" }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_BLOCK, "the lift owns the script's frames")
+  Assert.equal(run.blockTaskId.type, "gym_mechanism")
+  Assert.equal(run.blockTaskId.spec.action, "elevator")
+
+  outcome = Runtime.executeNode({ op = "gym_spinarak", selector = 7 }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_BLOCK, "the spider ride owns the script's frames")
+  Assert.equal(run.blockTaskId.type, "gym_mechanism")
+  Assert.equal(run.blockTaskId.spec.action, "spinarak")
+  Assert.equal(run.blockTaskId.spec.selector, 7, "the source selector is a literal endpoint operand")
+
+  outcome = Runtime.executeNode({ op = "gym_switch", switchNumber = 1 }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_BLOCK, "the switch waits for its own source sound")
+  Assert.equal(run.blockTaskId.type, "gym_mechanism")
+  Assert.equal(run.blockTaskId.spec.action, "switch")
+  Assert.equal(run.blockTaskId.spec.switchNumber, 1)
+
+  Assert.equal(Runtime.executeNode({ op = "gym_init", kind = "ecruteak" }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.equal(Runtime.executeNode({ op = "gym_init", kind = "cianwood" }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.equal(Runtime.executeNode({ op = "gym_init", kind = "blackthorn" }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.deepEqual(initialized, { "violet", "azalea", "ecruteak", "cianwood", "blackthorn" })
+
+  Assert.equal(Runtime.executeNode({ op = "gym_candle_bind" }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.equal(Runtime.executeNode({ op = "gym_candle_unbind" }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.deepEqual(called, { "bindCandle", "unbindCandle" }, "the candle binding commands are same-tick calls")
+  Assert.equal(
+    Runtime.executeNode({ op = "gym_winch", result = { value = "var", id = 0x4000 } }, run),
+    Runtime.OUTCOME_BLOCK
+  )
+  Assert.equal(run.blockTaskId.spec.action, "winch")
+  Assert.equal(run.blockResultRef.id, 0x4000, "the winch writes the variable its command names")
+end
+
+-- The candle's raw selector byte chooses the source script environment
+-- attribute: nonzero names the invoked interaction's actor, zero the engaged
+-- trainer slot, which the mechanism resolves itself.
+function T.the_candle_extinguish_selector_chooses_its_source_attribute()
+  local run = runState({ gymMechanism = {} }, {})
+  run.instance.trigger = { kind = "object", selfActor = "map:80:object:5" }
+  local outcome = Runtime.executeNode({ op = "gym_candle_extinguish", useLastInteracted = 1 }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_BLOCK)
+  Assert.equal(run.blockTaskId.spec.action, "candle_extinguish")
+  Assert.isTrue(run.blockTaskId.spec.useLastInteracted)
+  Assert.equal(run.blockTaskId.spec.lastInteractedActor, "map:80:object:5")
+  Assert.isNil(run.blockResultRef, "the extinguish command answers no output variable")
+
+  run.instance.trigger = nil
+  Runtime.executeNode({ op = "gym_candle_extinguish", useLastInteracted = 0 }, run)
+  Assert.isFalse(run.blockTaskId.spec.useLastInteracted, "a zero selector names the engaged trainer")
+  Assert.isNil(run.blockTaskId.spec.lastInteractedActor)
+end
+
+-- A runtime without the mechanism service faults instead of pretending the
+-- gym moved: the missing owner is a composition fault, not a no-op.
+function T.gym_mechanism_nodes_require_their_owner()
+  local run = runState({}, {})
+  local err = Assert.throws(function()
+    Runtime.executeNode({ op = "gym_init", kind = "violet" }, run)
+  end)
+  Assert.isTrue(Errors.is(err))
+  Assert.equal(err.code, ScriptErrors.SCRIPT_SERVICE_MISSING)
+  err = Assert.throws(function()
+    Runtime.executeNode({ op = "gym_elevator" }, run)
+  end)
+  Assert.equal(err.code, ScriptErrors.SCRIPT_SERVICE_MISSING)
+end
+
+-- The native trainer engagement family: the approach start returns in its own
+-- tick, the approach poll yields exactly one source tick after its same-tick
+-- write, and every query answers in the tick that runs it. The trainer
+-- identity and message kind operands are evaluated before the service reads
+-- them, exactly like ScriptGetVar.
+function T.trainer_approach_and_queries_run_in_their_source_ticks()
+  local written = {}
+  local calls = {}
+  local trigger = { kind = "object", selfActor = "map:80:object:5" }
+  local run = runState({
+    trainerEncounter = {
+      startApproach = function(_, index)
+        calls[#calls + 1] = { op = "start", index = index }
+      end,
+      stepApproach = function(_, index)
+        calls[#calls + 1] = { op = "step", index = index }
+        return 0
+      end,
+      encounterType = function()
+        return 1
+      end,
+      engagementTrainer = function(_, index)
+        return 40 + index
+      end,
+      activeTrainerNumber = function(_, context)
+        Assert.equal(context, trigger, "the running script carries its own launch context")
+        return 46
+      end,
+      isDoubleTrainer = function()
+        return true
+      end,
+    },
+    mons = {
+      countAliveMons = function()
+        return 2
+      end,
+    },
+  }, written)
+  run.instance.trigger = trigger
+  local values = { SLOT = 1 }
+  run.semantics.evaluateValue = function(value)
+    if type(value) == "table" then
+      return values[value.id]
+    end
+    return value
+  end
+
+  Assert.equal(
+    Runtime.executeNode({ op = "trainer_approach_start", index = { id = "SLOT" } }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "the approach start answers in its own tick"
+  )
+  Assert.deepEqual(calls[1], { op = "start", index = 1 }, "the slot variable is evaluated before the call")
+
+  Assert.equal(
+    Runtime.executeNode({
+      op = "trainer_approach_step",
+      index = { id = "SLOT" },
+      result = { value = "var", id = "VAR_RESULT" },
+    }, run),
+    Runtime.OUTCOME_YIELD_TICK,
+    "the approach poll spends one source tick"
+  )
+  Assert.equal(written.VAR_RESULT, 0, "the poll answers its native false while the approach runs")
+  Assert.equal(calls[2].op, "step")
+
+  Assert.equal(
+    Runtime.executeNode({ op = "trainer_encounter_type", result = { value = "var", id = "VAR_TYPE" } }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(written.VAR_TYPE, 1)
+
+  Assert.equal(
+    Runtime.executeNode({
+      op = "trainer_engagement_number",
+      index = { id = "SLOT" },
+      result = { value = "var", id = "VAR_TRAINER" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(written.VAR_TRAINER, 41, "the engagement slot answers its own native trainer")
+
+  Assert.equal(
+    Runtime.executeNode({ op = "trainer_active_number", result = { value = "var", id = "VAR_OWN" } }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(written.VAR_OWN, 46)
+
+  Assert.equal(
+    Runtime.executeNode({ op = "trainer_is_double", result = { value = "var", id = "VAR_DOUBLE" } }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(written.VAR_DOUBLE, 1, "the source boolean writes as one")
+
+  Assert.equal(
+    Runtime.executeNode({ op = "party_can_double_battle", result = { value = "var", id = "VAR_PARTY" } }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(written.VAR_PARTY, 1, "two living mons field a double battle")
+end
+
+-- The source message parameters write their three ordered outputs in the same
+-- tick: ordinary kinds, the double pair's slot variants, and the phone
+-- rematch kinds.
+function T.trainer_message_parameters_write_their_three_kinds_same_tick()
+  local written = {}
+  local run = runState({
+    trainerEncounter = {
+      messageParams = function(_, _, rematch)
+        Assert.isFalse(rematch, "the ordinary command reads the ordinary kinds")
+        return { intro = 3, after = 5, shortIntro = 6 }
+      end,
+    },
+  }, written)
+  run.instance.trigger = { kind = "object", selfActor = "map:41:object:0" }
+  Assert.equal(
+    Runtime.executeNode({
+      op = "trainer_message_params",
+      intro = { value = "var", id = "VAR_INTRO" },
+      after = { value = "var", id = "VAR_AFTER" },
+      shortIntro = { value = "var", id = "VAR_SHORT" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.deepEqual(
+    { written.VAR_INTRO, written.VAR_AFTER, written.VAR_SHORT },
+    { 3, 5, 6 },
+    "the pair's first slot kinds land in their source order"
+  )
+
+  run.services.trainerEncounter.messageParams = function(_, _, rematch)
+    Assert.isTrue(rematch, "the rematch command asks for the phone-rematch kinds")
+    return { intro = 18, after = 0, shortIntro = 6 }
+  end
+  Runtime.executeNode({
+    op = "trainer_rematch_message_params",
+    intro = { value = "var", id = "VAR_INTRO" },
+    after = { value = "var", id = "VAR_AFTER" },
+    shortIntro = { value = "var", id = "VAR_SHORT" },
+  }, run)
+  Assert.deepEqual({ written.VAR_INTRO, written.VAR_SHORT }, { 18, 6 })
+end
+
+-- ScrCmd_TrainerMessage prints the source pair's field speech through the
+-- shared dialogue task with the native print-only wait. A trainer whose pair
+-- the source does not carry has no readable speech: the command spends its own
+-- tick instead of borrowing another trainer's message.
+function T.trainer_message_prints_field_speech_and_empty_pairs_spend_their_tick()
+  local written = {}
+  local asked = {}
+  local location = { bank = 728, id = 40 }
+  local run = runState({
+    trainerEncounter = {
+      fieldMessage = function(_, trainer, kind)
+        asked[#asked + 1] = { trainer = trainer, kind = kind }
+        return location
+      end,
+    },
+    dialogue = {},
+  }, written)
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  Assert.equal(
+    Runtime.executeNode({ op = "trainer_message", trainer = 46, kind = 2, bindings = {} }, run),
+    Runtime.OUTCOME_BLOCK,
+    "the field speech blocks until its print completes"
+  )
+  Assert.equal(run.blockTaskId.type, "dialogue")
+  Assert.deepEqual(asked[1], { trainer = 46, kind = 2 }, "the pair reads the script's own trainer and kind")
+  local taskNode = run.blockTaskId.spec.node
+  Assert.equal(taskNode.op, "message")
+  Assert.deepEqual(taskNode.message, { message = "external", bank = 728, id = 40 })
+
+  location = nil
+  run.blockTaskId = nil
+  Assert.equal(
+    Runtime.executeNode({ op = "trainer_message", trainer = 46, kind = 7 }, run),
+    Runtime.OUTCOME_YIELD_TICK,
+    "a missing pair spends the source's own tick"
+  )
+  Assert.isNil(run.blockTaskId, "the missing pair opens no print")
+  Assert.deepEqual(asked[2], { trainer = 46, kind = 7 }, "the missing pair keeps its own trainer and kind")
+end
+
+-- ScrCmd_EncounterMusic starts the trainer class's eyes-meet sequence and
+-- returns TRUE, spending one source tick.
+function T.trainer_encounter_music_plays_the_catalog_sequence_and_yields_one_tick()
+  local written = {}
+  local played = nil
+  local run = runState({
+    trainerEncounter = {
+      encounterMusic = function(_, trainer)
+        Assert.equal(trainer, 46)
+        return "SEQ_GS_EYE_BOUZU"
+      end,
+    },
+    audio = {
+      temporaryMusic = function(_, sequence)
+        played = sequence
+      end,
+    },
+  }, written)
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  Assert.equal(
+    Runtime.executeNode({ op = "trainer_encounter_music", trainer = 46 }, run),
+    Runtime.OUTCOME_YIELD_TICK,
+    "the eyes-meet sequence spends the source's one tick"
+  )
+  Assert.equal(played, "SEQ_GS_EYE_BOUZU")
+end
+
+-- ScrCmd_SetLastTalkedTrainerMovement rewrites the talked-to trainer's live
+-- movement from the launch context in its own tick, and
+-- ScrCmd_GetObjectMovementType answers the named actor's current native
+-- selector in its own tick.
+function T.trainer_movement_commands_read_the_script_context_and_named_actor()
+  local written = {}
+  local calls = {}
+  local run = runState({
+    trainerEncounter = {
+      lastTalkedMovement = function(_, trigger)
+        calls[#calls + 1] = { op = "last_talked", trigger = trigger }
+      end,
+      movementSelector = function(_, actorId)
+        calls[#calls + 1] = { op = "selector", actor = actorId }
+        return 17
+      end,
+    },
+  }, written)
+  run.instance.trigger = { kind = "object", selfActor = "map:80:object:5" }
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.requireActor = function(ref)
+    Assert.deepEqual(ref, { ref = "actor", special = "last_talked" }, "the movement read names its actor operand")
+    return "map:80:object:5"
+  end
+
+  Assert.equal(Runtime.executeNode({ op = "trainer_last_talked_movement" }, run), Runtime.OUTCOME_CONTINUE)
+  Assert.equal(calls[1].op, "last_talked")
+  Assert.equal(calls[1].trigger, run.instance.trigger, "the talk movement reads the launch context")
+
+  Assert.equal(
+    Runtime.executeNode({
+      op = "object_movement_type",
+      actor = { ref = "actor", special = "last_talked" },
+      result = { value = "var", id = "VAR_MOVEMENT" },
+    }, run),
+    Runtime.OUTCOME_CONTINUE
+  )
+  Assert.equal(written.VAR_MOVEMENT, 17, "the selector lands in the destination variable")
+  Assert.equal(calls[2].actor, "map:80:object:5")
+end
+
+function T.default_facing_writes_the_event_template_without_touching_live_actors()
+  local calls = {}
+  local run = runState({
+    actors = {
+      exists = function(_, _)
+        error("default facing must not probe live actors", 0)
+      end,
+      setFacing = function()
+        error("default facing must not turn a live actor", 0)
+      end,
+      setEventDefaultFacing = function(_, mapIndex, direction)
+        calls[#calls + 1] = { mapIndex = mapIndex, direction = direction }
+        return true
+      end,
+    },
+  }, {})
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.decodeDirection = function(value)
+    return value
+  end
+  run.semantics.evaluateMapIndex = function(ref)
+    Assert.equal(ref.mapIndex, 5, "the default write resolves its numeric event identity")
+    return 5
+  end
+  local outcome = Runtime.executeNode({
+    op = "set_object_default_facing",
+    actor = { ref = "actor", mapIndex = 5 },
+    direction = "north",
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE)
+  Assert.equal(#calls, 1, "the default write reaches the event template")
+  Assert.equal(calls[1].direction, "north")
+end
+
+function T.live_facing_turns_the_live_actor_without_touching_the_template()
+  local turned = {}
+  local run = runState({
+    actors = {
+      exists = function(_, actorId)
+        return actorId == "map:61:object:5"
+      end,
+      setFacing = function(_, actorId, direction)
+        turned[#turned + 1] = { actorId = actorId, direction = direction }
+      end,
+      setEventDefaultFacing = function()
+        error("live facing must not write the event template", 0)
+      end,
+    },
+  }, {})
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.decodeDirection = function(value)
+    return value
+  end
+  run.semantics.requireActor = function(ref)
+    Assert.deepEqual(ref, { ref = "actor", mapIndex = 5 })
+    return "map:61:object:5"
+  end
+  local outcome = Runtime.executeNode({
+    op = "set_object_facing",
+    actor = { ref = "actor", mapIndex = 5 },
+    direction = "east",
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE)
+  Assert.equal(#turned, 1, "the live write turns the live actor")
+  Assert.equal(turned[1].direction, "east")
+end
+
+function T.immediate_facing_requires_a_live_actor_and_leaves_the_template_alone()
+  local turned = {}
+  local run = runState({
+    actors = {
+      exists = function(_, actorId)
+        return actorId == "map:61:object:5"
+      end,
+      setFacing = function(_, actorId, direction)
+        turned[#turned + 1] = { actorId = actorId, direction = direction }
+      end,
+      setEventDefaultFacing = function()
+        error("immediate facing must not write the event template", 0)
+      end,
+      actorIdForMapIndex = function(_, mapIndex)
+        if mapIndex == 5 then
+          return "map:61:object:5"
+        end
+        return nil
+      end,
+    },
+  }, {})
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.decodeDirection = function(value)
+    return value
+  end
+  run.semantics.requireActor = function(ref)
+    Assert.deepEqual(ref, { ref = "actor", mapIndex = 5 })
+    return "map:61:object:5"
+  end
+  local outcome = Runtime.executeNode({
+    op = "set_object_facing_draw",
+    actor = { ref = "actor", mapIndex = 5 },
+    direction = "east",
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE)
+  Assert.equal(#turned, 1, "the immediate write turns the live actor")
+  Assert.equal(turned[1].direction, "east")
+end
+
+function T.immediate_facing_on_an_absent_object_faults_without_staging_a_default()
+  local run = runState({
+    actors = {
+      setEventDefaultFacing = function()
+        error("an absent immediate target must not stage a default", 0)
+      end,
+    },
+  }, {})
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.decodeDirection = function(value)
+    return value
+  end
+  run.semantics.requireActor = function(_)
+    error({ code = "SCRIPT_ACTOR_NOT_FOUND" }, 0)
+  end
+  local err = Assert.throws(function()
+    Runtime.executeNode({
+      op = "set_object_facing_draw",
+      actor = { ref = "actor", mapIndex = 9 },
+      direction = "south",
+    }, run)
+  end)
+  Assert.equal(err.code, "SCRIPT_ACTOR_NOT_FOUND")
+end
+
+function T.default_movement_writes_the_event_template_without_touching_live_actors()
+  local calls = {}
+  local run = runState({
+    actors = {
+      exists = function()
+        error("default movement must not probe live actors", 0)
+      end,
+      setMovementType = function()
+        error("default movement must not reinitialize a live actor", 0)
+      end,
+      setEventDefaultMovementType = function(_, mapIndex, movementType)
+        calls[#calls + 1] = { mapIndex = mapIndex, movementType = movementType }
+        return true
+      end,
+    },
+  }, {})
+  run.semantics.evaluateValue = function(value)
+    return value
+  end
+  run.semantics.evaluateMapIndex = function(ref)
+    Assert.equal(ref.mapIndex, 7)
+    return 7
+  end
+  local outcome = Runtime.executeNode({
+    op = "set_object_movement_type",
+    actor = { ref = "actor", mapIndex = 7 },
+    movementType = "spin",
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE)
+  Assert.equal(#calls, 1, "the default movement reaches the event template")
+end
+
+function T.change_movement_on_an_absent_object_is_a_noop()
+  local run = runState({
+    actors = {
+      exists = function()
+        return false
+      end,
+      setMovementType = function()
+        error("an absent change target must not reinitialize", 0)
+      end,
+    },
+  }, {})
+  run.semantics.findActor = function(_)
+    return nil
+  end
+  local outcome = Runtime.executeNode({
+    op = "set_object_movement_type",
+    actor = { ref = "actor", mapIndex = 9 },
+    movementType = "walk_around",
+    changeMovement = true,
+  }, run)
+  Assert.equal(outcome, Runtime.OUTCOME_CONTINUE, "source 109 keeps its native absent-object no-op")
 end
 
 return { tests = T }

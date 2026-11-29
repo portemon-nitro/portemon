@@ -85,6 +85,7 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 ---@field dex table<string, unknown>? live dex knowledge staging sightings and catches
 ---@field stats table<string, unknown>? live game stats staging unique registrations and score
 ---@field roamer table<string, unknown>? roamer battle record with its owner, key, and revision
+---@field roamerBattle boolean? explicit roaming decision identity behind the foe escape policy
 ---@field player table<string, unknown>? player money facts with their validation context
 ---@field pokegear table<string, unknown>? companion savings owner with its state, borrowed for Mom settlement
 ---@field captures table<integer, table<string, unknown>>? battle capture results in committer shape
@@ -101,6 +102,7 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 ---@field _dex table<string, unknown>?
 ---@field _stats table<string, unknown>?
 ---@field _roamer table<string, unknown>?
+---@field _roamerBattle boolean?
 ---@field _player table<string, unknown>?
 ---@field _pokegear table<string, unknown>?
 ---@field _captures table<integer, table<string, unknown>>?
@@ -124,6 +126,7 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 ---@field _result string?
 ---@field _terminalRewards table<string, unknown>? reward plan shared by terminal narration facts and commit
 ---@field _sourceResult integer
+---@field _nativeOutcome integer? the source's own 0..6 battle outcome code
 ---@field _postTicks integer
 ---@field _runTicks integer
 ---@field _stagedCaptures table<integer, table<string, unknown>>? committer-shaped captures behind the completion queue
@@ -259,7 +262,14 @@ local function checkRequest(request)
   assert(type(launch.payload) == "table", "battle launches carry their payload record")
   local payload = launch.payload --[[@as table<string, unknown>]]
   if launch.kind == "wild" then
-    assert(type(payload.species) == "string" and payload.species ~= "", "wild launches name their species")
+    -- A wild launch names its species either as the mon catalog key or as the
+    -- source's own native species number, which is what a script's literal
+    -- ScriptGetVar operand reads.
+    local species = payload.species
+    assert(
+      (type(species) == "string" and species ~= "") or (type(species) == "number" and species % 1 == 0 and species >= 0),
+      "wild launches name their species"
+    )
     assert(
       type(payload.level) == "number" and payload.level % 1 == 0 and payload.level >= 1 and payload.level <= 100,
       "wild launches carry their level in 1..100"
@@ -483,6 +493,7 @@ function BattleRuntime.new(args)
     _dex = args.dex,
     _stats = args.stats,
     _roamer = args.roamer,
+    _roamerBattle = args.roamerBattle == true,
     _player = args.player,
     _pokegear = args.pokegear,
     _captures = args.captures ~= nil and copyValue(args.captures) or nil,
@@ -505,6 +516,7 @@ function BattleRuntime.new(args)
     _result = nil,
     _terminalRewards = nil,
     _sourceResult = BattleTask.SOURCE_NOT_WON,
+    _nativeOutcome = nil,
     _postTicks = 0,
     _runTicks = 0,
     _stagedCaptures = nil,
@@ -573,6 +585,15 @@ function BattleRuntime:_answerOwned(request)
   local session = assert(self._session, "owned replies answer a live session")
   if request.controller == BattleRuntime.WILD_CONTROLLER then
     assert(type(session.withDecisionStream) == "function", "owned replies draw from the session stream")
+    -- A roaming wild launch carries its own decision identity beside the
+    -- settlement payload: the foe attempts flight (the source roaming
+    -- escape action), never an ordinary strike. Ordinary wild launches
+    -- keep the strike policy.
+    if self._roamerBattle == true then
+      return session:withDecisionStream(request, function(stream)
+        return HgssOpponentControllers.roamer(request, session:view(request.controller), stream)
+      end)
+    end
     return session:withDecisionStream(request, function(stream)
       return HgssOpponentControllers.wild(request, session:view(request.controller), stream)
     end)
@@ -987,6 +1008,21 @@ function BattleRuntime:_sessionMoveFacts(moveKeys, speciesForms)
   local ok, fallback = pcall(moveByName, source, "STRUGGLE")
   if ok then
     facts["STRUGGLE"] = sessionMoveFacts(fallback)
+  end
+  -- A metronome call draws a raw native move identity and resolves it through
+  -- the move facts, so a battle whose combatants carry that calling move
+  -- provisions the whole catalog: the draw must never land on a move the
+  -- session happened not to reference.
+  if facts["METRONOME"] ~= nil and type(source.moveKeys) == "function" then
+    local allKeys = source.moveKeys --[[@as fun(self: table<string, unknown>): string[] ]]
+    for _, key in ipairs(allKeys(source)) do
+      local record = moveByName(source, key) --[[@as table<string, unknown>]]
+      -- Native move identity zero is the catalog's "no move" placeholder: the
+      -- source draw only ever names a real identity.
+      if facts[key] == nil and type(record.nativeId) == "number" and record.nativeId >= 1 then
+        facts[key] = sessionMoveFacts(record)
+      end
+    end
   end
   return facts
 end
@@ -1459,13 +1495,24 @@ end
 local function survivorSides(snapshot)
   local combatants = snapshot.combatants --[[@as table<integer, table<string, unknown>>]]
   local participants = snapshot.participants --[[@as table<integer, table<string, unknown>>]]
+  -- The player's own side is the side the player-controlled participant
+  -- stands on; a partner fighting beside the player shares that side and never
+  -- counts as an opponent.
+  local playerSide = nil
+  for _, participant in pairs(participants) do
+    if type(participant) == "table" and participant.controller == BattleRuntime.PLAYER_CONTROLLER then
+      playerSide = participant.side
+      break
+    end
+  end
+  assert(playerSide ~= nil, "a battle outcome requires the player's own side")
   local playerAlive, enemyAlive = false, false
   for _, combatant in pairs(combatants) do
     if type(combatant.hp) == "number" and combatant.hp > 0 then
       local participant = participants[
         combatant.participant --[[@as integer]]
       ]
-      if participant ~= nil and participant.controller == BattleRuntime.PLAYER_CONTROLLER then
+      if participant ~= nil and participant.side == playerSide then
         playerAlive = true
       else
         enemyAlive = true
@@ -1474,6 +1521,20 @@ local function survivorSides(snapshot)
   end
   return playerAlive, enemyAlive
 end
+
+-- The source's own numeric outcome words: 0 none, 1 win, 2 loss, 3 draw,
+-- 4 caught, 5 player fled, 6 foe fled (BATTLE_OUTCOME_* in the pinned native
+-- battle headers). The generic word stays the scripts' own vocabulary; this code
+-- exists only beside it.
+BattleRuntime.NATIVE_OUTCOME = {
+  none = 0,
+  win = 1,
+  loss = 2,
+  draw = 3,
+  capture = 4,
+  playerFled = 5,
+  foeFled = 6,
+}
 
 ---@return string outcome word for the committer
 function BattleRuntime:_mapOutcome()
@@ -2243,6 +2304,40 @@ function BattleRuntime:_rewardMultiplier()
   return multiplier --[[@as integer]]
 end
 
+-- Derive the source's native outcome from the settled generic word and the
+-- terminal flight side. A flight without its escaping side is a battle that
+-- cannot state who left, so it refuses to project one instead of defaulting to
+-- the player.
+---@param result string settled generic outcome word
+---@return integer native outcome code
+function BattleRuntime:_mapNativeOutcome(result)
+  local words = BattleRuntime.NATIVE_OUTCOME
+  if result == "win" then
+    return words.win
+  end
+  if result == "loss" then
+    return words.loss
+  end
+  if result == "draw" then
+    return words.draw
+  end
+  if result == "capture" then
+    return words.capture
+  end
+  if result == "flee" then
+    local outcome = self._outcome or {}
+    local fledSide = outcome.fledSide
+    if fledSide == "player" then
+      return words.playerFled
+    end
+    if fledSide == "foe" then
+      return words.foeFled
+    end
+    error("a fleeing battle outcome must name the side that left", 0)
+  end
+  error("unknown battle outcome word " .. tostring(result), 0)
+end
+
 ---@param result string outcome word the commit carries
 ---@return table<string, unknown> reward plan, or an empty record when nothing is owed
 function BattleRuntime:_commitRewards(result)
@@ -2444,6 +2539,10 @@ function BattleRuntime:_prepareCommit()
   -- Capture and victory both report the script-visible won code; every
   -- other settled word reports not-won.
   self._sourceResult = (result == "win" or result == "capture") and BattleTask.SOURCE_WON or BattleTask.SOURCE_NOT_WON
+  -- The source's own numeric outcome is prepared beside the generic words and
+  -- only ever observed through a committed receipt: a failed commit leaves no
+  -- settled native result behind.
+  self._nativeOutcome = self:_mapNativeOutcome(result)
   -- Source Task_TutorialBattle discards its own setup: the catching
   -- lesson publishes its outcome alone, never a party, capture, Pokedex,
   -- stats, bag, or money consequence.
@@ -2603,15 +2702,72 @@ function BattleRuntime:_prepareCommit()
     elseif result == "win" then
       battleOutcome = "defeated"
     end
+    -- The roaming record keeps the battle of the foe it borrowed: the
+    -- executed health and canonical status ride the staged details, so the
+    -- source's own outcomes persist them instead of the stored pre-battle
+    -- facts. Without a settled foe copy the staged details stay untouched.
+    local details = copyValue(spec.details) or {}
+    assert(type(details) == "table", "the roamer settlement details stay a record")
+    local staged = details --[[@as table<string, unknown>]]
+    local condition = self:_roamerBattleCondition()
+    if condition ~= nil then
+      staged.hp = condition.hp
+      if type(condition.effects) == "table" then
+        staged.effects = condition.effects
+      end
+    end
     args.roamer = {
       owner = spec.owner,
       key = spec.key,
       outcome = battleOutcome,
       expectedRevision = spec.expectedRevision,
-      details = spec.details or {},
+      details = staged,
     }
   end
   return HgssBattleCommitter.prepare(args)
+end
+
+-- The settled battle condition of the roaming foe: the session's own combatant
+-- copy carries the executed health and the canonical status the source
+-- persists on the roaming record. A session without exactly one wild combatant
+-- answers nothing rather than inventing health.
+---@return { hp: integer, effects: table<integer, table<string, unknown>>? }?
+function BattleRuntime:_roamerBattleCondition()
+  local session = self._session
+  if session == nil or type(session.capture) ~= "function" then
+    return nil
+  end
+  local snapshot = session.capture(session) --[[@as table<string, unknown>]]
+  local combatants = snapshot.combatants
+  local participants = snapshot.participants
+  if type(combatants) ~= "table" or type(participants) ~= "table" then
+    return nil
+  end
+  local found = nil
+  for _, combatant in pairs(combatants) do
+    if type(combatant) == "table" then
+      local participantId = combatant.participant --[[@as integer]]
+      local participant = participants[participantId]
+      if type(participant) == "table" and participant.controller == BattleRuntime.WILD_CONTROLLER then
+        if found ~= nil then
+          return nil
+        end
+        local mon = combatant.mon
+        if type(mon) ~= "table" or type(combatant.hp) ~= "number" then
+          return nil
+        end
+        local monCondition = (mon --[[@as table<string, unknown>]]).condition
+        if type(monCondition) ~= "table" then
+          return nil
+        end
+        found = {
+          hp = combatant.hp,
+          effects = (monCondition --[[@as table<string, unknown>]]).effects,
+        }
+      end
+    end
+  end
+  return found
 end
 
 -- Records the derived level behind every readable source party slot at
@@ -3354,6 +3510,7 @@ function BattleRuntime:status()
     evolutionReceipts = copyValue(self._evolutionReceipts),
     result = self._result,
     sourceResult = self._sourceResult,
+    nativeOutcome = self._nativeOutcome,
     error = self._error,
     completionPending = #self._completions,
     completionError = self._completionError,
@@ -3407,7 +3564,7 @@ end
 -- BattleTask host observation: the committed outcome for one launch, or nil
 -- when the identity names no owned launch.
 ---@param launchId string
----@return table<string, unknown>? { phase, committed, result, sourceResult }
+---@return table<string, unknown>? { phase, committed, result, sourceResult, nativeOutcome }
 function BattleRuntime:battleStatus(launchId)
   if launchId ~= self._request.id then
     return nil
@@ -3417,6 +3574,7 @@ function BattleRuntime:battleStatus(launchId)
     committed = self._receipt ~= nil and self._receipt.committed == true,
     result = self._result,
     sourceResult = self._sourceResult,
+    nativeOutcome = self._nativeOutcome,
   }
 end
 

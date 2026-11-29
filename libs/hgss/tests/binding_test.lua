@@ -275,6 +275,41 @@ T["unmapped intent falls through"] = function()
   Assert.isNil(p.scheduler:foregroundEnvironmentId())
 end
 
+-- 12b. A standard-script sentinel names a global script member, never a
+-- map-bank index: the bindings never derive a map-bank identity from it, and
+-- the client answers "unavailable" instead of the map-bank composition fault.
+T["a standard script sentinel is never a map-bank identity"] = function()
+  local p = platform()
+  local bindings = Bindings.new()
+  local sentinel = objectIntent(57, "obj_T27_itako", "north", 3044)
+  Assert.isTrue(bindings:isStandardScriptIntent(sentinel), "the trainer talk sentinel is a standard script")
+  Assert.isNil(
+    bindings:resolveIntent(sentinel, "north"),
+    "no map-bank script identity is derived from a standard script sentinel"
+  )
+  Assert.isFalse(
+    bindings:isStandardScriptIntent(objectIntent(57, "obj_map_bank", "north", 2)),
+    "a map-bank id is not a standard script"
+  )
+  Assert.isTrue(objectIntent(57, "obj_first_sentinel", "north", 2000).scriptId == Bindings.STANDARD_SCRIPT_MINIMUM)
+
+  local client = ScriptInteractionClient.new({
+    bindings = bindings,
+    compose = function(id)
+      return p.composition:effective(id)
+    end,
+    scheduler = p.scheduler,
+    worldState = p.services.world,
+  })
+  Assert.equal(client:consume(sentinel, 100), ScriptInteractionClient.RESULTS.unavailable)
+  Assert.isNil(p.scheduler:foregroundEnvironmentId(), "an unavailable interaction starts nothing")
+  Assert.equal(
+    client:consume(objectIntent(57, "obj_unmapped", "north"), 102),
+    ScriptInteractionClient.RESULTS.unmapped,
+    "a map-bank intent with no composed script keeps the composition fault"
+  )
+end
+
 -- 13. Actor world adapter: the player is always present; snapshots are
 -- read-only records; mutation operations reach the manager.
 T["actor world adapter"] = function()
@@ -338,6 +373,10 @@ T["actor world adapter"] = function()
       removals[#removals + 1] = { id = id, recordRemoval = recordRemoval }
       actors[id] = nil
     end,
+    deleteSourceObject = function(_, id)
+      removals[#removals + 1] = { id = id }
+      actors[id] = nil
+    end,
   }
   local player = {
     position = function()
@@ -372,7 +411,7 @@ T["actor world adapter"] = function()
   Assert.equal(world:getPosition("player").fieldX, 10)
   Assert.equal(world:materialize(3), "elm_3", "materialize delegates to the manager")
   world:remove("elm")
-  Assert.deepEqual(removals, { { id = "elm", recordRemoval = false } }, "remove deletes the actor transiently")
+  Assert.deepEqual(removals, { { id = "elm" } }, "remove deletes the source object")
   Assert.isFalse(world:exists("elm"))
 end
 
@@ -451,6 +490,7 @@ T["actor visibility and presentation offsets delegate through the required contr
         lastOffset = { x = 0, y = 0, z = 0 }
       end,
       removePresence = function() end,
+      deleteSourceObject = function() end,
       materializeObject = function() end,
     }
   end
@@ -532,6 +572,7 @@ T["missing actor fault through binding path"] = function()
     setPresentationOffset = function() end,
     clearPresentationOffset = function() end,
     removePresence = function() end,
+    deleteSourceObject = function() end,
     materializeObject = function() end,
   }
   p.services.actors = ScriptActorWorld.new(manager --[[@as ScriptActorManager]], p.services.player) --[[@as FakeActors]]

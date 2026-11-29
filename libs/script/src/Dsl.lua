@@ -462,6 +462,11 @@ function M.restoreOverworld()
   return op("restore_overworld")
 end
 
+function M.pcHallOfFameCount(spec)
+  assert(type(spec) == "table", "Hall of Fame count spec must be a table")
+  return op("pc_hof_count", spec)
+end
+
 function M.pcHallOfFameOpen()
   return op("pc_hof_open")
 end
@@ -699,6 +704,12 @@ function M.setObjectPosition(spec)
 end
 function M.setObjectFacing(spec)
   return op("set_object_facing", spec)
+end
+function M.setObjectDefaultFacing(spec)
+  return op("set_object_default_facing", spec)
+end
+function M.setObjectFacingDraw(spec)
+  return op("set_object_facing_draw", spec)
 end
 function M.setObjectMovementType(spec)
   return op("set_object_movement_type", spec)

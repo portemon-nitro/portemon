@@ -206,6 +206,10 @@
 -- fieldUi schema 2: the generated field-UI manifest drops the sounds
 -- section (the branch no longer compiles Start Menu effects).
 --
+-- messages cacheFormat v4: native trainer field speech requires the trainer
+-- message bank in every compiled set, so a stale index without it must not
+-- pass readiness.
+--
 -- messages cacheFormat v2: YESNO tokens classify as focus_indicator in the
 -- persisted bank streams (runtime playback rejects the old
 -- unsupported_control classification), so a stale bank must not be misread.
@@ -346,7 +350,11 @@ DerivedAssetContract.fieldMapData = {
   -- v16 carries ROM-derived item, quantity, and collection flag records for
   -- hidden background events.
   -- v17 adds the map header's bike permission to the field-use policy.
-  fieldSchema = "g4-field-map-v17",
+  -- v18 carries the map's native region and, on trainer objects, the closed
+  -- trainer subject (native identity, engagement-pair slot, authored sight,
+  -- and the shared approach scene identity) with the shared trainer talk body
+  -- as the object's peer interaction script.
+  fieldSchema = "g4-field-map-v18",
   -- The teleport landing index is a separate family-level record carrying
   -- cited spawn-keyed outdoor arrival destinations (never source numeric
   -- identities); the runtime return planner reads it, never producer data.
@@ -387,6 +395,10 @@ DerivedAssetContract.font = {
 }
 
 DerivedAssetContract.scripts = {
+  -- v9 splits the immediate facing refresh (344, MovePersonFacing) from the
+  -- event-default facing writer (341) into distinct operations, so stale
+  -- script data rebuilds instead of reading an immediate refresh as a
+  -- future default.
   -- v8 adds the per-member transitive script asset-need closure
   -- (memberAssetNeeds, sorted `kind:id` keys keyed by decimal member id,
   -- possibly empty) and per-resource direct needs in the member attestation
@@ -412,7 +424,7 @@ DerivedAssetContract.scripts = {
   -- sidecars, and selects the generation with one active index carrying the
   -- logical resource mapping and per-member closures; v6 of the index keys
   -- each resource by member and source script slot and carries no hashes.
-  cacheFormat = "script-cache-v7",
+  cacheFormat = "script-cache-v8",
   indexSchema = "g4-script-index-v6",
   memberSchema = "g4-script-member-v1",
 }
@@ -430,6 +442,8 @@ DerivedAssetContract.newGameInit = {
 }
 
 DerivedAssetContract.fieldEffects = {
+  -- v18 requires per-channel legendary durations and publishes Lance's
+  -- source Dragonite/trainer/flyer departure resources.
   -- v17 selects native model/texture banks from the published effect model
   -- definitions and stages rasterized cinematic layers as PNGs beside them.
   -- v16 carries per-vertex straddle sources in dynamic model batches.
@@ -437,8 +451,19 @@ DerivedAssetContract.fieldEffects = {
   -- summary, and per cinematic shot one shared part plus one overlay per
   -- time-of-day variant.
   -- v14 adds the source models and animation clips used by both Ho-Oh cinematic shots.
-  cacheFormat = "field-effect-cache-v17",
-  indexSchema = "g4-field-effect-index-v4",
+  cacheFormat = "field-effect-cache-v18",
+  indexSchema = "g4-field-effect-index-v5",
+}
+
+-- The League ending's own bundle: the Hall of Fame registration and showcase
+-- text banks, the credit roll's backgrounds, "The End" screen, page timings and
+-- message lines, published as one selector-free artifact.
+-- Schema v3 requires the realized showcase surfaces: the retail main/sub
+-- backgrounds the history viewer composites. A v2 cache without them is
+-- incomplete and must fail readiness.
+DerivedAssetContract.ending = {
+  format = "ending-cache-v1",
+  indexSchema = "g4-ending-index-v3",
 }
 
 DerivedAssetContract.fieldEmotes = {
@@ -620,6 +645,30 @@ DerivedAssetContract.followerInteractions = {
   schema = "g4-follower-interactions-v4",
 }
 
+-- The care family carries the source breeding tables the Day Care resolves
+-- against (the PMS egg-species table, the personal egg-move list, and the
+-- source incense pairs) plus the hatch application's own generated
+-- presentation: its background, egg and reveal-bar art, the two particle
+-- resources, and the message bank the scene prints. Phone scheduling stays
+-- with its own owner. v2 publishes the hatch presentation beside the catalog,
+-- so a stale v1 cache without it must fail readiness.
+DerivedAssetContract.pokemonCare = {
+  -- v6 adds the Frontier move-tutor inventory and its per-species
+  -- compatibility lists to the same care catalog.
+  cacheFormat = "pokemon-care-cache-v6",
+  catalogSchema = "g4-pokemon-care-catalog-v2",
+  hatchSchema = "g4-pokemon-care-hatch-v1",
+  tradeSchema = "g4-pokemon-care-trade-v2",
+  reminderSchema = "g4-pokemon-care-reminder-v1",
+}
+
+-- The Mom bank keypad: the source number-entry screen compiled from the
+-- a/2/3/6 BG and sprite resources plus its three bank-196 button labels.
+DerivedAssetContract.bank = {
+  cacheFormat = "bank-cache-v1",
+  schema = "g4-bank-presentation-v1",
+}
+
 DerivedAssetContract.mart = {
   cacheFormat = "mart-cache-v1",
   catalogSchema = "g4-mart-catalog-v1",
@@ -725,8 +774,12 @@ DerivedAssetContract.pc = {
 -- palette, dimmed sprite set) and trigger records carrying the source
 -- slot, caller, script identity, and pickup flag only; a stale family
 -- with the retired trigger kind/clear fields rebuilds.
+--
+-- cacheFormat v2: the catalog carries the native trainer rematch sets the
+-- phone invitation resolves through, so a stale family whose rematch
+-- catalog was always empty must not pass readiness.
 DerivedAssetContract.pokegear = {
-  cacheFormat = "pokegear-cache-v1",
+  cacheFormat = "pokegear-cache-v2",
   schema = "g4-pokegear-assets-v4",
 }
 

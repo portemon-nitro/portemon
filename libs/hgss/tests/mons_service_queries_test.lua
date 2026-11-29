@@ -89,6 +89,25 @@ function T.nickname_mutation_publishes_one_slot_and_survives_capture()
   Assert.equal(restored:partyMon(0).nickname, "LEAF")
 end
 
+-- ScrCmd_PlayerHasSpecies answers for a non-egg member of one native species
+-- identity: the source compares the raw species value and never counts eggs.
+function T.player_has_species_answers_for_non_egg_members_only()
+  local catalog, service = twoMonService()
+  local chikorita = catalog:species("CHIKORITA").nativeId
+  local totodile = catalog:species("TOTODILE").nativeId
+  Assert.isTrue(service:scriptPlayerHasSpecies(chikorita), "the party's own species answers true")
+  Assert.isTrue(service:scriptPlayerHasSpecies("TOTODILE"), "the semantic key answers the same query")
+  Assert.isFalse(service:scriptPlayerHasSpecies(catalog:species("EEVEE").nativeId), "an absent species answers false")
+
+  local egg = service:partyMon(0)
+  egg.isEgg = true
+  local preparation, stale = service:preparePartyChanges(service:partyRevision(), { { slot = 0, mon = egg } })
+  Assert.isNil(stale, "the fixture stages the egg")
+  assert(preparation).publish()
+  Assert.isFalse(service:scriptPlayerHasSpecies(chikorita), "an egg never answers its own species")
+  Assert.isTrue(service:scriptPlayerHasSpecies(totodile), "the other member still answers")
+end
+
 function T.searches_report_zero_based_slots_or_nothing()
   local _, service = twoMonService()
   Assert.equal(service:partySlotWithSpecies("CHIKORITA"), 0)
@@ -363,6 +382,65 @@ function T.derived_display_values_come_from_the_service_owners()
   Assert.throws(function()
     service:partyMonDerived(9)
   end, "derived reads outside the party fail")
+end
+
+-- The capsule confirmation clears the ball capsule and its seals in one
+-- party revision, pinned to the revision it was asked about, and an empty
+-- capsule answers no change.
+function T.remove_capsule_clears_the_ball_capsule_once()
+  local _, service = twoMonService()
+  local revision = service:partyRevision()
+  local mon = service:partyMon(0)
+  mon.capsule = { id = 5, seals = { { x = 1, y = 2, graphic = 3 } } }
+  local prepared = assert(service:preparePartyChanges(revision, { { slot = 0, mon = mon } }))
+  prepared.publish()
+  local current = service:partyRevision()
+  Assert.isTrue(service:removeCapsule(0, current), "a present capsule changes")
+  Assert.equal(service:partyMon(0).capsule.id, 0)
+  Assert.equal(#service:partyMon(0).capsule.seals, 0)
+  Assert.equal(service:partyRevision(), current + 1, "the removal publishes one revision")
+  Assert.isFalse(service:removeCapsule(0, service:partyRevision()), "an empty capsule reports no change")
+  Assert.throws(function()
+    service:removeCapsule(0, service:partyRevision() + 1)
+  end, "a stale confirmation is refused before any change")
+end
+
+-- The source form sanitizer returns a detached canonical copy and never
+-- publishes; a species the three source updaters do not own keeps its own form.
+-- The Rotom/Giratina/Shaymin normalization itself is exercised through the real
+-- Day Care script by the feature acceptance suite.
+function T.ordinary_form_mon_is_a_detached_source_sanitize()
+  local catalog = CatalogFixture.makeCatalog()
+  local service = openService(catalog, 0xBBBBBBBB)
+  Assert.isTrue(gift(service, "EEVEE", { form = 1 }), "setup gift enters the party")
+  Assert.equal(service:partyMon(0).form, 1)
+  local revision = service:partyRevision()
+  local sanitized = service:ordinaryFormMon(service:partyMon(0))
+  Assert.equal(sanitized.form, 1, "a species outside the source updaters keeps its own form")
+  Assert.equal(sanitized.ability, catalog:form("EEVEE", 1).abilities[1], "the alternate form keeps its own ability")
+  Assert.equal(service:partyRevision(), revision, "sanitize never publishes")
+  sanitized.species = "TOTODILE"
+  Assert.equal(service:partyMon(0).species, "EEVEE", "the returned record is detached")
+  local ordinary = service:partyMon(0)
+  ordinary.form = 0
+  local prepared = assert(service:preparePartyChanges(service:partyRevision(), { { slot = 0, mon = ordinary } }))
+  prepared.publish()
+  Assert.deepEqual(service:ordinaryFormMon(service:partyMon(0)), service:partyMon(0), "an ordinary form comes back unchanged")
+end
+
+-- ScrCmd_CountAliveMonsAndPC adds every stored PC box mon to the party count.
+function T.stored_mon_count_covers_the_pc_boxes()
+  local _, service = twoMonService()
+  Assert.equal(service:storedMonCount(), 0, "an empty PC stores nothing")
+  local mon = service:partyMon(0)
+  mon.capsule = { id = 0, seals = {} }
+  local prepared = assert(service:preparePcChanges({
+    partyRevision = service:partyRevision(),
+    boxRevision = service:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = mon } } }))
+  prepared.publish()
+  Assert.equal(service:storedMonCount(), 1, "one stored mon counts once")
+  Assert.equal(service:countAliveMons() + service:storedMonCount(), 3, "the care screen count adds both owners")
 end
 
 return { tests = T }

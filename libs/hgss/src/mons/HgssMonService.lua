@@ -106,6 +106,12 @@ local NATURE_NAMES = {
 -- Contest value keys in native contest-type order.
 local CONTEST_KEYS = { "cool", "beauty", "cute", "smart", "tough", "sheen" }
 
+-- The source packed gift base (MAPSEC_GIFT 2000) and its mystery-zone section:
+-- a meeting record above the gift base reads the mystery zone
+-- (include/constants/map_sections.h, BoxMonSetTrainerMemo case 6).
+local HGSS_GIFT_LOCATION_BASE = 2000
+local HGSS_MYSTERY_ZONE_SECTION = 0
+
 -- Generated catalog type keys project to the native Gen-IV identities only
 -- when a script result crosses the HGSS adapter boundary.
 local NATIVE_TYPE_IDS = {
@@ -267,6 +273,23 @@ end
 ---@return boolean true while at least one box slot is empty
 function HgssMonService:boxHasSpace()
   return self._boxes:hasSpace()
+end
+
+-- Every mon the PC boxes currently store, the source
+-- PCStorage_CountMonsInAllBoxes answer behind ScrCmd_CountAliveMonsAndPC.
+-- Box slots are read through the same address pair the PC storage paths use.
+---@return integer
+function HgssMonService:storedMonCount()
+  local Boxes = require("libs.mons.src.Boxes")
+  local count = 0
+  for box = 0, self._boxes:count() - 1 do
+    for slot = 0, Boxes.SLOTS_PER_BOX - 1 do
+      if self._boxes:mon(box, slot) ~= nil then
+        count = count + 1
+      end
+    end
+  end
+  return count
 end
 
 ---@return integer
@@ -862,6 +885,67 @@ function HgssMonService:prepareEvolution(expectedRevision, slot0, mon, additiona
   return { isCurrent = isCurrent, publish = publish }
 end
 
+-- The source NPC exchange receipt (NPCTrade_ReceiveMonToSlot): the created
+-- record replaces the selected party slot in one revision and the Pokedex
+-- records the caught species with its register score while the species is
+-- still fresh. Party, Dex and statistics publish together after every
+-- candidate is current, so a repeated exchange or a presentation failure can
+-- never publish twice. The source copies the record into the slot without the
+-- Aprijuice modifiers; a freshly created trade record carries none.
+---@param slot0 integer
+---@param mon table<string, unknown>
+function HgssMonService:exchangePartyMon(slot0, mon)
+  checkSlotNumber(slot0, "NPC trade")
+  local admitted = self:_checked(mon)
+  local dexPrep = nil
+  local dex = self._dex
+  if type(dex) == "table" and admitted.isEgg ~= true then
+    dexPrep = dex:prepareChanges({
+      observations = { { kind = "caught", specimen = dex:describe(admitted) } },
+    })
+  end
+  local statsPrep = nil
+  local statsObservations = self:_statsObservations(admitted)
+  if statsObservations ~= nil then
+    local stats = self._stats
+    assert(type(stats) == "table", "mon service stats is the game-stats owner")
+    statsPrep = stats:prepareChanges({ observations = statsObservations })
+  end
+  local partyPrep, stale = self:preparePartyChanges(self._party:revision(), { { slot = slot0, mon = admitted } })
+  if partyPrep == nil then
+    assert(stale == "stale", "party preparation reports its staleness")
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "party changed during the NPC exchange", { slot = slot0 })
+  end
+  assert(partyPrep ~= nil, "the NPC exchange stages its party update")
+  publishStaged(partyPrep, dexPrep, statsPrep)
+end
+
+-- One source NPC trade record from its generated identity: the catalog's
+-- semantic keys and the caller's resolved meeting memo and level go to the
+-- factory's own policy. Nothing is published here.
+---@param request table<string, unknown>
+---@return table<string, unknown>
+function HgssMonService:createNpcTradeMon(request)
+  assert(type(request) == "table", "NPC trade creation requires a request record")
+  local identity = assert(request.identity, "NPC trade creation requires its generated identity")
+  assert(type(identity) == "table", "NPC trade creation requires its generated identity")
+  return self._factory:createNpcTrade({
+    species = identity.offeredSpecies,
+    level = request.level,
+    personality = identity.personality,
+    otId = identity.otId,
+    otName = identity.otName,
+    otGender = identity.otGender,
+    language = identity.language,
+    heldItem = identity.heldItem,
+    nickname = identity.nickname,
+    ivs = identity.ivs,
+    contest = identity.contest,
+    location = request.location,
+    date = self:_metDate(request),
+  })
+end
+
 -- Synthetic sighting of one semantic species: creates the normal
 -- level-50 form-zero temporary specimen through the exact generation
 -- (four draws, no insertion) and records its seen fact only, keeping
@@ -1046,6 +1130,81 @@ function HgssMonService:updateRotomForm(slot0, defaultMoveSlot0, _, form)
   publishStaged(partyPrep, dex:prepareChanges({ observations = observations }))
 end
 
+-- Applies one ordinary form to a copied mon record: the form's ability table
+-- picks the PID-selected slot ability and health clamps to the re-derived
+-- maximum without reviving a fainted mon, exactly like the source
+-- UpdateBoxMonAbility plus CalcMonLevelAndStats.
+---@param service HgssMonService the live mon service the form derives through
+---@param staged table<string, unknown>
+---@param form integer
+---@return table<string, unknown>
+local function applyOrdinaryForm(service, staged, form)
+  local oldMax = service:derive(staged).maxHp
+  staged.form = form
+  local abilities = service:catalog():form(staged.species, form).abilities
+  assert(type(abilities) == "table", "the target form lists its abilities")
+  if #abilities == 1 then
+    staged.ability = abilities[1]
+  elseif #abilities == 2 then
+    staged.ability = abilities[Personality.abilitySlot(2, staged.personality)]
+  end
+  service:refreshStagedHp(staged, oldMax)
+  return staged
+end
+
+-- Validates one stored mon record against this service's own catalog context
+-- and answers the detached canonical copy. The Day Care bucket persists
+-- canonical parents outside the party, so its schema owner restores and
+-- deposits through this seam instead of carrying a second mon validator.
+---@param mon unknown
+---@return table<string, unknown> canonical detached copy
+function HgssMonService:validateStoredMon(mon)
+  return self:_checked(mon)
+end
+
+-- The source form sanitizers for one stored mon
+-- (Mon_UpdateGiratinaForm, Mon_UpdateRotomForm(mon, 0, 0) and
+-- Mon_UpdateShayminForm(mon, 0)): a Giratina follows its held item back to
+-- the altered form, a Rotom loses its appliance move through the established
+-- appliance policy and keeps the base move when nothing is left, and a
+-- Shaymin returns to its land form. Every case rewrites the form's ability
+-- and clamps health like CalcMonLevelAndStats. The returned record is a
+-- detached copy: the caller publishes it, and no Dex receipt or party change
+-- happens here.
+---@param mon table<string, unknown>
+---@return table<string, unknown>
+function HgssMonService:ordinaryFormMon(mon)
+  assert(type(mon) == "table", "form sanitize requires a mon record")
+  local staged = self:_checked(mon)
+  if staged.form <= 0 then
+    return staged
+  end
+  local species = staged.species
+  if species == "GIRATINA" then
+    local HeldItemFormPolicy = require("libs.hgss.src.mons.HeldItemFormPolicy")
+    local held = self._catalog:item(staged.heldItem)
+    return HeldItemFormPolicy.apply(staged, held, self)
+  end
+  if species == "ROTOM" then
+    local kept = {}
+    for _, entry in ipairs(staged.moves) do
+      if not ROTOM_APPLIANCE_MOVES[entry.move] then
+        kept[#kept + 1] = entry
+      end
+    end
+    if #kept == 0 then
+      local repair = self._catalog:move("THUNDER_SHOCK")
+      kept[1] = { move = "THUNDER_SHOCK", pp = repair.basePp, ppUps = 0 }
+    end
+    staged.moves = kept
+    return applyOrdinaryForm(self, staged, 0)
+  end
+  if species == "SHAYMIN" then
+    return applyOrdinaryForm(self, staged, 0)
+  end
+  return staged
+end
+
 ---@param slot0 integer
 ---@return table<string, unknown>
 function HgssMonService:removeMon(slot0)
@@ -1157,6 +1316,40 @@ function HgssMonService:giveEgg(request)
     date = self:_metDate(request),
   })
   return self:_receiveAdmitted(mon)
+end
+
+-- The saved generation stream (source LCRandom). The Day Care's own step
+-- check and Everstone draws continue this sequence, so breeding and mon
+-- creation share one generator and nothing else seeds a second one.
+---@return integer
+function HgssMonService:drawLcRandom()
+  return self._rng:nextU16()
+end
+
+-- Source GiveEggToPlayer's bred egg record without any publication: the
+-- resolved species and mother form, the receiving trainer's own personality,
+-- the source individual-value inheritance, the inherited move set, and the
+-- native Day Care receipt location/date. The caller owns the party append and
+-- the Day Care reset; no Dex, statistic, or hatch receipt is staged here.
+---@param request { species: string|integer, form: integer, personality: integer, moves: table<string, unknown>[], parents: table[], locationOffset: integer, date?: MonDate|(fun(): MonDate)|nil }
+---@return table<string, unknown>
+function HgssMonService:createBredEgg(request)
+  assert(type(request) == "table", "bred-egg creation requires a request record")
+  local offset = request.locationOffset
+  if type(offset) ~= "number" or offset % 1 ~= 0 or offset < 0 or offset > 0xFFFF then
+    MonsErrors.raise(MonsErrors.RECORD_INVALID, "bred-egg gift offset must be an integer in 0..65535", {})
+  end
+  assert(type(offset) == "number", "bred-egg gift offset resolved to a u16")
+  return self._factory:createBredEgg({
+    species = self:_speciesKey(request.species),
+    form = request.form,
+    personality = request.personality,
+    moves = request.moves,
+    parents = request.parents,
+    profile = self._profile,
+    location = (2000 + offset) % 65536,
+    date = self:_metDate(request),
+  })
 end
 
 -- Field-script Spiky-Ear Pichu gift in source order:
@@ -1277,6 +1470,90 @@ function HgssMonService:monMove(slot0, moveSlot0)
   end
   assert(entry ~= nil, "move entry carries the validated move")
   return self._catalog:move(entry.move).nativeId
+end
+
+-- The source hatch reconstruction (HatchEgg_RecreateMon/HatchEggMon) without
+-- any publication: one detached egg record becomes the mon it carried. The
+-- caller stages the party update together with its own custody change, so a
+-- failed hatch claim never leaves a converted record behind.
+---@param mon table<string, unknown> the detached egg record
+---@return table<string, unknown>
+function HgssMonService:buildHatchedMon(mon)
+  local egg = self:_checked(mon)
+  if egg.isEgg ~= true then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "hatch reconstruction requires an unhatched egg", {})
+  end
+  return self._factory:createHatchedMon({ egg = egg })
+end
+
+-- The source hatch receipt (HatchEggMon's surviving half and
+-- MonSetTrainerMemo strategy 6): the meeting record becomes the current map
+-- section and today's date under the cleared meeting level the hatch wrote,
+-- the default species name stays in place, and the Pokedex records the caught
+-- species with its register score while the species is still fresh. The party
+-- record and the history publish together after every candidate is current;
+-- no generator draw runs. A map section above the source gift base reads the
+-- mystery zone, exactly like the native clamp.
+---@param slot0 integer
+function HgssMonService:finishHatch(slot0)
+  local mon = self:_liveMon(slot0)
+  if mon.isEgg == true then
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "hatch receipt requires a hatched record", { slot = slot0 })
+  end
+  local staged = {}
+  for key, value in pairs(mon) do
+    staged[key] = value
+  end
+  local mapSection = self:_currentMapSection()
+  if type(mapSection) ~= "number" or mapSection % 1 ~= 0 or mapSection < 0 then
+    MonsErrors.raise(MonsErrors.RECORD_INVALID, "the hatch receipt requires the current map section", {})
+  end
+  assert(type(mapSection) == "number", "the hatch receipt resolved its map section")
+  if mapSection > HGSS_GIFT_LOCATION_BASE then
+    mapSection = HGSS_MYSTERY_ZONE_SECTION
+  end
+  staged.met = {
+    location = mapSection,
+    date = self:_metDate({}),
+    level = mon.met.level,
+    terrain = mon.met.terrain,
+  }
+  staged.nickname = nil
+  local dexPrep = nil
+  local dex = self._dex
+  if type(dex) == "table" then
+    dexPrep = dex:prepareChanges({
+      observations = { { kind = "caught", specimen = dex:describe(mon) } },
+    })
+  end
+  local statsPrep = nil
+  local statsObservations = self:_statsObservations(mon)
+  if statsObservations ~= nil then
+    local stats = self._stats
+    assert(type(stats) == "table", "mon service stats is the game-stats owner")
+    statsPrep = stats:prepareChanges({ observations = statsObservations })
+  end
+  local partyPrep, stale = self:preparePartyChanges(self._party:revision(), { { slot = slot0, mon = staged } })
+  if partyPrep == nil then
+    assert(stale == "stale", "party preparation reports its staleness")
+    MonsErrors.raise(MonsErrors.SAVE_INVALID, "party changed during the hatch receipt", { slot = slot0 })
+  end
+  assert(partyPrep ~= nil, "the hatch receipt stages its party update")
+  publishStaged(partyPrep, dexPrep, statsPrep)
+end
+
+-- The original gift egg (ScrCmd_GiveTogepiEgg) without any publication: the
+-- level-one Togepi egg with its source receipt and Extrasensory in the source
+-- move slot. Capacity is checked by the caller before this creation draws.
+---@param request { location: integer, date: MonDate|(fun(): MonDate)|nil }
+---@return table<string, unknown>
+function HgssMonService:createTogepiEgg(request)
+  assert(type(request) == "table", "the gift-egg creation requires a request record")
+  return self._factory:createTogepiEgg({
+    profile = self._profile,
+    location = self:_metLocation(request),
+    date = self:_metDate(request),
+  })
 end
 
 ---@param slot0 integer
@@ -1614,6 +1891,51 @@ local function popcount(value)
   return math.floor(count)
 end
 
+-- The source ribbon identity -> stored-boxed-bit binding, produced from the
+-- same retail ribbon table the summary family transcribes. The owner verifies
+-- the binding instead of trusting a caller-supplied bit.
+---@param field string
+---@param bit integer
+---@return boolean
+local function validRibbonBit(field, bit)
+  if type(bit) ~= "number" or bit % 1 ~= 0 or bit < 0 then
+    return false
+  end
+  if field == "gba" then
+    return bit <= 31
+  end
+  if field == "ds1" then
+    return bit <= 27
+  end
+  if field == "ds2" then
+    return bit <= 19
+  end
+  return false
+end
+
+-- ScrCmd_GiveRibbon (src/scrcmd_party.c) sets the named ribbon on the party
+-- slot unconditionally: the source writes TRUE into the ribbon's mon-data
+-- field, leaves every other stored bit alone and has no removal counterpart.
+---@param slot0 integer
+---@param field string
+---@param bit integer
+function HgssMonService:giveRibbon(slot0, field, bit)
+  if not validRibbonBit(field, bit) then
+    MonsErrors.raise(MonsErrors.RECORD_INVALID, "ribbon binding must address a boxed ribbon bit", {
+      field = field,
+      bit = bit,
+    })
+  end
+  local mon = self:_liveMon(slot0)
+  assert(type(mon.ribbons) == "table", "admitted mons carry their ribbon fields")
+  local place = 2 ^ bit
+  local stored = mon.ribbons[field]
+  if math.floor(stored / place) % 2 == 0 then
+    mon.ribbons[field] = stored + place
+  end
+  self:_store(slot0, mon)
+end
+
 ---@param slot0 integer
 ---@return integer
 function HgssMonService:monRibbonCount(slot0)
@@ -1691,6 +2013,26 @@ function HgssMonService:setMonForm(slot0, form)
   self._catalog:form(mon.species, form)
   mon.form = form
   self:_store(slot0, mon)
+end
+
+-- Source Pokemon_RemoveCapsule (src/pokemon.c): the ball capsule identity and
+-- its seals are cleared on the live mon. The expected revision pins the
+-- confirmation to the party it was asked about, so a stale confirmation can
+-- never clear a different parent. Answers whether anything changed.
+---@param slot0 integer
+---@param expectedRevision integer
+---@return boolean changed
+function HgssMonService:removeCapsule(slot0, expectedRevision)
+  local mon = self:_liveMon(slot0)
+  assert(expectedRevision == self._party:revision(), "the capsule confirmation reads the current party revision")
+  local capsule = mon.capsule
+  local present = type(capsule) == "table" and (capsule.id ~= 0 or #capsule.seals > 0)
+  if not present then
+    return false
+  end
+  mon.capsule = { id = 0, seals = {} }
+  self:_store(slot0, mon)
+  return true
 end
 
 ---@param slot0 integer
@@ -1927,6 +2269,21 @@ function HgssMonService:scriptSlotWithSpecies(species)
     end
   end
   return 255
+end
+
+-- ScrCmd_PlayerHasSpecies (src/scrcmd_party.c): true when the party holds a
+-- non-egg member of the named native species.
+---@param species string|integer
+---@return boolean
+function HgssMonService:scriptPlayerHasSpecies(species)
+  local key = self:_speciesKey(species)
+  for index = 0, self._party:count() - 1 do
+    local mon = self._party:get(index)
+    if not mon.isEgg and mon.species == key then
+      return true
+    end
+  end
+  return false
 end
 
 ---@param field string

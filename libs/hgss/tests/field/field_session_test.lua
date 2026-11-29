@@ -2250,6 +2250,21 @@ function T.unmapped_interaction_is_a_composition_fault()
   Assert.equal(steps(), 0, "a faulting interaction must not start movement")
 end
 
+-- An intent whose raw script id addresses a global standard script this
+-- composition does not carry has nothing to run: the press claims nothing and
+-- the tick runs on instead of faulting.
+function T.unavailable_interaction_leaves_the_tick_unclaimed()
+  local session, player, interactions, steps = interactionSession({
+    intent = { kind = "object", object = { actorId = "map:61:object:0" } },
+    result = ScriptInteractionClient.RESULTS.unavailable,
+  })
+  session:updateFixed({ actionPressed = true, heldDirection = "north" })
+  assert(interactions.consumedIntent, "the resolved intent is still dispatched")
+  Assert.equal(steps(), 1, "an unavailable interaction leaves the tick to movement")
+  Assert.equal(player.facing, "north")
+  Assert.equal(session.tick, 1, "the ordinary tick still advanced once")
+end
+
 -- A foreground script already owning the field blocks the new interaction;
 -- the tick is still consumed.
 function T.blocked_interaction_still_consumes_the_tick()
@@ -4254,6 +4269,7 @@ local function scriptedPlayerSession(map, player, steps, visual, terrainEffects)
     setPresentationOffset = function() end,
     clearPresentationOffset = function() end,
     removePresence = function() end,
+    deleteSourceObject = function() end,
     materializeObject = function() end,
   }
   local facade = {
@@ -4786,6 +4802,7 @@ function T.warp_gestures_remain_idle_while_vertical_offset_progresses_through_co
       setPresentationOffset = function() end,
       clearPresentationOffset = function() end,
       removePresence = function() end,
+      deleteSourceObject = function() end,
       materializeObject = function() end,
     }
     local facade = {
@@ -6509,6 +6526,172 @@ function T.standing_grass_emits_its_overlay_once_map_entry_completes()
   session:updateFixed({})
   session:updateFixed({})
   Assert.equal(#emitted, 1, "idle ticks never re-emit the standing overlay")
+end
+
+-- The gym mechanism is the one owner asked about a completed step before the
+-- coordinate event, warp and ordinary-step owners run: a claimed step finishes
+-- the tick without ever being published as an ordinary step.
+function T.a_gym_mechanism_claims_the_completed_step_before_ordinary_publication()
+  local player = steppingPlayer()
+  local claimed = {}
+  local mechanism = {
+    tryClaimCompletedStep = function(_, step)
+      claimed[#claimed + 1] = step
+      return #claimed == 1
+    end,
+  }
+  local session = FieldSession.new(baseOptions({ player = player, gymMechanism = mechanism }))
+  session:updateFixed({})
+  Assert.equal(#claimed, 1, "the mechanism is asked once for the completed step")
+  Assert.equal(claimed[1].fieldX, 5, "the claim carries the committed tile")
+  Assert.equal(claimed[1].mapId, 61, "and the map it completed on")
+  Assert.isNil(session:takeCommittedStep(), "a claimed step is never published as an ordinary step")
+  session:updateFixed({})
+  Assert.equal(#claimed, 2, "the next completed step is asked again")
+  Assert.notNil(session:takeCommittedStep(), "an unclaimed step still publishes")
+end
+
+-- Trainer sight hangs off the session's one ordinary-input admission seam:
+-- the registered Apricorn Box, Start Menu, foreground hold, absent world,
+-- and a mid-transition tick all refuse sight exactly like they refuse the
+-- player's own step.
+function T.trainer_sight_admission_mirrors_ordinary_input_gates()
+  local function idleSession()
+    return FieldSession.new(baseOptions({}))
+  end
+  Assert.isTrue(idleSession():admitsTrainerSight(), "an idle field admits trainer sight")
+  do
+    local session = idleSession()
+    session.kurtBoxHost = {
+      isBrowseActive = function()
+        return true
+      end,
+    }
+    Assert.isFalse(session:admitsTrainerSight(), "the registered Apricorn Box refuses sight")
+  end
+  do
+    local session = idleSession()
+    local host = session.applicationHost
+    host.isActive = function()
+      return true
+    end
+    Assert.isFalse(session:admitsTrainerSight(), "the Start Menu refuses sight")
+  end
+  do
+    local session = idleSession()
+    session:setForegroundHold(true)
+    Assert.isFalse(session:admitsTrainerSight(), "a foreground hold refuses sight")
+  end
+  do
+    local session = idleSession()
+    session.overworld = {
+      isPresent = function()
+        return false
+      end,
+      updateFixed = function() end,
+    }
+    Assert.isFalse(session:admitsTrainerSight(), "an absent world refuses sight")
+  end
+  do
+    local session = idleSession()
+    session.transition.phase = "out"
+    Assert.isFalse(session:admitsTrainerSight(), "a mid-transition tick refuses sight")
+  end
+end
+
+-- Retail input priority: an eligible on-frame map script keeps the tick even
+-- when trainer sight is also eligible. Sight admission rides the session's
+-- single ordinary-input arbiter immediately after a refused on-frame script,
+-- never before it. A test that only covers an already-active foreground
+-- script cannot catch this ordering bug.
+function T.trainer_sight_yields_to_eligible_on_frame_script()
+  local function idleSessionWithFrame(evaluateFrame)
+    local session = FieldSession.new(baseOptions({
+      initController = {
+        startLifecycle = function()
+          return false
+        end,
+        evaluateFrame = evaluateFrame,
+      },
+    }))
+    return session
+  end
+  local onFrameCalls = 0
+  local sightCalls = 0
+  local session = idleSessionWithFrame(function()
+    onFrameCalls = onFrameCalls + 1
+    return true
+  end)
+  session:setTrainerSightClaim(function()
+    sightCalls = sightCalls + 1
+    return true
+  end)
+  local tickBefore = session.tick
+  session:updateFixed({})
+  Assert.equal(session.tick, tickBefore + 1, "the eligible on-frame script consumes the tick")
+  Assert.equal(onFrameCalls, 1, "the on-frame table runs first")
+  Assert.equal(sightCalls, 0, "sight never runs when the frame script takes the tick")
+  -- Once the frame script refuses and sight stays eligible, sight claims
+  -- the next eligible tick.
+  local session2 = idleSessionWithFrame(function()
+    return false
+  end)
+  local sightCalls2 = 0
+  session2:setTrainerSightClaim(function()
+    sightCalls2 = sightCalls2 + 1
+    return true
+  end)
+  local tickBefore2 = session2.tick
+  session2:updateFixed({})
+  Assert.equal(session2.tick, tickBefore2 + 1, "sight consumes its eligible tick")
+  Assert.equal(sightCalls2, 1, "sight claims the tick the frame script refused")
+end
+
+-- Retail ordinary-input priority: trainer sight beats fresh lower-priority
+-- edges (Start menu, registered item, incoming call) on the same tick.
+-- Sight runs after active-owner gates and the settled boundary but before
+-- fresh arbitration, so a trainer in a sight ray cannot be postponed by
+-- opening the menu. Thrown sight claims propagate instead of masquerading
+-- as a refused sighting.
+function T.trainer_sight_beats_fresh_menu_edge()
+  local opened = {}
+  local host = applicationHostFake()
+  function host:requestOpen(tick)
+    opened[#opened + 1] = tick
+    return true
+  end
+  local input = {
+    snapshot = function()
+      return { menuPressed = true }
+    end,
+    uiSnapshot = function()
+      return {}
+    end,
+    clearEdges = function() end,
+  }
+  local session = FieldSession.new(baseOptions({ applicationHost = host, input = input }))
+  local sightCalls = 0
+  session:setTrainerSightClaim(function()
+    sightCalls = sightCalls + 1
+    return true
+  end)
+  local tickBefore = session.tick
+  session:updateFixed({})
+  Assert.equal(session.tick, tickBefore + 1, "the winning claim consumes the tick")
+  Assert.equal(sightCalls, 1, "sight runs")
+  Assert.equal(#opened, 0, "the fresh menu edge never opens when sight is eligible")
+end
+
+function T.trainer_sight_throw_propagates_without_partial_claim()
+  local session = FieldSession.new(baseOptions({}))
+  session:setTrainerSightClaim(function()
+    error("sight boom", 0)
+  end)
+  local ok, err = pcall(function()
+    session:updateFixed({})
+  end)
+  Assert.isFalse(ok, "a thrown sight claim is visible")
+  Assert.isTrue(tostring(err):find("sight boom", 1, true) ~= nil, "the invariant failure propagates")
 end
 
 return { tests = T }

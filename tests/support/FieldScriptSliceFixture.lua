@@ -8,6 +8,7 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldMessageFixture = require("tests.support.FieldMessageFixture")
+local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldScripts = require("game.hgss.src.field.FieldScripts")
 local ScriptCache = require("libs.assets.src.ScriptCache")
@@ -99,12 +100,13 @@ local function stubActors()
     setPresentationOffset = noop,
     clearPresentationOffset = noop,
     removePresence = noop,
+    deleteSourceObject = noop,
     materializeObject = noop,
   }
 end
 
 local SLICE_OPS =
-  "set_spawn, set_special_spawn, field_move, game_score_event, battle, money ops, set_var, dynamic warp, floor window, field clock, and yield_tick"
+  "set_spawn, set_special_spawn, field_move, game_score_event, battle, money ops, battle point ops, points window, set_var, dynamic warp, floor window, field clock, and yield_tick"
 
 ---@param id string
 ---@param steps table[]
@@ -176,6 +178,33 @@ function FieldScriptSliceFixture.sliceChunk(id, steps)
         )
       else
         lines[#lines + 1] = string.format('    { op = "money_box", action = %q },', step.action)
+      end
+    elseif step.op == "battle_points_read" then
+      lines[#lines + 1] = string.format('    { op = "battle_points_read", result = { value = "var", id = "%s" } },', step.result)
+    elseif step.op == "battle_points_change" then
+      lines[#lines + 1] = string.format(
+        '    { op = "battle_points_change", action = %q, amount = %s },',
+        step.action,
+        FieldScriptSliceFixture.operandLiteral(step.amount)
+      )
+    elseif step.op == "battle_points_check" then
+      lines[#lines + 1] = string.format(
+        '    { op = "battle_points_check", amount = %s, result = { value = "var", id = "%s" } },',
+        FieldScriptSliceFixture.operandLiteral(step.amount),
+        step.result
+      )
+    elseif step.op == "points_box" then
+      if step.action == "show" then
+        lines[#lines + 1] = string.format(
+          '    { op = "points_box", action = "show", valueType = %d, tileX = %s, tileY = %s },',
+          step.valueType,
+          FieldScriptSliceFixture.operandLiteral(step.tileX),
+          FieldScriptSliceFixture.operandLiteral(step.tileY)
+        )
+      elseif step.action == "update" then
+        lines[#lines + 1] = string.format('    { op = "points_box", action = "update", valueType = %d },', step.valueType)
+      else
+        lines[#lines + 1] = string.format('    { op = "points_box", action = %q },', step.action)
       end
     elseif step.op == "yield_tick" then
       lines[#lines + 1] = '    { op = "yield_tick" },'
@@ -251,6 +280,7 @@ function FieldScriptSliceFixture.compose(services, id, steps)
     fieldMoves = services.fieldMoves,
     battle = services.battle,
     gameStats = services.gameStats,
+    battlePoints = services.battlePoints,
     monNaming = services.monNaming,
   } --[[@as FieldScriptsOptions]])
 end
@@ -274,6 +304,28 @@ function FieldScriptSliceFixture.moneyMessageProvider(label)
     FieldMessageFixture.eos(),
   }
   return FieldMessageFixture.provider({ [435] = messages })
+end
+
+-- The generated message bank the source points window reads its value row
+-- from: msg_0191_00220 is `${STRVAR_1 53, 0, 0} BP`, so the battle-point
+-- balance expands into that marker and the template's own suffix follows it.
+-- The provider is the real one, so the window resolves its text through the
+-- same path dialogue does.
+---@return FieldMessageProvider
+function FieldScriptSliceFixture.pointsMessageProvider()
+  local messages = {}
+  for index = 1, 224 do
+    messages[index] = { FieldMessageFixture.eos() }
+  end
+  -- msg_0191_00220 is `${STRVAR_1 53, 0, 0}` followed by the row's own text.
+  local valueRow = {
+    { kind = "substitution", control = FieldMessageText.STRVAR_1 + 53, args = { 0, 0 } },
+    { kind = "glyph", code = 0x02BF, text = " " },
+    { kind = "glyph", code = 0x02C0, text = "BP" },
+    FieldMessageFixture.eos(),
+  }
+  messages[221] = valueRow
+  return FieldMessageFixture.provider({ [191] = messages })
 end
 
 return FieldScriptSliceFixture
