@@ -149,8 +149,9 @@ function T.cancel_and_failed_promotion_preserve_the_published_source()
     local previousBytes = ZipBuilder.build({ { name = "game.nds", data = fixture.cart.data } })
     Assert.isTrue(love.filesystem.write(fixture.canonical, previousBytes), "previous managed source setup failed")
     Assert.equal(type(RomArchive.publishIcon), "function", "managed sidecar publication is required")
-    local previousIcon =
+    local previousIcon = love.image.newImageData(
       love.filesystem.newFileData(PngEncoder.encode(32, 32, string.rep("\0", 4096)), "previous-icon.png")
+    )
     Assert.isTrue(RomArchive.publishIcon(fixture.cart.sha1, previousIcon), "previous managed icon setup failed")
     previousIcon:release()
     local previousIconBytes = love.filesystem.read(fixture.icon)
@@ -317,8 +318,9 @@ function T.icon_publication_is_content_addressed_optional_and_failure_atomic()
     Assert.isNil(love.filesystem.getInfo(fixture.iconStage), "successful publication leaves no sidecar stage")
     Assert.isNil(love.filesystem.getInfo(fixture.iconBackup), "successful replacement leaves no sidecar backup")
 
-    local replacement =
+    local replacement = love.image.newImageData(
       love.filesystem.newFileData(PngEncoder.encode(32, 32, string.rep("\0", 4096)), "replacement.png")
+    )
     withPatched(os, "rename", function(original)
       return function(source, destination)
         if
@@ -362,12 +364,14 @@ function T.icon_publication_tolerates_stale_backup_cleanup_after_promotion()
     local prepared = assert(RomArchive.prepare(fixture.cart.info, bytes, fixture.cart.versions))
     Assert.isTrue(RomArchive.publish(prepared), "managed source setup failed")
     local sourceBytes = love.filesystem.read(fixture.canonical)
-    local original =
+    local original = love.image.newImageData(
       love.filesystem.newFileData(PngEncoder.encode(32, 32, string.rep("\0", 4096)), "original-icon.png")
+    )
     Assert.isTrue(RomArchive.publishIcon(fixture.cart.sha1, original), "original icon setup failed")
     original:release()
-    local replacement =
+    local replacement = love.image.newImageData(
       love.filesystem.newFileData(PngEncoder.encode(32, 32, string.rep("\1", 4096)), "replacement-icon.png")
+    )
     withPatched(love.filesystem, "remove", function(remove)
       return function(path)
         if path == fixture.iconBackup then
@@ -387,8 +391,16 @@ function T.icon_publication_tolerates_stale_backup_cleanup_after_promotion()
       Assert.notNil(love.filesystem.getInfo(fixture.iconBackup), "the stale backup remains outside the read path")
     end)
     Assert.isNil(love.filesystem.getInfo(fixture.iconStage), "successful publication leaves no stage")
-    Assert.equal(love.filesystem.read(fixture.icon), replacement:getString(), "canonical reads survive the patched cleanup")
-    Assert.equal(love.filesystem.read(fixture.canonical), sourceBytes, "sidecar work never changes managed source bytes")
+    Assert.equal(
+      love.filesystem.read(fixture.icon),
+      replacement:getString(),
+      "canonical reads survive the patched cleanup"
+    )
+    Assert.equal(
+      love.filesystem.read(fixture.canonical),
+      sourceBytes,
+      "sidecar work never changes managed source bytes"
+    )
     replacement:release()
     bytes:release()
   end, { banner = banner.block })

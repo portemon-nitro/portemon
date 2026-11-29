@@ -1377,7 +1377,7 @@ function T.compressed_snapshot_recovery_preserves_generation_and_resume_boundari
   local identity = SnapshotBootFixture.identity("heartgold")
   local root = "compressed-recovery-probe"
   local scenePath = "data/generated/field/30/scene.lua"
-  local imagePath = "assets/generated/field/30/atlas.png"
+  local imagePath = "assets/generated/field/30/atlas.g4im"
   local sceneText = string.rep("return { offline = true }\n", 64)
   local scene = CompressedCacheFixture.blob(identity, scenePath, sceneText, 8)
   local image = CompressedCacheFixture.blob(identity, imagePath, "PNGDATA", 0)
@@ -1407,7 +1407,10 @@ function T.compressed_snapshot_recovery_preserves_generation_and_resume_boundari
   local firstEpoch = assert(service:select({ versionId = "heartgold", development = true }))
   local ok, failure = xpcall(function()
     local candidate, openFailure = CacheArchive.open(root, identity)
-    Assert.isNil(openFailure, "the complete v2 candidate is accepted: " .. tostring(openFailure and openFailure.message))
+    Assert.isNil(
+      openFailure,
+      "the complete v2 candidate is accepted: " .. tostring(openFailure and openFailure.message)
+    )
     candidate = assert(candidate, "the complete candidate exists")
     Assert.equal(candidate.complete, true, "the complete closure fact survives hydration")
     Assert.isTrue(love.filesystem.remove(root .. "/cache.zip"), "the physical archive is removed before installation")
@@ -1422,7 +1425,11 @@ function T.compressed_snapshot_recovery_preserves_generation_and_resume_boundari
     })
     service:update()
     local reader = requireInstalledReader(service, firstEpoch)
-    Assert.equal(reader:readData(scenePath):getString(), sceneText, "complete offline installation serves exact logical bytes")
+    Assert.equal(
+      reader:readData(scenePath):getString(),
+      sceneText,
+      "complete offline installation serves exact logical bytes"
+    )
     Assert.equal(reader:resolveAsset(imagePath).method, 0, "offline STORE member stays body-backed")
     service:update()
     local bootCommands = {}
@@ -1468,11 +1475,14 @@ function T.compressed_snapshot_recovery_preserves_generation_and_resume_boundari
       complete = false,
     })
     service:update()
-    local requestId = assert(service:request(secondEpoch, {
-      requestKind = "milestone",
-      name = "field-runtime",
-      urgency = "required",
-    }), "the missing closure is requested")
+    local requestId = assert(
+      service:request(secondEpoch, {
+        requestKind = "milestone",
+        name = "field-runtime",
+        urgency = "required",
+      }),
+      "the missing closure is requested"
+    )
     local staleCommand = service._command:pop()
     while staleCommand ~= nil do
       staleCommand = service._command:pop()
@@ -1496,13 +1506,22 @@ function T.compressed_snapshot_recovery_preserves_generation_and_resume_boundari
       entries = { CompressedCacheFixture.blob(identity, "data/generated/field/30/late.lua", "late", 0) },
     })
     service:update()
-    Assert.isTrue(secondReader:resolveAsset(scenePath) == beforeLate, "a retired generation cannot replace the live member")
-    Assert.isNil(secondReader:resolveAsset("data/generated/field/30/late.lua"), "late old-epoch bytes never enter the new generation")
+    Assert.isTrue(
+      secondReader:resolveAsset(scenePath) == beforeLate,
+      "a retired generation cannot replace the live member"
+    )
+    Assert.isNil(
+      secondReader:resolveAsset("data/generated/field/30/late.lua"),
+      "late old-epoch bytes never enter the new generation"
+    )
     Assert.equal(secondReader:readData(scenePath):getString(), sceneText, "the live generation keeps its exact bytes")
 
     local canonicalBytes = written.bytes
     Assert.isTrue(love.filesystem.write(root .. "/cache.zip.bak", canonicalBytes), "a valid backup is staged")
-    Assert.isTrue(love.filesystem.write(root .. "/cache.zip", canonicalBytes:sub(1, 40)), "the canonical candidate is truncated")
+    Assert.isTrue(
+      love.filesystem.write(root .. "/cache.zip", canonicalBytes:sub(1, 40)),
+      "the canonical candidate is truncated"
+    )
     local backup, backupFailure = CacheArchive.open(root, identity, "cache.zip.bak")
     Assert.isNil(backupFailure, "the existing backup remains independently readable")
     Assert.equal(assert(backup).sequence, 7, "backup recovery keeps the last known-good cut")
@@ -1549,7 +1568,10 @@ function T.compressed_snapshot_recovery_preserves_generation_and_resume_boundari
     rejectCase("invalid manifest identity", function(index)
       index.identity.generationId = identity.generationId .. "-wrong"
     end)
-    Assert.isTrue(love.filesystem.remove(root .. "/cache.zip.bak"), "the valid backup is removed after the recovery checks")
+    Assert.isTrue(
+      love.filesystem.remove(root .. "/cache.zip.bak"),
+      "the valid backup is removed after the recovery checks"
+    )
   end, debug.traceback)
   service:shutdown()
   SnapshotArchive.removeTree(root)
@@ -1683,7 +1705,7 @@ function T.an_observation_waits_for_installed_bytes_and_the_reader_shares_them()
   local epoch = assert(service:select({ versionId = "heartgold", development = true }))
   local identity = probeIdentity()
   local scene = residentEntry(identity, "data/generated/field/30/scene.lua", "return { mapId = 30 }\n")
-  local atlas = residentEntry(identity, "assets/generated/field/30/atlas.png", "PNGDATA")
+  local atlas = residentEntry(identity, "assets/generated/field/30/atlas.g4im", "PNGDATA")
   local requestId =
     assert(service:request(epoch, { requestKind = "milestone", name = "bootstrap", urgency = "required" }))
   service:update()
@@ -2132,7 +2154,7 @@ function T.a_real_thread_installs_every_part_before_readiness_is_observed()
         { part = 1, path = "data/generated/field/30/scene.lua", text = "return { mapId = 30 }\n" },
       },
       tailEntries = {
-        { part = 2, path = "assets/generated/field/30/atlas.png", text = "PNGDATA" },
+        { part = 2, path = "assets/generated/field/30/atlas.g4im", text = "PNGDATA" },
       },
     })
   end)
@@ -2158,7 +2180,7 @@ function T.a_real_thread_installs_every_part_before_readiness_is_observed()
       "the closure is playable once every part is installed"
     )
     local reader = requireInstalledReader(service, epoch)
-    local borrowed = assert(reader:readData("assets/generated/field/30/atlas.png"), "the installed bytes are readable")
+    local borrowed = assert(reader:readData("assets/generated/field/30/atlas.g4im"), "the installed bytes are readable")
     Assert.equal(borrowed:getString(), "PNGDATA", "bytes published from another Lua state arrive intact")
     Assert.isTrue(
       reader:readData("data/generated/field/30/scene.lua") ~= nil,

@@ -11,10 +11,10 @@ local FieldUiFixture = require("tests.support.FieldUiFixture")
 
 local T = {}
 
-local BASE_PATH = "assets/generated/field/ui/naming-screen-base.png"
-local UPPER_PATH = "assets/generated/field/ui/naming-screen-page-upper.png"
-local LOWER_PATH = "assets/generated/field/ui/naming-screen-page-lower.png"
-local SYMBOLS_PATH = "assets/generated/field/ui/naming-screen-page-symbols.png"
+local BASE_PATH = "assets/generated/field/ui/naming-screen-base.g4im"
+local UPPER_PATH = "assets/generated/field/ui/naming-screen-page-upper.g4im"
+local LOWER_PATH = "assets/generated/field/ui/naming-screen-page-lower.g4im"
+local SYMBOLS_PATH = "assets/generated/field/ui/naming-screen-page-symbols.g4im"
 
 local function manifest()
   return FieldUiFixture.namingSemanticsManifest()

@@ -43,12 +43,12 @@ local function assetFamily(catalog)
   return {
     catalog = catalog,
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png") },
-    phone = { panel = visualRef("assets/generated/pokegear/phone-panel.png") },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
+    phone = { panel = visualRef("assets/generated/pokegear/phone-panel.g4im") },
     map = require("tests.support.PokegearMapFixture").manifest().map,
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.png") },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png") },
+    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im") },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
     text = {},
     sequences = {},
   }

@@ -903,7 +903,7 @@ function T.interaction_menu_samples_source_bg_and_obj_planes_without_the_lower_w
   local manifest = BattlePresentationManifestFixture.manifest()
   local backgroundPath = "synthetic/menu-command-sub-bg.rgba8"
   local objectPath = "synthetic/menu-command-sub-obj.rgba8"
-  local objectImagePath = "assets/generated/battle/menu-command-sub-obj.png"
+  local objectImagePath = "assets/generated/battle/menu-command-sub-obj.g4im"
   local backgroundScreen = manifest.menus.command.screens[1]
   backgroundScreen.sourceIndices = {
     path = backgroundPath,

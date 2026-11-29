@@ -12,10 +12,7 @@
 -- rebases them to love's 1-based vertex map.
 
 local Errors = require("libs.errors.src.Errors")
-local GxDisplayList = require("libs.nds.src.gx.GxDisplayList")
-local GxGeometryBuffer = require("libs.nds.src.gx.GxGeometryBuffer")
 local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
-local TerrainBoundaryConformer = require("libs.hgss.src.presentation.TerrainBoundaryConformer")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local BinaryReader = require("libs.codec.src.BinaryReader")
 local G4MeshFormat = require("libs.assets.src.model.G4MeshFormat")
@@ -311,29 +308,9 @@ function SceneMesh.prepareUpload(bytes, context)
   return packed
 end
 
--- ---------------------------------------------------------------------------
--- Native model banks
---
--- A G4GX draw keeps the source display-list command bytes, so the runtime
--- replays them through the shared GX decoder instead of loading expanded
--- triangles. One bank operation reads the bank once and keeps one slice per
--- draw, so selecting several draws of one bank never repeats the bank's decode:
---
---   * each static draw is replayed once, under its own matrix/restore/seed
---     context, and its decoded positions are converted to runtime units in place
---     before the terrain repair;
---   * transform-preserving draws that share a command stream, a baked matrix
---     and inherited engine state are replayed once, and each segment draw keeps
---     the pose segment it names (its positions stay in pose space and scale at
---     packing);
---   * every terrain-boundary-eligible draw of the bank is repaired together in
---     one conformance pass, exactly the group the producer grouped.
---
--- The slices stay transient: the callers pack them into upload buffers (or
--- reference vertex arrays) and nothing expanded outlives the bank operation.
--- Neutral geometry and the model-space matrices the producer already resolved
--- travel in the bank, so no source model is needed.
--- ---------------------------------------------------------------------------
+-- Native model banks are already packed by the producer. Runtime preparation
+-- only validates framing and copies each selected vertex/index span into the
+-- existing worker-owned upload buffers; it never replays source GX commands.
 
 ---@class SceneMesh.NativeDecoded
 ---@field format "g4gx"
@@ -342,404 +319,106 @@ end
 ---@field vertices number[][]
 ---@field indices integer[]
 
----@class SceneMesh.NativeSlice
----@field arena GxGeometryBuffer
----@field vertexOffset integer
----@field vertexCount integer
----@field indexOffset integer
----@field indexCount integer
----@field materialIndex integer
----@field preScaled boolean the slice's positions are already in runtime units
-
--- The geometry-engine state a bank draw inherits before its first command, or
--- nil when the bank carries none (the commands resolve every vertex
--- themselves). Both replay routes seed exactly this state, so a shape that
--- issues no COLOR/NORMAL keeps the material or carried state the producer
--- compiled against.
----@param draw NativeGxFormat.Draw
----@return { color: number[]?, normal: number[]?, colorSource: integer|nil }|nil
-local function seededState(draw)
-  if draw.seedColorSource == nil and draw.seedNormal == nil then
-    return nil
-  end
-  return { color = draw.seedColor, normal = draw.seedNormal, colorSource = draw.seedColorSource }
-end
-
--- Convert one static slice's decoded positions into runtime units in place,
--- before the bank's terrain group is repaired, so conformance sees the same
--- numeric domain the reference compile repaired. The conversion cannot ride on
--- the starting matrix: the display list's own MTX_IDENTITY/MTX_LOAD/MTX_RESTORE
--- commands land the vertices in source units regardless of what the draw seeded.
----@param arena GxGeometryBuffer
----@param slice SceneMesh.NativeSlice
----@param scale number
-local function scaleSlicePositions(arena, slice, scale)
-  if scale == 1 then
-    return
-  end
-  local numeric = assert(arena.numeric)
-  for offset = slice.vertexOffset, slice.vertexOffset + slice.vertexCount - 1 do
-    local vertex = numeric[offset]
-    vertex.x, vertex.y, vertex.z = vertex.x * scale, vertex.y * scale, vertex.z * scale
-  end
-end
-
----@param draw NativeGxFormat.Draw
----@param arena GxGeometryBuffer
----@param scratch GxDisplayList.Scratch
----@param context unknown?
----@return SceneMesh.NativeSlice
-local function decodeStaticSlice(draw, arena, scratch, context)
-  local options = {
-    arena = arena,
-    scratch = scratch,
-    collectCommands = false,
-    context = context,
-    -- The producer refuses to publish a draw whose vertices end without a
-    -- resolved color source; the replay holds the same contract, so a bank that
-    -- lost its inherited state fails loudly instead of rendering a default.
-    requireColorSource = true,
-  }
-  -- The replay runs in the producer's source units, exactly like the reference
-  -- mesh compile; the single tile conversion happens on the decoded positions.
-  options.matrix = draw.matrix
-  options.restoreStack = draw.restoreStack
-  options.initialState = seededState(draw)
-  local geom, err = GxDisplayList.decode(draw.commands, options)
-  if err ~= nil then
-    error(err)
-  end
-  assert(geom)
-  local slice = geom.slice
-  scaleSlicePositions(slice.arena, slice, draw.positionScale or 1)
-  return {
-    arena = slice.arena,
-    vertexOffset = slice.vertexOffset,
-    vertexCount = slice.vertexCount,
-    indexOffset = slice.indexOffset,
-    indexCount = slice.indexCount,
-    materialIndex = draw.materialIndex,
-    preScaled = true,
-  }
-end
-
--- Replay one transform-preserving command stream once, keeping every pose
--- segment it produces. A bank draw carrying a matrix (a billboard's
--- pose-independent post-BB bake) folds it into the vertices exactly like the
--- reference mesh compile; every other segment defers its pose-derived matrix
--- to the draw state its sources name. The inherited color/normal state is
--- seeded the same way.
----@param draw NativeGxFormat.Draw
----@param arena GxGeometryBuffer
----@param scratch GxDisplayList.Scratch
----@param context unknown?
----@return GxDynamicGeometrySlice[]
-local function decodeDynamicSegments(draw, arena, scratch, context)
-  local geom, err = GxDisplayList.decode(draw.commands, {
-    arena = arena,
-    scratch = scratch,
-    collectCommands = false,
-    context = context,
-    dynamic = true,
-    matrix = draw.matrix,
-    initialState = seededState(draw),
-    requireColorSource = true,
-  })
-  if err ~= nil then
-    error(err)
-  end
-  assert(geom)
-  return geom.segments
-end
-
--- The identity of one transform-preserving replay: every semantic input that
--- reaches the packed vertices. Two draws of one command stream replay once only
--- when they also share the baked matrix and the inherited engine state; draws
--- that differ in either keep their own replay.
----@param draw NativeGxFormat.Draw
----@return string
-local function dynamicReplayKey(draw)
-  -- The stored command stream is identified by its bank-local span identity, so
-  -- two draws of one stream replay once whether the commands were copied or
-  -- borrowed.
-  local parts = { assert(draw.commandSpanId, "native draw carries no command span identity") }
-  if draw.matrix ~= nil then
-    for index = 1, 16 do
-      parts[#parts + 1] = string.format("%.17g", draw.matrix[index])
-    end
-  end
-  if draw.seedColorSource ~= nil or draw.seedNormal ~= nil then
-    parts[#parts + 1] = tostring(draw.seedColorSource)
-    for _, component in ipairs(draw.seedColor or {}) do
-      parts[#parts + 1] = tostring(component)
-    end
-    for _, component in ipairs(draw.seedNormal or {}) do
-      parts[#parts + 1] = string.format("%.17g", component)
-    end
-  end
-  return table.concat(parts, "\0")
-end
-
---- One segment draw's slice out of its replayed command stream.
----@param draw NativeGxFormat.Draw
----@param segments GxDynamicGeometrySlice[]
----@return SceneMesh.NativeSlice
-local function dynamicSlice(draw, segments)
-  local segmentIndex = assert(draw.segmentIndex)
-  local segment = segments[segmentIndex + 1]
-  if not segment then
-    Errors.raise(
-      "SCENE_MESH_NATIVE_SEGMENT_MISSING",
-      "native draw names pose segment " .. tostring(segmentIndex) .. " that its commands do not produce",
-      { segmentIndex = segmentIndex }
-    )
-  end
-  if segment.indexCount == 0 then
-    Errors.raise("SCENE_MESH_NATIVE_EMPTY_SEGMENT", "native draw names an empty pose segment", {
-      segmentIndex = segmentIndex,
-    })
-  end
-  return {
-    arena = segment.arena,
-    vertexOffset = segment.vertexOffset,
-    vertexCount = segment.vertexCount,
-    indexOffset = segment.indexOffset,
-    indexCount = segment.indexCount,
-    materialIndex = draw.materialIndex,
-    preScaled = false,
-  }
-end
-
---- Replay every draw of one bank into one arena, replaying each distinct decode
---- context exactly once, then repair the bank's terrain group once.
----@param bytes string|love.Data|BinaryView
----@param context unknown?
----@return NativeGxFormat.Bank bank
----@return SceneMesh.NativeSlice[] slices indexed by drawIndex + 1
-local function decodeNativeBankSlices(bytes, context)
-  local bank, readError = NativeGxFormat.view(bytes)
-  if bank == nil then
-    error(readError)
-  end
-  local arena = GxGeometryBuffer.new()
-  local scratch = GxDisplayList.newScratch()
-  local slices = {}
-  local eligible = {}
-  local dynamicGroups = {}
-  for index, draw in ipairs(bank.draws) do
-    local slice
-    if draw.segmentIndex == nil then
-      slice = decodeStaticSlice(draw, arena, scratch, context)
-    else
-      local key = dynamicReplayKey(draw)
-      local segments = dynamicGroups[key]
-      if segments == nil then
-        segments = decodeDynamicSegments(draw, arena, scratch, context)
-        dynamicGroups[key] = segments
-      end
-      slice = dynamicSlice(draw, segments)
-    end
-    slices[index] = slice
-    if draw.terrainBoundaryEligible then
-      eligible[#eligible + 1] = slice
-    end
-  end
-  if #eligible > 1 then
-    TerrainBoundaryConformer.conform(eligible)
-  end
-  return bank, slices
-end
-
 ---@class SceneMesh.NativeBank
 ---@field format "g4gx"
 ---@field drawCount integer
----@field draws SceneMesh.NativeDecoded[] indexed by drawIndex + 1
+---@field draws SceneMesh.NativeDecoded[]
 
 ---@class SceneMesh.PreparedBank
----@field draws SceneMesh.PreparedMesh[] indexed by drawIndex + 1
+---@field draws SceneMesh.PreparedMesh[]
 
--- One draw's slice as render-layout vertex arrays, for the synchronous pool
--- path: the same values the prepared upload buffers carry, in the same order.
----@param draw NativeGxFormat.Draw
----@param slice SceneMesh.NativeSlice
----@param context unknown?
----@return SceneMesh.NativeDecoded
-local function decodedDraw(draw, slice, context)
-  local arena = slice.arena
-  local numeric = assert(arena.numeric)
-  local attrib = assert(arena.attrib)
-  local indices = assert(arena.indices)
-  local vertexCount, indexCount = slice.vertexCount, slice.indexCount
-  if vertexCount == 0 then
-    SceneDescriptor.meshGeometry({})
-  end
-  local positionScale = slice.preScaled and 1 or (draw.positionScale or 1)
-  local uScale = draw.texWidth and draw.texWidth > 0 and (1 / draw.texWidth) or 1
-  local vScale = draw.texHeight and draw.texHeight > 0 and (1 / draw.texHeight) or 1
+local function copySpan(span)
+  local out = love.data.newByteData(span:length())
+  ffi.copy(out:getFFIPointer(), span:pointer(), span:length())
+  return out
+end
+
+local function decodedDraw(draw)
+  -- G4GX v3 persists the upload layout itself: thirteen float32 components
+  -- (52 bytes) per vertex, not G4M2's packed 40-byte vertex record.
+  local stride = layoutComponents() * ffi.sizeof("float")
+  local reader = BinaryReader.new(draw.vertexData, "g4gx vertices")
   local vertices = {}
-  for offset = 0, vertexCount - 1 do
-    local v = numeric[slice.vertexOffset + offset]
-    local a = attrib[slice.vertexOffset + offset]
-    local source = a.colorSource
-    if source == nil then
-      Errors.raise(FieldErrors.MESH_BAD_COLOR_SOURCE, "native draw decoded a vertex without a colour source", {
-        source = context,
-      })
-    end
-    vertices[offset + 1] = {
-      v.x * positionScale,
-      v.y * positionScale,
-      v.z * positionScale,
-      v.u * uScale,
-      v.v * vScale,
-      v.nx,
-      v.ny,
-      v.nz,
-      a.r / 255,
-      a.g / 255,
-      a.b / 255,
-      a.a / 255,
-      source,
+  for index = 0, draw.vertexCount - 1 do
+    local at = index * stride
+    vertices[index + 1] = {
+      reader:f32le(at),
+      reader:f32le(at + 4),
+      reader:f32le(at + 8),
+      reader:f32le(at + 12),
+      reader:f32le(at + 16),
+      reader:f32le(at + 20),
+      reader:f32le(at + 24),
+      reader:f32le(at + 28),
+      reader:f32le(at + 32),
+      reader:f32le(at + 36),
+      reader:f32le(at + 40),
+      reader:f32le(at + 44),
+      reader:f32le(at + 48),
     }
   end
-  -- Decoded indices are already zero-based inside the slice (the decoder
-  -- stores each vertex's run-relative position), so nothing is rebased here.
-  local outIndices = {}
-  for offset = 0, indexCount - 1 do
-    outIndices[offset + 1] = indices[slice.indexOffset + offset]
+  local indices = {}
+  local indexReader = BinaryReader.new(draw.indexData, "g4gx indices")
+  for index = 0, draw.indexCount - 1 do
+    indices[index + 1] = draw.indexWidth == 2 and indexReader:u16le(index * 2) or indexReader:u32le(index * 4)
   end
   return {
     format = "g4gx",
-    vertexCount = vertexCount,
-    indexCount = indexCount,
+    vertexCount = draw.vertexCount,
+    indexCount = draw.indexCount,
     vertices = vertices,
-    indices = outIndices,
+    indices = indices,
   }
 end
 
--- One draw's slice packed straight into the GPU upload buffers: no per-vertex
--- Lua table is created.
----@param draw NativeGxFormat.Draw
----@param slice SceneMesh.NativeSlice
----@param context unknown?
----@return SceneMesh.PreparedMesh
-local function packedDraw(draw, slice, context)
-  local components = layoutComponents()
-  local vertexCount, indexCount = slice.vertexCount, slice.indexCount
-  if vertexCount == 0 then
-    SceneDescriptor.meshGeometry({})
-  end
-  local arena = slice.arena
-  local numeric = assert(arena.numeric)
-  local attrib = assert(arena.attrib)
-  local indices = assert(arena.indices)
-  local positionScale = slice.preScaled and 1 or (draw.positionScale or 1)
-  local uScale = draw.texWidth and draw.texWidth > 0 and (1 / draw.texWidth) or 1
-  local vScale = draw.texHeight and draw.texHeight > 0 and (1 / draw.texHeight) or 1
-  local indexWidth = vertexCount <= 65535 and 2 or 4
-  local vertexData = love.data.newByteData(vertexCount * components * ffi.sizeof("float"))
-  local indexData = love.data.newByteData(indexCount * indexWidth)
-  local floats = ffi.cast("float *", vertexData:getFFIPointer())
-  local minx, miny, minz = math.huge, math.huge, math.huge
-  local maxx, maxy, maxz = -math.huge, -math.huge, -math.huge
-  for offset = 0, vertexCount - 1 do
-    local v = numeric[slice.vertexOffset + offset]
-    local a = attrib[slice.vertexOffset + offset]
-    local source = a.colorSource
-    if source == nil then
-      Errors.raise(FieldErrors.MESH_BAD_COLOR_SOURCE, "native draw decoded a vertex without a colour source", {
-        source = context,
-      })
-    end
-    local x, y, z = v.x * positionScale, v.y * positionScale, v.z * positionScale
-    local base = offset * components
-    floats[base] = x
-    floats[base + 1] = y
-    floats[base + 2] = z
-    floats[base + 3] = v.u * uScale
-    floats[base + 4] = v.v * vScale
-    floats[base + 5] = v.nx
-    floats[base + 6] = v.ny
-    floats[base + 7] = v.nz
-    floats[base + 8] = a.r / 255
-    floats[base + 9] = a.g / 255
-    floats[base + 10] = a.b / 255
-    floats[base + 11] = a.a / 255
-    floats[base + 12] = source
-    minx = math.min(minx, x)
-    maxx = math.max(maxx, x)
-    miny = math.min(miny, y)
-    maxy = math.max(maxy, y)
-    minz = math.min(minz, z)
-    maxz = math.max(maxz, z)
-  end
-  -- Decoded indices are already zero-based inside the slice (the decoder
-  -- stores each vertex's run-relative position), so nothing is rebased here.
-  if indexWidth == 2 then
-    local out = ffi.cast("uint16_t *", indexData:getFFIPointer())
-    for offset = 0, indexCount - 1 do
-      out[offset] = indices[slice.indexOffset + offset]
-    end
-  else
-    local out = ffi.cast("uint32_t *", indexData:getFFIPointer())
-    for offset = 0, indexCount - 1 do
-      out[offset] = indices[slice.indexOffset + offset]
-    end
-  end
-  return {
-    vertexData = vertexData,
-    indexData = indexData,
-    vertexCount = vertexCount,
-    indexCount = indexCount,
-    indexType = indexWidth == 2 and "uint16" or "uint32",
-    centerX = (minx + maxx) / 2,
-    centerY = (miny + maxy) / 2,
-    centerZ = (minz + maxz) / 2,
-    minX = minx,
-    maxX = maxx,
-    minY = miny,
-    maxY = maxy,
-    minZ = minz,
-    maxZ = maxz,
-  }
-end
-
--- Every draw of one native model bank as render-layout vertex arrays, for the
--- synchronous pool path: one bank read, one replay per distinct decode context,
--- one terrain repair, then one array per draw.
 ---@param bytes string|love.Data|BinaryView
----@param context unknown?
 ---@return SceneMesh.NativeBank
-function SceneMesh.decodeNativeBank(bytes, context)
-  local bank, slices = decodeNativeBankSlices(bytes, context)
+function SceneMesh.decodeNativeBank(bytes)
+  local bank = assert(NativeGxFormat.read(bytes))
   local draws = {}
-  for index = 1, bank.drawCount do
-    draws[index] = decodedDraw(bank.draws[index], slices[index], context)
+  for index, draw in ipairs(bank.draws) do
+    draws[index] = decodedDraw(draw)
   end
   return { format = "g4gx", drawCount = bank.drawCount, draws = draws }
 end
 
--- Every draw of one native model bank packed into GPU upload buffers, for the
--- background preparation worker: one bank read, one replay per distinct decode
--- context, one terrain repair, then one packet per draw.
 ---@param bytes string|love.Data|BinaryView
----@param context unknown?
 ---@return SceneMesh.PreparedBank
-function SceneMesh.prepareNativeBank(bytes, context)
-  local bank, slices = decodeNativeBankSlices(bytes, context)
+function SceneMesh.prepareNativeBank(bytes)
+  local bank = assert(NativeGxFormat.view(bytes))
   local draws = {}
-  for index = 1, bank.drawCount do
-    -- A malformed draw fails the whole bank: every packet packed before it
-    -- belongs to this call and is released before the error propagates.
-    local packedOk, packet = pcall(packedDraw, bank.draws[index], slices[index], context)
-    if not packedOk then
-      for _, earlier in ipairs(draws) do
-        earlier.vertexData:release()
-        earlier.indexData:release()
+  local ok, err = pcall(function()
+    for index, draw in ipairs(bank.draws) do
+      local vertexData = copySpan(draw.vertexData)
+      local indexOk, indexData = pcall(copySpan, draw.indexData)
+      if not indexOk then
+        vertexData:release()
+        error(indexData, 0)
       end
-      error(packet, 0)
+      draws[index] = {
+        vertexData = vertexData,
+        indexData = indexData,
+        vertexCount = draw.vertexCount,
+        indexCount = draw.indexCount,
+        indexType = draw.indexType,
+        centerX = draw.centerX,
+        centerY = draw.centerY,
+        centerZ = draw.centerZ,
+        minX = draw.minX,
+        maxX = draw.maxX,
+        minY = draw.minY,
+        maxY = draw.maxY,
+        minZ = draw.minZ,
+        maxZ = draw.maxZ,
+      }
     end
-    draws[index] = packet
+  end)
+  if not ok then
+    for _, draw in ipairs(draws) do
+      draw.vertexData:release()
+      draw.indexData:release()
+    end
+    error(err, 0)
   end
   return { draws = draws }
 end

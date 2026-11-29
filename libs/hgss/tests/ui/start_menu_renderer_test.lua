@@ -17,6 +17,7 @@
 -- real-context smokes live in start_menu_renderer_graphics_test.lua.
 
 local Assert = require("tests.support.Assert")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local CacheFs = require("libs.storage.src.CacheFs")
 local Errors = require("libs.errors.src.Errors")
 local FakeCache = require("tests.support.FakeCache")
@@ -121,7 +122,7 @@ end
 -- not build a half-surface renderer.
 function T.missing_sub_chrome_asset_is_a_typed_error()
   local cache = iconCache(ICON_MANIFEST)
-  cache:remove("assets/generated/field/ui/start-menu-chrome-sub.png")
+  cache:remove("assets/generated/field/ui/start-menu-chrome-sub.g4im")
   local err = Assert.throws(function()
     local lg = fakeGraphics({ imageSizes = { { 256, 256 } } })
     StartMenuRenderer.new({ cacheFs = cache, manifest = ICON_MANIFEST, text = recordingText(), graphics = lg })
@@ -136,7 +137,7 @@ end
 -- chrome before raising.
 function T.missing_icons_asset_is_a_typed_error_and_releases_the_chrome()
   local cache = iconCache(ICON_MANIFEST)
-  cache:remove("assets/generated/field/ui/start-menu-icons.png")
+  cache:remove("assets/generated/field/ui/start-menu-icons.g4im")
   local lg = fakeGraphics({ imageSizes = { { 256, 256 } } })
   local err = Assert.throws(function()
     StartMenuRenderer.new({ cacheFs = cache, manifest = ICON_MANIFEST, text = recordingText(), graphics = lg })
@@ -403,7 +404,7 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
   -- offsets; button placement uses image bounds only, so the fixture keeps
   -- the realistic offsets while expecting the centered-above position.
   local selectionCursor = {
-    image = "assets/generated/apricorn-box/selection-cursor.png",
+    image = "assets/generated/apricorn-box/selection-cursor.g4im",
     width = 12,
     height = 12,
     offsetX = -16,
@@ -414,7 +415,7 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
         totalTicks = 2,
         frames = {
           {
-            image = cursorFrameBase .. "1.png",
+            image = cursorFrameBase .. "1.g4im",
             width = 12,
             height = 12,
             offsetX = -16,
@@ -422,7 +423,7 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
             durationTicks = 1,
           },
           {
-            image = cursorFrameBase .. "2.png",
+            image = cursorFrameBase .. "2.g4im",
             width = 12,
             height = 12,
             offsetX = -16,
@@ -434,8 +435,8 @@ function T.running_shoes_focus_draws_the_apricorn_selection_cursor_above_the_but
     },
   }
   local cache = iconCache(manifest)
-  cache:write(cursorFrameBase .. "1.png", "cursor-frame-1")
-  cache:write(cursorFrameBase .. "2.png", "cursor-frame-2")
+  cache:write(cursorFrameBase .. "1.g4im", RasterEncoder.encode(1, 1, string.char(255, 0, 0, 255)))
+  cache:write(cursorFrameBase .. "2.g4im", RasterEncoder.encode(1, 1, string.char(0, 255, 0, 255)))
   local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 }, { 12, 12 }, { 12, 12 } } })
   local renderer = StartMenuRenderer.new({
     cacheFs = cache,
@@ -490,7 +491,7 @@ end
 function T.missing_selection_cursor_frame_is_a_typed_error_and_releases_acquired_images()
   local manifest = iconManifest()
   local cursor = {
-    image = "assets/generated/apricorn-box/selection-cursor.png",
+    image = "assets/generated/apricorn-box/selection-cursor.g4im",
     width = 12,
     height = 12,
     offsetX = 0,
@@ -501,7 +502,7 @@ function T.missing_selection_cursor_frame_is_a_typed_error_and_releases_acquired
         totalTicks = 1,
         frames = {
           {
-            image = "assets/generated/apricorn-box/missing-cursor-frame.png",
+            image = "assets/generated/apricorn-box/missing-cursor-frame.g4im",
             width = 12,
             height = 12,
             offsetX = 0,
@@ -536,7 +537,7 @@ function T.rejects_a_malformed_animation_tick()
   local manifest = iconManifest()
   local base = "assets/generated/apricorn-box/selection-cursor-sequence-0-frame-"
   local cursor = {
-    image = "assets/generated/apricorn-box/selection-cursor.png",
+    image = "assets/generated/apricorn-box/selection-cursor.g4im",
     width = 12,
     height = 12,
     offsetX = 0,
@@ -547,7 +548,7 @@ function T.rejects_a_malformed_animation_tick()
         totalTicks = 1,
         frames = {
           {
-            image = base .. "1.png",
+            image = base .. "1.g4im",
             width = 12,
             height = 12,
             offsetX = 0,
@@ -559,7 +560,7 @@ function T.rejects_a_malformed_animation_tick()
     },
   }
   local cache = iconCache(manifest)
-  cache:write(base .. "1.png", "cursor-frame")
+  cache:write(base .. "1.g4im", RasterEncoder.encode(1, 1, string.char(255, 0, 0, 255)))
   local lg = fakeGraphics({ imageSizes = { { 256, 256 }, { 352, 80 }, { 12, 12 } } })
   local renderer = StartMenuRenderer.new({
     cacheFs = cache,

@@ -27,7 +27,7 @@ FieldMoveCutInBannerSources.ARCHIVE_ALIAS = "cut_in_banner"
 
 -- The hardware BG palette slot the retail loader places the banner colors
 -- at (LoadPalette's 12 * 0x20 destination and the tilemap rewrite target).
--- The generated PNG bakes these sixteen colors, and the manifest records
+-- The generated G4IM raster bakes these sixteen colors, and the manifest records
 -- the slot as the semantic presentation fact the composition was built
 -- against.
 FieldMoveCutInBannerSources.PALETTE_SLOT = 12

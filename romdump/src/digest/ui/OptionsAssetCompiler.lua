@@ -2,7 +2,7 @@
 -- existing generated field-UI family: the small/wide selected pills, the
 -- left/right frame arrows, the Confirm/Quit action chrome, the unselected
 -- baseline face patches, and the semantic labels with the frame preview
--- text — as one packed PNG atlas plus the strict semantic section the
+-- text — as one packed G4IM atlas plus the strict semantic section the
 -- runtime consumes. Source member selection lives in
 -- romdump/src/config/OptionsSources.lua; resdat lists and headers are
 -- cross-checked against those selectors before any pixel is rasterized.
@@ -458,7 +458,7 @@ end
 -- the full 256x256 source map with palette-zero normalized to the same
 -- palette's opaque backdrop color, cropped to the top visible viewport.
 -- Private to this module; the compiled bundle carries RGBA rows that the
--- writer encodes or defers to the compiler pool.
+-- owning compiler worker's writer encodes as canonical G4IM bytes.
 -- The decoded screen also returns for the row-plate builder so the MAIN
 -- base decodes once and both outputs share the same source pixels.
 ---@param archive Narc
@@ -468,7 +468,7 @@ end
 ---@param base { paletteMember: integer, charMember: integer, screenMember: integer }
 ---@param image string staged output path
 ---@param role string
----@return { width: integer, height: integer, pixels: string } image RGBA rows awaiting PNG encoding
+---@return { width: integer, height: integer, pixels: string } image RGBA rows for G4IM encoding
 ---@return { image: string, width: integer, height: integer }
 ---@return OptionsAssetCompiler.ScreenData decoded source screen
 local function renderBackdrop(archive, dependencies, chars, palettes, base, image, role)
@@ -523,7 +523,7 @@ end
 ---@param tileRowCount integer count of source tile rows copied
 ---@param image string staged output path
 ---@param role string band role for failure detail
----@return { width: integer, height: integer, pixels: string } image RGBA rows awaiting PNG encoding
+---@return { width: integer, height: integer, pixels: string } image RGBA rows for G4IM encoding
 ---@return { image: string, width: integer, height: integer }
 local function renderBandFromScreen(charData, palette, screen, firstTileRow, tileRowCount, image, role)
   if tileRowCount <= 0 or firstTileRow < 0 or (firstTileRow + tileRowCount) * 8 > screen.height then
@@ -581,7 +581,7 @@ end
 ---@param tileRowCount integer count of source tile rows copied
 ---@param image string staged output path
 ---@param role string
----@return { width: integer, height: integer, pixels: string } image RGBA rows awaiting PNG encoding
+---@return { width: integer, height: integer, pixels: string } image RGBA rows for G4IM encoding
 ---@return { image: string, width: integer, height: integer }
 ---@return OptionsAssetCompiler.ScreenData decoded source screen
 local function renderShellBand(archive, dependencies, chars, palettes, base, firstTileRow, tileRowCount, image, role)
@@ -763,7 +763,7 @@ end
 ---@param expectedFillers integer[] audited backing tile per plate row
 ---@param image string staged output path
 ---@param role string plate role for failure detail
----@return { width: integer, height: integer, pixels: string } image RGBA rows awaiting PNG encoding
+---@return { width: integer, height: integer, pixels: string } image RGBA rows for G4IM encoding
 ---@return { image: string, width: integer, height: integer }
 local function renderRowPlate(charData, palette, screen, tileRows, expectedFillers, image, role)
   if #tileRows == 0 or #tileRows ~= #expectedFillers then
@@ -807,7 +807,7 @@ end
 ---@param palettes table<integer, OptionsAssetCompiler.PaletteData>
 ---@param image string staged output path
 ---@param role string
----@return { width: integer, height: integer, pixels: string } image RGBA rows awaiting PNG encoding
+---@return { width: integer, height: integer, pixels: string } image RGBA rows for G4IM encoding
 ---@return { image: string, width: integer, height: integer }
 local function renderSelectionOverlay(archive, dependencies, chars, palettes, image, role)
   local screenMember = OptionsSources.selectionOverlayScreen
@@ -918,7 +918,7 @@ function OptionsAssetCompiler.compile(romFs, versionId)
         cell = cells[resolved.cell[set.cell]],
       }
     end
-    local image = FieldUiAssetCache.assetDir() .. "/options-chrome.png"
+    local image = FieldUiAssetCache.assetDir() .. "/options-chrome.g4im"
     local packed = {}
     local function sequenceFor(setName, sequenceId, role)
       local set = OptionsSources.sets[setName]
@@ -1102,9 +1102,9 @@ function OptionsAssetCompiler.compile(romFs, versionId)
     -- 21..23) staged as their own 256x24 files, and the SUB base behind
     -- the preview, each staged as its own file and indexed asset beside
     -- the packed chrome atlas.
-    local headerImage = FieldUiAssetCache.assetDir() .. "/options-header-background.png"
-    local footerImage = FieldUiAssetCache.assetDir() .. "/options-footer-background.png"
-    local previewImage = FieldUiAssetCache.assetDir() .. "/options-preview-background.png"
+    local headerImage = FieldUiAssetCache.assetDir() .. "/options-header-background.g4im"
+    local footerImage = FieldUiAssetCache.assetDir() .. "/options-footer-background.g4im"
+    local previewImage = FieldUiAssetCache.assetDir() .. "/options-preview-background.g4im"
     local headerPng, headerAsset, controlsScreen = renderShellBand(
       archive,
       dependencies,
@@ -1134,7 +1134,7 @@ function OptionsAssetCompiler.compile(romFs, versionId)
       previewImage,
       "options:backdrop:preview"
     )
-    local overlayImage = FieldUiAssetCache.assetDir() .. "/options-selection-overlay.png"
+    local overlayImage = FieldUiAssetCache.assetDir() .. "/options-selection-overlay.g4im"
     local overlayPng, overlayAsset =
       renderSelectionOverlay(archive, dependencies, chars, palettes, overlayImage, "options:selection-overlay")
     -- The scrolling list row plates share the decoded MAIN base: the two
@@ -1173,9 +1173,9 @@ function OptionsAssetCompiler.compile(romFs, versionId)
       sourceError("the options row plate banks are not decoded", { role = "options:row-plates" })
     end
     assert(plateChar ~= nil and platePalette ~= nil, "a missing options plate bank fails above")
-    local oddImage = FieldUiAssetCache.assetDir() .. "/options-row-odd.png"
-    local evenImage = FieldUiAssetCache.assetDir() .. "/options-row-even.png"
-    local frameImage = FieldUiAssetCache.assetDir() .. "/options-row-frame.png"
+    local oddImage = FieldUiAssetCache.assetDir() .. "/options-row-odd.g4im"
+    local evenImage = FieldUiAssetCache.assetDir() .. "/options-row-even.g4im"
+    local frameImage = FieldUiAssetCache.assetDir() .. "/options-row-frame.g4im"
     local oddPng, oddAsset =
       renderRowPlate(plateChar, platePalette, controlsScreen, oddTileRows, rowPlates.oddFillers, oddImage, "row-odd")
     local evenPng, evenAsset = renderRowPlate(

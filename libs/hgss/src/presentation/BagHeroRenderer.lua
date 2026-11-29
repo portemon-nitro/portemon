@@ -367,13 +367,13 @@ end
 -- single borrow per texture feeds the instance unpack, so indexed hero
 -- textures bind their exact palette with no second borrow beside it. Handles
 -- are cached per shared asset identity and wrap -- a reference that travels as
--- a native bank selection keys the same way a PNG path does -- and the caller
+-- a native bank selection keys the same way a G4IM path does -- and the caller
 -- owns the returned borrows through its lease sink. `wait` runs once per
 -- pending poll, so a staged realization yields its frame instead of spinning on
--- the classification worker. `track` publishes the outstanding ticket to the
+-- the preparation worker. `track` publishes the outstanding ticket to the
 -- owning build (nil once nothing is pending), so a release or a failure exit
 -- drops that interest instead of leaving a copy in this suspended frame. A
--- failed classification fails closed naming the texture.
+-- failed preparation fails closed naming the texture.
 ---@param imageAssets table<string, unknown> borrowed session image owner
 ---@param wrap table<string, string> resolved sampler wrap behind the borrow
 ---@param reference string|ModelAsset.TextureReference material texture reference

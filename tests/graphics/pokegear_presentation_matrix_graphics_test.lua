@@ -86,29 +86,29 @@ local function fixtureManifest()
   local radioMain, radioSecond, radioUpper = {}, {}, {}
   local mapForeground, mapUpper = {}, {}
   for skin = 0, 5 do
-    skins[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".png", 256, 192)
-    shellForeground[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".png", 256, 192)
-    shellInformation[skin] = visualRef("assets/generated/pokegear/shell-information-skin-" .. skin .. ".png", 256, 192)
+    skins[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".g4im", 256, 192)
+    shellForeground[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".g4im", 256, 192)
+    shellInformation[skin] = visualRef("assets/generated/pokegear/shell-information-skin-" .. skin .. ".g4im", 256, 192)
     configureForeground[skin] =
-      visualRef("assets/generated/pokegear/configure-foreground-skin-" .. skin .. ".png", 256, 192)
-    configurePatch[skin] = visualRef("assets/generated/pokegear/configure-patch-skin-" .. skin .. ".png", 48, 40)
-    phoneForeground[skin] = visualRef("assets/generated/pokegear/phone-foreground-skin-" .. skin .. ".png", 256, 192)
+      visualRef("assets/generated/pokegear/configure-foreground-skin-" .. skin .. ".g4im", 256, 192)
+    configurePatch[skin] = visualRef("assets/generated/pokegear/configure-patch-skin-" .. skin .. ".g4im", 48, 40)
+    phoneForeground[skin] = visualRef("assets/generated/pokegear/phone-foreground-skin-" .. skin .. ".g4im", 256, 192)
     phoneForegroundDim[skin] =
-      visualRef("assets/generated/pokegear/phone-foreground-dim-skin-" .. skin .. ".png", 256, 192)
+      visualRef("assets/generated/pokegear/phone-foreground-dim-skin-" .. skin .. ".g4im", 256, 192)
     phoneForegroundDimChoice[skin] =
-      visualRef("assets/generated/pokegear/phone-foreground-dim-choice-skin-" .. skin .. ".png", 256, 192)
+      visualRef("assets/generated/pokegear/phone-foreground-dim-choice-skin-" .. skin .. ".g4im", 256, 192)
     phoneDimShellForeground[skin] =
-      visualRef("assets/generated/pokegear/phone-dim-shell-foreground-skin-" .. skin .. ".png", 256, 192)
+      visualRef("assets/generated/pokegear/phone-dim-shell-foreground-skin-" .. skin .. ".g4im", 256, 192)
     phoneListPaletteDim[skin] = {}
     for index = 1, 16 do
       phoneListPaletteDim[skin][index] = { r = index, g = index, b = index }
     end
-    phoneUpper[skin] = visualRef("assets/generated/pokegear/phone-upper-skin-" .. skin .. ".png", 256, 192)
-    radioMain[skin] = visualRef("assets/generated/pokegear/radio-main-skin-" .. skin .. ".png", 256, 192)
-    radioSecond[skin] = visualRef("assets/generated/pokegear/radio-second-skin-" .. skin .. ".png", 256, 192)
-    radioUpper[skin] = visualRef("assets/generated/pokegear/radio-upper-skin-" .. skin .. ".png", 256, 192)
-    mapForeground[skin] = visualRef("assets/generated/pokegear/map-foreground-skin-" .. skin .. ".png", 256, 192)
-    mapUpper[skin] = visualRef("assets/generated/pokegear/map-upper-skin-" .. skin .. ".png", 256, 192)
+    phoneUpper[skin] = visualRef("assets/generated/pokegear/phone-upper-skin-" .. skin .. ".g4im", 256, 192)
+    radioMain[skin] = visualRef("assets/generated/pokegear/radio-main-skin-" .. skin .. ".g4im", 256, 192)
+    radioSecond[skin] = visualRef("assets/generated/pokegear/radio-second-skin-" .. skin .. ".g4im", 256, 192)
+    radioUpper[skin] = visualRef("assets/generated/pokegear/radio-upper-skin-" .. skin .. ".g4im", 256, 192)
+    mapForeground[skin] = visualRef("assets/generated/pokegear/map-foreground-skin-" .. skin .. ".g4im", 256, 192)
+    mapUpper[skin] = visualRef("assets/generated/pokegear/map-upper-skin-" .. skin .. ".g4im", 256, 192)
   end
   return {
     schema = "g4-pokegear-assets-v4",
@@ -127,10 +127,10 @@ local function fixtureManifest()
     map = {
       foreground = mapForeground,
       upper = mapUpper,
-      world = visualRef("assets/generated/pokegear/map-world.png", 256, 192),
-      upperBase = visualRef("assets/generated/pokegear/map-upper-base.png", 256, 192),
+      world = visualRef("assets/generated/pokegear/map-world.g4im", 256, 192),
+      upperBase = visualRef("assets/generated/pokegear/map-upper-base.g4im", 256, 192),
     },
-    fly = { pairs = { visualRef("assets/generated/pokegear/fly-pair-1.png", 256, 192) } },
+    fly = { pairs = { visualRef("assets/generated/pokegear/fly-pair-1.g4im", 256, 192) } },
     radio = { main = radioMain, second = radioSecond, upper = radioUpper },
     catalog = {
       contacts = {

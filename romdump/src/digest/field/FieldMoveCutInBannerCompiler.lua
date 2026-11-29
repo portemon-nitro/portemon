@@ -13,7 +13,7 @@
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
 local Lz10 = require("romdump.src.digest.Lz10")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
@@ -180,8 +180,8 @@ local function compileAll(romFs, sha1hex, hashLua)
     member = members.screen,
   })
 
-  local path = FieldMoveCutInBannerAssetCache.assetDir() .. "/banner.png"
-  assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+  local path = FieldMoveCutInBannerAssetCache.assetDir() .. "/banner.g4im"
+  assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
 
   local manifest = {
     schema = FieldMoveCutInBannerAssetCache.SCHEMA,

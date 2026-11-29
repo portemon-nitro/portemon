@@ -7,7 +7,7 @@
 -- frames. Source
 -- member selection and geometry live in romdump/src/config/PartySources.lua;
 -- this module owns the decode, rasterization, and the normalized bundle. 2D
--- mechanics reuse G2dDecoder/G2dRasterizer/PngWriter; species icon
+-- mechanics reuse G2dDecoder/G2dRasterizer/RasterEncoder; species icon
 -- graphics resolve through the existing mon class and are never read here.
 -- The runtime consumes only the manifest and the generated files, never
 -- this module. Pure module: no love dependency.
@@ -15,7 +15,7 @@
 
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local PartyAssetSchema = require("libs.assets.src.PartyAssetSchema")
 local PartyCache = require("libs.assets.src.PartyCache")
@@ -312,7 +312,7 @@ local function paletteSlice(colors, startColor, count, role)
 end
 
 local function writeFrame(rendered, durationTicks, path, assets)
-  assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+  assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
   local visual = { image = path, width = rendered.width, height = rendered.height, durationTicks = durationTicks }
   if rendered.offset.x ~= 0 or rendered.offset.y ~= 0 then
     visual.offset = rendered.offset
@@ -345,7 +345,7 @@ local function compileSequence(charData, paletteColors, cellData, animation, seq
     frames[frameIndex] = writeFrame(
       rendered,
       frame.duration,
-      PartyCache.assetDir() .. "/" .. prefix .. "-" .. (frameIndex - 1) .. ".png",
+      PartyCache.assetDir() .. "/" .. prefix .. "-" .. (frameIndex - 1) .. ".g4im",
       assets
     )
   end
@@ -401,8 +401,8 @@ local function compileScreens(archive, dependencies, assets)
   local function realize(memberId, charData, paletteColors, role)
     local screen = decode("decodeScreen", readMember(archive, memberId, role, dependencies), role)
     local image = rasterizeScreen(charData, paletteColors, screen, role)
-    local path = PartyCache.assetDir() .. "/" .. role .. ".png"
-    assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+    local path = PartyCache.assetDir() .. "/" .. role .. ".g4im"
+    assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
     return { image = path, width = image.width, height = image.height }, image
   end
   local backdropMain = realize(17, mainChar, mainPalette.colors, "backdrop-main")
@@ -465,8 +465,8 @@ local function compileHpBars(mainPalette, assets)
       .. string.rep(bodyPixel, 48)
       .. string.rep(bodyPixel, 48)
       .. string.rep(edgePixel, 48)
-    local path = PartyCache.assetDir() .. "/hp-" .. name .. ".png"
-    assets[path] = PngWriter.encode(48, 4, pixels)
+    local path = PartyCache.assetDir() .. "/hp-" .. name .. ".g4im"
+    assets[path] = RasterEncoder.encode(48, 4, pixels)
     bars[name] = { image = path, width = 48, height = 4 }
   end
   return bars
@@ -480,8 +480,8 @@ local function compilePanels(panelChar, panelScreen, mainPalette, geometry, asse
       local emptyColors = paletteSlice(mainPalette, paletteConfig.emptyBank * 16, 16, "empty panel")
       local screen = templateScreen(panelScreen, row.tileRow, "empty")
       local image = rasterizeScreen(panelChar, emptyColors, screen, "panel-empty")
-      local path = PartyCache.assetDir() .. "/panel-aux.png"
-      assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+      local path = PartyCache.assetDir() .. "/panel-aux.g4im"
+      assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
       templates.aux = { image = path, width = image.width, height = image.height }
     else
       local variants = {}
@@ -494,8 +494,8 @@ local function compilePanels(panelChar, panelScreen, mainPalette, geometry, asse
           "panel " .. row.use .. " " .. state
         )
         local image = rasterizeScreen(panelChar, colors, screen, "panel-" .. row.use .. "-" .. state)
-        local path = PartyCache.assetDir() .. "/panel-" .. row.use .. "-" .. state .. ".png"
-        assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+        local path = PartyCache.assetDir() .. "/panel-" .. row.use .. "-" .. state .. ".g4im"
+        assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
         variants[state] = { image = path, width = image.width, height = image.height }
       end
       templates[row.use] = variants
@@ -569,14 +569,14 @@ local function compileNumeric(fontArchive, dependencies, assets, roles)
   local digits = {}
   for digit = 0, 9 do
     local pixels = bakeGlyphTile(font.tiles, digit, 1, fg, shadow)
-    local path = PartyCache.assetDir() .. "/digit-" .. digit .. ".png"
-    assets[path] = PngWriter.encode(8, 8, pixels)
+    local path = PartyCache.assetDir() .. "/digit-" .. digit .. ".g4im"
+    assets[path] = RasterEncoder.encode(8, 8, pixels)
     digits[digit + 1] = { image = path, width = 8, height = 8 }
   end
-  local slashPath = PartyCache.assetDir() .. "/slash.png"
-  assets[slashPath] = PngWriter.encode(8, 8, bakeGlyphTile(font.tiles, 10, 1, fg, shadow))
-  local levelPath = PartyCache.assetDir() .. "/level.png"
-  assets[levelPath] = PngWriter.encode(16, 8, bakeGlyphTile(font.tiles, 11, 2, fg, shadow))
+  local slashPath = PartyCache.assetDir() .. "/slash.g4im"
+  assets[slashPath] = RasterEncoder.encode(8, 8, bakeGlyphTile(font.tiles, 10, 1, fg, shadow))
+  local levelPath = PartyCache.assetDir() .. "/level.g4im"
+  assets[levelPath] = RasterEncoder.encode(16, 8, bakeGlyphTile(font.tiles, 11, 2, fg, shadow))
   return {
     advance = PartySources.numeric.digitWidth,
     height = PartySources.numeric.digitHeight,
@@ -865,8 +865,8 @@ local function compileContextFrames(archive, mainPalette, dependencies, assets)
         tileIds[position] = tileIndex
       end
       local pixels = composeContextFrame(charData.tiles, tileIds, bank, width, height, shape .. " " .. state)
-      local path = PartyCache.assetDir() .. "/context-" .. shape .. "-" .. state .. ".png"
-      assets[path] = PngWriter.encode(width, height, pixels)
+      local path = PartyCache.assetDir() .. "/context-" .. shape .. "-" .. state .. ".g4im"
+      assets[path] = RasterEncoder.encode(width, height, pixels)
       group[state] = { image = path, width = width, height = height }
     end
     frames[shape] = group
@@ -1095,8 +1095,8 @@ local function compileDecoration(archive, mainPaletteColors, dependencies, asset
       end
     end
   end
-  local path = PartyCache.assetDir() .. "/decoration.png"
-  assets[path] = PngWriter.encode(stride * 8, rows * 8, table.concat(out))
+  local path = PartyCache.assetDir() .. "/decoration.g4im"
+  assets[path] = RasterEncoder.encode(stride * 8, rows * 8, table.concat(out))
   return { image = path, width = stride * 8, height = rows * 8 }
 end
 
@@ -1234,7 +1234,7 @@ local function _compile(romFs)
     feedbackFrames[frameIndex] = writeFrame(
       rendered,
       feedbackSequence.frames[frameIndex].duration,
-      PartyCache.assetDir() .. "/feedback-" .. (frameIndex - 1) .. ".png",
+      PartyCache.assetDir() .. "/feedback-" .. (frameIndex - 1) .. ".g4im",
       assets
     )
   end

@@ -484,9 +484,9 @@ local function seedCache()
     paths[#paths + 1] = path
   end
   for _, path in ipairs({
-    "assets/generated/bag/background-sale-quantity.png",
-    "assets/generated/bag/quantity-confirm.png",
-    "assets/generated/bag/quantity-cancel.png",
+    "assets/generated/bag/background-sale-quantity.g4im",
+    "assets/generated/bag/quantity-confirm.g4im",
+    "assets/generated/bag/quantity-cancel.g4im",
   }) do
     paths[#paths + 1] = path
   end

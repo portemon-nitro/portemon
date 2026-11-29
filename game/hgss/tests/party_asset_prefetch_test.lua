@@ -17,7 +17,7 @@ local function manifest(schema, entries)
     pages = {
       [0] = {
         pageId = 0,
-        image = "assets/generated/mon/pages/0.png",
+        image = "assets/generated/mon/pages/0.g4im",
         width = 160,
         height = 80,
         indexed = {
@@ -28,7 +28,7 @@ local function manifest(schema, entries)
       },
     }
   else
-    pages = { [0] = { pageId = 0, image = "assets/generated/mon/pages/0.png", width = 64, height = 64 } }
+    pages = { [0] = { pageId = 0, image = "assets/generated/mon/pages/0.g4im", width = 64, height = 64 } }
   end
   local built = {
     schema = schema,

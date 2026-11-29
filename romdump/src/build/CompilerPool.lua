@@ -8,7 +8,6 @@
 -- Physical worker occupancy is tracked separately from queued interest so
 -- retiring a game epoch never frees a still-executing worker.
 
-local ArtifactJobs = require("romdump.src.build.ArtifactJobs")
 local ArtifactState = require("romdump.src.build.ArtifactState")
 local CacheFs = require("libs.storage.src.CacheFs")
 local Errors = require("libs.errors.src.Errors")
@@ -41,12 +40,6 @@ local ResidentCache = require("libs.storage.src.ResidentCache")
 ---@field dependencies { kind: string, key: string }[] declared prerequisite closure
 ---@field workerId integer?
 ---@field timing table<string, unknown>?
----@field pending table<string, unknown>? the parent's packet while its PNG continuation owns the slot
----@class CompilerPool.PendingImage
----@field relativePath string stage-relative PNG destination
----@field width integer
----@field height integer
----@field rgba love.ByteData
 ---@class CompilerPool.Worker
 ---@field id integer
 ---@field thread table<string, function>
@@ -1871,10 +1864,7 @@ function CompilerPool:_acceptMessage(message)
     self:_completeSourceRelease()
   elseif type(message) == "table" and message.status == "source-needed" then
     self:_acceptSourceNeeded(message)
-  elseif
-    type(message) == "table"
-    and (message.status == "prepared" or message.status == "failed" or message.status == "images-pending")
-  then
+  elseif type(message) == "table" and (message.status == "prepared" or message.status == "failed") then
     self:_acceptCompletion(message)
   else
     self:_stopWithProtocolFailure(message, "unknown worker message")
@@ -1984,17 +1974,7 @@ function CompilerPool:_acceptCompletion(message)
   then
     self:_stopWithProtocolFailure(message, "completion does not match its worker slot")
   end
-  -- The parent's authored output is held by its pending PNG continuation,
-  -- which owns the slot until it returns the sealed output or reports that the
-  -- encode failed. A repeat of the earlier image packet (however late) cannot
-  -- settle it a second time.
-  if slot.state == "images" and message.status == "images-pending" then
-    return
-  end
-  if
-    slot.state ~= "running"
-    and not (slot.state == "images" and (message.status == "prepared" or message.status == "failed"))
-  then
+  if slot.state ~= "running" then
     -- The same attempt's settlement is recorded once: an exact repeat of it
     -- is idempotent, while a conflicting result for that attempt stays an
     -- invariant error.
@@ -2016,9 +1996,6 @@ function CompilerPool:_acceptCompletion(message)
     end
   end
   if message.status == "failed" then
-    -- An abandoned PNG continuation drops its parent's private output and any
-    -- remaining RGBA interests with the packet that carried them.
-    slot.pending = nil
     release()
     if obsolete then
       slot.state = "cancelled"
@@ -2033,51 +2010,8 @@ function CompilerPool:_acceptCompletion(message)
     slot.state = "cancelled"
     return
   end
-  if message.status == "images-pending" then
-    -- The authored output waits in this worker for its own low-priority PNG
-    -- continuation: pin the slot, remember the packet, and send the same
-    -- worker the encoder task. Nothing is published until it returns.
-    local packet = {
-      generationId = slot.generationId,
-      epoch = slot.epoch,
-      kind = slot.kind,
-      key = slot.key,
-      jobKey = slot.jobKey,
-      marker = message.marker,
-      ownedRoots = message.ownedRoots,
-      sharedPaths = message.sharedPaths,
-      entries = message.entries,
-      images = message.images,
-    }
-    assert(type(packet.images) == "table" and #packet.images > 0, "an image packet carries its pending pixels")
-    slot.state = "images"
-    slot.pending = packet
-    self:_recordTiming(slot, message)
-    local ok, pushError = pcall(worker.input.push, worker.input, {
-      kind = "encode-png",
-      workerId = worker.id,
-      dispatchId = slot.dispatchId,
-      versionId = slot.versionId,
-      generationId = slot.generationId,
-      epoch = slot.epoch,
-      jobKey = slot.jobKey,
-      parentKind = slot.kind,
-      key = slot.key,
-      priority = ArtifactJobs.priorityFor("sweep"),
-      dependencies = self:_dependencyView(slot),
-      pending = packet,
-      workSeconds = message.workSeconds,
-    })
-    if not ok then
-      slot.pending = nil
-      self:_settleFailure(slot, worker.id, tostring(pushError))
-      self:_freeSlot(slot, worker.id)
-    end
-    return
-  end
   assert(message.status == "prepared", "worker completion must be a sealed result")
   slot.state = "prepared"
-  slot.pending = nil
   self:_recordTiming(slot, message)
   self.completions[#self.completions + 1] = {
     record = slot,
@@ -2211,12 +2145,7 @@ function CompilerPool:_maybeReleaseSource()
     return
   end
   for _, record in pairs(self.jobs) do
-    if
-      record.state == "running"
-      or record.state == "prepared"
-      or record.state == "images"
-      or record.state == "queued"
-    then
+    if record.state == "running" or record.state == "prepared" or record.state == "queued" then
       return
     end
   end
@@ -2270,11 +2199,7 @@ function CompilerPool:_pollWorkerFailures()
     local worker = suspect.worker
     -- Recheck the original physical slot: a later replacement or job must
     -- never inherit this dead observation.
-    if
-      self.workers[worker.id] == worker
-      and worker.slot == suspect.slot
-      and (suspect.slot.state == "running" or suspect.slot.state == "images")
-    then
+    if self.workers[worker.id] == worker and worker.slot == suspect.slot and (suspect.slot.state == "running") then
       local errorText = worker.thread:getError()
       local dead = type(worker.thread.isRunning) == "function" and not worker.thread:isRunning()
       if errorText or dead then
@@ -2335,7 +2260,7 @@ function CompilerPool:_commitArtifact(record, result)
     -- A path two artifacts publish is one payload whether each artifact owns
     -- it as an owned root or declares it shared: equal bytes reuse the
     -- committed Data and both facts keep the path, a contradiction refuses
-    -- this artifact, and only a pixel-identical PNG reinstalls its staged
+    -- this artifact, and only a byte-identical canonical raster reinstalls its staged
     -- bytes.
     local committed = store:resolveAsset(entry.path)
     if committed == nil then
@@ -2495,7 +2420,7 @@ function CompilerPool:_hasUnsettled()
     return true
   end
   for _, record in pairs(self.jobs) do
-    if record.state == "running" or record.state == "prepared" or record.state == "images" then
+    if record.state == "running" or record.state == "prepared" then
       return true
     end
   end
@@ -2622,12 +2547,7 @@ function CompilerPool:isQuiescent()
     return false
   end
   for _, record in pairs(self.jobs) do
-    if
-      record.state == "running"
-      or record.state == "prepared"
-      or record.state == "images"
-      or record.state == "queued"
-    then
+    if record.state == "running" or record.state == "prepared" or record.state == "queued" then
       return false
     end
   end
@@ -2657,7 +2577,7 @@ function CompilerPool:diagnostics()
     if sizes[record.sizeClass] ~= nil then
       sizes[record.sizeClass] = sizes[record.sizeClass] + 1
     end
-    if record.state == "running" or record.state == "prepared" or record.state == "images" then
+    if record.state == "running" or record.state == "prepared" then
       active[#active + 1] = record.jobKey
     end
   end
@@ -2768,7 +2688,7 @@ function CompilerPool:shutdown()
   for _, worker in pairs(self.workers) do
     if worker.slot ~= nil then
       local record = assert(worker.slot, "compiler worker slot is required")
-      if record.state == "running" or record.state == "prepared" or record.state == "images" then
+      if record.state == "running" or record.state == "prepared" then
         record.state = "failed"
         record.details = { workerId = worker.id, error = "compiler worker stopped during shutdown" }
       end

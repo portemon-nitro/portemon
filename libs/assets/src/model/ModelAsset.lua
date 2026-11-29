@@ -103,10 +103,10 @@ local TEXTURE_FORMATS = {
 ---@field file string native model bank path
 ---@field drawIndex integer zero-based draw index inside that bank
 
--- A generated texture reference: a PNG image path, or a named texture and
+-- A generated texture reference: a G4IM image path, or a named texture and
 -- (for paletted formats) a named palette inside one native texture bank.
 ---@class ModelAsset.TextureReference
----@field file string native texture bank path, or a PNG image path
+---@field file string native texture bank path, or a G4IM image path
 ---@field textureName string name inside the texture bank
 ---@field paletteName string? name inside the texture bank; absent for direct colour
 
@@ -1064,7 +1064,7 @@ end
 ---@return string|ModelAsset.TextureReference
 function ModelAsset.retargetTexture(reference, texturePath)
   if type(reference) == "string" then
-    return texturePath(assert(reference:match("([^/]+)%.png$"), "generated texture path is malformed"))
+    return texturePath(assert(reference:match("([^/]+)%.g4im$"), "generated texture path is malformed"))
   end
   return {
     file = texturePath(assert(reference.file:match("([^/]+)%.g4tx$"), "native texture bank path is malformed")),
@@ -1111,7 +1111,7 @@ function ModelAsset.geometryFile(value)
   return value
 end
 
--- The physical file a material texture reference reads, whether it is a PNG
+-- The physical file a material texture reference reads, whether it is a G4IM
 -- path or a native texture-bank selector.
 ---@param value string|ModelAsset.TextureReference
 ---@return string
@@ -1124,7 +1124,7 @@ function ModelAsset.textureFile(value)
 end
 
 -- Every cache-relative path a descriptor references: batch geometry, base
--- material textures, and pattern-variant textures (a variant PNG is a
+-- material textures, and pattern-variant textures (a variant G4IM is a
 -- referenced asset just like the base texture; readiness must cover it).
 -- The descriptor is trusted: producers pass it through ModelAsset.validate.
 ---@param desc table<string, unknown>

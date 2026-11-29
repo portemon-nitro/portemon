@@ -13,7 +13,7 @@
 -- never a wash.
 
 local LuaWriter = require("libs.codec.src.LuaWriter")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
@@ -23,17 +23,17 @@ local FieldDialogueFixture = require("tests.support.FieldDialogueFixture")
 
 local FieldUiFixture = {}
 
-FieldUiFixture.STRIP_PATH = "assets/generated/field/ui/dialogue-frame-tiles.png"
-FieldUiFixture.CONTINUE_CURSOR_PATH = "assets/generated/field/ui/dialogue-continue-cursor.png"
+FieldUiFixture.STRIP_PATH = "assets/generated/field/ui/dialogue-frame-tiles.g4im"
+FieldUiFixture.CONTINUE_CURSOR_PATH = "assets/generated/field/ui/dialogue-continue-cursor.g4im"
 FieldUiFixture.TILES_PER_FRAME = 18
 FieldUiFixture.FRAME_COUNT = 2
 FieldUiFixture.STANDARD_FRAME_Y = FieldUiFixture.FRAME_COUNT * 8
 
-FieldUiFixture.SIGNPOST_TILES_PATH = "assets/generated/field/ui/signpost-tiles.png"
-FieldUiFixture.WAYFINDING_PATH = "assets/generated/field/ui/wayfinding-tiles.png"
+FieldUiFixture.SIGNPOST_TILES_PATH = "assets/generated/field/ui/signpost-tiles.g4im"
+FieldUiFixture.WAYFINDING_PATH = "assets/generated/field/ui/wayfinding-tiles.g4im"
 
-FieldUiFixture.START_MENU_BACKGROUND_PATH = "assets/generated/field/ui/start-menu.png"
-FieldUiFixture.TRAINER_CARD_PATH = "assets/generated/field/ui/trainer-card.png"
+FieldUiFixture.START_MENU_BACKGROUND_PATH = "assets/generated/field/ui/start-menu.g4im"
+FieldUiFixture.TRAINER_CARD_PATH = "assets/generated/field/ui/trainer-card.g4im"
 
 ---@param cache CacheFs
 ---@param fontId integer
@@ -61,10 +61,10 @@ function FieldUiFixture.writeFont(cache, fontId)
   end
 end
 
-FieldUiFixture.PROMPT_YES_NORMAL_PATH = "assets/generated/field/ui/yes-no-prompt-yes-normal.png"
-FieldUiFixture.PROMPT_YES_SELECTED_PATH = "assets/generated/field/ui/yes-no-prompt-yes-selected.png"
-FieldUiFixture.PROMPT_NO_NORMAL_PATH = "assets/generated/field/ui/yes-no-prompt-no-normal.png"
-FieldUiFixture.PROMPT_NO_SELECTED_PATH = "assets/generated/field/ui/yes-no-prompt-no-selected.png"
+FieldUiFixture.PROMPT_YES_NORMAL_PATH = "assets/generated/field/ui/yes-no-prompt-yes-normal.g4im"
+FieldUiFixture.PROMPT_YES_SELECTED_PATH = "assets/generated/field/ui/yes-no-prompt-yes-selected.g4im"
+FieldUiFixture.PROMPT_NO_NORMAL_PATH = "assets/generated/field/ui/yes-no-prompt-no-normal.g4im"
+FieldUiFixture.PROMPT_NO_SELECTED_PATH = "assets/generated/field/ui/yes-no-prompt-no-selected.g4im"
 
 -- Every signpost source type the real scr_seq corpus uses (opcodes 55/56),
 -- the set pinned by the producer configuration; types 0/1 reserve the
@@ -139,7 +139,7 @@ function FieldUiFixture.stripBytes()
   rgba[#rgba + 1] = frameRowBytes(function(tile)
     return 20 + tile * 3, 220 - tile * 2, 80 + tile * 5
   end, 9)
-  return PngWriter.encode(144, (FieldUiFixture.FRAME_COUNT + 1) * 8, table.concat(rgba))
+  return RasterEncoder.encode(144, (FieldUiFixture.FRAME_COUNT + 1) * 8, table.concat(rgba))
 end
 
 ---@return table<integer, {r: integer, g: integer, b: integer}>
@@ -171,7 +171,7 @@ function FieldUiFixture.continueCursorBytes()
       end
     end
   end
-  return PngWriter.encode(48, FieldUiFixture.FRAME_COUNT * 16, table.concat(pixels))
+  return RasterEncoder.encode(48, FieldUiFixture.FRAME_COUNT * 16, table.concat(pixels))
 end
 
 ---@param style integer
@@ -215,7 +215,7 @@ function FieldUiFixture.signpostTilesBytes()
       bytes[#bytes + 1] = string.char(r, g, b, 255)
     end
   end
-  return PngWriter.encode(144, 8, table.concat(bytes))
+  return RasterEncoder.encode(144, 8, table.concat(bytes))
 end
 
 -- The raw 8x8 RGBA bytes of one wayfinding 48x32 surface belonging to one
@@ -244,7 +244,7 @@ end
 -- (map 0) and y=96 (map 1).
 ---@return string png
 function FieldUiFixture.wayfindingBytes()
-  return PngWriter.encode(
+  return RasterEncoder.encode(
     48,
     128,
     table.concat({
@@ -278,7 +278,7 @@ end
 ---@return string png
 function FieldUiFixture.promptButtonBytes(kind)
   local r, g, b = FieldUiFixture.promptButtonColor(kind)
-  return PngWriter.encode(48, 32, string.rep(string.char(r, g, b, 255), 48 * 32))
+  return RasterEncoder.encode(48, 32, string.rep(string.char(r, g, b, 255), 48 * 32))
 end
 
 -- The compact two-row choice prompt section in the generated manifest
@@ -365,7 +365,7 @@ function FieldUiFixture.startMenuBackgroundBytes()
       end
     end
   end
-  return PngWriter.encode(256, 192, table.concat(bytes))
+  return RasterEncoder.encode(256, 192, table.concat(bytes))
 end
 
 -- The trainer card front art: a per-tile tinted surface (every 8x8 tile a
@@ -389,7 +389,7 @@ function FieldUiFixture.cardBytes()
       end
     end
   end
-  return PngWriter.encode(256, 256, table.concat(bytes))
+  return RasterEncoder.encode(256, 256, table.concat(bytes))
 end
 
 -- The trainer card label/value charset: the fixture font carries every
@@ -427,7 +427,7 @@ function FieldUiFixture.cardFontDef()
     letterSpacing = 0,
     glyphCount = #FieldUiFixture.CARD_CHARSET,
     fallbackCode = 0,
-    atlasPath = "assets/generated/field/font/font-0.png",
+    atlasPath = "assets/generated/field/font/font-0.g4im",
     source = {},
     atlas = {
       width = 512,
@@ -442,7 +442,7 @@ function FieldUiFixture.cardFontDef()
       strideY = baseHeight,
     },
     focusIndicators = {
-      imagePath = "assets/generated/field/font/font-0-focus-indicators.png",
+      imagePath = "assets/generated/field/font/font-0-focus-indicators.g4im",
       count = FieldMessageText.FOCUS_INDICATOR_COUNT,
       width = FieldFontCache.FOCUS_FRAME_WIDTH,
       height = FieldFontCache.FOCUS_FRAME_HEIGHT,
@@ -505,7 +505,7 @@ function FieldUiFixture.cardFontAtlasBytes()
       bytes[#bytes + 1] = string.char(r, g, b, 255)
     end
   end
-  return PngWriter.encode(512, 32, table.concat(bytes))
+  return RasterEncoder.encode(512, 32, table.concat(bytes))
 end
 
 -- The card font's semantic glyph mask atlas: the Trainer Card path never
@@ -514,7 +514,7 @@ end
 -- fidelity.
 ---@return string png
 function FieldUiFixture.cardMaskAtlasBytes()
-  return PngWriter.encode(16, 16, string.rep(string.char(255, 0, 0, 255), 16 * 16))
+  return RasterEncoder.encode(16, 16, string.rep(string.char(255, 0, 0, 255), 16 * 16))
 end
 
 -- A synthetic 16-color v5 palette bank for one source type: placeholder
@@ -715,7 +715,7 @@ end
 function FieldUiFixture.trainerCardCache(fontDef)
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:writeLua("data/generated/field/font/font-0.lua", fontDef or FieldUiFixture.cardFontDef())
-  cache:write("assets/generated/field/font/font-0.png", FieldUiFixture.cardFontAtlasBytes())
+  cache:write("assets/generated/field/font/font-0.g4im", FieldUiFixture.cardFontAtlasBytes())
   cache:write(FieldFontCache.maskAtlasPath(0), FieldUiFixture.cardMaskAtlasBytes())
   cache:write(FieldDialogueFixture.FOCUS_INDICATOR_PATH, FieldDialogueFixture.focusIndicatorBytes())
   cache:writeLua(FieldUiAssetCache.manifestPath(), FieldUiFixture.manifest())
@@ -771,17 +771,17 @@ end
 ---@return table manifest
 function FieldUiFixture.addStartMenuIconContract(manifest)
   manifest.assets["hgss.start_menu.icons"] = {
-    image = "assets/generated/field/ui/start-menu-icons.png",
+    image = "assets/generated/field/ui/start-menu-icons.g4im",
     width = 352,
     height = 80,
   }
   manifest.assets["hgss.start_menu.icon_palette"] = {
-    image = "assets/generated/field/ui/start-menu-icon-palette.png",
+    image = "assets/generated/field/ui/start-menu-icon-palette.g4im",
     width = 16,
     height = 2,
   }
   manifest.assets["hgss.start_menu.chrome_sub"] = {
-    image = "assets/generated/field/ui/start-menu-chrome-sub.png",
+    image = "assets/generated/field/ui/start-menu-chrome-sub.g4im",
     width = 256,
     height = 256,
   }
@@ -887,16 +887,16 @@ end
 ---@param cache CacheFs
 function FieldUiFixture.writeStartMenuSelectorPngs(cache)
   cache:write(
-    "assets/generated/field/ui/start-menu-chrome-sub.png",
-    PngWriter.encode(256, 256, string.rep(string.char(20, 40, 160, 255), 256 * 256))
+    "assets/generated/field/ui/start-menu-chrome-sub.g4im",
+    RasterEncoder.encode(256, 256, string.rep(string.char(20, 40, 160, 255), 256 * 256))
   )
   cache:write(
-    "assets/generated/field/ui/start-menu-icons.png",
-    PngWriter.encode(352, 80, string.rep(string.char(200, 40, 40, 255), 352 * 80))
+    "assets/generated/field/ui/start-menu-icons.g4im",
+    RasterEncoder.encode(352, 80, string.rep(string.char(200, 40, 40, 255), 352 * 80))
   )
   cache:write(
-    "assets/generated/field/ui/start-menu-icon-palette.png",
-    PngWriter.encode(16, 2, string.rep(string.char(10, 10, 10, 255), 16 * 2))
+    "assets/generated/field/ui/start-menu-icon-palette.g4im",
+    RasterEncoder.encode(16, 2, string.rep(string.char(10, 10, 10, 255), 16 * 2))
   )
 end
 
@@ -944,8 +944,8 @@ function FieldUiFixture.startMenuRegisteredItems()
   return { tab(208, 8, 11), tab(264, 48, 51) }
 end
 
-FieldUiFixture.RINGING_PATH = "assets/generated/field/ui/start-menu-ringing.png"
-FieldUiFixture.CALLER_BUBBLE_PATH = "assets/generated/field/ui/start-menu-caller-bubble.png"
+FieldUiFixture.RINGING_PATH = "assets/generated/field/ui/start-menu-ringing.g4im"
+FieldUiFixture.CALLER_BUBBLE_PATH = "assets/generated/field/ui/start-menu-caller-bubble.g4im"
 
 -- The compiled incoming-call projection for a fixture manifest: the source
 -- caller window geometry, three ringing frames with source tick durations
@@ -1008,7 +1008,7 @@ function FieldUiFixture.writeStartMenuPhoneNotificationPngs(cache)
     end
     rows[#rows + 1] = table.concat(row)
   end
-  cache:write(FieldUiFixture.RINGING_PATH, PngWriter.encode(120, 32, table.concat(rows)))
+  cache:write(FieldUiFixture.RINGING_PATH, RasterEncoder.encode(120, 32, table.concat(rows)))
 
   local transparent = string.char(0, 0, 0, 0)
   local left = string.char(200, 60, 60, 255)
@@ -1023,7 +1023,7 @@ function FieldUiFixture.writeStartMenuPhoneNotificationPngs(cache)
     row[#row + 1] = string.rep(y < 8 and top or (y < 16 and bottom or transparent), 8)
     bubbleRows[#bubbleRows + 1] = table.concat(row)
   end
-  cache:write(FieldUiFixture.CALLER_BUBBLE_PATH, PngWriter.encode(40, 32, table.concat(bubbleRows)))
+  cache:write(FieldUiFixture.CALLER_BUBBLE_PATH, RasterEncoder.encode(40, 32, table.concat(bubbleRows)))
 end
 
 -- The retail seven-position interactive selector geometry for the field start
@@ -1101,38 +1101,38 @@ end
 function FieldUiFixture.namingSemanticsManifest()
   local assets = {
     ["hgss.naming_screen.base"] = {
-      image = "assets/generated/field/ui/naming-screen-base.png",
+      image = "assets/generated/field/ui/naming-screen-base.g4im",
       width = 256,
       height = 192,
     },
     ["hgss.naming_screen.page_upper"] = {
-      image = "assets/generated/field/ui/naming-screen-page-upper.png",
+      image = "assets/generated/field/ui/naming-screen-page-upper.g4im",
       width = 256,
       height = 112,
     },
     ["hgss.naming_screen.page_lower"] = {
-      image = "assets/generated/field/ui/naming-screen-page-lower.png",
+      image = "assets/generated/field/ui/naming-screen-page-lower.g4im",
       width = 256,
       height = 112,
     },
     ["hgss.naming_screen.page_symbols"] = {
-      image = "assets/generated/field/ui/naming-screen-page-symbols.png",
+      image = "assets/generated/field/ui/naming-screen-page-symbols.g4im",
       width = 256,
       height = 112,
     },
     ["hgss.naming_screen.pokemon_gender_male"] = {
-      image = "assets/generated/field/ui/pokemon-gender-male.png",
+      image = "assets/generated/field/ui/pokemon-gender-male.g4im",
       width = 16,
       height = 8,
     },
     ["hgss.naming_screen.pokemon_gender_female"] = {
-      image = "assets/generated/field/ui/pokemon-gender-female.png",
+      image = "assets/generated/field/ui/pokemon-gender-female.g4im",
       width = 16,
       height = 8,
     },
   }
   local function sprite(id, width, height, anchor, offset)
-    local path = "assets/generated/field/ui/" .. id .. ".png"
+    local path = "assets/generated/field/ui/" .. id .. ".g4im"
     assets["hgss.naming_screen." .. id] = { image = path, width = width, height = height }
     return {
       asset = "hgss.naming_screen." .. id,
@@ -1148,7 +1148,7 @@ function FieldUiFixture.namingSemanticsManifest()
   -- cursor roles. The first frame keeps the legacy static offset so
   -- position assertions stay anchored to the same visual.
   local function animated(id, width, height, anchor, firstOffset, maskId)
-    local path = "assets/generated/field/ui/" .. id .. ".png"
+    local path = "assets/generated/field/ui/" .. id .. ".g4im"
     assets["hgss.naming_screen." .. id] = { image = path, width = width * 2, height = height }
     local frames = {}
     for index = 1, 2 do
@@ -1169,7 +1169,7 @@ function FieldUiFixture.namingSemanticsManifest()
       frames = frames,
     }
     if maskId ~= nil then
-      local maskPath = "assets/generated/field/ui/" .. maskId .. ".png"
+      local maskPath = "assets/generated/field/ui/" .. maskId .. ".g4im"
       assets["hgss.naming_screen." .. maskId] = { image = maskPath, width = width * 2, height = height }
       record.pulseAsset = "hgss.naming_screen." .. maskId
     end
@@ -1308,7 +1308,7 @@ function FieldUiFixture.writeNamingSemanticsImages(cache)
   for _, asset in pairs(FieldUiFixture.namingSemanticsManifest().assets) do
     cache:write(
       asset.image,
-      PngWriter.encode(
+      RasterEncoder.encode(
         asset.width,
         asset.height,
         string.rep(string.char(255, 255, 255, 255), asset.width * asset.height)
@@ -1324,7 +1324,7 @@ end
 -- bounds the runtime contract requires; it is not a copy of retail pixels.
 -- The image lives at a fixture-specific path so the pool worker never
 -- confuses it with the production chrome bytes.
-FieldUiFixture.OPTIONS_CHROME_PATH = "assets/generated/field/ui/test-options-chrome.png"
+FieldUiFixture.OPTIONS_CHROME_PATH = "assets/generated/field/ui/test-options-chrome.g4im"
 
 local OPTIONS_FRAME_COLORS = {
   smallUnselected = { 200, 40, 40 },
@@ -1397,17 +1397,17 @@ function FieldUiFixture.optionsChromeBytes()
       rows[#rows + 1] = string.rep(string.char(color[1], color[2], color[3], 255), frame.width)
     end
   end
-  return PngWriter.encode(width, height, table.concat(rows))
+  return RasterEncoder.encode(width, height, table.concat(rows))
 end
 
 -- The three synthetic option backdrops: one flat distinct opaque color each
 -- (header blue, footer ember, preview amber), so sampling the wrong role is
 -- a pixel mismatch. The header and footer are the 256x24 shell bands; the
 -- preview keeps the full 256x192 field screen.
-FieldUiFixture.OPTIONS_HEADER_BACKGROUND_PATH = "assets/generated/field/ui/options-header-background.png"
-FieldUiFixture.OPTIONS_FOOTER_BACKGROUND_PATH = "assets/generated/field/ui/options-footer-background.png"
-FieldUiFixture.OPTIONS_PREVIEW_BACKGROUND_PATH = "assets/generated/field/ui/options-preview-background.png"
-FieldUiFixture.OPTIONS_SELECTION_OVERLAY_PATH = "assets/generated/field/ui/options-selection-overlay.png"
+FieldUiFixture.OPTIONS_HEADER_BACKGROUND_PATH = "assets/generated/field/ui/options-header-background.g4im"
+FieldUiFixture.OPTIONS_FOOTER_BACKGROUND_PATH = "assets/generated/field/ui/options-footer-background.g4im"
+FieldUiFixture.OPTIONS_PREVIEW_BACKGROUND_PATH = "assets/generated/field/ui/options-preview-background.g4im"
+FieldUiFixture.OPTIONS_SELECTION_OVERLAY_PATH = "assets/generated/field/ui/options-selection-overlay.g4im"
 
 -- The generated selected-row strip key. The runtime asset index owns the
 -- canonical constant once the producer publishes the strip; the fixture
@@ -1442,14 +1442,14 @@ function FieldUiFixture.optionsSelectionOverlayBytes()
       end
     end
   end
-  return PngWriter.encode(256, 30, table.concat(rows))
+  return RasterEncoder.encode(256, 30, table.concat(rows))
 end
 
 -- Synthetic slider thumb: the 32x24 bag quantity-decrement pressed visual
 -- the option sliders borrow at draw time. One flat color distinct from
 -- every chrome frame, so a painter sampling the wrong art is a pixel
 -- mismatch. Dimensions match the generated bag asset exactly.
-FieldUiFixture.OPTIONS_SLIDER_THUMB_PATH = "assets/generated/field/ui/test-options-slider-thumb.png"
+FieldUiFixture.OPTIONS_SLIDER_THUMB_PATH = "assets/generated/field/ui/test-options-slider-thumb.g4im"
 
 ---@return integer, integer, integer
 function FieldUiFixture.optionsSliderThumbColor()
@@ -1459,7 +1459,7 @@ end
 ---@return string png
 function FieldUiFixture.optionsSliderThumbBytes()
   local r, g, b = FieldUiFixture.optionsSliderThumbColor()
-  return PngWriter.encode(32, 24, string.rep(string.char(r, g, b, 255), 32 * 24))
+  return RasterEncoder.encode(32, 24, string.rep(string.char(r, g, b, 255), 32 * 24))
 end
 
 ---@return { image: string, width: integer, height: integer }
@@ -1485,19 +1485,19 @@ end
 ---@return string png
 function FieldUiFixture.optionsHeaderBackgroundBytes()
   local r, g, b = FieldUiFixture.optionsHeaderBackgroundColor()
-  return PngWriter.encode(256, 24, string.rep(string.char(r, g, b, 255), 256 * 24))
+  return RasterEncoder.encode(256, 24, string.rep(string.char(r, g, b, 255), 256 * 24))
 end
 
 ---@return string png
 function FieldUiFixture.optionsFooterBackgroundBytes()
   local r, g, b = FieldUiFixture.optionsFooterBackgroundColor()
-  return PngWriter.encode(256, 24, string.rep(string.char(r, g, b, 255), 256 * 24))
+  return RasterEncoder.encode(256, 24, string.rep(string.char(r, g, b, 255), 256 * 24))
 end
 
 ---@return string png
 function FieldUiFixture.optionsPreviewBackgroundBytes()
   local r, g, b = FieldUiFixture.optionsPreviewBackgroundColor()
-  return PngWriter.encode(256, 192, string.rep(string.char(r, g, b, 255), 256 * 192))
+  return RasterEncoder.encode(256, 192, string.rep(string.char(r, g, b, 255), 256 * 192))
 end
 
 ---@param manifest table
@@ -1652,9 +1652,9 @@ end
 -- opaque 256-wide surface per parity plus the 72px compound frame item.
 -- Flat distinct colors keep a wrong-role or missing-plate sample a pixel
 -- mismatch against the blue header band and the purple strip border.
-FieldUiFixture.OPTIONS_ROW_ODD_PATH = "assets/generated/field/ui/options-row-odd.png"
-FieldUiFixture.OPTIONS_ROW_EVEN_PATH = "assets/generated/field/ui/options-row-even.png"
-FieldUiFixture.OPTIONS_ROW_FRAME_PATH = "assets/generated/field/ui/options-row-frame.png"
+FieldUiFixture.OPTIONS_ROW_ODD_PATH = "assets/generated/field/ui/options-row-odd.g4im"
+FieldUiFixture.OPTIONS_ROW_EVEN_PATH = "assets/generated/field/ui/options-row-even.g4im"
+FieldUiFixture.OPTIONS_ROW_FRAME_PATH = "assets/generated/field/ui/options-row-frame.g4im"
 FieldUiFixture.OPTIONS_ROW_ODD_KEY = "hgss.options.row_odd"
 FieldUiFixture.OPTIONS_ROW_EVEN_KEY = "hgss.options.row_even"
 FieldUiFixture.OPTIONS_ROW_FRAME_KEY = "hgss.options.row_frame"
@@ -1677,19 +1677,19 @@ end
 ---@return string png
 function FieldUiFixture.optionsRowOddBytes()
   local r, g, b = FieldUiFixture.optionsRowOddColor()
-  return PngWriter.encode(256, 24, string.rep(string.char(r, g, b, 255), 256 * 24))
+  return RasterEncoder.encode(256, 24, string.rep(string.char(r, g, b, 255), 256 * 24))
 end
 
 ---@return string png
 function FieldUiFixture.optionsRowEvenBytes()
   local r, g, b = FieldUiFixture.optionsRowEvenColor()
-  return PngWriter.encode(256, 24, string.rep(string.char(r, g, b, 255), 256 * 24))
+  return RasterEncoder.encode(256, 24, string.rep(string.char(r, g, b, 255), 256 * 24))
 end
 
 ---@return string png
 function FieldUiFixture.optionsRowFrameBytes()
   local r, g, b = FieldUiFixture.optionsRowFrameColor()
-  return PngWriter.encode(256, 72, string.rep(string.char(r, g, b, 255), 256 * 72))
+  return RasterEncoder.encode(256, 72, string.rep(string.char(r, g, b, 255), 256 * 72))
 end
 
 -- Grafts the mandatory scrolled row-plate contract onto a synthetic

@@ -99,7 +99,7 @@ function StartupVisualCompiler.compile(romFs)
   local heroes = {}
   for _, heroId in ipairs({ "ethan", "lyra" }) do
     local spriteId = heroSprites[heroId]
-    local path = "assets/generated/startup/loader/subjects/heroes/" .. heroId .. ".png"
+    local path = "assets/generated/startup/loader/subjects/heroes/" .. heroId .. ".g4im"
     heroes[heroId] = {
       atlasPath = path,
       visual = startupVisual(assert(compiled.visuals[spriteId]), spriteId),
@@ -108,7 +108,7 @@ function StartupVisualCompiler.compile(romFs)
   local followers = {}
   for _, speciesId in ipairs(orderedSpecies) do
     local spriteId = followerSprites[speciesId]
-    local path = "assets/generated/startup/loader/subjects/followers/" .. tostring(speciesId) .. ".png"
+    local path = "assets/generated/startup/loader/subjects/followers/" .. tostring(speciesId) .. ".g4im"
     followers[tostring(speciesId)] = {
       atlasPath = path,
       visual = startupVisual(assert(compiled.visuals[spriteId]), spriteId),

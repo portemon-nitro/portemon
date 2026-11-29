@@ -1,6 +1,7 @@
 -- ROM conformance for the HGSS mart presentation family. A single compiled
 -- bundle serves source identity checks and staged-cache readiness checks.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
@@ -267,8 +268,7 @@ end
 -- staged image. Early-exits on the first colored pixel.
 local function assertRendersSourceColors(bundle, path, label)
   local pngBytes = assert(bundle.assets[path], label .. " has staged PNG bytes")
-  local fileData = love.filesystem.newFileData(pngBytes, path)
-  local image = love.image.newImageData(fileData)
+  local image = ImageDerivative.imageDataFromBytes(pngBytes, path)
   local found = false
   for y = 0, image:getHeight() - 1 do
     for x = 0, image:getWidth() - 1 do

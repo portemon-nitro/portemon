@@ -2,7 +2,7 @@
 -- class: one manifest (`entry.lua`) carrying the nine map-name banner skins
 -- with their decoded text-palette roles, the native map-header banner
 -- selection, and the 25 selected destinations with their four time-slot
--- preview images; binary assets (PNG) under the entry asset root; and a
+-- preview images; binary assets (G4IM rasters) under the entry asset root; and a
 -- completion marker written last with the ROM SHA-1 and producer dependency
 -- hash. The manifest is the single mod-facing contract: banner and preview
 -- keys are semantic and the manifest never carries NARC/member ids. A class

@@ -1,5 +1,7 @@
 -- Shared ROM-independent loading art with optional verified walking sprites.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local DisplayContext = require("libs.ui.src.DisplayContext")
@@ -241,7 +243,9 @@ function HgssLoadingPresentation:_loadImage(cacheFs, path)
   local borrowed = reference ~= nil and reference.method == 0 and reference.body == data
   -- ImageData creation consumes the encoded source before GPU publication.
   -- Package/DEFLATE reads are owned here; STORE resident bodies stay borrowed.
-  local decoded, imageData = pcall(love.image.newImageData, data)
+  local decoded, imageData = pcall(function()
+    return ImageDerivative.imageData(assert(RasterImageFormat.view(data)))
+  end)
   if not borrowed then
     data:release()
   end

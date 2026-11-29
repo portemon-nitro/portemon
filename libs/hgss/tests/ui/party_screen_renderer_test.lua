@@ -11,6 +11,7 @@ local FieldDialogueFixture = require("tests.support.FieldDialogueFixture")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
 local PartyScreenRenderer = require("libs.hgss.src.ui.PartyScreenRenderer")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -46,10 +47,10 @@ local function sourceManifest()
       cursorSequence = 1,
       size = { width = 128, height = 48 },
       chrome = {
-        normal = imageRef("assets/generated/party/panel.png", 128, 48),
-        selected = imageRef("assets/generated/party/panel-selected.png", 128, 48),
-        fainted = imageRef("assets/generated/party/panel-fainted.png", 128, 48),
-        selectedFainted = imageRef("assets/generated/party/panel-selected-fainted.png", 128, 48),
+        normal = imageRef("assets/generated/party/panel.g4im", 128, 48),
+        selected = imageRef("assets/generated/party/panel-selected.g4im", 128, 48),
+        fainted = imageRef("assets/generated/party/panel-fainted.g4im", 128, 48),
+        selectedFainted = imageRef("assets/generated/party/panel-selected-fainted.g4im", 128, 48),
       },
       text = {
         name = rect(origin[1] + 48, origin[2] + 8, 72, 16),
@@ -65,7 +66,7 @@ local function sourceManifest()
   end
   local digits = {}
   for digit = 0, 9 do
-    digits[digit + 1] = imageRef("assets/generated/party/digit-" .. digit .. ".png", 8, 8)
+    digits[digit + 1] = imageRef("assets/generated/party/digit-" .. digit .. ".g4im", 8, 8)
   end
   local function dpadBox(up, down, leftNeighbor, rightNeighbor)
     return {
@@ -94,43 +95,43 @@ local function sourceManifest()
     visuals = {
       balls = {
         sequences = {
-          sequence("assets/generated/party/ball-0.png"),
-          sequence("assets/generated/party/ball-1.png"),
+          sequence("assets/generated/party/ball-0.g4im"),
+          sequence("assets/generated/party/ball-1.g4im"),
         },
       },
       held = {
         sequences = {
-          sequence("assets/generated/party/held.png", 8, 8),
-          sequence("assets/generated/party/mail.png", 8, 8),
-          sequence("assets/generated/party/capsule.png", 8, 8),
+          sequence("assets/generated/party/held.g4im", 8, 8),
+          sequence("assets/generated/party/mail.g4im", 8, 8),
+          sequence("assets/generated/party/capsule.g4im", 8, 8),
         },
       },
-      cursor = { sequences = { sequence("assets/generated/party/cursor.png", 128, 48) } },
+      cursor = { sequences = { sequence("assets/generated/party/cursor.g4im", 128, 48) } },
       buttons = {
         sequences = {
-          sequence("assets/generated/party/button-normal.png", 56, 32),
-          sequence("assets/generated/party/button-selected.png", 56, 32),
-          sequence("assets/generated/party/button-extra-0.png", 56, 16),
-          sequence("assets/generated/party/button-extra-1.png", 56, 16),
+          sequence("assets/generated/party/button-normal.g4im", 56, 32),
+          sequence("assets/generated/party/button-selected.g4im", 56, 32),
+          sequence("assets/generated/party/button-extra-0.g4im", 56, 16),
+          sequence("assets/generated/party/button-extra-1.g4im", 56, 16),
         },
       },
       status = {
-        paralysis = imageRef("assets/generated/party/status-paralysis.png", 24, 8),
-        freeze = imageRef("assets/generated/party/status-freeze.png", 24, 8),
-        sleep = imageRef("assets/generated/party/status-sleep.png", 24, 8),
-        poison = imageRef("assets/generated/party/status-poison.png", 24, 8),
-        burn = imageRef("assets/generated/party/status-burn.png", 24, 8),
-        faint = imageRef("assets/generated/party/status-faint.png", 24, 8),
+        paralysis = imageRef("assets/generated/party/status-paralysis.g4im", 24, 8),
+        freeze = imageRef("assets/generated/party/status-freeze.g4im", 24, 8),
+        sleep = imageRef("assets/generated/party/status-sleep.g4im", 24, 8),
+        poison = imageRef("assets/generated/party/status-poison.g4im", 24, 8),
+        burn = imageRef("assets/generated/party/status-burn.g4im", 24, 8),
+        faint = imageRef("assets/generated/party/status-faint.g4im", 24, 8),
       },
       hpBars = {
-        green = imageRef("assets/generated/party/hp-green.png", 48, 4),
-        yellow = imageRef("assets/generated/party/hp-yellow.png", 48, 4),
-        red = imageRef("assets/generated/party/hp-red.png", 48, 4),
+        green = imageRef("assets/generated/party/hp-green.g4im", 48, 4),
+        yellow = imageRef("assets/generated/party/hp-yellow.g4im", 48, 4),
+        red = imageRef("assets/generated/party/hp-red.g4im", 48, 4),
       },
-      backdropMain = imageRef("assets/generated/party/backdrop-main.png", 256, 256),
-      backdropSub = imageRef("assets/generated/party/backdrop-sub.png", 256, 256),
-      detailSub = imageRef("assets/generated/party/detail-sub.png", 256, 256),
-      auxPanel = imageRef("assets/generated/party/aux-panel.png", 128, 48),
+      backdropMain = imageRef("assets/generated/party/backdrop-main.g4im", 256, 256),
+      backdropSub = imageRef("assets/generated/party/backdrop-sub.g4im", 256, 256),
+      detailSub = imageRef("assets/generated/party/detail-sub.g4im", 256, 256),
+      auxPanel = imageRef("assets/generated/party/aux-panel.g4im", 128, 48),
     },
     controls = {
       cancel = {
@@ -179,8 +180,8 @@ local function sourceManifest()
       advance = 8,
       height = 8,
       digits = digits,
-      level = imageRef("assets/generated/party/level.png", 16, 8),
-      slash = imageRef("assets/generated/party/slash.png", 8, 8),
+      level = imageRef("assets/generated/party/level.g4im", 16, 8),
+      slash = imageRef("assets/generated/party/slash.g4im", 8, 8),
       placement = v3.numberGlyphs.placement,
     },
     text = v3.text,
@@ -243,7 +244,7 @@ local function v5Manifest()
   contextMenu.topLevel[6][5].style = "field"
   for _, panel in ipairs(assert(manifest.panels, "the v4 manifest carries panels")) do
     assert(panel.chrome, "panels carry chrome").switchSelection =
-      imageRef("assets/generated/party/panel-switch-selection.png", 128, 48)
+      imageRef("assets/generated/party/panel-switch-selection.g4im", 128, 48)
   end
   local templates = assert(manifest.text.templates, "the v4 manifest carries templates")
   templates.takeNoItem = {
@@ -272,9 +273,15 @@ end
 
 local function fakeCacheFs()
   local fonts = FieldDialogueFixture.cacheWithFontId(4)
+  local stubBytes = RasterEncoder.encode(1, 1, string.char(40, 40, 56, 255))
   return {
     read = function(_, path)
-      return fonts:read(path) or "stub-bytes"
+      local bytes = fonts:read(path)
+      if bytes ~= nil then
+        return bytes
+      end
+      Assert.equal(path:sub(-5), ".g4im", "party fixtures carry canonical raster paths")
+      return stubBytes
     end,
     loadLua = function(_, path)
       return fonts:loadLua(path)
@@ -2171,7 +2178,7 @@ function T.switch_selection_uses_generated_bank_seven_chrome()
   local manifest = v5Manifest()
   local graphics = fakeGraphics()
   local renderer = newRenderer(graphics, paletteText({}), manifest)
-  local switchPath = "assets/generated/party/panel-switch-selection.png"
+  local switchPath = "assets/generated/party/panel-switch-selection.g4im"
   local switchImage = renderer._images["asset:" .. switchPath]
   Assert.notNil(switchImage, "bank-7 switch-selection chrome acquires")
   local status = presentation({

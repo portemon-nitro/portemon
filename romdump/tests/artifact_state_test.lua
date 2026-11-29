@@ -143,10 +143,10 @@ end
 function T.private_output_seals_into_the_transported_entries()
   local artifact = newArtifact("party", "global", newFacts())
   artifact:addOwnedRoot("data/generated/party")
-  artifact:addSharedFile("assets/generated/shared/panel.png")
+  artifact:addSharedFile("assets/generated/shared/panel.g4im")
   artifact:write("data/generated/party/manifest.lua", "return {}\n")
   artifact:writeLua("data/generated/party/provenance.lua", { schema = "provenance" })
-  artifact:write("assets/generated/shared/panel.png", "PNGDATA")
+  artifact:write("assets/generated/shared/panel.g4im", "PNGDATA")
 
   Assert.equal(artifact:read("data/generated/party/manifest.lua"), "return {}\n", "a written string reads back")
   Assert.deepEqual(
@@ -164,14 +164,14 @@ function T.private_output_seals_into_the_transported_entries()
   local sealed = artifact:finishSuccess({ marker = "party-ready" })
   Assert.equal(sealed.marker, "party-ready", "the seal carries the marker")
   Assert.deepEqual(sealed.ownedRoots, { "data/generated/party" }, "owned roots travel with the seal")
-  Assert.deepEqual(sealed.sharedPaths, { "assets/generated/shared/panel.png" }, "shared paths travel with the seal")
+  Assert.deepEqual(sealed.sharedPaths, { "assets/generated/shared/panel.g4im" }, "shared paths travel with the seal")
   local paths = {}
   for index, entry in ipairs(sealed.entries) do
     paths[index] = entry.path
     Assert.equal(entry.size, entry.data:getSize(), "each entry reports its own size")
   end
   Assert.deepEqual(paths, {
-    "assets/generated/shared/panel.png",
+    "assets/generated/shared/panel.g4im",
     "data/generated/party/manifest.lua",
     "data/generated/party/provenance.lua",
   }, "entries are sorted by logical path")
@@ -190,33 +190,29 @@ function T.ownership_declarations_stay_disjoint()
     artifact:addOwnedRoot("data/generated/field/30")
   end, "an overlapping root is refused")
   Assert.throws(function()
-    artifact:addSharedFile("data/generated/field/30/atlas.png")
+    artifact:addSharedFile("data/generated/field/30/atlas.g4im")
   end, "a shared file may not hide inside an owned root")
-  artifact:addSharedFile("assets/generated/shared/atlas.png")
+  artifact:addSharedFile("assets/generated/shared/atlas.g4im")
   Assert.throws(function()
     artifact:addOwnedRoot("assets/generated/shared")
   end, "an owned root may not swallow a shared file")
 end
 
--- A deferred image keeps the artifact open: sealing without it fails, sealing
--- with an image outside the owned roots fails, and abort publishes nothing.
-function T.deferred_images_must_be_staged_inside_the_owned_roots()
+-- Generated rasters stage immediately and remain inside the artifact's owned
+-- roots; abort still publishes nothing.
+function T.generated_rasters_must_be_staged_inside_the_owned_roots()
   local artifact = newArtifact("items", "global", newFacts())
   artifact:addOwnedRoot("assets/generated/item")
-  artifact:deferImage("assets/generated/item/icons.png", 2, 2, string.rep("r", 2 * 2 * 4))
-  Assert.equal(#artifact:pendingImages(), 1, "the pending image waits for its continuation")
-  Assert.isTrue(artifact:hasDeferredImage("assets/generated/item/icons.png"), "the image is registered by path")
-  Assert.throws(function()
-    artifact:finishSuccess({ marker = "items-ready" })
-  end, "an unwritten deferred image cannot seal")
+  artifact:writeImage("assets/generated/item/icons.g4im", 2, 2, string.rep("r", 2 * 2 * 4))
+  local staged = assert(artifact:readData("assets/generated/item/icons.g4im"), "the raster is staged immediately")
+  Assert.equal(staged:getString():sub(1, 4), "G4IM", "the staged raster uses canonical G4IM bytes")
 
   local escaping = newArtifact("items", "global", newFacts())
   escaping:addOwnedRoot("assets/generated/item")
-  escaping:deferImage("assets/generated/other/icons.png", 2, 2, string.rep("r", 2 * 2 * 4))
-  escaping:write("assets/generated/other/icons.png", "PNGDATA")
   Assert.throws(function()
+    escaping:writeImage("assets/generated/other/icons.g4im", 2, 2, string.rep("r", 2 * 2 * 4))
     escaping:finishSuccess({ marker = "items-ready" })
-  end, "a deferred image outside the owned roots cannot seal")
+  end, "a generated raster outside the owned roots cannot seal")
 
   local aborted = newArtifact("items", "global", newFacts())
   aborted:write("data/generated/item/marker.lua", "return 1\n")
@@ -244,51 +240,18 @@ function T.failure_seals_a_transport_record_and_drops_output()
   end, "a failed artifact cannot seal success")
 end
 
--- The pending PNG handoff resumes the same output: the continuation rebuilds
--- the artifact from its packet, writes the images, and seals once.
-function T.pending_packets_resume_the_same_output()
-  local artifact = newArtifact("items", "global", newFacts())
-  artifact:addOwnedRoot("assets/generated/item")
-  artifact:write("data/generated/item/manifest.lua", "return {}\n")
-  artifact:deferImage("assets/generated/item/icons.png", 2, 2, string.rep("r", 2 * 2 * 4))
-  local captured = artifact:captureOutput()
-  local packet = {
-    generationId = GENERATION,
-    epoch = EPOCH,
-    kind = "items",
-    key = "global",
-    jobKey = "items:global",
-    marker = "items-ready",
-    ownedRoots = captured.ownedRoots,
-    sharedPaths = captured.sharedPaths,
-    entries = captured.entries,
-    images = artifact:pendingImages(),
-  }
-
-  local resumed = PreparedArtifact.fromPending(packet, {
-    cacheFs = { versionId = "heartgold" },
-    facts = newFacts(),
-  })
-  Assert.equal(resumed:read("data/generated/item/manifest.lua"), "return {}\n", "the resumed output keeps its bytes")
-  Assert.equal(#resumed:pendingImages(), 1, "the resumed artifact still owns its pending image")
-  resumed:write("assets/generated/item/icons.png", "PNGDATA")
-  local sealed = resumed:finishSuccess({ marker = packet.marker })
-  Assert.equal(sealed.marker, "items-ready", "the continuation seals the parent result")
-end
-
--- A shared PNG whose bytes differ only in their encoder's deflate output is
--- the same content; any other difference is a real contradiction.
-function T.shared_pngs_compare_by_decoded_content()
-  local host = love
-  local function png(compressed)
-    return host.data.newByteData(compressed)
-  end
-  local left = png("same")
-  local right = png("same")
-  Assert.isTrue(PreparedArtifact.equalContent("assets/generated/a.png", left, right), "equal bytes compare equal")
+-- Canonical generated rasters compare by exact logical bytes.
+function T.shared_rasters_compare_by_exact_content()
+  local left = assert(love.data.newByteData("same"))
+  local right = assert(love.data.newByteData("same"))
+  Assert.isTrue(PreparedArtifact.equalContent("assets/generated/a.g4im", left, right), "equal bytes compare equal")
   Assert.isFalse(
-    PreparedArtifact.equalContent("assets/generated/a.png", png("left"), png("right")),
-    "non-PNG bytes compare literally"
+    PreparedArtifact.equalContent(
+      "assets/generated/a.g4im",
+      assert(love.data.newByteData("left")),
+      assert(love.data.newByteData("right"))
+    ),
+    "different canonical bytes compare unequal"
   )
 end
 

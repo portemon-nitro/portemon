@@ -12,7 +12,7 @@ local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local FieldPresentationResources = require("game.hgss.src.field.FieldPresentationResources")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local FieldState = require("game.hgss.src.field.FieldState")
 local PixelScale = require("libs.ui.src.PixelScale")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
@@ -414,13 +414,13 @@ local function bannerLeaseFixture()
     for _ = 1, 64 do
       cells[#cells + 1] = string.char(r, g, b, 255)
     end
-    return PngWriter.encode(8, 8, table.concat(cells))
+    return RasterEncoder.encode(8, 8, table.concat(cells))
   end
   local manifest = {
     bannerStyles = { [4] = "banner-style-4", [7] = "banner-style-7" },
     assets = {
-      ["banner-style-4"] = { image = "banner/style-4.png" },
-      ["banner-style-7"] = { image = "banner/style-7.png" },
+      ["banner-style-4"] = { image = "banner/style-4.g4im" },
+      ["banner-style-7"] = { image = "banner/style-7.g4im" },
     },
     bannerTextPalettes = {
       [4] = {
@@ -437,8 +437,8 @@ local function bannerLeaseFixture()
   }
   local cacheFs = {
     files = {
-      ["banner/style-4.png"] = solidPng(10, 20, 30),
-      ["banner/style-7.png"] = solidPng(40, 50, 60),
+      ["banner/style-4.g4im"] = solidPng(10, 20, 30),
+      ["banner/style-7.g4im"] = solidPng(40, 50, 60),
     },
     read = function(self, path)
       return self.files[path]
@@ -465,7 +465,7 @@ local function maskBytesWithBackgroundClass()
       end
     end
   end
-  return PngWriter.encode(16, 16, table.concat(cells))
+  return RasterEncoder.encode(16, 16, table.concat(cells))
 end
 
 -- Deliberately nonuniform skin stand-in: a two-color checkerboard whose
@@ -568,7 +568,7 @@ end
 -- after creation is freed exactly once without publishing a half lease.
 function T.a_failed_style_replacement_keeps_the_last_valid_skin_and_lease_palette(_scope)
   local manifest, cacheFs = bannerLeaseFixture()
-  local style7png = cacheFs.files["banner/style-7.png"]
+  local style7png = cacheFs.files["banner/style-7.g4im"]
   local resources = setmetatable({ cacheFs = cacheFs, fieldEntryManifest = manifest }, FieldPresentationResources)
 
   local created = {}
@@ -611,7 +611,7 @@ function T.a_failed_style_replacement_keeps_the_last_valid_skin_and_lease_palett
     Assert.isTrue(resources:_bannerSkinFor(4) == skinA, "a repeated style draw reuses the retained lease")
     Assert.equal(#created, 1, "a repeated style draw allocates nothing")
 
-    cacheFs.files["banner/style-7.png"] = nil
+    cacheFs.files["banner/style-7.g4im"] = nil
     Assert.throws(function()
       resources:_bannerSkinFor(7)
     end, "a style with missing art fails loudly")
@@ -619,7 +619,7 @@ function T.a_failed_style_replacement_keeps_the_last_valid_skin_and_lease_palett
     Assert.equal(resources._bannerSkinKey, 4, "a failed lease keeps the last valid style key")
     Assert.equal(#created, 1, "a failed lease acquires no image")
 
-    cacheFs.files["banner/style-7.png"] = style7png
+    cacheFs.files["banner/style-7.g4im"] = style7png
     failSetFilter = true
     Assert.throws(function()
       resources:_bannerSkinFor(7)

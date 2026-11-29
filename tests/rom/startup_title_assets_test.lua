@@ -1,5 +1,6 @@
 -- The compiled title keeps its edition-specific legendary and animation channels.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local TitleScreenCompiler = require("romdump.src.digest.startup.TitleScreenCompiler")
 local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
@@ -91,8 +92,7 @@ local function sourceTitleCompilesTheEditionModelAndFourChannels(romFs, versionI
       role .. " PNG is staged"
     )
     Assert.isTrue(type(surface.sourceHash) == "string", role .. " surface records source identity")
-    local pngData = love.filesystem.newFileData(bundle.files[surface.image], surface.image)
-    local image = love.image.newImageData(pngData)
+    local image = ImageDerivative.imageDataFromBytes(bundle.files[surface.image], surface.image)
     Assert.equal(image:getWidth(), 256, role .. " PNG width")
     Assert.equal(image:getHeight(), 192, role .. " PNG height")
   end

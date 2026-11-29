@@ -429,8 +429,33 @@ local function uploadCapableGraphics()
   return graphics
 end
 
-local function scriptedPool()
+local function scriptedPool(cacheFs)
   local pool = {}
+  local paths = {}
+  local nextToken = 0
+  local queue = {}
+  function queue:request(_, path)
+    nextToken = nextToken + 1
+    paths[nextToken] = path
+    return nextToken
+  end
+  function queue:poll()
+    return "ready"
+  end
+  function queue:takeSource(token)
+    local bytes = assert(cacheFs:read(assert(paths[token])), "fixture source is staged")
+    local value = assert(love.data.newByteData(bytes))
+    return {
+      value = value,
+      release = function()
+        value:release()
+      end,
+    }
+  end
+  function queue:cancel() end
+  function pool:preparation()
+    return { queue = queue }
+  end
   function pool:request(_, _, _)
     return 1
   end
@@ -457,7 +482,7 @@ local function bindEnvelope(game, versionId, measurement, overrides)
     splRandomState = { state = 0 },
     cacheFs = GeneratedCacheFixture.reader(versionId),
     graphics = uploadCapableGraphics(),
-    imagePool = scriptedPool(),
+    imagePool = scriptedPool(GeneratedCacheFixture.reader(versionId)),
     windows = doubles.windows,
     text = doubles.text,
     audio = doubles.audio,

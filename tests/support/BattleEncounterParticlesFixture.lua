@@ -27,7 +27,7 @@ local ASSET_DIR = "assets/generated/battle/scenes/"
 ---@param textureId integer
 ---@return string
 function Fixture.texturePath(sceneKey, setIndex, textureId)
-  return ASSET_DIR .. sceneKey:gsub("/", "-") .. "-particles-" .. setIndex .. "-" .. textureId .. ".png"
+  return ASSET_DIR .. sceneKey:gsub("/", "-") .. "-particles-" .. setIndex .. "-" .. textureId .. ".g4im"
 end
 
 ---@param id integer

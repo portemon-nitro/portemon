@@ -58,10 +58,16 @@ local function writeOutput(output, bytes)
   end
 end
 
+local function hashHex(algorithm, bytes)
+  return (
+    love.data.hash(algorithm, bytes):gsub(".", function(char)
+      return string.format("%02x", char:byte())
+    end)
+  )
+end
+
 local function sha1hex(bytes)
-  return (love.data.hash("sha1", bytes):gsub(".", function(char)
-    return string.format("%02x", char:byte())
-  end))
+  return hashHex("sha1", bytes)
 end
 
 local function report(cachePath, output, bytes)
@@ -71,6 +77,52 @@ local function report(cachePath, output, bytes)
   print("sha1=" .. sha1hex(bytes))
 end
 
+local function inspectAsset(path, bytes)
+  if path:sub(-5) == ".g4im" then
+    local raster = assert(require("libs.assets.src.RasterImageFormat").read(bytes))
+    print("format=g4im-v" .. require("libs.assets.src.RasterImageFormat").VERSION)
+    print("width=" .. raster.width)
+    print("height=" .. raster.height)
+    print("representation=" .. raster.representation)
+    print("colors=" .. raster.colors)
+    print("pixel_sha256=" .. hashHex("sha256", raster.pixelHash))
+  elseif path:sub(-5) == ".g4tx" then
+    local pair = assert(require("libs.assets.src.model.NativeTextureBank").read(bytes))
+    print("format=g4tx-v" .. require("libs.assets.src.model.NativeTextureBank").VERSION)
+    print("texture_name=" .. pair.textureName)
+    print("palette_name=" .. tostring(pair.paletteName))
+    print("width=" .. pair.raster.width)
+    print("height=" .. pair.raster.height)
+    print("representation=" .. pair.raster.representation)
+    print("colors=" .. pair.raster.colors)
+    print("pixel_sha256=" .. hashHex("sha256", pair.raster.pixelHash))
+  elseif path:sub(-5) == ".g4gx" then
+    local bank = assert(require("libs.assets.src.model.NativeGxFormat").read(bytes))
+    print("format=g4gx-v" .. require("libs.assets.src.model.NativeGxFormat").VERSION)
+    print("draw_count=" .. bank.drawCount)
+    for index, draw in ipairs(bank.draws) do
+      print(
+        string.format(
+          "draw=%d vertices=%d indices=%d index_width=%d min=%g,%g,%g max=%g,%g,%g center=%g,%g,%g",
+          index - 1,
+          draw.vertexCount,
+          draw.indexCount,
+          draw.indexWidth,
+          draw.minX,
+          draw.minY,
+          draw.minZ,
+          draw.maxX,
+          draw.maxY,
+          draw.maxZ,
+          draw.centerX,
+          draw.centerY,
+          draw.centerZ
+        )
+      )
+    end
+  end
+end
+
 local function readAsset(cacheFs, path, output)
   local bytes = cacheFs:read(path)
   if bytes == nil then
@@ -78,6 +130,7 @@ local function readAsset(cacheFs, path, output)
   end
   writeOutput(output, bytes)
   report(path, output, bytes)
+  inspectAsset(path, bytes)
 end
 
 -- Human-readable export of one compact message bank: the authoritative codec

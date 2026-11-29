@@ -3,6 +3,7 @@
 -- one real draw presents the full-black frame before the next tick may
 -- finalize it.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local AssetNeedsRegistry = require("libs.hgss.src.field.AssetNeedsRegistry")
@@ -295,7 +296,7 @@ local function stubImageOwner(cache, selectedRuntime)
     assert(type(path) == "string", "stub image tokens are texture paths")
     if images[path] == nil then
       local bytes = assert(cache:read(path), "stub image owner is missing " .. path)
-      local data = love.image.newImageData(love.filesystem.newFileData(bytes, path))
+      local data = ImageDerivative.imageDataFromBytes(bytes, path)
       images[path] = love.graphics.newImage(data)
     end
     return "ready"

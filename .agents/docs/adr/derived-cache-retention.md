@@ -28,7 +28,11 @@ derived data belongs.
   Storage pressure is answered with compact physical encoding of derived
   files, never by discarding ready assets. Each committed member lives in RAM
   as its final ZIP-compatible STORE or raw-DEFLATE body, not as a second
-  permanently expanded logical copy.
+  permanently expanded logical copy. Generated model banks persist prepared
+  vertex/index upload streams, native texture members persist one resolved
+  raster pair, and generated rasters persist canonical indexed or RGBA pixels;
+  ordinary runtime demand does not replay source display lists, decode Nintendo
+  texture formats, or transcode generated PNGs.
 - The user's original ROM file is the sole durable source of truth and is
   never copied, moved, repackaged, or deleted by the project. Managed
   storage keeps only a small per-version binding (location, canonical

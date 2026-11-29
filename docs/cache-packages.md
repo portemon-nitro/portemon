@@ -53,7 +53,7 @@ return {
   assetRevision = 0, -- use the installed value, not the placeholder
   scriptApi = 0,     -- use the installed value, not the placeholder
   files = {
-    { path = "assets/generated/example/thing.png", size = 1234 },
+    { path = "assets/generated/example/thing.g4im", size = 1234 },
   },
 }
 ```
@@ -173,8 +173,8 @@ A package replaces files at the logical paths the installed cache already
 uses, so it must supply the same generated formats:
 
 - serialized Lua data (manifests, script resources, per-map metadata),
-- PNG images,
-- native texture and draw banks (`.g4tx`, `.g4gx`),
+- canonical generated raster images (`.g4im`),
+- resolved native texture/palette pairs (`.g4tx` version 2) and prepared draw banks (`.g4gx` version 3),
 - meshes (`.g4mesh`) and collision data (`.g4collision`),
 - compact message banks (`.g4msg`),
 - packed PCM samples (`.pcm16le`) with their bank and sample metadata.
@@ -218,7 +218,7 @@ Two files, plus the load list:
 mods/soulsilver/load-order.lua
 mods/soulsilver/example.zip
   mod.lua
-  assets/generated/example/thing.png
+  assets/generated/example/thing.g4im
 ```
 
 `mod.lua`:
@@ -232,7 +232,7 @@ return {
   assetRevision = 0,        -- placeholder: the installed value
   scriptApi = 0,            -- placeholder: the installed value
   files = {
-    { path = "assets/generated/example/thing.png", size = 91 }, -- the member's real byte length
+    { path = "assets/generated/example/thing.g4im", size = 91 }, -- the member's real byte length
   },
 }
 ```

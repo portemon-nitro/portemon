@@ -1,6 +1,6 @@
 -- Synthetic field-font source: a one-glyph char member, the RLCN font palette,
 -- two 4-frame focus char members, and a RomFs-shaped reader. Shared by the
--- compiler suite and the deferred-PNG worker scenario so both prove the same
+-- compiler suite and the immediate-completion worker scenario so both prove the same
 -- source shape.
 
 local Assert = require("tests.support.Assert")

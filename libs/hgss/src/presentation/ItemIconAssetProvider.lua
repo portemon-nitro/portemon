@@ -5,6 +5,7 @@
 -- key is a structured error, never a blank icon. Mirrors the mon icon
 -- provider for the item icon manifest shape (one atlas rectangle per key).
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local ItemCache = require("libs.assets.src.ItemCache")
@@ -135,7 +136,7 @@ function ItemIconAssetProvider.new(cacheFs, opts)
       end
       return
     end
-    self._image = graphics.newImage(love.filesystem.newFileData(imageData, ItemCache.iconImagePath()))
+    self._image = ImageDerivative.imageFromBytes(imageData, ItemCache.iconImagePath(), graphics)
     self._image:setFilter("nearest", "nearest")
     local imageWidth, imageHeight = self._image:getWidth(), self._image:getHeight()
     for selector, entry in pairs(manifest.entries) do

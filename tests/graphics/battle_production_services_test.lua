@@ -590,23 +590,27 @@ end
 -- draw), so the frame right after the command drive can still be
 -- missing late arrivals that the next frame resolves. Pumps bounded
 -- draws, yielding briefly for worker decodes between unsettled frames,
--- until one draw decodes and uploads nothing; the frames after it reuse
+-- until two consecutive draws decode and upload nothing; later frames reuse
 -- the resolved images.
 ---@param versionId string ready game version under test
 ---@param render fun() one production frame under measurement
 local function settleBattleFrames(versionId, render)
-  local settled = false
+  local quiet = 0
   for _ = 1, 120 do
     local decoded, uploaded = countFrameDraws(render)
     if decoded == 0 and uploaded == 0 then
-      settled = true
-      break
+      quiet = quiet + 1
+      if quiet == 2 then
+        return
+      end
+    else
+      quiet = 0
     end
     if love.timer ~= nil and love.timer.sleep ~= nil then
       love.timer.sleep(0.005)
     end
   end
-  Assert.isTrue(settled, versionId .. " settles its battle frame without late image resolves")
+  Assert.isTrue(quiet == 2, versionId .. " settles its battle frame without late image resolves")
 end
 
 -- A full presented launch renders production frames with real staged

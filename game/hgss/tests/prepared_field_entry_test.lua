@@ -102,6 +102,11 @@ local function bedroomFixture()
   files[require("libs.assets.src.field.FieldCellCache").indexPath()] =
     { schema = require("libs.assets.src.field.FieldCellCache").INDEX_SCHEMA, matrices = {} }
   local collisionPath = scene.collision.file
+  local collisionBytes = assert(love.data.newByteData(assert(files[collisionPath])))
+  local packedCollision = require("libs.storage.src.ResidentCache").pack(collisionBytes, collisionPath)
+  if packedCollision.body ~= collisionBytes then
+    collisionBytes:release()
+  end
   local cache = {
     versionId = "heartgold",
     loadLua = function(_, path)
@@ -117,7 +122,14 @@ local function bedroomFixture()
         return nil
       end
       return {
-        data = assert(love.data.newByteData(assert(files[collisionPath]))),
+        path = collisionPath,
+        sourceId = "fixture:bedroom",
+        contentId = "bedroom\0" .. collisionPath,
+        size = packedCollision.size,
+        method = packedCollision.method,
+        body = packedCollision.body,
+        unsignedCrc32 = packedCollision.unsignedCrc32,
+        compressedSha256 = packedCollision.compressedSha256,
       }
     end,
   }

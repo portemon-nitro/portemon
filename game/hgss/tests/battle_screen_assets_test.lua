@@ -1150,7 +1150,7 @@ end
 
 local ManifestFixture = require("tests.support.BattlePresentationManifestFixture")
 local PORTRAIT_SCENE_KEY = "general/grass/day"
-local PORTRAIT_MENU_IMAGE = "assets/generated/battle/menu-command-1.png"
+local PORTRAIT_MENU_IMAGE = "assets/generated/battle/menu-command-1.g4im"
 local PORTRAIT_FONT_PATH = "font-0"
 local PORTRAIT_SELECT_SYMBOL = "SEQ_SE_DP_SELECT"
 local PROBE_TICK = 1 / 60
@@ -1159,12 +1159,12 @@ local PROBE_TICK = 1 / 60
 ---@param height integer
 ---@return string real decodable pixels the host image loader accepts
 local function solidPortraitPng(width, height)
-  local PngWriter = require("tests.support.PngEncoder")
+  local RasterEncoder = require("tests.support.RasterEncoder")
   local pixels = {}
   for _ = 1, width * height do
     pixels[#pixels + 1] = string.char(255, 255, 255, 255)
   end
-  return PngWriter.encode(width, height, table.concat(pixels))
+  return RasterEncoder.encode(width, height, table.concat(pixels))
 end
 
 -- The staged battle manifest the demand envelope loads is the same valid
@@ -1241,7 +1241,8 @@ local function layoutOnlyCache(portraitEntries)
   local mapPath = BattlePresentationCache.sceneMapPath(PORTRAIT_SCENE_KEY)
   local palettePath = BattlePresentationCache.scenePalettePath(PORTRAIT_SCENE_KEY)
   local paletteSourcePath = BattlePresentationCache.scenePaletteSourcePath(PORTRAIT_SCENE_KEY)
-  local cache = { versionId = "portrait-demand-probe", files = {}, lua = {}, loadedPaths = {}, readPaths = {} }
+  local cache =
+    { versionId = "portrait-demand-probe", files = {}, lua = {}, loadedPaths = {}, readPaths = {}, bodies = {} }
   cache.files[PORTRAIT_MENU_IMAGE] = solidPortraitPng(8, 8)
   cache.files[PORTRAIT_FONT_PATH] = "staged-font"
   local stagedManifest = stagedPortraitBattleManifest()
@@ -1431,6 +1432,34 @@ local function layoutOnlyCache(portraitEntries)
   function cache:read(path)
     self.readPaths[#self.readPaths + 1] = path
     return self.files[path]
+  end
+  function cache:resolveAsset(path)
+    if self.files[path] == nil then
+      return nil
+    end
+    if self.bodies[path] == nil then
+      self.bodies[path] = assert(love.data.newByteData(self.files[path]))
+    end
+    return {
+      path = path,
+      sourceId = "fixture:portrait-demand",
+      contentId = "portrait-demand\0" .. path,
+      size = self.bodies[path]:getSize(),
+      method = 0,
+      body = self.bodies[path],
+      unsignedCrc32 = 0,
+      compressedSha256 = "",
+    }
+  end
+  function cache:readData(path)
+    local reference = self:resolveAsset(path)
+    return reference and reference.body or nil
+  end
+  function cache:getInfo(path)
+    if self.files[path] ~= nil then
+      return { type = "file", size = #self.files[path] }
+    end
+    return nil
   end
   function cache:exists(path, _)
     return self.files[path] ~= nil
@@ -1979,10 +2008,7 @@ function T.opening_demand_names_only_visible_battlers_then_grows_on_switch()
   stagePortraitPage(cache, 11)
   local switched = pumpScreen(screen, 400)
   Assert.isTrue(switched.mode ~= "failed", "the switch runs: " .. tostring(switched.error))
-  Assert.isTrue(
-    demandHasPage(prepared, reserveBack),
-    "the switch demands the exact incoming reserve selector"
-  )
+  Assert.isTrue(demandHasPage(prepared, reserveBack), "the switch demands the exact incoming reserve selector")
   Assert.isTrue(askedPageSet(host)[11], "the switch enqueues the added reserve page")
   assertNoRetainedDemands()
   screen:dispose()

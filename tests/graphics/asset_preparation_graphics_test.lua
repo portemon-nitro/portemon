@@ -14,17 +14,17 @@ local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 local CacheFs = require("libs.storage.src.CacheFs")
 local ResidentCache = require("libs.storage.src.ResidentCache")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
 
 local T = {}
 
 local VERSION_ID = "asset-preparation-worker-test"
 local MESH_PATH = "data/generated/geometry/prepared.g4mesh"
-local TEXTURE_PATH = "assets/generated/textures/prepared.png"
+local TEXTURE_PATH = "assets/generated/textures/prepared.g4im"
 local COMPRESSED_MESH_PATH = "data/generated/geometry/compressed.g4mesh"
-local ICON_PAGE_PATH = "assets/generated/party/page-0.png"
-local DERIVATIVE_PATH = "assets/generated/textures/derivative.png"
+local ICON_PAGE_PATH = "assets/generated/party/page-0.g4im"
+local DERIVATIVE_PATH = "assets/generated/textures/derivative.g4im"
 local PACKAGE_MESH_PATH = "data/generated/geometry/package-prepared.g4mesh"
 
 local function requireQueue()
@@ -108,7 +108,7 @@ end
 local function preparedCache()
   return residentCache({
     [MESH_PATH] = MeshWriter.encode(triangleBatch()),
-    [TEXTURE_PATH] = PngWriter.encode(2, 2, string.char(255, 0, 0, 255):rep(4)),
+    [TEXTURE_PATH] = RasterEncoder.encode(2, 2, string.char(255, 0, 0, 255):rep(4)),
   })
 end
 
@@ -122,7 +122,7 @@ function T.compressed_sources_materialize_on_the_native_worker_and_coalesce_inte
   local ModPackageFixture = require("tests.support.ModPackageFixture")
   local ModPackages = require("app.src.ModPackages")
   local meshBytes = MeshWriter.encode(triangleBatch(512))
-  local pngBytes = PngWriter.encode(2, 2, string.char(255, 0, 0, 255):rep(4))
+  local pngBytes = RasterEncoder.encode(2, 2, string.char(255, 0, 0, 255):rep(4))
   local cache, store = CompressedCacheFixture.resident(VERSION_ID, {
     [MESH_PATH] = meshBytes,
     [TEXTURE_PATH] = pngBytes,
@@ -381,12 +381,12 @@ function T.mesh_prepares_off_main_thread_through_the_versioned_cache()
     Assert.equal(
       love.data.hash("sha256", prepared.vertexData:getString()),
       love.data.hash("sha256", baseline.vertexData:getString()),
-      "the worker decoded the same vertex bytes"
+      "the worker copied the same vertex bytes"
     )
     Assert.equal(
       love.data.hash("sha256", prepared.indexData:getString()),
       love.data.hash("sha256", baseline.indexData:getString()),
-      "the worker decoded the same index bytes"
+      "the worker copied the same index bytes"
     )
     queue:release()
   end)
@@ -399,17 +399,17 @@ function T.mesh_prepares_off_main_thread_through_the_versioned_cache()
   Assert.equal(statsAfter.images, statsBefore.images, "preparation alone creates no GPU Image")
 end
 
--- Icon-page preparation reuses this exact worker path: an icon-page-sized
--- PNG decodes on the worker thread into ImageData the main thread later
--- realizes exactly once, with no GPU object created by preparation itself.
-function T.icon_sized_image_decodes_through_the_real_worker_without_graphics()
+-- Icon-page preparation reuses this exact worker path: canonical raster
+-- payloads become ImageData on the worker thread for main-thread realization,
+-- with no GPU object created by preparation itself.
+function T.icon_sized_image_materializes_through_the_real_worker_without_graphics()
   local AssetPreparationQueue = requireQueue()
   local pixels = {}
   for _ = 1, 256 * 128 do
     pixels[#pixels + 1] = string.char(40, 120, 200, 255)
   end
   local cache = (residentCache({
-    [ICON_PAGE_PATH] = PngWriter.encode(256, 128, table.concat(pixels)),
+    [ICON_PAGE_PATH] = RasterEncoder.encode(256, 128, table.concat(pixels)),
   }))
   local statsBefore = love.graphics.getStats()
 
@@ -432,21 +432,17 @@ function T.icon_sized_image_decodes_through_the_real_worker_without_graphics()
   Assert.equal(statsAfter.images, statsBefore.images, "preparation alone creates no GPU Image")
 end
 
--- A generated PNG prepares through the real worker into a classified
--- derivative payload, and a second request for the same source reuses the
--- privately stored derivative through the same worker cache: both payloads
--- carry identical source and pixel hashes with no GPU object created by
--- preparation itself. Replacing the generated file at the same path through
--- the staged publication lifecycle is visible to the next request on the
--- same live worker: the follow-up payloads bind the replacement bytes, and
--- repeating the replacement reuses its stored derivative.
-function T.image_prepares_through_the_real_worker_from_the_png_alone()
+-- A generated raster prepares through the real worker into its canonical
+-- derivative payload. Replacing the generated file at the same path through
+-- staged publication is visible to the next request, and repeating the
+-- replacement reuses the same prepared pixels.
+function T.image_prepares_through_the_real_worker_from_the_raster_alone()
   local AssetPreparationQueue = requireQueue()
   local logicalPath = DERIVATIVE_PATH
-  local pngA = PngWriter.encode(2, 2, string.char(255, 0, 0, 255):rep(4))
-  local pngB = PngWriter.encode(2, 2, string.char(0, 64, 255, 255):rep(4))
-  Assert.isTrue(pngA ~= pngB, "the replacement fixture must carry distinct source bytes")
-  local cache, store = residentCache({ [logicalPath] = pngA })
+  local rasterA = RasterEncoder.encode(2, 2, string.char(255, 0, 0, 255):rep(4))
+  local rasterB = RasterEncoder.encode(2, 2, string.char(0, 64, 255, 255):rep(4))
+  Assert.isTrue(rasterA ~= rasterB, "the replacement fixture must carry distinct source bytes")
+  local cache, store = residentCache({ [logicalPath] = rasterA })
   local statsBefore = love.graphics.getStats()
 
   local runOk, runErr = pcall(function()
@@ -455,13 +451,13 @@ function T.image_prepares_through_the_real_worker_from_the_png_alone()
     local first = assert(queue:wait(firstToken)).value.payload
     Assert.equal(first.width, 2)
     Assert.equal(first.height, 2)
-    Assert.isTrue(first.kind == "r8" or first.kind == "rgba8", "the derivative classifies to a known layout")
+    Assert.isTrue(first.kind == "r8" or first.kind == "rgba8", "the derivative keeps its canonical layout")
     Assert.notNil(first.indexData, "the worker replies with packed index Data")
 
     -- Replacing the generated bytes at the same logical path is what the
     -- next request must observe: the queue resolves the replacement payload
     -- afresh instead of reusing the earlier decode.
-    local replacement = ResidentCache.pack(assert(love.data.newByteData(pngB)), logicalPath)
+    local replacement = ResidentCache.pack(assert(love.data.newByteData(rasterB)), logicalPath)
     store:commit(store:prepare({
       {
         path = logicalPath,
@@ -482,13 +478,13 @@ function T.image_prepares_through_the_real_worker_from_the_png_alone()
     Assert.equal(second.height, 2)
     Assert.isTrue(
       second.kind == "r8" or second.kind == "rgba8",
-      "the replacement derivative classifies to a known layout"
+      "the replacement derivative keeps its canonical layout"
     )
     Assert.notNil(second.indexData, "the worker replies with packed index Data")
 
     local thirdToken = queue:request("image-derivative", logicalPath, "demand")
     local third = assert(queue:wait(thirdToken)).value.payload
-    Assert.equal(third.pixelHash, second.pixelHash, "the repeat preparation reads the same PNG to the same pixels")
+    Assert.equal(third.pixelHash, second.pixelHash, "the repeat preparation reads the same raster to the same pixels")
     Assert.equal(third.width, second.width)
     Assert.equal(third.height, second.height)
 
@@ -512,97 +508,39 @@ end
 -- side before the surface ever reaches the GPU.
 local TERRAIN_BANK_PATH = "data/generated/geometry/terrain-bank.g4gx"
 
-local function gxU32(value)
-  return string.char(
-    value % 256,
-    math.floor(value / 256) % 256,
-    math.floor(value / 65536) % 256,
-    math.floor(value / 16777216) % 256
-  )
-end
-
-local function gxVtx16(x, y, z)
-  local function fx(value)
-    return math.floor(value * 4096) % 0x10000
-  end
-  return gxU32(fx(x) + fx(y) * 0x10000) .. gxU32(fx(z))
-end
-
--- BEGIN_VTXS(quads) with a normal and a positioned vertex per corner, then
--- END_VTXS, packed in the DS geometry FIFO's four-opcode groups.
-local function gxQuad(vertices)
-  local ops = { 0x40 }
-  local params = { gxU32(1) } -- primitive type 1: quads
-  for _, vertex in ipairs(vertices) do
-    ops[#ops + 1], params[#params + 1] = 0x21, gxU32(0x00000FFF)
-    ops[#ops + 1], params[#params + 1] = 0x22, gxU32(0)
-    ops[#ops + 1], params[#params + 1] = 0x23, gxVtx16(vertex[1], vertex[2], vertex[3])
-  end
-  ops[#ops + 1], params[#params + 1] = 0x41, ""
-  while #ops % 4 ~= 0 do
-    ops[#ops + 1], params[#params + 1] = 0x00, ""
-  end
-  local out = {}
-  for group = 0, #ops / 4 - 1 do
-    local opcodeBytes = {}
-    for slot = 1, 4 do
-      opcodeBytes[slot] = string.char(ops[group * 4 + slot])
-    end
-    out[#out + 1] = table.concat(opcodeBytes)
-    for slot = 1, 4 do
-      out[#out + 1] = params[group * 4 + slot]
-    end
-  end
-  return table.concat(out)
-end
-
----@param value unknown
----@return string
-local function gxBankBytes(value)
-  if type(value) == "string" then
-    return value
-  end
-  if type(value) == "table" and value.data ~= nil then
-    return gxBankBytes(value.data)
-  end
-  assert(type(value) == "userdata" and type(value.getString) == "function", "the model bank travels as bytes")
-  return value:getString()
-end
-
 local function terrainBank()
-  local ok, NativeGxFormat = pcall(require, "libs.assets.src.model.NativeGxFormat")
-  Assert.isTrue(
-    ok and type(NativeGxFormat) == "table",
-    "the native model bank format is missing: terrain draws cannot be decoded and repaired as one grouped bank"
-  )
-  return gxBankBytes(NativeGxFormat.encode({
-    draws = {
-      {
-        commands = gxQuad({ { -4, 1, 0 }, { 0, 1, 0 }, { 0, 1, 4 }, { -4, 1, 4 } }),
-        nodeIndex = 0,
-        materialIndex = 0,
-        shapeIndex = 0,
-        transformMode = "static",
-        terrainBoundaryEligible = true,
-      },
-      {
-        commands = gxQuad({ { 0, 1, 0 }, { 4, 1, 0 }, { 4, 1, 2 }, { 0, 1, 2 } })
-          .. gxQuad({ { 0, 1, 2 }, { 4, 1, 2 }, { 4, 1, 4 }, { 0, 1, 4 } }),
-        nodeIndex = 0,
-        materialIndex = 1,
-        shapeIndex = 0,
-        transformMode = "static",
-        terrainBoundaryEligible = true,
-      },
-    },
-  }))
+  local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
+  local Fixture = require("tests.support.RuntimeReadyGeometryFixture")
+  local expected = Fixture.terrain()
+  local draws = {}
+  for index = 1, 2 do
+    local packet = expected.draws[index]
+    draws[index] = {
+      vertexData = packet.vertexData,
+      indexData = packet.indexData,
+      vertexCount = packet.vertexCount,
+      indexCount = packet.indexCount,
+      indexWidth = 2,
+      minX = packet.minX,
+      maxX = packet.maxX,
+      minY = packet.minY,
+      maxY = packet.maxY,
+      minZ = packet.minZ,
+      maxZ = packet.maxZ,
+      centerX = packet.centerX,
+      centerY = packet.centerY,
+      centerZ = packet.centerZ,
+    }
+  end
+  local bytes = NativeGxFormat.encode({ draws = draws })
+  Fixture.release(expected)
+  return bytes
 end
 
--- Terrain boundary repair runs over the whole eligible draw group of one
--- source model bank when the bank is prepared: the coarse side adopts the
--- neighbour's breakpoint before any of the group reaches the GPU, and the one
--- bank reply carries every draw, so selecting the sibling draw never replays
--- the bank or repairs it twice.
+-- Terrain boundary repair runs over the whole eligible draw group at compile
+-- time: the coarse side adopts the neighbour's breakpoint before the group is
+-- persisted, and the bank reply carries every draw without replaying or
+-- repairing the bank again.
 function T.terrain_bank_group_is_conformed_once_for_the_whole_bank_reply()
   local AssetPreparationQueue = requireQueue()
   local bank = terrainBank()
@@ -691,7 +629,10 @@ function T.shared_native_bank_leases_survive_single_draw_uploads()
     Assert.isTrue(decoded:returnLease(firstLease), "the first lease returns after it")
     Assert.isNil(firstLease.value, "a returned lease clears its exposed value")
     Assert.equal(decoded:stats().pinnedBytes, 0, "no bank bytes stay pinned after both returns")
-    Assert.isTrue(decoded:stats().idleBytes > charge, "the materialized logical source remains under the existing idle budget")
+    Assert.isTrue(
+      decoded:stats().idleBytes > charge,
+      "the materialized logical source remains under the existing idle budget"
+    )
     decoded:clear()
     local releasedBanks, releasedSources = 0, 0
     for _, value in ipairs(released) do

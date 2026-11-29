@@ -12,7 +12,7 @@ local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local Hashing = require("romdump.src.digest.Hashing")
 local Lz10 = require("romdump.src.digest.Lz10")
 local MonSources = require("romdump.src.config.MonSources")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local PokedexAssetSchema = require("libs.assets.src.PokedexAssetSchema")
 local PokedexCache = require("libs.assets.src.PokedexCache")
 local PokedexSources = require("romdump.src.config.PokedexSources")
@@ -407,8 +407,8 @@ local function _compile(romFs, versionId, catalog, sink)
   ---@param height integer
   ---@return nil
   local function stageImage(role, pixels, width, height)
-    local path = PokedexCache.assetDir() .. "/" .. role .. ".png"
-    assets[path] = PngWriter.encode(width, height, pixels)
+    local path = PokedexCache.assetDir() .. "/" .. role .. ".g4im"
+    assets[path] = RasterEncoder.encode(width, height, pixels)
     chrome[role] = { path = path, width = width, height = height }
   end
 
@@ -1757,8 +1757,8 @@ local function _compile(romFs, versionId, catalog, sink)
     end
     footRows.width, footRows.height, footRows.pixels = cols * 16, rows * 16, table.concat(pixels)
   end
-  local footPath = PokedexCache.assetDir() .. "/footprints.png"
-  assets[footPath] = PngWriter.encode(footRows.width, footRows.height, footRows.pixels)
+  local footPath = PokedexCache.assetDir() .. "/footprints.g4im"
+  assets[footPath] = RasterEncoder.encode(footRows.width, footRows.height, footRows.pixels)
   chrome["footprints"] = { path = footPath, width = footRows.width, height = footRows.height }
 
   local function regionUnion(region)

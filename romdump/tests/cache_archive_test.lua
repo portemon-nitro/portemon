@@ -359,7 +359,7 @@ local function recoverableSnapshot(versionId)
   return SnapshotArchive.read(versionId, "cache.zip.bak")
 end
 
-local SHARED_PATH = "assets/generated/field/30/atlas.png"
+local SHARED_PATH = "assets/generated/field/30/atlas.g4im"
 
 local function previousCut(versionId)
   return cutFor({
@@ -386,7 +386,7 @@ local function newerCut(versionId)
     versionId = versionId,
     identity = generation(),
     sequence = 5,
-    entries = { blob("assets/generated/field/30/atlas.png", "NEW") },
+    entries = { blob("assets/generated/field/30/atlas.g4im", "NEW") },
     artifacts = {
       {
         kind = "map",
@@ -395,7 +395,7 @@ local function newerCut(versionId)
         dependencies = {},
         ownedRoots = { "assets/generated/field/30" },
         sharedPaths = {},
-        files = { "assets/generated/field/30/atlas.png" },
+        files = { "assets/generated/field/30/atlas.g4im" },
       },
     },
   })
@@ -438,7 +438,7 @@ function T.compressed_cut_is_written_directly_and_old_cuts_keep_their_bodies()
   local identity = generation()
   local versionId = versionFor("direct-compressed")
   local scenePath = "data/generated/field/30/scene.lua"
-  local imagePath = "assets/generated/field/30/deferred.png"
+  local imagePath = "assets/generated/field/30/deferred.g4im"
   local first = CompressedCacheFixture.blob(identity, scenePath, string.rep("cold-publication-scene\n", 64), 8)
   local image = CompressedCacheFixture.blob(identity, imagePath, "PNGDATA", 0)
   local later = CompressedCacheFixture.blob(identity, "data/generated/field/30/empty.bin", "", 0)
@@ -473,10 +473,18 @@ function T.compressed_cut_is_written_directly_and_old_cuts_keep_their_bodies()
     probe.control:push(oldCut)
     oldCut = nil
     local oldAck = assert(awaitAck(probe, 8), "the first compressed cut persists")
-    Assert.equal(oldAck.op, "snapshot-persisted", "the writer accepts prepared compressed members: " .. tostring(oldAck.error and oldAck.error.message))
+    Assert.equal(
+      oldAck.op,
+      "snapshot-persisted",
+      "the writer accepts prepared compressed members: " .. tostring(oldAck.error and oldAck.error.message)
+    )
     local oldIndex, oldMembers, oldBytes = SnapshotArchive.read(versionId)
     Assert.equal(oldIndex.schema, "portemon-cache-zip-v2", "the direct writer emits the v2 manifest")
-    Assert.equal(oldMembers[scenePath], string.rep("cold-publication-scene\n", 64), "standard ZIP readback yields logical bytes")
+    Assert.equal(
+      oldMembers[scenePath],
+      string.rep("cold-publication-scene\n", 64),
+      "standard ZIP readback yields logical bytes"
+    )
     Assert.equal(oldMembers[imagePath], "PNGDATA", "the deferred image keeps its logical bytes")
     local oldBodies = {}
     for _, row in ipairs(oldIndex.entries) do
@@ -493,7 +501,11 @@ function T.compressed_cut_is_written_directly_and_old_cuts_keep_their_bodies()
       )
       Assert.equal(row.method, expected.method, "the writer preserves the prepared method")
       Assert.equal(row.compressedSize, expected.body:getSize(), "the writer preserves the prepared body length")
-      Assert.equal(row.compressedSha256, CompressedCacheFixture.sha256(expected.body), "the manifest identifies the exact body")
+      Assert.equal(
+        row.compressedSha256,
+        CompressedCacheFixture.sha256(expected.body),
+        "the manifest identifies the exact body"
+      )
       Assert.equal(row.uncompressedSize, expected.size, "logical size never becomes compressed size")
     end
     local operations = drainTrace(probe)
@@ -522,14 +534,21 @@ function T.compressed_cut_is_written_directly_and_old_cuts_keep_their_bodies()
     for _, row in ipairs(newIndex.entries) do
       if oldBodies[row.path] ~= nil then
         Assert.equal(row.method, row.path == scenePath and 8 or 0, "the old member keeps its method")
-        Assert.equal(row.compressedSha256, CompressedCacheFixture.sha256(row.path == scenePath and first.body or image.body), "the old member keeps its exact body identity")
+        Assert.equal(
+          row.compressedSha256,
+          CompressedCacheFixture.sha256(row.path == scenePath and first.body or image.body),
+          "the old member keeps its exact body identity"
+        )
       end
     end
     Assert.equal(first.body:getString(), oldBodies[scenePath], "later publication never mutates the old body")
     assertNoWorkerError(drainTrace(probe), "direct compressed cuts")
   end)
   Assert.isTrue(love.filesystem.createDirectory(versionId), "the failure scenario restores its previous snapshot root")
-  Assert.isTrue(love.filesystem.write(versionId .. "/cache.zip", persistedBytes), "the last known-good snapshot is restored before replacement")
+  Assert.isTrue(
+    love.filesystem.write(versionId .. "/cache.zip", persistedBytes),
+    "the last known-good snapshot is restored before replacement"
+  )
 
   withWriter({
     versionId = versionId,
@@ -541,7 +560,11 @@ function T.compressed_cut_is_written_directly_and_old_cuts_keep_their_bodies()
     Assert.notNil(failed.error, "the direct write failure keeps its cause")
     local recovered, recoveredMembers = recoverableSnapshot(versionId)
     Assert.notNil(recovered, "the previous compressed snapshot remains recoverable")
-    Assert.equal(recovered.sequence, 9, "failed rotation keeps the last known-good cut: " .. tostring(recovered.sequence))
+    Assert.equal(
+      recovered.sequence,
+      9,
+      "failed rotation keeps the last known-good cut: " .. tostring(recovered.sequence)
+    )
     Assert.equal(
       recoveredMembers[scenePath],
       string.rep("cold-publication-scene\n", 64),
@@ -633,7 +656,7 @@ function T.one_snapshot_carries_exactly_the_cut_it_was_given()
       }),
       "the manifest lists exactly the cut's payloads"
     )
-    Assert.equal(paths[1], "assets/generated/field/30/atlas.png", "manifest entries are sorted by path")
+    Assert.equal(paths[1], "assets/generated/field/30/atlas.g4im", "manifest entries are sorted by path")
     Assert.isNil(members["cache-index.lua"], "the index is not one of its own entries")
 
     for _, entry in ipairs(index.entries) do
@@ -701,7 +724,7 @@ function T.a_cut_with_a_dangling_artifact_reference_is_refused()
   local path = "data/generated/field/30/scene.lua"
   for _, case in ipairs({
     { name = "dependency", dependencies = { "script:missing" }, sharedPaths = {} },
-    { name = "shared", dependencies = {}, sharedPaths = { "assets/generated/field/30/missing.png" } },
+    { name = "shared", dependencies = {}, sharedPaths = { "assets/generated/field/30/missing.g4im" } },
   }) do
     local versionId = versionFor("dangling-" .. case.name)
     local cut = cutFor({
@@ -828,7 +851,7 @@ function T.a_later_cut_replaces_the_previous_snapshot_and_owns_its_bytes()
       sequence = 5,
       entries = {
         blob("data/generated/field/30/scene.lua", "new scene"),
-        blob("data/generated/field/30/atlas.png", "NEW"),
+        blob("data/generated/field/30/atlas.g4im", "NEW"),
       },
       artifacts = {
         {
@@ -838,7 +861,7 @@ function T.a_later_cut_replaces_the_previous_snapshot_and_owns_its_bytes()
           dependencies = {},
           ownedRoots = { "data/generated/field/30" },
           sharedPaths = {},
-          files = { "data/generated/field/30/scene.lua", "data/generated/field/30/atlas.png" },
+          files = { "data/generated/field/30/scene.lua", "data/generated/field/30/atlas.g4im" },
         },
       },
       milestones = { "bootstrap", "field" },
@@ -867,12 +890,12 @@ function T.a_later_cut_replaces_the_previous_snapshot_and_owns_its_bytes()
       SnapshotArchive.sorted(SnapshotArchive.memberPaths(index)),
       SnapshotArchive.sorted({
         "data/generated/field/30/scene.lua",
-        "data/generated/field/30/atlas.png",
+        "data/generated/field/30/atlas.g4im",
       }),
       "the latest cut's payloads replace the earlier cut's payloads"
     )
     Assert.isNil(members["data/generated/field/29/scene.lua"], "an earlier cut's payload is not carried forward")
-    Assert.equal(members["data/generated/field/30/atlas.png"], "NEW", "the writer kept the bytes it was handed")
+    Assert.equal(members["data/generated/field/30/atlas.g4im"], "NEW", "the writer kept the bytes it was handed")
     Assert.equal(index.firstPlay, true, "the later cut's first-play fact replaces the earlier one")
     Assert.deepEqual(index.milestones, { "bootstrap", "field" }, "the later cut's milestones replace the earlier ones")
     Assert.isNil(
@@ -1106,7 +1129,7 @@ function T.leftover_rotation_files_never_cost_the_only_recoverable_snapshot()
     end
     local index, members = SnapshotArchive.read(versionId)
     Assert.equal(index.sequence, 5, "the leftover temporary was overwritten by the real capture")
-    Assert.equal(members["assets/generated/field/30/atlas.png"], "NEW", "the new snapshot carries the new cut")
+    Assert.equal(members["assets/generated/field/30/atlas.g4im"], "NEW", "the new snapshot carries the new cut")
     Assert.isNil(
       love.filesystem.getInfo(versionId .. "/cache.zip.new"),
       "the successful write leaves no temporary behind"

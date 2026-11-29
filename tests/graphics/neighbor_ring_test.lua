@@ -19,7 +19,7 @@
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local NeighborRing = require("libs.hgss.src.presentation.NeighborRing")
 local RenderQueue = require("libs.hgss.src.presentation.RenderQueue")
@@ -60,7 +60,7 @@ end
 local function fakeCacheFs()
   local meshBytes = MeshWriter.encode(triangleBatch())
   local elevatedMeshBytes = MeshWriter.encode(triangleBatch(48))
-  local pngBytes = PngWriter.encode(1, 1, string.char(255, 0, 0, 255))
+  local pngBytes = RasterEncoder.encode(1, 1, string.char(255, 0, 0, 255))
   local geomPath = MapAssetCache.geometryPath("aaaa")
   local elevatedGeomPath = MapAssetCache.geometryPath("cccc")
   local texPath = MapAssetCache.texturePath("bbbb")
@@ -371,10 +371,10 @@ end
 -- for 18, R2 for 18, loop.
 local function flowerSteps(prefix)
   return {
-    { texture = prefix .. "0.png", durationTicks = 18 },
-    { texture = prefix .. "1.png", durationTicks = 18 },
-    { texture = prefix .. "0.png", durationTicks = 18 },
-    { texture = prefix .. "2.png", durationTicks = 18 },
+    { texture = prefix .. "0.g4im", durationTicks = 18 },
+    { texture = prefix .. "1.g4im", durationTicks = 18 },
+    { texture = prefix .. "0.g4im", durationTicks = 18 },
+    { texture = prefix .. "2.g4im", durationTicks = 18 },
   }
 end
 
@@ -447,7 +447,7 @@ local function animatedCell(ox, oz, geomPath, prefix)
       {
         id = 0,
         name = "flower01",
-        texture = prefix .. "-base.png",
+        texture = prefix .. "-base.g4im",
         wrap = { x = "repeat", y = "repeat" },
         texWidth = 16,
         texHeight = 16,
@@ -460,7 +460,7 @@ local function animatedCell(ox, oz, geomPath, prefix)
       {
         id = 1,
         name = "water",
-        texture = "water.png",
+        texture = "water.g4im",
         wrap = { x = "repeat", y = "repeat" },
         texWidth = 16,
         texHeight = 16,
@@ -504,7 +504,7 @@ function T.neighbor_swap_frames_are_acquired_and_update_in_place()
   local waterMatrix0 = waterA.texMatrix
   Assert.equal(
     image0,
-    images:findPhysical("f-base.png", sampler),
+    images:findPhysical("f-base.g4im", sampler),
     "load binds the base image and leaves it in place -- never the first replacement step"
   )
 
@@ -513,14 +513,14 @@ function T.neighbor_swap_frames_are_acquired_and_update_in_place()
   end
 
   Assert.equal(ring.draws, draws, "the neighbor draw array is not rebuilt on an animation tick")
-  Assert.equal(flowerA.image, images:findPhysical("f1.png", sampler), "the step image switched to step 2 at tick 19")
+  Assert.equal(flowerA.image, images:findPhysical("f1.g4im", sampler), "the step image switched to step 2 at tick 19")
   Assert.isFalse(flowerA.image == image0, "the switched image is a different shared image")
-  Assert.equal(flowerB.image, images:findPhysical("f1.png", sampler), "both cells share the group clock")
+  Assert.equal(flowerB.image, images:findPhysical("f1.g4im", sampler), "both cells share the group clock")
   Assert.near(waterA.texMatrix[7], -3, 1e-9, "the SRT sample advanced to frame 3 (0x3000 scroll)")
   Assert.isFalse(waterA.texMatrix == waterMatrix0, "a targeted matrix is replaced per tick")
 
   local physicals = {}
-  for _, path in ipairs({ "f-base.png", "f0.png", "f1.png", "f2.png", "water.png" }) do
+  for _, path in ipairs({ "f-base.g4im", "f0.g4im", "f1.g4im", "f2.g4im", "water.g4im" }) do
     physicals[#physicals + 1] = images:findPhysical(path, sampler)
   end
   ring:release()
@@ -548,20 +548,20 @@ function T.same_name_neighbor_cells_stay_in_phase_with_distinct_paths()
   local sampler = { wrapX = "repeat", wrapY = "repeat" }
   local flowerA = ring.draws[1].material
   local flowerB = ring.draws[3].material
-  Assert.equal(flowerA.image, images:findPhysical("a-base.png", sampler))
-  Assert.equal(flowerB.image, images:findPhysical("b-base.png", sampler))
+  Assert.equal(flowerA.image, images:findPhysical("a-base.g4im", sampler))
+  Assert.equal(flowerB.image, images:findPhysical("b-base.g4im", sampler))
 
   for _ = 1, 19 do
     ring:updateAnimated()
   end
-  Assert.equal(flowerA.image, images:findPhysical("a1.png", sampler), "cell A enters its own step 2 at tick 19")
-  Assert.equal(flowerB.image, images:findPhysical("b1.png", sampler), "cell B enters its own step 2 at the same tick")
+  Assert.equal(flowerA.image, images:findPhysical("a1.g4im", sampler), "cell A enters its own step 2 at tick 19")
+  Assert.equal(flowerB.image, images:findPhysical("b1.g4im", sampler), "cell B enters its own step 2 at the same tick")
 
   for _ = 1, 54 do
     ring:updateAnimated()
   end
-  Assert.equal(flowerA.image, images:findPhysical("a0.png", sampler), "cell A wraps to its own step 1 at tick 73")
-  Assert.equal(flowerB.image, images:findPhysical("b0.png", sampler), "cell B wraps to its own step 1 at tick 73")
+  Assert.equal(flowerA.image, images:findPhysical("a0.g4im", sampler), "cell A wraps to its own step 1 at tick 73")
+  Assert.equal(flowerB.image, images:findPhysical("b0.g4im", sampler), "cell B wraps to its own step 1 at tick 73")
 
   ring:release()
 end

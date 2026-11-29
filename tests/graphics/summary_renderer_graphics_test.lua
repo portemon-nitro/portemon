@@ -5,6 +5,7 @@
 -- crown, and bare masks differ in the leaf row, long metadata paginates
 -- with a continuation marker, and repeated draws are identical.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
@@ -110,7 +111,7 @@ end
 
 local function realizedImage(scope, cacheFs, path)
   local bytes = assert(cacheFs:read(path), "cache carries " .. path)
-  local file = assert(love.filesystem.newFileData(bytes, path), "file data wraps " .. path)
+  local file = assert(ImageDerivative.imageDataFromBytes(bytes, path), "file data wraps " .. path)
   return scope:own(love.graphics.newImage(file))
 end
 

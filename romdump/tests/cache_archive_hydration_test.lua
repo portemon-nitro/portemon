@@ -65,7 +65,7 @@ local function snapshotCommand(versionId, gen, sequence, flush, sceneText)
     identity = gen,
     entries = {
       blob(gen, "data/generated/field/30/scene.lua", sceneText or "return { mapId = 30 }\n"),
-      blob(gen, "assets/generated/field/30/atlas.png", "PNGDATA"),
+      blob(gen, "assets/generated/field/30/atlas.g4im", "PNGDATA"),
     },
     artifacts = {
       {
@@ -74,8 +74,8 @@ local function snapshotCommand(versionId, gen, sequence, flush, sceneText)
         marker = "map-ready",
         dependencies = {},
         ownedRoots = { "data/generated/field/30" },
-        sharedPaths = { "assets/generated/field/30/atlas.png" },
-        files = { "data/generated/field/30/scene.lua", "assets/generated/field/30/atlas.png" },
+        sharedPaths = { "assets/generated/field/30/atlas.g4im" },
+        files = { "data/generated/field/30/scene.lua", "assets/generated/field/30/atlas.g4im" },
       },
     },
     milestones = { "bootstrap" },
@@ -354,10 +354,7 @@ local function nativeHydrationProblems(trace, expectedMemberCount)
     end
   end
   if #trace.mountedReads ~= 1 then
-    problems[#problems + 1] = string.format(
-      "expected only one manifest read, observed %d reads",
-      #trace.mountedReads
-    )
+    problems[#problems + 1] = string.format("expected only one manifest read, observed %d reads", #trace.mountedReads)
   end
   local seen = {}
   local declaredReads = 0
@@ -389,7 +386,8 @@ local function nativeHydrationProblems(trace, expectedMemberCount)
     problems[#problems + 1] = "unmount did not use the mounted archive name"
   end
   if trace.manifestCrcCalls ~= 1 then
-    problems[#problems + 1] = string.format("expected one small manifest CRC check, observed %d", trace.manifestCrcCalls)
+    problems[#problems + 1] =
+      string.format("expected one small manifest CRC check, observed %d", trace.manifestCrcCalls)
   end
   if trace.crcCalls ~= 0 then
     problems[#problems + 1] = string.format("warm hydration performed %d logical member CRC call(s)", trace.crcCalls)
@@ -473,25 +471,37 @@ function T.warm_hydration_retains_compressed_bodies_until_selected_reads()
   local text = string.rep("return { label = 'warm-compressed-member' }\n", 128)
   local empty = ""
   local stored = "PNGDATA"
-  local written = CompressedCacheFixture.write(root, CompressedCacheFixture.cut(gen, 31, {
-    CompressedCacheFixture.blob(gen, "assets/generated/field/30/atlas.png", stored, 0),
-    CompressedCacheFixture.blob(gen, "data/generated/field/30/empty.bin", empty, 0),
-    CompressedCacheFixture.blob(gen, "data/generated/field/30/scene.lua", text, 8),
-  }, { complete = true, milestones = { "bootstrap" }, artifacts = {
-    {
-      kind = "map",
-      key = "30",
-      marker = "warm-ready",
-      dependencies = {},
-      ownedRoots = { "data/generated/field/30", "assets/generated/field/30" },
-      sharedPaths = { "assets/generated/field/30/atlas.png" },
-      files = {
-        "assets/generated/field/30/atlas.png",
-        "data/generated/field/30/empty.bin",
-        "data/generated/field/30/scene.lua",
+  local written = CompressedCacheFixture.write(
+    root,
+    CompressedCacheFixture.cut(
+      gen,
+      31,
+      {
+        CompressedCacheFixture.blob(gen, "assets/generated/field/30/atlas.g4im", stored, 0),
+        CompressedCacheFixture.blob(gen, "data/generated/field/30/empty.bin", empty, 0),
+        CompressedCacheFixture.blob(gen, "data/generated/field/30/scene.lua", text, 8),
       },
-    },
-  } }))
+      {
+        complete = true,
+        milestones = { "bootstrap" },
+        artifacts = {
+          {
+            kind = "map",
+            key = "30",
+            marker = "warm-ready",
+            dependencies = {},
+            ownedRoots = { "data/generated/field/30", "assets/generated/field/30" },
+            sharedPaths = { "assets/generated/field/30/atlas.g4im" },
+            files = {
+              "assets/generated/field/30/atlas.g4im",
+              "data/generated/field/30/empty.bin",
+              "data/generated/field/30/scene.lua",
+            },
+          },
+        },
+      }
+    )
+  )
   local expectedMeta = {}
   for _, row in ipairs(written.index.entries) do
     expectedMeta[row.path] = row
@@ -522,7 +532,10 @@ function T.warm_hydration_retains_compressed_bodies_until_selected_reads()
   local ok, failure = xpcall(function()
     local openOk, hydrated, openFailure = pcall(CacheArchive.open, root, gen)
     Assert.isTrue(openOk, "warm hydration returns a candidate or typed rejection: " .. tostring(hydrated))
-    Assert.isNil(openFailure, "the synthetic standard v2 archive hydrates: " .. tostring(openFailure and openFailure.message))
+    Assert.isNil(
+      openFailure,
+      "the synthetic standard v2 archive hydrates: " .. tostring(openFailure and openFailure.message)
+    )
     candidate = assert(hydrated, "the complete candidate is available")
     Assert.equal(candidate.complete, true, "the candidate keeps its completeness fact")
     Assert.equal(#candidate.entries, 3, "hydration carries one body reference per member")
@@ -530,7 +543,10 @@ function T.warm_hydration_retains_compressed_bodies_until_selected_reads()
     Assert.equal(#reads, 2, "warm hydration reads only the archive and its small manifest")
     Assert.equal(reads[1].mode, "data", "the compressed archive crosses the host boundary as Data")
     Assert.isTrue(reads[2].path:sub(-#"cache-index.lua") == "cache-index.lua", "the only mounted read is the manifest")
-    Assert.isTrue(type(archiveData) == "userdata" and not pcall(archiveData.getSize, archiveData), "archive backing is released after hydration")
+    Assert.isTrue(
+      type(archiveData) == "userdata" and not pcall(archiveData.getSize, archiveData),
+      "archive backing is released after hydration"
+    )
 
     local residentBytes = 0
     for _, entry in ipairs(candidate.entries) do
@@ -567,7 +583,7 @@ function T.warm_hydration_retains_compressed_bodies_until_selected_reads()
     Assert.equal(materialized:type(), "Data", "raw DEFLATE materializes through the native ByteData overload")
     Assert.equal(materialized:getString(), text, "the materialized member is byte-exact")
     Assert.equal(decompressions, 1, "only the requested DEFLATE member is inflated")
-    local atlas = assert(reader:resolveAsset("assets/generated/field/30/atlas.png"), "the STORE member resolves")
+    local atlas = assert(reader:resolveAsset("assets/generated/field/30/atlas.g4im"), "the STORE member resolves")
     Assert.isTrue(reader:readData(atlas.path) == atlas.body, "STORE read borrows its body without allocation")
     Assert.equal(decompressions, 1, "STORE borrow performs no decompression")
     local zero = assert(reader:readData("data/generated/field/30/empty.bin"), "zero-size STORE member materializes")
@@ -615,7 +631,7 @@ function T.hydration_round_trips_and_rejects_damage()
 
   local _, _, archiveBytes = SnapshotArchive.read(versionId)
   local methods = compressionMethods(assert(archiveBytes))
-  Assert.equal(methods["assets/generated/field/30/atlas.png"], 0, "the PNG fixture exercises a stored member")
+  Assert.equal(methods["assets/generated/field/30/atlas.g4im"], 0, "the PNG fixture exercises a stored member")
   Assert.equal(methods["data/generated/field/30/scene.lua"], 8, "the repeated Lua fixture exercises a deflated member")
 
   local function openAndCheck(label, expectedSequence, expectedScene, fileName)
@@ -638,12 +654,12 @@ function T.hydration_round_trips_and_rejects_damage()
     Assert.equal(hydrated.sequence, expectedSequence, label .. " carries its captured sequence")
     Assert.deepEqual(hydrated.identity, gen, label .. " keeps the exact identity")
     Assert.equal(#hydrated.entries, 2, label .. " hydrates both payloads")
-    Assert.equal(hydrated.entries[1].path, "assets/generated/field/30/atlas.png", label .. " keeps manifest order")
+    Assert.equal(hydrated.entries[1].path, "assets/generated/field/30/atlas.g4im", label .. " keeps manifest order")
     Assert.equal(sceneBytes, expectedScene, label .. " keeps the member bytes")
     Assert.equal(sceneSize, #expectedScene, label .. " reports the member size")
     Assert.equal(#hydrated.artifacts, 1, label .. " hydrates one artifact")
     Assert.deepEqual(hydrated.artifacts[1].files, {
-      "assets/generated/field/30/atlas.png",
+      "assets/generated/field/30/atlas.g4im",
       "data/generated/field/30/scene.lua",
     }, label .. " turns numeric file references into paths")
     Assert.deepEqual(hydrated.milestones, { "bootstrap" }, label .. " hydrates milestone facts")
@@ -853,7 +869,7 @@ function T.in_process_flush_persists_one_hydratable_cut()
   Assert.equal(index.identity.generationId, gen.generationId, "the flushed cut names its generation")
   Assert.isTrue(index.complete, "the flushed cut keeps its completion fact")
   Assert.deepEqual(SnapshotArchive.memberPaths(index), {
-    "assets/generated/field/30/atlas.png",
+    "assets/generated/field/30/atlas.g4im",
     "data/generated/field/30/scene.lua",
   }, "both payloads persist as members")
   Assert.equal(members["data/generated/field/30/scene.lua"], "return { mapId = 30 }\n", "a member keeps its bytes")
@@ -924,7 +940,7 @@ function T.a_payload_larger_than_one_pacing_chunk_round_trips()
   SnapshotArchive.removeTree(versionId)
   -- The writer paces at 256 KiB and stores PNG entries verbatim: an
   -- incompressible 600 KiB image spans several pacing chunks.
-  local largePath = "assets/generated/field/31/atlas.png"
+  local largePath = "assets/generated/field/31/atlas.g4im"
   local chunks = {}
   local seed = 12345
   for index = 1, 600000 do
@@ -935,10 +951,10 @@ function T.a_payload_larger_than_one_pacing_chunk_round_trips()
   Assert.isTrue(#largeBytes > 2 * 262144, "the fixture payload spans several pacing chunks")
   local command = snapshotCommand(versionId, gen, 21, true)
   command.entries = {
-    blob(gen, "assets/generated/field/30/atlas.png", "PNGDATA"),
+    blob(gen, "assets/generated/field/30/atlas.g4im", "PNGDATA"),
     blob(gen, largePath, largeBytes),
   }
-  command.artifacts[1].files = { "assets/generated/field/30/atlas.png", largePath }
+  command.artifacts[1].files = { "assets/generated/field/30/atlas.g4im", largePath }
   local control = newQueue()
   local reply = newQueue()
   control:push(command)

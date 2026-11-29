@@ -1,5 +1,6 @@
 -- ROM smoke for the Bag asset producer and its consumer boundary.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local BagAssetCompiler = require("romdump.src.digest.ui.BagAssetCompiler")
 local BagAssetSchema = require("libs.assets.src.BagAssetSchema")
@@ -38,7 +39,7 @@ function T.registration_markers_use_the_item_list_font_palette(romFs, versionId)
   end
   for _, slot in ipairs({ "slot1", "slot2" }) do
     local visual = bundle.manifest.interactive.itemSlots.registration[slot]
-    local image = love.image.newImageData(love.filesystem.newFileData(bundle.assets[visual.image], visual.image))
+    local image = ImageDerivative.imageDataFromBytes(bundle.assets[visual.image], visual.image)
     local opaque = 0
     for y = 0, image:getHeight() - 1 do
       for x = 0, image:getWidth() - 1 do

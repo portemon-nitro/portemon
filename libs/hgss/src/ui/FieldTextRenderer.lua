@@ -24,6 +24,7 @@
 -- or focus-indicator image is a typed error, and any later image/shader/quad
 -- failure releases every resource already created before rethrowing.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
@@ -77,11 +78,11 @@ local FieldTextRenderer = {}
 FieldTextRenderer.__index = FieldTextRenderer
 
 -- opts.cacheFs: version-scoped private cache holding the compiled font def
--- and the atlas/focus PNGs; opts.graphics: injectable LÖVE graphics
+-- and the atlas/mask/focus G4IM rasters; opts.graphics: injectable LÖVE graphics
 -- namespace so tests can record draw calls; opts.readSource: injectable
 -- shader-source reader (see defaultReadSource above); LÖVE itself remains an
 -- allowed presentation-layer dependency (the atlas bytes still enter through
--- love.filesystem.newFileData).
+-- the shared raster adapter).
 
 -- Every font atlas samples point-filtered, matching the eager
 -- construction below, so pooled leases draw identically.
@@ -202,13 +203,13 @@ function FieldTextRenderer.new(opts)
       self._focusImage:setFilter("nearest", "nearest")
       return
     end
-    self._atlas = graphics.newImage(love.filesystem.newFileData(data, atlasPath))
+    self._atlas = ImageDerivative.imageFromBytes(data, atlasPath, graphics)
     self._atlas:setFilter("nearest", "nearest")
-    self._maskAtlas = graphics.newImage(love.filesystem.newFileData(maskData, maskAtlasPath))
+    self._maskAtlas = ImageDerivative.imageFromBytes(maskData, maskAtlasPath, graphics)
     self._maskAtlas:setFilter("nearest", "nearest")
     self._paletteShader = graphics.newShader(ImageSampling.withSharedSampling(readSource(PALETTE_SHADER_PATH)))
     self:_buildQuads()
-    self._focusImage = graphics.newImage(love.filesystem.newFileData(focusData, focusPath))
+    self._focusImage = ImageDerivative.imageFromBytes(focusData, focusPath, graphics)
     self._focusImage:setFilter("nearest", "nearest")
   end)
   if not ok then

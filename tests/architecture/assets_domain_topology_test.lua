@@ -110,7 +110,7 @@ local SHARED = {
   "PokedexCache",
   "SummaryAssetSchema",
   "SummaryCache",
-  "PngWriter",
+  "RasterImageFormat",
   "SchemaCheck",
   "ScriptCache",
   "ScriptIdentity",

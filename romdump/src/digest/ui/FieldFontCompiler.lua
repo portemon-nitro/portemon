@@ -1,8 +1,8 @@
 -- Compiles the HGSS field fonts (font IDs 0 and 4) into a private glyph
 -- atlas, a semantic glyph mask atlas, a focus-indicator mask, and the
 -- g4-field-font-v5 definition. The three images leave the source phase as
--- finished RGBA rows; the cache writer encodes their PNGs or defers them to the
--- compiler pool. The mask atlas repeats the composited atlas's
+-- finished RGBA rows; the owning compiler worker's cache writer encodes them
+-- as canonical G4IM rasters. The mask atlas repeats the composited atlas's
 -- base-band glyph geometry once, encoding each glyph pixel's raw 0..3 class
 -- categorically (0 transparent, 1 red foreground, 2 green shadow, 3 blue
 -- background) instead of a baked color, so a palette-driven draw path can
@@ -173,8 +173,8 @@ end
 
 ---@param font table<string, unknown>
 ---@param palette { r: integer, g: integer, b: integer }[]
----@return { width: integer, height: integer, pixels: string } atlas RGBA rows awaiting PNG encoding
----@return { width: integer, height: integer, pixels: string } mask atlas RGBA rows awaiting PNG encoding
+---@return { width: integer, height: integer, pixels: string } atlas RGBA rows for G4IM encoding
+---@return { width: integer, height: integer, pixels: string } mask atlas RGBA rows for G4IM encoding
 ---@return integer width
 ---@return integer baseHeight
 local function buildGlyphAtlases(font, palette)
@@ -240,7 +240,7 @@ end
 ---@param focusChars { depth: integer, tiles: string }
 ---@param fontId integer
 ---@return table<string, unknown> indicators
----@return { width: integer, height: integer, pixels: string } RGBA rows awaiting PNG encoding
+---@return { width: integer, height: integer, pixels: string } RGBA rows for G4IM encoding
 local function buildFocusIndicators(focusChars, fontId)
   local function focusPixel(field, x, y)
     local intraX = x % FOCUS_FRAME_WIDTH
@@ -492,8 +492,8 @@ end
 
 -- The compiled font class: the g4-field-font-v5 definition, the glyph atlas
 -- RGBA rows, the semantic glyph mask atlas rows, the focus-indicator rows, and
--- the cache marker derived from every source dependency. The writer encodes
--- these images or defers them to the compiler pool.
+-- the cache marker derived from every source dependency. The owning compiler
+-- worker's writer encodes these images as canonical G4IM rasters.
 
 ---@class FieldFontCompiler.Image
 ---@field width integer

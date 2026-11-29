@@ -347,7 +347,7 @@ function T.preparation_demand_carries_exact_roster_portrait_selectors()
     Assert.isNil(seen[path], "chrome paths stay deduplicated: " .. path)
     seen[path] = true
   end
-  local ballVisual = "assets/generated/summary/syn-ball-poke-ball.png"
+  local ballVisual = "assets/generated/summary/syn-ball-poke-ball.g4im"
   Assert.isTrue(seen[ballVisual] == true, "roster demand covers the party ball visual")
   state:dispose()
 end
@@ -379,7 +379,7 @@ function T.egg_only_demand_carries_no_portrait_selector()
   local eggChrome = assert(demand.chrome, "egg demand carries its chrome paths")
   Assert.deepEqual(
     eggChrome,
-    { "assets/generated/summary/syn-ball-poke-ball.png" },
+    { "assets/generated/summary/syn-ball-poke-ball.g4im" },
     "egg demand names only its ball visual"
   )
   state:dispose()
@@ -1149,9 +1149,15 @@ local function withRealPresenters(versionId, graphics, callback)
   package.loaded[FPR_MODULE] = nil
   local savedLove = rawget(_G, "love")
   -- Presentation construction reads manifests through the real filesystem
-  -- backend; only graphics stay doubled. Compressed derived files decode
-  -- through the host data module, so it stays real as well.
-  rawset(_G, "love", { graphics = graphics, filesystem = savedLove.filesystem, data = savedLove.data })
+  -- backend and realizes G4IM pixels through the real image/data host; only
+  -- graphics stay doubled. Compressed derived files decode through the host
+  -- data module, so it stays real as well.
+  rawset(_G, "love", {
+    graphics = graphics,
+    filesystem = savedLove.filesystem,
+    image = savedLove.image,
+    data = savedLove.data,
+  })
   local ok, err = pcall(function()
     local FieldPresentationResources = require(FPR_MODULE)
     local resources = FieldPresentationResources.new(fprRuntime(versionId))

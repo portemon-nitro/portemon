@@ -1,7 +1,8 @@
--- The one session-scoped owner of physical GPU images for generated PNGs:
+-- The one session-scoped owner of physical GPU images for generated G4IM
+-- rasters and native texture-bank selections:
 -- every field, menu, mon, battle, and editor consumer borrows immutable
 -- image and palette objects here instead of building textures privately.
--- Logical requests (generated PNG paths under immutable sampler state) first
+-- Logical requests (generated raster paths under immutable sampler state) first
 -- resolve against still-resident pairs without worker or GPU work; a miss
 -- fans into worker-classified derivatives whose pixel identity is resolved
 -- before any GPU staging. Readiness never creates GPU objects: the consuming
@@ -58,7 +59,7 @@ local DEFAULT_IDLE_IMAGE_BYTES = 64 * 1024 * 1024
 
 ---@class ImageAssetPoolRequest
 ---@field logicalKey string private resident lookup identity for the path plus sampler
----@field logicalPath string|ModelAsset.TextureReference? generated PNG path or native bank selector, nil for synthesized native-index payloads
+---@field logicalPath string|ModelAsset.TextureReference? generated G4IM path or native bank selector, nil for synthesized native-index payloads
 ---@field sampler ImageAssetPoolSampler
 ---@field priority "demand"|"prefetch"
 ---@field job integer? preparation queue token while the request is still queued
@@ -246,11 +247,11 @@ local function physicalKeyFor(pixelHash, width, height, sampler, kind)
   })
 end
 
--- The stable identity of one generated image source: a PNG path, or the named
+-- The stable identity of one generated image source: a G4IM path, or the named
 -- texture/palette pair a native texture bank selector carries. Two palettes of
 -- one bank are different visible images, so the pair is part of the identity.
 -- The image owner's logical identity is the shared generated-asset identity
--- (a PNG path or a native bank selection) plus the full immutable sampler
+-- (a G4IM path or a native bank selection) plus the full immutable sampler
 -- state.
 local sourceIdentity = ModelAsset.assetIdentity
 
@@ -731,12 +732,12 @@ function ImageAssetPool:_dropCpuLease(request)
   self._decoded:trim()
 end
 
--- Record logical interest in one generated PNG under one immutable sampler
+-- Record logical interest in one generated G4IM raster under one immutable sampler
 -- state. A still-resident logical mapping resolves without dispatching
--- worker work; otherwise the request enrolls classification work at once.
+-- worker work; otherwise the request enrolls prepared-raster work at once.
 -- Returns an opaque single-use token; readiness is observed through poll
 -- and the token is consumed by exactly one successful acquire.
----@param logicalPath string|ModelAsset.TextureReference generated PNG path, or a native texture-bank selector
+---@param logicalPath string|ModelAsset.TextureReference generated G4IM path, or a native texture-bank selector
 ---@param sampler ImageAssetPoolSampler immutable sampler state for the physical key
 ---@param priority "demand"|"prefetch"? demand jumps ahead of prefetch work
 ---@return integer token for poll and acquire

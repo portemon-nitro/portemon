@@ -16,9 +16,11 @@ CompressedCacheFixture.SCHEMA = "portemon-cache-zip-v2"
 ---@param data love.Data|string
 ---@return string
 function CompressedCacheFixture.sha256(data)
-  return (love.data.hash("sha256", data):gsub(".", function(char)
-    return string.format("%02x", string.byte(char))
-  end))
+  return (
+    love.data.hash("sha256", data):gsub(".", function(char)
+      return string.format("%02x", string.byte(char))
+    end)
+  )
 end
 
 -- Real compiler-thread entry for the publication-boundary scenario. Only the
@@ -38,7 +40,6 @@ local RomFs = require("romdump.src.source.RomFs")
 RomFs.open = function()
   return { close = function() end }
 end
-local PngEncoder = require("romdump.src.digest.PngEncoder")
 local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 local realFinish = PreparedArtifact.finishSuccess
 PreparedArtifact.finishSuccess = function(self, result)
@@ -65,7 +66,7 @@ Worker.execute = function(job, context)
     jobKey = job.kind .. ":" .. job.key,
   })
   local scenePath = "data/generated/maps/" .. job.key .. "/scene.lua"
-  local imagePath = "assets/generated/maps/" .. job.key .. "/deferred.png"
+  local imagePath = "assets/generated/maps/" .. job.key .. "/deferred.g4im"
   artifact:addOwnedRoot("data/generated/maps/" .. job.key)
   artifact:addOwnedRoot("assets/generated/maps/" .. job.key)
   if job.payload.fail then
@@ -73,8 +74,7 @@ Worker.execute = function(job, context)
     error("synthetic validation failure", 0)
   end
   artifact:write(scenePath, string.rep("validated-before-pack\n", 64))
-  artifact:deferImage(imagePath, 1, 1, string.char(255, 0, 0, 255))
-  artifact:write(imagePath, PngEncoder.encode(1, 1, string.char(255, 0, 0, 255)))
+  artifact:writeImage(imagePath, 1, 1, string.char(255, 0, 0, 255))
   local sealed = artifact:finishSuccess({ marker = "native-worker-ready" })
   return { status = "prepared", sealed = sealed }
 end
@@ -95,7 +95,7 @@ function CompressedCacheFixture.blob(identity, path, text, method)
     logical = assert(love.data.newByteData(text), "compressed fixture needs native logical Data")
   end
   local body, chosen = logical, 0
-  if #text > 0 and method ~= 0 and path:sub(-4) ~= ".png" then
+  if #text > 0 and method ~= 0 then
     local ok, candidate = pcall(love.data.compress, "data", "deflate", logical, 1)
     Assert.isTrue(ok, "native ByteData deflate must accept the logical fixture: " .. tostring(candidate))
     Assert.equal(type(candidate), "userdata", "native deflate returns Data")
@@ -247,14 +247,7 @@ function CompressedCacheFixture.write(root, cut, mutate)
   end
   local manifest = LuaWriter.encode(index)
   local manifestData = assert(love.data.newByteData(manifest))
-  local manifestRow = rowFor(
-    "cache-index.lua",
-    manifestData,
-    #manifest,
-    SnapshotArchive.crc32(manifest),
-    0,
-    offset
-  )
+  local manifestRow = rowFor("cache-index.lua", manifestData, #manifest, SnapshotArchive.crc32(manifest), 0, offset)
   local manifestHeader = Zip32.localHeader(manifestRow)
   manifestData:release()
   local localBytes = table.concat(localParts) .. manifestHeader .. manifest
@@ -267,7 +260,10 @@ function CompressedCacheFixture.write(root, cut, mutate)
   if mutate == nil then
     local mountId = "compressed-fixture-" .. tostring({}):match("0x(%x+)")
     local archiveData = assert(love.filesystem.newFileData(bytes, mountId .. ".zip"))
-    Assert.isTrue(love.filesystem.mount(archiveData, mountId .. ".zip", mountId), "the synthetic v2 bytes are a standard native ZIP")
+    Assert.isTrue(
+      love.filesystem.mount(archiveData, mountId .. ".zip", mountId),
+      "the synthetic v2 bytes are a standard native ZIP"
+    )
     local mountedOk, mountedFailure = pcall(function()
       Assert.isTrue(love.filesystem.read(mountId .. "/cache-index.lua") ~= nil, "standard ZIP carries the manifest")
       for _, entry in ipairs(index.entries) do

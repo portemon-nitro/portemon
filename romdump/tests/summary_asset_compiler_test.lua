@@ -215,7 +215,7 @@ end
 -- rejection tests attribute to their own field rather than to a missing
 -- required section.
 local function barVisual(name)
-  return { image = "assets/generated/summary/syn-" .. name .. ".png", width = 8, height = 8 }
+  return { image = "assets/generated/summary/syn-" .. name .. ".g4im", width = 8, height = 8 }
 end
 
 local function validBar(length)

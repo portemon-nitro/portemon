@@ -499,8 +499,8 @@ end
 local function checkScenePngImage(image, width, height, context, field)
   checkImagePath(image, context, CODE_SCENE, field .. ".image")
   local prefix = "assets/generated/battle/scenes/"
-  if image:sub(1, #prefix) ~= prefix or image:find("..", 1, true) ~= nil or image:sub(-4) ~= ".png" then
-    fail(CODE_SCENE, field .. ".image must reference a staged battle scene PNG", context)
+  if image:sub(1, #prefix) ~= prefix or image:find("..", 1, true) ~= nil or image:sub(-5) ~= ".g4im" then
+    fail(CODE_SCENE, field .. ".image must reference a staged battle scene raster", context)
   end
   checkInt(width, 1, 512, context, CODE_SCENE, field .. ".width")
   checkInt(height, 1, 256, context, CODE_SCENE, field .. ".height")
@@ -4006,10 +4006,10 @@ end
 -- exact stem image or a suffixed sibling without nested directories.
 local function checkLeafImage(path, prefix, context, field)
   checkImagePath(path, context, CODE_MANIFEST, field)
-  if type(path) ~= "string" or path:sub(-4) ~= ".png" then
-    fail(CODE_MANIFEST, field .. " must stage a PNG under its selector-owned leaf prefix", context)
+  if type(path) ~= "string" or path:sub(-5) ~= ".g4im" then
+    fail(CODE_MANIFEST, field .. " must stage a raster under its selector-owned leaf prefix", context)
   end
-  if path ~= prefix .. ".png" then
+  if path ~= prefix .. ".g4im" then
     if path:sub(1, #prefix + 1) ~= prefix .. "-" then
       fail(CODE_MANIFEST, field .. " must stage under its selector-owned leaf prefix", context)
     end
@@ -4266,7 +4266,7 @@ local function checkTrainerPictureEntry(selector, record, checkImage, context, f
   end
 end
 
--- One ball particle set: one staged PNG per texture under the ball's
+-- One ball particle set: one staged G4IM raster per texture under the ball's
 -- particle texture path, and compiled emitters naming only those
 -- textures. The boot stream record lives with the boot, never here.
 local function checkBallParticleSet(set, itemKey, kind, context, field)
@@ -4296,9 +4296,9 @@ local function checkBallParticleSet(set, itemKey, kind, context, field)
       .. kind
       .. "-"
       .. texture.id
-      .. ".png"
+      .. ".g4im"
     if texture.image ~= expected then
-      fail(CODE_MANIFEST, textureField .. ".image must be the staged particle texture PNG of its ball", context)
+      fail(CODE_MANIFEST, textureField .. ".image must be the staged particle texture raster of its ball", context)
     end
     BattlePresentationParticles.ParticleChecks.sampler(
       texture.sampler,
@@ -4458,8 +4458,8 @@ local function checkEvolutionParticles(particles, context, field)
     end
     checkInt(texture.width, 1, 1024, context, CODE_MANIFEST, at .. ".width")
     checkInt(texture.height, 1, 1024, context, CODE_MANIFEST, at .. ".height")
-    if texture.image ~= ("assets/generated/battle/evolution-particles-" .. texture.id .. ".png") then
-      fail(CODE_MANIFEST, at .. ".image must name its staged evolution particle PNG", context)
+    if texture.image ~= ("assets/generated/battle/evolution-particles-" .. texture.id .. ".g4im") then
+      fail(CODE_MANIFEST, at .. ".image must name its staged evolution particle raster", context)
     end
     BattlePresentationParticles.ParticleChecks.sampler(texture.sampler, context, CODE_MANIFEST, at .. ".sampler")
     BattlePresentationParticles.ParticleChecks.alphaUsage(
@@ -4495,7 +4495,7 @@ local function checkEvolutionGraphics(graphics, context, field)
     local at = field .. "." .. layer
     local image = graphics[layer]
     SchemaCheck.checkRecord(image, { image = true, width = true, height = true }, context, CODE_MANIFEST, at)
-    if image.image ~= ("assets/generated/battle/evolution-" .. layer .. ".png") then
+    if image.image ~= ("assets/generated/battle/evolution-" .. layer .. ".g4im") then
       fail(CODE_MANIFEST, at .. ".image must name its staged screen raster", context)
     end
     if image.width ~= 256 or image.height ~= 192 then
@@ -4575,7 +4575,7 @@ local function checkEvolutionGraphics(graphics, context, field)
         fail(CODE_MANIFEST, at .. " must retain source frame order and semantic cursor key", context)
       end
       if
-        frame.image ~= ("assets/generated/battle/evolution-cursor-" .. animationRole .. "-" .. sourceFrame .. ".png")
+        frame.image ~= ("assets/generated/battle/evolution-cursor-" .. animationRole .. "-" .. sourceFrame .. ".g4im")
       then
         fail(CODE_MANIFEST, at .. ".image must name its staged cursor raster", context)
       end

@@ -1,12 +1,11 @@
 -- The job-private artifact output: one writable memory map per job, sealed
 -- once into the immutable entry list the controller publishes, with ownership
--- declarations, deferred PNG rows, and the dependency reader every producer
+-- declarations, generated raster staging, and the dependency reader every producer
 -- may consult read-only.
 
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
-local PngEncoder = require("romdump.src.digest.PngEncoder")
 local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 
 local T = {}
@@ -64,22 +63,26 @@ function T.writes_never_touch_the_dependency_reader()
   Assert.equal(artifact:read("data/generated/field/30/camera/manifest.lua"), "return {}\n", "private output holds it")
 end
 
--- A deferred image holds the artifact open until its continuation writes it,
--- and the seal then carries both the authored output and the encoded PNG.
-function T.deferred_images_join_the_sealed_output()
+-- A generated raster is encoded and staged on the owning worker, then joins
+-- the sealed output with no deferred continuation.
+function T.generated_rasters_join_the_sealed_output()
   local artifact = newArtifact("items", "global")
   artifact:addOwnedRoot("assets/generated/item")
-  artifact:deferImage("assets/generated/item/icons.png", 2, 2, string.rep("r", 2 * 2 * 4))
-  local deferred = assert(artifact:pendingImages()[1], "the icon atlas is deferred")
-  Assert.equal(deferred.width, 2, "the pending image carries its width")
-  artifact:write(deferred.relativePath, PngEncoder.encode(deferred.width, deferred.height, deferred.rgba:getString()))
+  artifact:writeImage("assets/generated/item/icons.g4im", 2, 2, string.rep("r", 2 * 2 * 4))
+  local staged =
+    assert(artifact:readData("assets/generated/item/icons.g4im"), "the canonical raster is staged immediately")
+  Assert.equal(staged:getString():sub(1, 4), "G4IM", "the staged bytes use the canonical raster format")
   artifact:write("data/generated/item/manifest.lua", "return {}\n")
   local sealed = artifact:finishSuccess({ marker = "items-ready" })
   local found = {}
   for _, entry in ipairs(sealed.entries) do
     found[entry.path] = entry.size
   end
-  Assert.isTrue((found["assets/generated/item/icons.png"] or 0) > 0, "the encoded PNG is in the seal")
+  Assert.equal(
+    found["assets/generated/item/icons.g4im"],
+    staged:getSize(),
+    "the sealed entry carries the staged raster bytes"
+  )
   Assert.equal(found["data/generated/item/manifest.lua"], 10, "authored output keeps its size")
 end
 
@@ -88,14 +91,14 @@ end
 function T.strings_become_data_once_and_data_is_adopted()
   local artifact = newArtifact("party", "global")
   local supplied = assert(love.data.newByteData("PNGDATA"))
-  artifact:write("assets/generated/party/panel.png", supplied)
+  artifact:write("assets/generated/party/panel.g4im", supplied)
   artifact:write("data/generated/party/manifest.lua", "return {}\n")
-  Assert.equal(artifact:readData("assets/generated/party/panel.png"), supplied, "supplied Data is adopted as-is")
+  Assert.equal(artifact:readData("assets/generated/party/panel.g4im"), supplied, "supplied Data is adopted as-is")
   artifact:addOwnedRoot("assets/generated/party")
   artifact:addOwnedRoot("data/generated/party")
   local sealed = artifact:finishSuccess({ marker = "party-ready" })
   for _, entry in ipairs(sealed.entries) do
-    if entry.path == "assets/generated/party/panel.png" then
+    if entry.path == "assets/generated/party/panel.g4im" then
       Assert.equal(entry.data, supplied, "the seal carries the same buffer")
     end
   end
@@ -109,7 +112,7 @@ function T.ownership_conflicts_are_refused_before_output()
   Assert.throws(function()
     artifact:addOwnedRoot("data/generated/mon/layout/pages")
   end, "an overlapping root is refused")
-  artifact:addSharedFile("assets/generated/shared/icon.png")
+  artifact:addSharedFile("assets/generated/shared/icon.g4im")
   Assert.throws(function()
     artifact:addOwnedRoot("assets/generated/shared")
   end, "an owned root may not swallow a declared shared file")

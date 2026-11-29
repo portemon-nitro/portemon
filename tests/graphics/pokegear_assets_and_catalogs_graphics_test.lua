@@ -8,6 +8,7 @@
 -- to prove the published bytes reach the GPU. No commercial bytes are
 -- committed to the repository.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local GameVersion = require("romdump.src.source.GameVersion")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
@@ -226,8 +227,8 @@ function T.six_skins_keep_source_palette_slots_and_anchored_animation_frames(sco
     -- The published bytes reach the GPU: one compiled foreground draws to
     -- a real canvas with opaque source content.
     local first = assert(skinForegroundVisual(manifest, 0), versionId .. " republishes skin 0 for the draw proof")
-    local fileData = love.filesystem.newFileData(assert(assets[first.image]), "pokegear-skin-0.png")
-    local image = scope:own(love.graphics.newImage(fileData))
+    local imageData = ImageDerivative.imageDataFromBytes(assert(assets[first.image]), first.image)
+    local image = scope:own(love.graphics.newImage(imageData))
     local canvas = scope:own(love.graphics.newCanvas(math.min(first.width, 256), math.min(first.height, 192)))
     love.graphics.setCanvas(canvas)
     love.graphics.setColor(1, 1, 1, 1)

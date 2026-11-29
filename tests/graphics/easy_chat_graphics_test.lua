@@ -10,6 +10,7 @@
 -- text is asserted and no draw call is attempted until the harness owns
 -- graphics.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
@@ -193,7 +194,7 @@ local function realizeImages(scope, cache, manifest)
   for path in pairs(paths) do
     local bytes = cache:read(path)
     Assert.notNil(bytes, "the staged scope carries image " .. path)
-    local data = scope:own(love.image.newImageData(love.filesystem.newFileData(assert(bytes), path)))
+    local data = scope:own(ImageDerivative.imageDataFromBytes(assert(bytes), path))
     images[path] = scope:own(love.graphics.newImage(data))
   end
   return images

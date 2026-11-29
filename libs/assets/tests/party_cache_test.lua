@@ -40,11 +40,11 @@ local function manifest()
       statusRect = rect(origin[1] + 24, origin[2] + 40, 24, 8),
       cursorSequence = 1,
       chrome = {
-        normal = imageRef("assets/generated/party/panel-normal.png", 128, 48),
-        selected = imageRef("assets/generated/party/panel-selected.png", 128, 48),
-        fainted = imageRef("assets/generated/party/panel-fainted.png", 128, 48),
-        selectedFainted = imageRef("assets/generated/party/panel-selected-fainted.png", 128, 48),
-        switchSelection = imageRef("assets/generated/party/panel-switch-selection.png", 128, 48),
+        normal = imageRef("assets/generated/party/panel-normal.g4im", 128, 48),
+        selected = imageRef("assets/generated/party/panel-selected.g4im", 128, 48),
+        fainted = imageRef("assets/generated/party/panel-fainted.g4im", 128, 48),
+        selectedFainted = imageRef("assets/generated/party/panel-selected-fainted.g4im", 128, 48),
+        switchSelection = imageRef("assets/generated/party/panel-switch-selection.g4im", 128, 48),
       },
       text = {
         name = rect(origin[1] + 48, origin[2] + 8, 72, 16),
@@ -60,7 +60,7 @@ local function manifest()
   end
   local digits = {}
   for digit = 0, 9 do
-    digits[digit + 1] = imageRef("assets/generated/party/digit-" .. digit .. ".png", 8, 8)
+    digits[digit + 1] = imageRef("assets/generated/party/digit-" .. digit .. ".g4im", 8, 8)
   end
   local anchors = {}
   for leaf = 0, 4 do
@@ -136,14 +136,14 @@ local function manifest()
       },
       frames = {
         standard = {
-          raised = frameVisual("assets/generated/party/context-standard-raised.png", 128, 32),
-          selected = frameVisual("assets/generated/party/context-standard-selected.png", 128, 32),
-          pressed = frameVisual("assets/generated/party/context-standard-pressed.png", 128, 32),
+          raised = frameVisual("assets/generated/party/context-standard-raised.g4im", 128, 32),
+          selected = frameVisual("assets/generated/party/context-standard-selected.g4im", 128, 32),
+          pressed = frameVisual("assets/generated/party/context-standard-pressed.g4im", 128, 32),
         },
         cancel = {
-          raised = frameVisual("assets/generated/party/context-cancel-raised.png", 56, 40),
-          selected = frameVisual("assets/generated/party/context-cancel-selected.png", 56, 40),
-          pressed = frameVisual("assets/generated/party/context-cancel-pressed.png", 56, 40),
+          raised = frameVisual("assets/generated/party/context-cancel-raised.g4im", 56, 40),
+          selected = frameVisual("assets/generated/party/context-cancel-selected.g4im", 56, 40),
+          pressed = frameVisual("assets/generated/party/context-cancel-pressed.g4im", 56, 40),
         },
       },
     },
@@ -151,7 +151,7 @@ local function manifest()
       cursor = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/cursor-0.png", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/cursor-0.g4im", width = 32, height = 32, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
@@ -160,12 +160,12 @@ local function manifest()
       balls = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/ball-0.png", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/ball-0.g4im", width = 32, height = 32, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/ball-1.png", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/ball-1.g4im", width = 32, height = 32, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
@@ -174,12 +174,12 @@ local function manifest()
       buttons = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/button-0.png", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/button-0.g4im", width = 32, height = 32, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/button-1.png", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/button-1.g4im", width = 32, height = 32, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
@@ -188,48 +188,48 @@ local function manifest()
       held = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/held-0.png", width = 8, height = 8, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/held-0.g4im", width = 8, height = 8, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/held-1.png", width = 8, height = 8, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/held-1.g4im", width = 8, height = 8, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/held-2.png", width = 8, height = 8, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/held-2.g4im", width = 8, height = 8, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
         },
       },
       status = {
-        paralysis = imageRef("assets/generated/party/status-paralysis.png", 24, 8),
-        freeze = imageRef("assets/generated/party/status-freeze.png", 24, 8),
-        sleep = imageRef("assets/generated/party/status-sleep.png", 24, 8),
-        poison = imageRef("assets/generated/party/status-poison.png", 24, 8),
-        burn = imageRef("assets/generated/party/status-burn.png", 24, 8),
-        faint = imageRef("assets/generated/party/status-faint.png", 24, 8),
+        paralysis = imageRef("assets/generated/party/status-paralysis.g4im", 24, 8),
+        freeze = imageRef("assets/generated/party/status-freeze.g4im", 24, 8),
+        sleep = imageRef("assets/generated/party/status-sleep.g4im", 24, 8),
+        poison = imageRef("assets/generated/party/status-poison.g4im", 24, 8),
+        burn = imageRef("assets/generated/party/status-burn.g4im", 24, 8),
+        faint = imageRef("assets/generated/party/status-faint.g4im", 24, 8),
       },
       feedback = {
         frames = {
-          { image = "assets/generated/party/feedback-0.png", width = 16, height = 16, durationTicks = 3 },
-          { image = "assets/generated/party/feedback-1.png", width = 16, height = 16, durationTicks = 2 },
+          { image = "assets/generated/party/feedback-0.g4im", width = 16, height = 16, durationTicks = 3 },
+          { image = "assets/generated/party/feedback-1.g4im", width = 16, height = 16, durationTicks = 2 },
         },
         loopFrom = 1,
         playback = "once",
         hideAtFrame = 3,
       },
-      backdropMain = { image = "assets/generated/party/backdrop-main.png", width = 256, height = 256 },
-      backdropSub = { image = "assets/generated/party/backdrop-sub.png", width = 256, height = 256 },
-      detailSub = { image = "assets/generated/party/detail-sub.png", width = 256, height = 256 },
-      decoration = { image = "assets/generated/party/decoration.png", width = 128, height = 16 },
-      auxPanel = { image = "assets/generated/party/panel-aux.png", width = 128, height = 48 },
+      backdropMain = { image = "assets/generated/party/backdrop-main.g4im", width = 256, height = 256 },
+      backdropSub = { image = "assets/generated/party/backdrop-sub.g4im", width = 256, height = 256 },
+      detailSub = { image = "assets/generated/party/detail-sub.g4im", width = 256, height = 256 },
+      decoration = { image = "assets/generated/party/decoration.g4im", width = 128, height = 16 },
+      auxPanel = { image = "assets/generated/party/panel-aux.g4im", width = 128, height = 48 },
       hpBars = {
-        green = imageRef("assets/generated/party/hp-green.png", 48, 4),
-        yellow = imageRef("assets/generated/party/hp-yellow.png", 48, 4),
-        red = imageRef("assets/generated/party/hp-red.png", 48, 4),
+        green = imageRef("assets/generated/party/hp-green.g4im", 48, 4),
+        yellow = imageRef("assets/generated/party/hp-yellow.g4im", 48, 4),
+        red = imageRef("assets/generated/party/hp-red.g4im", 48, 4),
       },
     },
     controls = {
@@ -287,8 +287,8 @@ local function manifest()
       advance = 8,
       height = 8,
       digits = digits,
-      slash = imageRef("assets/generated/party/slash.png", 8, 8),
-      level = imageRef("assets/generated/party/level.png", 16, 8),
+      slash = imageRef("assets/generated/party/slash.g4im", 8, 8),
+      level = imageRef("assets/generated/party/level.g4im", 16, 8),
       placement = {
         level = { x = 5, y = 2 },
         current = { x = 0, y = 2 },
@@ -303,12 +303,12 @@ local function manifest()
       crownSequence = 7,
       paletteBank = 1,
       leaves = {
-        frames = { frameRef("assets/generated/party/leaf-0.png", 16, 16, 4) },
+        frames = { frameRef("assets/generated/party/leaf-0.g4im", 16, 16, 4) },
         loopFrom = 1,
         playback = "loop",
       },
       crown = {
-        frames = { frameRef("assets/generated/party/crown-0.png", 16, 16, 4) },
+        frames = { frameRef("assets/generated/party/crown-0.g4im", 16, 16, 4) },
         loopFrom = 1,
         playback = "loop",
       },
@@ -334,7 +334,7 @@ function T.incomplete_family_is_not_ready()
   ready:remove(PartyCache.referencedPaths(manifest())[1])
   Assert.isFalse(PartyCache.isReady(ready, marker), "referenced images must all exist")
   writeReady(ready, marker)
-  ready:remove("assets/generated/party/context-standard-raised.png")
+  ready:remove("assets/generated/party/context-standard-raised.g4im")
   Assert.isFalse(PartyCache.isReady(ready, marker), "every generated frame visual must exist")
   local noMarker = CacheFs.forVersion("heartgold", FakeCache.new())
   local data = manifest()
@@ -432,14 +432,14 @@ local function v7manifest()
     },
     frames = {
       standard = {
-        raised = frameVisual("assets/generated/party/context-standard-raised.png", 128, 32),
-        selected = frameVisual("assets/generated/party/context-standard-selected.png", 128, 32),
-        pressed = frameVisual("assets/generated/party/context-standard-pressed.png", 128, 32),
+        raised = frameVisual("assets/generated/party/context-standard-raised.g4im", 128, 32),
+        selected = frameVisual("assets/generated/party/context-standard-selected.g4im", 128, 32),
+        pressed = frameVisual("assets/generated/party/context-standard-pressed.g4im", 128, 32),
       },
       cancel = {
-        raised = frameVisual("assets/generated/party/context-cancel-raised.png", 56, 40),
-        selected = frameVisual("assets/generated/party/context-cancel-selected.png", 56, 40),
-        pressed = frameVisual("assets/generated/party/context-cancel-pressed.png", 56, 40),
+        raised = frameVisual("assets/generated/party/context-cancel-raised.g4im", 56, 40),
+        selected = frameVisual("assets/generated/party/context-cancel-selected.g4im", 56, 40),
+        pressed = frameVisual("assets/generated/party/context-cancel-pressed.g4im", 56, 40),
       },
     },
   }
@@ -451,12 +451,12 @@ end
 
 local function contextFramePaths()
   return {
-    "assets/generated/party/context-standard-raised.png",
-    "assets/generated/party/context-standard-selected.png",
-    "assets/generated/party/context-standard-pressed.png",
-    "assets/generated/party/context-cancel-raised.png",
-    "assets/generated/party/context-cancel-selected.png",
-    "assets/generated/party/context-cancel-pressed.png",
+    "assets/generated/party/context-standard-raised.g4im",
+    "assets/generated/party/context-standard-selected.g4im",
+    "assets/generated/party/context-standard-pressed.g4im",
+    "assets/generated/party/context-cancel-raised.g4im",
+    "assets/generated/party/context-cancel-selected.g4im",
+    "assets/generated/party/context-cancel-pressed.g4im",
   }
 end
 

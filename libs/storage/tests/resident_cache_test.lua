@@ -61,7 +61,7 @@ end
 function T.committed_bytes_are_visible_only_after_one_commit()
   local owner = newOwner()
   local scene = entry("data/generated/field/30/scene.lua", "return { mapId = 30 }\n")
-  local atlas = entry("assets/generated/field/30/atlas.png", "PNGDATA")
+  local atlas = entry("assets/generated/field/30/atlas.g4im", "PNGDATA")
 
   local prepared = assert(owner:prepare({ scene, atlas }), "a confined batch prepares")
   Assert.isNil(owner:resolveAsset(scene.path), "a prepared entry is not visible before its commit")
@@ -130,7 +130,7 @@ function T.rejected_preparation_leaves_committed_bytes_untouched()
     return owner:prepare({ aliased })
   end, "an aliased path must not address a resident entry")
 
-  local embeddedNul = entry("data/generated/field/31/scene.lua\0.png", "nul")
+  local embeddedNul = entry("data/generated/field/31/scene.lua\0.g4im", "nul")
   assertRefused(function()
     return owner:prepare({ embeddedNul })
   end, "a path with an embedded NUL is refused")

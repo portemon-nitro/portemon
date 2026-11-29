@@ -1332,12 +1332,10 @@ end
 -- no registered path, zero opens, zero retained buffers. A foreign or damaged
 -- candidate is discarded whole and takes the ordinary source route instead.
 function T.current_complete_snapshot_boots_without_source_io()
-  local status, detail, opens, held, backend = driveBootGate(
-    capturedCut({
-      complete = true,
-      sources = { { path = "data/generated/maps/61.lua", text = "return { map = 61 }\n" } },
-    })
-  )
+  local status, detail, opens, held, backend = driveBootGate(capturedCut({
+    complete = true,
+    sources = { { path = "data/generated/maps/61.lua", text = "return { map = 61 }\n" } },
+  }))
   Assert.equal(status, "ready", "a strictly current complete cut boots with no source")
   Assert.isNil(detail, "a fast boot carries no failure detail")
   Assert.equal(opens, 0, "a complete cut performs zero source opens")
@@ -1921,7 +1919,7 @@ end
 local SnapshotBootFixture = require("tests.support.SnapshotBootFixture")
 
 local BOOT_SCENE_PATH = "data/generated/field/30/scene.lua"
-local BOOT_ATLAS_PATH = "assets/generated/field/30/atlas.png"
+local BOOT_ATLAS_PATH = "assets/generated/field/30/atlas.g4im"
 local BOOT_ATLAS_BYTES = "PNG-BOOT-COMPOSITION-ATLAS"
 
 ---@param identity table<string, unknown>

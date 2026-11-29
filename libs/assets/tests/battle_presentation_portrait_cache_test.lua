@@ -80,7 +80,7 @@ function T.facing_manifests_validate_front_and_back_entries_together()
     pages = {
       [0] = {
         pageId = 0,
-        image = "assets/generated/mon/portraits/0.png",
+        image = "assets/generated/mon/portraits/0.g4im",
         width = 640,
         height = 320,
         indexed = {

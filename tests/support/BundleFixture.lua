@@ -8,35 +8,35 @@ local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
 local NativeTextureBank = require("libs.assets.src.model.NativeTextureBank")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
+local GeometryFixture = require("tests.support.RuntimeReadyGeometryFixture")
 
 local BundleFixture = {}
 
-local function u32(value)
-  return string.char(
-    value % 256,
-    math.floor(value / 256) % 256,
-    math.floor(value / 65536) % 256,
-    math.floor(value / 16777216) % 256
-  )
-end
-
--- One VTX_16 parameter word pair for model-unit { x, y, z } at 1.3.12.
-local function vtx16(x, y, z)
-  local function fx(value)
-    return math.floor(value * 4096) % 0x10000
+local function preparedGeometry()
+  local expected = GeometryFixture.compiledModel()
+  local draws = {}
+  for _, packet in ipairs(expected.draws) do
+    draws[#draws + 1] = {
+      vertexData = packet.vertexData,
+      indexData = packet.indexData,
+      vertexCount = packet.vertexCount,
+      indexCount = packet.indexCount,
+      indexWidth = 2,
+      minX = packet.minX,
+      maxX = packet.maxX,
+      minY = packet.minY,
+      maxY = packet.maxY,
+      minZ = packet.minZ,
+      maxZ = packet.maxZ,
+      centerX = packet.centerX,
+      centerY = packet.centerY,
+      centerZ = packet.centerZ,
+    }
   end
-  return u32(fx(x) + fx(y) * 0x10000) .. u32(fx(z))
-end
-
--- BEGIN_VTXS(triangles), three positioned vertices, END_VTXS, packed in the
--- DS geometry FIFO's four-opcode groups with their parameters following.
-local function triangleCommands(vertices)
-  return string.char(0x40, 0x23, 0x23, 0x23)
-    .. u32(0)
-    .. vtx16(vertices[1][1], vertices[1][2], vertices[1][3])
-    .. vtx16(vertices[2][1], vertices[2][2], vertices[2][3])
-    .. vtx16(vertices[3][1], vertices[3][2], vertices[3][3])
-    .. string.char(0x41, 0, 0, 0)
+  local bytes = NativeGxFormat.encode({ draws = draws })
+  GeometryFixture.release(expected)
+  return bytes
 end
 
 local function collisionGrid(width, height)
@@ -90,32 +90,11 @@ function BundleFixture.minimal(mapId)
       strips = {},
       accessEntries = {},
     },
-    meshes = {
-      [meshSha] = NativeGxFormat.encode({
-        draws = {
-          {
-            commands = triangleCommands({ { 0, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1 } }),
-            nodeIndex = 0,
-            materialIndex = 0,
-            shapeIndex = 0,
-            transformMode = "static",
-          },
-        },
-      }),
-    },
+    meshes = { [meshSha] = preparedGeometry() },
     textures = {
       [texSha] = NativeTextureBank.encode({
-        textures = {
-          {
-            name = "t0",
-            formatRaw = 7,
-            width = 8,
-            height = 8,
-            color0Transparent = false,
-            texels = string.rep(string.char(0x1F, 0x00), 64),
-          },
-        },
-        palettes = {},
+        textureName = "t0",
+        raster = RasterImageFormat.encode(8, 8, string.rep(string.char(255, 0, 0, 255), 64)),
       }),
     },
     models = {

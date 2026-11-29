@@ -356,8 +356,8 @@ local function syntheticDemand(key, epoch)
     iconKeys = { "CHIKORITA/f0", "TOTODILE/f0" },
     cryBanks = { 152, 158 },
     chrome = {
-      "assets/generated/summary/syn-ball.png",
-      "assets/generated/summary/syn-ribbon-syn_ds1_00.png",
+      "assets/generated/summary/syn-ball.g4im",
+      "assets/generated/summary/syn-ribbon-syn_ds1_00.g4im",
     },
   }
 end
@@ -471,7 +471,7 @@ function T.constructor_and_demand_shapes_fail_loudly()
         portraitSelectors = {},
         iconKeys = {},
         cryBanks = {},
-        chrome = { "assets/generated/summary/absent.png" },
+        chrome = { "assets/generated/summary/absent.g4im" },
       }),
       versionId .. " fails unknown chrome instead of enrolling blindly"
     )
@@ -705,8 +705,8 @@ local function exactDemand(key, selectors)
     iconKeys = icons,
     cryBanks = {},
     chrome = {
-      "assets/generated/summary/syn-ball.png",
-      "assets/generated/summary/syn-ribbon-syn_ds1_00.png",
+      "assets/generated/summary/syn-ball.g4im",
+      "assets/generated/summary/syn-ribbon-syn_ds1_00.g4im",
     },
   }
 end
@@ -810,8 +810,8 @@ function T.cry_banks_compile_before_the_lease_turns_ready_and_failures_surface()
   end
 end
 
--- An uncompiled portrait page has no generated PNG yet: the shared owner
--- fails its decode while the provisioner still reports pending, so the
+-- An uncompiled portrait page has no generated raster yet: the shared owner
+-- fails its read while the provisioner still reports pending, so the
 -- lease must wait instead of surfacing the missing file. Once the page
 -- compiles, the same lease settles without re-enrolling a failed decode.
 function T.uncompiled_portrait_pages_wait_instead_of_failing_on_their_missing_file()
@@ -838,7 +838,7 @@ function T.uncompiled_portrait_pages_wait_instead_of_failing_on_their_missing_fi
   }
   local sharedPool = assert(helper.imagePool, "the doubles carry the shared image owner")
   local portraitPolls = 0
-  -- Simulate the missing generated PNG while the page is uncompiled: the
+  -- Simulate the missing generated raster while the page is uncompiled: the
   -- portrait decode polled before compilation reports the production
   -- unreadable-file failure instead of staging, while unrelated fixed
   -- chrome polls pass through so chrome keeps its own progress.
@@ -930,7 +930,7 @@ function T.shared_paths_resolve_one_canonical_image()
     "a missing semantic record asserts instead of returning nil"
   )
   Assert.isFalse(
-    pcall(assets.imageForPath, "assets/generated/summary/absent.png"),
+    pcall(assets.imageForPath, "assets/generated/summary/absent.g4im"),
     "an unprepared path asserts instead of returning nil"
   )
   Assert.equal(counts[shared], 1, "family visuals borrow the shared owner once on first demand")
@@ -1166,8 +1166,8 @@ function T.concurrent_picture_epochs_share_one_portrait_image_and_enroll_before_
       iconKeys = { "test-icon-a", "test-icon-b" },
       cryBanks = banks,
       chrome = chrome or {
-        "assets/generated/summary/syn-ball.png",
-        "assets/generated/summary/syn-ribbon-syn_ds1_00.png",
+        "assets/generated/summary/syn-ball.g4im",
+        "assets/generated/summary/syn-ribbon-syn_ds1_00.g4im",
       },
     }
   end
@@ -1431,7 +1431,7 @@ function T.fixed_chrome_enrolls_while_portraits_compile_and_admits_one_pair_per_
     Assert.equal(chromeRequests[path], 1, "chrome enrolls once per canonical path: " .. path)
   end
   Assert.isNil(
-    chromeRequests["assets/generated/summary/syn-ribbon-syn_ds1_01.png"],
+    chromeRequests["assets/generated/summary/syn-ribbon-syn_ds1_01.g4im"],
     "un-demanded ribbon art never enrolls"
   )
   Assert.isTrue(poolInner.uploads >= chromeCount, "the first round admits the ready chrome set at once")
@@ -1456,7 +1456,7 @@ function T.fixed_chrome_enrolls_while_portraits_compile_and_admits_one_pair_per_
   local requestsBefore = totalRequests
   local uploadsBefore = poolInner.uploads
   assets.visualImage("detailBacking")
-  assets.imageForPath("assets/generated/summary/syn-detail-backing.png")
+  assets.imageForPath("assets/generated/summary/syn-detail-backing.g4im")
   assets.portraits:image(one)
   assets.portraits:quadFor(one, 1)
   Assert.equal(totalRequests, requestsBefore, "bundle reads enroll no new pool interest")
@@ -1535,7 +1535,7 @@ function T.chrome_failure_names_its_path_and_spares_the_live_lease()
   Assert.equal(failed.kind, "failed", "a failing chrome path surfaces instead of waiting")
   Assert.isTrue(type(failed.error) == "string", "the chrome failure names its cause")
   Assert.isTrue(
-    tostring(failed.error):find("%.png") ~= nil,
+    tostring(failed.error):find("%.g4im") ~= nil,
     "the chrome failure names its path: " .. tostring(failed.error)
   )
   Assert.isNil(failed.assets, "a failed preparation publishes no partial bundle")

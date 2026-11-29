@@ -17,8 +17,8 @@
 -- Tiles, palettes, cells, and animations
 -- decode through the existing G2dDecoder primitives; this module only
 -- rasterizes palette-resolved RGBA and packs deterministic atlases. Returns
--- raw image buffers and manifest values; MonCacheWriter owns PNG
--- encoding and publication.
+-- raw image buffers and manifest values; MonCacheWriter owns canonical G4IM
+-- encoding on the owning compiler worker and publication.
 --
 -- Bounded pages are the production path: plan enumerates every reachable
 -- selector and assigns consecutive pages without decoding pixel payloads,

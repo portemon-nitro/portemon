@@ -11,7 +11,8 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local MonCache = require("libs.assets.src.MonCache")
 local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
-local PngWriter = require("tests.support.PngEncoder")
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
@@ -46,7 +47,7 @@ function PreparedMonIcons.iconCache()
   for _ = 1, 64 * 64 do
     pixels[#pixels + 1] = string.char(200, 40, 40, 255)
   end
-  cache:write(MonCache.iconPagePath(0), PngWriter.encode(64, 64, table.concat(pixels)))
+  cache:write(MonCache.iconPagePath(0), RasterEncoder.encode(64, 64, table.concat(pixels)))
   return cache
 end
 
@@ -89,7 +90,7 @@ function PreparedMonIcons.seededProvider(scope, cache, keys)
       seenPages[pageId] = true
       local path = MonCache.iconPagePath(pageId)
       local bytes = assert(cache:read(path), "the synthetic icon page is present: " .. path)
-      local data = love.image.newImageData(love.filesystem.newFileData(bytes, path))
+      local data = ImageDerivative.imageDataFromBytes(bytes, path)
       local image = scope:own(love.graphics.newImage(data))
       pool:seedPhysical(path, SEEDED_SAMPLER, {
         image = image,

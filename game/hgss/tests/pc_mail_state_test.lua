@@ -54,7 +54,7 @@ local function fakeCatalog()
 end
 
 local function writeVisual(name)
-  return { image = "assets/generated/pc/" .. name .. ".png", width = 64, height = 32, anchorX = 0, anchorY = 0 }
+  return { image = "assets/generated/pc/" .. name .. ".g4im", width = 64, height = 32, anchorX = 0, anchorY = 0 }
 end
 
 local function manifest()

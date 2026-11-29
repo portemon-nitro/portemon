@@ -1,6 +1,7 @@
 -- ROM-backed Storage graphics and hit geometry follow the published
 -- ApplicationPresentation plan across each supported surface arrangement.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
@@ -244,7 +245,7 @@ end
 
 local function colorsInSource(scope, cacheFs, visual)
   local bytes = assert(cacheFs:read(visual.image), "the generated Storage visual is present")
-  local data = scope:own(love.image.newImageData(love.filesystem.newFileData(bytes, visual.image)))
+  local data = scope:own(ImageDerivative.imageDataFromBytes(bytes, visual.image))
   local colors = {}
   for y = 0, data:getHeight() - 1 do
     for x = 0, data:getWidth() - 1 do

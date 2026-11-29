@@ -5,8 +5,11 @@
 local Assert = require("tests.support.Assert")
 local MartFixture = require("tests.support.MartFixture")
 local MartRenderer = require("libs.hgss.src.ui.MartRenderer")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
+local PROMPT_PATH = "assets/generated/field/ui/yes-no-prompt-atlas.g4im"
+local IMAGE_BYTES = RasterEncoder.encode(8, 8, string.rep(string.char(40, 180, 80, 255), 64))
 
 local function copy(value)
   if type(value) ~= "table" then
@@ -86,8 +89,9 @@ end
 
 local function cacheFs()
   return {
-    read = function(_self, _path)
-      return "bytes"
+    read = function(_, path)
+      Assert.equal(path:sub(-5), ".g4im", "mart and prompt fixtures carry canonical raster paths")
+      return IMAGE_BYTES
     end,
   }
 end
@@ -126,7 +130,7 @@ local function uiManifest()
     }
   end
   return {
-    assets = { ["prompt-atlas"] = { image = "prompt.png" } },
+    assets = { ["prompt-atlas"] = { image = PROMPT_PATH } },
     yesNoPrompt = {
       shapes = { compact = { yes = row(), no = row() } },
     },

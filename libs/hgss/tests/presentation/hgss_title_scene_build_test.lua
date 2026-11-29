@@ -405,10 +405,10 @@ function T.title_build_borrows_every_material_texture_before_readiness()
       {
         id = 0,
         name = "legend",
-        texture = "assets/generated/title/legend.png",
+        texture = "assets/generated/title/legend.g4im",
         wrap = { x = "clamp", y = "clamp" },
         variants = {
-          { name = "alt", texture = "assets/generated/title/legend-alt.png", wrap = { x = "clamp", y = "clamp" } },
+          { name = "alt", texture = "assets/generated/title/legend-alt.g4im", wrap = { x = "clamp", y = "clamp" } },
         },
       },
     }
@@ -442,7 +442,7 @@ function T.title_build_borrows_every_material_texture_before_readiness()
     Assert.equal(#owner.requests, 1, "the staged build requests the model's base texture first")
     Assert.equal(
       owner.requests[1].path,
-      "assets/generated/title/legend.png",
+      "assets/generated/title/legend.g4im",
       "the base texture is what the model draws"
     )
 
@@ -453,7 +453,7 @@ function T.title_build_borrows_every_material_texture_before_readiness()
     Assert.equal(#owner.requests, 2, "the pattern variant texture is borrowed before readiness")
     Assert.equal(
       owner.requests[2].path,
-      "assets/generated/title/legend-alt.png",
+      "assets/generated/title/legend-alt.g4im",
       "a pattern animation can select the alternate texture on any frame"
     )
 

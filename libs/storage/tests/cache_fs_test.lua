@@ -359,7 +359,7 @@ end
 -- mutation because the resident corpus is immutable.
 function T.resident_reader_serves_committed_bytes_and_refuses_mutation()
   local store = ResidentCache.new("heartgold", "base:probe")
-  local text = "assets/generated/field/30/atlas.png"
+  local text = "assets/generated/field/30/atlas.g4im"
   local lua = "data/generated/field/30/scene.lua"
   local luaSource = "return { mapId = 30 }"
   local function residentEntry(path, bytes)
@@ -386,10 +386,10 @@ function T.resident_reader_serves_committed_bytes_and_refuses_mutation()
   Assert.equal(reader:readData(text):getString(), "PNGDATA", "the borrowed buffer is the committed one")
   Assert.equal(reader:resolveAsset(text).contentId, "probe\0" .. text, "the reference keeps its content identity")
   Assert.isTrue(reader:exists(text, "file"), "a committed entry exists")
-  Assert.isNil(reader:read("assets/generated/field/30/missing.png"), "an absent entry reads as nil")
+  Assert.isNil(reader:read("assets/generated/field/30/missing.g4im"), "an absent entry reads as nil")
   Assert.deepEqual(
     reader:getDirectoryItems("assets/generated/field/30"),
-    { "atlas.png" },
+    { "atlas.g4im" },
     "the directory lists its children"
   )
   local scene = assert(reader:loadLua(lua), "generated metadata still loads as Lua")
@@ -411,7 +411,7 @@ function T.resident_text_consumers_release_only_materialized_data()
   local scenePath = "data/generated/field/30/scene.lua"
   local modulePath = "data/generated/field/30/script.lua"
   local brokenPath = "data/generated/field/30/broken.lua"
-  local storePath = "assets/generated/field/30/atlas.png"
+  local storePath = "assets/generated/field/30/atlas.g4im"
   local sceneSource = "return { mapId = 30 }\n--" .. string.rep("compressible padding ", 200)
   local moduleSource = "return { script = true }\n--" .. string.rep("module padding ", 200)
   local entries = {}
@@ -543,7 +543,7 @@ function T.selected_overlay_serves_one_winner_and_borrows_base_bytes()
   local store = ResidentCache.new("heartgold", "base:overlay")
   local baseOnly = "data/generated/field/30/scene.lua"
   local replacedLua = "data/generated/field/30/collision.lua"
-  local replacedAsset = "assets/generated/field/30/atlas.png"
+  local replacedAsset = "assets/generated/field/30/atlas.g4im"
   local function baseEntry(path, text)
     local packed = ResidentCache.pack(assert(love.data.newByteData(text)), path)
     return {
@@ -586,7 +586,7 @@ function T.selected_overlay_serves_one_winner_and_borrows_base_bytes()
   Assert.isTrue(selected:exists(baseOnly, "file"), "a base entry still exists")
   Assert.deepEqual(
     selected:getDirectoryItems("assets/generated/field/30"),
-    { "atlas.png" },
+    { "atlas.g4im" },
     "directory enumeration returns unique direct children across both layers"
   )
   Assert.deepEqual(

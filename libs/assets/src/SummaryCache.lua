@@ -58,7 +58,7 @@ function SummaryCache.referencedPaths(manifest)
   end
   local function scan(value)
     if type(value) == "string" then
-      if value:sub(-4) == ".png" then
+      if value:sub(-5) == ".g4im" then
         add(value)
       end
     elseif type(value) == "table" then

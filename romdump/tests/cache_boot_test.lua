@@ -20,7 +20,7 @@ local T = {}
 
 local SCENE_PATH = "data/generated/field/30/scene.lua"
 local SCRIPT_PATH = "data/generated/scripts/30.lua"
-local ATLAS_PATH = "assets/generated/field/30/atlas.png"
+local ATLAS_PATH = "assets/generated/field/30/atlas.g4im"
 local ATLAS_BYTES = "PNG-ATLAS-PAYLOAD-FOR-FIELD-30"
 local MISSING_PATH = "data/generated/audio/summary/1.lua"
 

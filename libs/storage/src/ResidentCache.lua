@@ -167,8 +167,8 @@ local function dataApi()
 end
 
 -- Pack already validated logical output once, at the producer's completion
--- boundary. PNG keeps the existing STORE policy; other members use raw DEFLATE
--- only when it is strictly smaller. The caller retains the logical allocation.
+-- boundary. Members use raw DEFLATE only when it is strictly smaller than
+-- STORE. The caller retains the logical allocation.
 ---@param logicalData love.Data
 ---@param path string
 ---@return { size: integer, method: integer, body: love.Data, unsignedCrc32: integer, compressedSha256: string }
@@ -180,7 +180,7 @@ function ResidentCache.pack(logicalData, path)
   local size = data:getSize()
   assert(type(size) == "number" and size >= 0 and size % 1 == 0, "logical member size is invalid")
   local body, method = data, 0
-  if size > 0 and path:sub(-4) ~= ".png" then
+  if size > 0 then
     local compress = dataApi().compress --[[@as fun(container: "data", format: "deflate", data: love.Data, level: integer): love.ByteData]]
     local ok, candidate = pcall(compress, "data", "deflate", data, 1)
     assert(ok, "native member compression failed: " .. tostring(candidate))

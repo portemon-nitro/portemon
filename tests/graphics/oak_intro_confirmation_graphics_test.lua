@@ -1,5 +1,6 @@
 -- Final-pixel checks for Oak confirmation widgets via shared TextButton.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
@@ -54,7 +55,7 @@ local function rendererFor(scope, entry)
     imageLoader = function(path)
       local bytes = assert(entry.cache:read(path), "missing generated intro image " .. path)
       local image =
-        love.graphics.newImage(love.filesystem.newFileData(bytes, path), { linear = false, mipmaps = false })
+        love.graphics.newImage(ImageDerivative.imageDataFromBytes(bytes, path), { linear = false, mipmaps = false })
       image:setFilter("nearest", "nearest")
       return image
     end,

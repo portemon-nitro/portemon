@@ -1,15 +1,16 @@
 -- Job-private, in-memory output of one compiled artifact. A stage owns one
--- writable map of logical generated paths to immutable bytes, the owned-root
--- and shared-file declarations the controller reconciles at commit, and the
--- deferred PNG rows its low-priority continuation encodes. Nothing here
--- touches the host filesystem: the sealed entry list travels to the
--- controller, which is the only owner that publishes bytes. The dependency
+-- writable map of logical generated paths to immutable bytes, including
+-- canonical G4IM rasters encoded on the owning compiler worker, plus the
+-- owned-root and shared-file declarations the controller reconciles at commit.
+-- Nothing here touches the host filesystem: the sealed entry list travels to
+-- the controller, which is the only owner that publishes bytes. The dependency
 -- reader supplied at construction is read-only and never written through.
 -- Owned roots may be exact files or directories, but they may never overlap
 -- each other or swallow a shared file.
 
 local ArtifactState = require("romdump.src.build.ArtifactState")
 local Errors = require("libs.errors.src.Errors")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local LuaWriter = require("libs.codec.src.LuaWriter")
 local ScopedFs = require("libs.storage.src.ScopedFs")
 local StorageErrors = require("libs.storage.src.errors")
@@ -23,11 +24,6 @@ local LOAD_ERRORS = {
   LUA_EVAL_FAILED = StorageErrors.CACHE_LUA_EVAL_FAILED,
 }
 
----@class PreparedArtifact.DeferredImage
----@field relativePath string logical PNG destination
----@field width integer
----@field height integer
----@field rgba love.Data RGBA rows owned until the continuation writes them
 ---@class PreparedArtifact.Sealed
 ---@field kind string
 ---@field key string
@@ -50,8 +46,6 @@ local LOAD_ERRORS = {
 ---@field private _ownedRoots table<string, boolean>
 ---@field private _sharedFiles table<string, boolean>
 ---@field private _entries table<string, love.Data>
----@field private _deferredImages table<string, PreparedArtifact.DeferredImage>
----@field private _deferredOrder PreparedArtifact.DeferredImage[]
 ---@field private _status string
 ---@field private _marker string?
 ---@field private _sealed PreparedArtifact.Sealed?
@@ -159,8 +153,6 @@ local function newInstance(options)
     _ownedRoots = {},
     _sharedFiles = {},
     _entries = {},
-    _deferredImages = {},
-    _deferredOrder = {},
     _status = "open",
   }, PreparedArtifact)
 end
@@ -169,41 +161,6 @@ end
 ---@return PreparedArtifact
 function PreparedArtifact.new(options)
   return newInstance(options)
-end
-
--- The low-priority PNG continuation resumes the parent's authored output from
--- the packet its own worker held: payload bytes, ownership declarations, and
--- the remaining RGBA rows travel back by reference, so the continuation
--- encodes into the same map and seals it exactly once.
----@param packet { generationId: string, epoch: integer, kind: string, key: string, jobKey: string, entries: PreparedArtifact.Entry[], ownedRoots: string[], sharedPaths: string[], images: { relativePath: string, width: integer, height: integer, rgba: love.Data }[] }
----@param options { cacheFs: table<string, unknown>, facts: table<string, unknown>? }
----@return PreparedArtifact
-function PreparedArtifact.fromPending(packet, options)
-  assert(type(packet) == "table", "pending artifact packet is required")
-  assert(type(options) == "table" and options.cacheFs ~= nil, "pending artifact requires its dependency reader")
-  local artifact = newInstance({
-    cacheFs = options.cacheFs,
-    facts = options.facts,
-    generationId = packet.generationId,
-    epoch = packet.epoch,
-    kind = packet.kind,
-    key = packet.key,
-    jobKey = packet.jobKey,
-  })
-  for _, root in ipairs(packet.ownedRoots) do
-    artifact:addOwnedRoot(root)
-  end
-  for _, path in ipairs(packet.sharedPaths) do
-    artifact:addSharedFile(path)
-  end
-  for _, entry in ipairs(packet.entries) do
-    assertSafePath(entry.path, "pending artifact entry")
-    artifact._entries[entry.path] = byteDataOf(entry.data)
-  end
-  for _, image in ipairs(packet.images) do
-    artifact:deferImage(image.relativePath, image.width, image.height, image.rgba)
-  end
-  return artifact
 end
 
 ---@return table<string, unknown> read-only dependency reader
@@ -373,61 +330,34 @@ function PreparedArtifact:loadModule(path)
   error(result, 0)
 end
 
--- A producer that already owns finished RGBA rows defers their PNG encode and
--- write to the owning job's low-priority continuation instead of spending its
--- source phase on compression. The stage stays open until every image is
--- written into it; finishSuccess then validates and seals once.
----@param relativePath string logical PNG destination path
+-- Encode and stage one generated raster on the owning compiler worker. The
+-- canonical G4IM bytes join the artifact's sealed output immediately.
+---@param relativePath string logical generated raster destination
 ---@param width integer
 ---@param height integer
----@param rgba string|love.Data RGBA rows, width*height*4 bytes
-function PreparedArtifact:deferImage(relativePath, width, height, rgba)
+---@param rgba string|love.Data straight RGBA8 rows
+function PreparedArtifact:writeImage(relativePath, width, height, rgba)
   assert(self._status == "open", "prepared artifact is already finalized")
-  assertSafePath(relativePath, "deferred image")
-  assert(not self._deferredImages[relativePath], "deferred image is registered twice: " .. relativePath)
-  assert(type(width) == "number" and width % 1 == 0 and width > 0, "deferred image width must be positive")
-  assert(type(height) == "number" and height % 1 == 0 and height > 0, "deferred image height must be positive")
-  local bytes = byteDataOf(rgba)
-  assert(bytes:getSize() == width * height * 4, "deferred image RGBA size does not match its dimensions")
-  local record = { relativePath = relativePath, width = width, height = height, rgba = bytes }
-  self._deferredImages[relativePath] = record
-  self._deferredOrder[#self._deferredOrder + 1] = record
-end
-
----@return PreparedArtifact.DeferredImage[] images in the order they were deferred
-function PreparedArtifact:pendingImages()
-  local images = {}
-  for index, image in ipairs(self._deferredOrder) do
-    images[index] = image
-  end
-  return images
-end
-
----@param relativePath string
----@return boolean
-function PreparedArtifact:hasDeferredImage(relativePath)
-  return self._deferredImages[relativePath] ~= nil
-end
-
--- Every deferred image must belong to the roots that install it and must
--- already be written by its continuation: a sealed result carries complete
--- pixels only, and nothing may be written outside the owned roots.
-function PreparedArtifact:_assertDeferredImagesStaged()
-  for _, image in ipairs(self._deferredOrder) do
-    local path = image.relativePath
-    assert(not self._sharedFiles[path], "prepared artifact deferred image is also shared: " .. path)
-    local owned = false
-    for root in pairs(self._ownedRoots) do
-      if path ~= root and isPathUnder(path, root) then
-        owned = true
-        break
-      end
+  assertSafePath(relativePath, "generated raster")
+  local owned = false
+  for root in pairs(self._ownedRoots) do
+    if isPathUnder(relativePath, root) then
+      owned = true
+      break
     end
-    assert(owned, "prepared artifact deferred image escapes its owned roots: " .. path)
-    assert(self._entries[path] ~= nil, "prepared artifact deferred image was not staged: " .. path)
   end
-  self._deferredImages = {}
-  self._deferredOrder = {}
+  assert(owned, "prepared artifact generated raster escapes its owned roots: " .. relativePath)
+  assert(type(width) == "number" and width % 1 == 0 and width > 0, "raster width must be positive")
+  assert(type(height) == "number" and height % 1 == 0 and height > 0, "raster height must be positive")
+  local pixels
+  if type(rgba) == "string" then
+    pixels = rgba
+  else
+    ---@cast rgba love.Data
+    pixels = rgba:getString()
+  end
+  assert(#pixels == width * height * 4, "raster RGBA size does not match its dimensions")
+  self:write(relativePath, RasterEncoder.encode(width, height, pixels))
 end
 
 ---@param marker string? final result marker, absent for a marker-only job
@@ -454,100 +384,19 @@ function PreparedArtifact:_seal(marker)
   return sealed
 end
 
--- Shared PNGs are addressed by a content identity while their bytes embed the
--- host zlib's deflate output, so a host toolchain change contradicts
--- byte-identical pixels. The logical PNG identity below is the IHDR plus every
--- non-IDAT chunk plus the decompressed scanlines: two files sharing it render
--- the same pixels. The controller uses it while reconciling shared content so
--- an encoder drift converges on the newer bytes instead of failing the job.
-local PNG_SIGNATURE = "\137PNG\r\n\26\n"
-
----@param bytes string raw file bytes
----@param pos integer 1-based offset of the chunk length field
----@return string? ctype chunk type
----@return string? data chunk payload
----@return integer? nextPos 1-based offset past the chunk CRC
-local function readPngChunk(bytes, pos)
-  if pos + 7 > #bytes then
-    return nil
-  end
-  local b1, b2, b3, b4 = string.byte(bytes, pos, pos + 3)
-  if b1 == nil or b2 == nil or b3 == nil or b4 == nil then
-    return nil
-  end
-  local length = ((b1 * 256 + b2) * 256 + b3) * 256 + b4
-  if length < 0 or pos + 11 + length > #bytes then
-    return nil
-  end
-  return bytes:sub(pos + 4, pos + 7), bytes:sub(pos + 8, pos + 7 + length), pos + 12 + length
-end
-
----@param bytes string raw file bytes
----@return string? identity canonical logical identity, nil unless a well-formed PNG
-local function pngLogicalIdentity(bytes)
-  if bytes:sub(1, 8) ~= PNG_SIGNATURE then
-    return nil
-  end
-  local host = rawget(_G, "love")
-  if type(host) ~= "table" or type(host.data) ~= "table" or type(host.data.decompress) ~= "function" then
-    return nil
-  end
-  local pos, ihdr, idats, rest = 9, nil, {}, {}
-  while true do
-    if pos > #bytes then
-      return nil
-    end
-    local ctype, data, nextPos = readPngChunk(bytes, pos)
-    if ctype == nil or data == nil or nextPos == nil then
-      return nil
-    end
-    if ctype == "IDAT" then
-      idats[#idats + 1] = data
-    else
-      if ctype == "IHDR" then
-        if ihdr ~= nil then
-          return nil
-        end
-        ihdr = data
-      end
-      rest[#rest + 1] = ctype .. "\0" .. data
-    end
-    pos = nextPos
-    if ctype == "IEND" then
-      break
-    end
-  end
-  if pos ~= #bytes + 1 or ihdr == nil or #idats == 0 then
-    return nil
-  end
-  local decoded, raw = pcall(host.data.decompress, "string", "zlib", table.concat(idats))
-  if not decoded or type(raw) ~= "string" then
-    return nil
-  end
-  return table.concat(rest, "\1") .. "\1IDAT\0" .. raw
-end
-
--- Whether two copies of one logical generated path carry the same content:
--- exact bytes, or PNG files that render the same pixels.
----@param path string logical path, used only to decide the comparison
+-- Generated rasters are canonical bytes, so shared content reconciles by
+-- exact logical identity only.
+---@param _ string logical path
 ---@param first love.Data
 ---@param second love.Data
 ---@return boolean
-function PreparedArtifact.equalContent(path, first, second)
+function PreparedArtifact.equalContent(_, first, second)
   if type(first) ~= "userdata" or type(second) ~= "userdata" then
     return false
   end
   ---@cast first love.Data
   ---@cast second love.Data
-  local firstBytes, secondBytes = first:getString(), second:getString()
-  if firstBytes == secondBytes then
-    return true
-  end
-  if not path:lower():match("%.png$") then
-    return false
-  end
-  local firstIdentity, secondIdentity = pngLogicalIdentity(firstBytes), pngLogicalIdentity(secondBytes)
-  return firstIdentity ~= nil and firstIdentity == secondIdentity
+  return first:getString() == second:getString()
 end
 
 ---@param result table<string, unknown>|nil
@@ -556,7 +405,6 @@ function PreparedArtifact:finishSuccess(result)
   assert(self._status == "open", "prepared artifact is already finalized")
   assert(result == nil or type(result) == "table", "prepared artifact result must be a table")
   local marker = result and result.marker
-  self:_assertDeferredImagesStaged()
   local sealed = self:_seal(marker)
   self._status = "sealed"
   return sealed
@@ -572,8 +420,6 @@ function PreparedArtifact:finishFailure(failure, traceback)
     errorRecord.traceback = traceback
   end
   self._entries = {}
-  self._deferredImages = {}
-  self._deferredOrder = {}
   self._status = "failed"
   return errorRecord
 end
@@ -581,8 +427,6 @@ end
 function PreparedArtifact:abort()
   assert(self._status == "open", "only an open artifact can be aborted")
   self._entries = {}
-  self._deferredImages = {}
-  self._deferredOrder = {}
   self._status = "aborted"
   return true
 end
@@ -596,25 +440,6 @@ end
 function PreparedArtifact:sealed()
   assert(self._sealed ~= nil, "prepared artifact has not been sealed")
   return self._sealed
-end
-
--- The open output map and ownership declarations, published by reference so a
--- deferred PNG continuation can resume the same artifact from its packet.
----@return { ownedRoots: string[], sharedPaths: string[], entries: PreparedArtifact.Entry[] }
-function PreparedArtifact:captureOutput()
-  assert(self._status == "open", "prepared artifact is already finalized")
-  local entries = {}
-  for path, data in pairs(self._entries) do
-    entries[#entries + 1] = { path = path, data = data, size = data:getSize() }
-  end
-  table.sort(entries, function(left, right)
-    return left.path < right.path
-  end)
-  return {
-    ownedRoots = sortedKeys(self._ownedRoots),
-    sharedPaths = sortedKeys(self._sharedFiles),
-    entries = entries,
-  }
 end
 
 return PreparedArtifact

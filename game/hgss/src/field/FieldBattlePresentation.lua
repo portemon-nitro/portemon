@@ -7,6 +7,7 @@
 -- and the blackout flow owns defeat recovery. Draw calls are read-only;
 -- the fixed clock is the only thing that advances presentation.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local AudioCache = require("libs.assets.src.audio.AudioCache")
 local BattleAudio = require("libs.hgss.src.audio.BattleAudio")
@@ -1308,8 +1309,7 @@ end
 ---@return string? terminal failure naming the key and path, nil on success
 local function uploadStaged(graphics, key, path, bytes)
   local ok, imageOrErr = pcall(function()
-    local pixels = love.image.newImageData(love.filesystem.newFileData(bytes, path))
-    local uploaded = graphics.newImage(pixels)
+    local uploaded = ImageDerivative.imageFromBytes(bytes, path, graphics)
     assert(uploaded ~= nil, "the graphics driver handed out no image")
     uploaded:setFilter("nearest", "nearest")
     return uploaded
@@ -1508,6 +1508,7 @@ local function uploadPortraitCell(graphics, envelope, selector)
       entry = entries[selector]
     end
   end
+  local page, frames
   local ok, handleOrErr = pcall(function()
     assert(graphics ~= nil, "portrait upload stages through its host graphics namespace")
     assert(type(graphics.newImage) == "function", "portrait upload needs host image construction")
@@ -1518,21 +1519,42 @@ local function uploadPortraitCell(graphics, envelope, selector)
     pagePath = path
     local bytes = cacheFs:read(path)
     assert(type(bytes) == "string", "the staged portrait page is not staged: " .. tostring(path))
-    local page = love.image.newImageData(love.filesystem.newFileData(bytes, path))
-    local frames = {}
+    page = ImageDerivative.imageDataFromBytes(bytes, path)
+    frames = {}
     for index, frame in ipairs(entry.frames) do
       local cropped = love.image.newImageData(frame.width, frame.height)
-      cropped:paste(page, 0, 0, frame.x, frame.y, frame.width, frame.height)
-      local uploaded = graphics.newImage(cropped)
+      local pasted, pasteError = pcall(cropped.paste, cropped, page, 0, 0, frame.x, frame.y, frame.width, frame.height)
+      if not pasted then
+        cropped:release()
+        error(pasteError, 0)
+      end
+      local uploaded
+      local cropOk, cropResult = pcall(graphics.newImage, cropped)
+      cropped:release()
+      if not cropOk then
+        error(cropResult, 0)
+      end
+      uploaded = cropResult
       assert(uploaded ~= nil, "the graphics driver handed out no portrait frame image")
       uploaded:setFilter("nearest", "nearest")
       frames[index] = uploaded
     end
     return { frames = frames }
   end)
+  if page then
+    page:release()
+  end
+  if not ok then
+    for _, uploaded in ipairs(frames or {}) do
+      uploaded:release()
+    end
+  end
   if ok and handleOrErr ~= nil then
     local source, sourceCause = portraitCpuSource(envelope, selector)
     if source == nil then
+      for _, uploaded in ipairs(handleOrErr.frames) do
+        uploaded:release()
+      end
       return nil, tostring(sourceCause)
     end
     handleOrErr.source = source
@@ -1639,6 +1661,7 @@ local function borrowPortraitCell(envelope, graphics, key, selector)
   -- exact CPU source beside its frames for native copy operations.
   local source, sourceCause = portraitCpuSource(envelope, selector)
   if source == nil then
+    pool:release(lease)
     return nil,
       "battle image mon:" .. tostring(selector) .. " " .. tostring(pagePath) .. " upload failed: " .. tostring(
         sourceCause
@@ -2481,7 +2504,7 @@ function FieldBattlePresentation:_preparationServices()
       return nil, "battle scene BG3 payload is not staged: " .. tostring(sceneKey)
     end
     -- Only the BG3 inputs the rasterizer actually consumes are read
-    -- here; staged texture PNGs prove themselves through the shared
+    -- here; staged G4IM textures prove themselves through the shared
     -- image owner below, never through an existence census.
     local requestedBase, baseRequest = pcall(requestBattleSource, envelope, layer.baseCharacters.path)
     if not requestedBase then

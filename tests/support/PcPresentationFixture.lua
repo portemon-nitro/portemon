@@ -5,7 +5,7 @@ local PcCache = require("libs.assets.src.PcCache")
 
 local function visual(role)
   return {
-    image = "assets/generated/pc/test-" .. role .. ".png",
+    image = "assets/generated/pc/test-" .. role .. ".g4im",
     width = 256,
     height = 192,
     anchorX = 0,
@@ -15,7 +15,7 @@ end
 
 local function writeVisual(role, width, height)
   return {
-    image = "assets/generated/pc/test-" .. role .. ".png",
+    image = "assets/generated/pc/test-" .. role .. ".g4im",
     width = width,
     height = height,
     anchorX = 0,
@@ -60,7 +60,7 @@ end
 function PcPresentationFixture.manifest()
   local function sourceVisualAt(role, width, height, anchorX, anchorY)
     return {
-      image = "assets/generated/pc/test-" .. role .. ".png",
+      image = "assets/generated/pc/test-" .. role .. ".g4im",
       width = width,
       height = height,
       anchorX = anchorX,
@@ -168,7 +168,7 @@ function PcPresentationFixture.manifest()
     photoAnimations[animationId] = {
       frames = {
         {
-          image = "assets/generated/pc/photo-animation.png",
+          image = "assets/generated/pc/photo-animation.g4im",
           width = 8,
           height = 8,
           anchorX = 0,
@@ -186,7 +186,7 @@ function PcPresentationFixture.manifest()
     mailboxAnimations[animationId] = {
       frames = {
         {
-          image = "assets/generated/pc/test-mailbox-animation-" .. animationId .. ".png",
+          image = "assets/generated/pc/test-mailbox-animation-" .. animationId .. ".g4im",
           width = 16,
           height = 16,
           anchorX = 0,
@@ -228,7 +228,7 @@ function PcPresentationFixture.manifest()
             loop = true,
             frames = {
               {
-                image = "assets/generated/pc/test-cursor-browse-0.png",
+                image = "assets/generated/pc/test-cursor-browse-0.g4im",
                 width = 20,
                 height = 20,
                 anchorX = 0,
@@ -236,7 +236,7 @@ function PcPresentationFixture.manifest()
                 duration = 20,
               },
               {
-                image = "assets/generated/pc/test-cursor-browse-1.png",
+                image = "assets/generated/pc/test-cursor-browse-1.g4im",
                 width = 20,
                 height = 20,
                 anchorX = 1,
@@ -249,7 +249,7 @@ function PcPresentationFixture.manifest()
             loop = true,
             frames = {
               {
-                image = "assets/generated/pc/test-cursor-menu-0.png",
+                image = "assets/generated/pc/test-cursor-menu-0.g4im",
                 width = 20,
                 height = 20,
                 anchorX = 0,
@@ -257,7 +257,7 @@ function PcPresentationFixture.manifest()
                 duration = 20,
               },
               {
-                image = "assets/generated/pc/test-cursor-menu-1.png",
+                image = "assets/generated/pc/test-cursor-menu-1.g4im",
                 width = 20,
                 height = 20,
                 anchorX = 1,
@@ -270,7 +270,7 @@ function PcPresentationFixture.manifest()
             loop = true,
             frames = {
               {
-                image = "assets/generated/pc/test-cursor-carry.png",
+                image = "assets/generated/pc/test-cursor-carry.g4im",
                 width = 20,
                 height = 20,
                 anchorX = 0,

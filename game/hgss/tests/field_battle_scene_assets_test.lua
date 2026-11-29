@@ -86,8 +86,8 @@ local function graphicsManifest()
           y = 0,
           width = 8,
           height = 8,
-          empty = buttonPath .. ".empty.png",
-          types = { NORMAL = { normal = buttonPath .. ".normal.png", pressed = buttonPath .. ".pressed.png" } },
+          empty = buttonPath .. ".empty.g4im",
+          types = { NORMAL = { normal = buttonPath .. ".normal.g4im", pressed = buttonPath .. ".pressed.g4im" } },
           sourceIndices = {
             empty = {
               path = buttonPath .. ".empty.source-index.rgba8",
@@ -120,7 +120,7 @@ local function graphicsManifest()
     end
     return { image = path, screens = { screen } }
   end
-  local path = "assets/generated/battle/synthetic.png"
+  local path = "assets/generated/battle/synthetic.g4im"
   return {
     verified = true,
     pictures = { shadow = art(path) },
@@ -721,7 +721,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
   local frontFrame = {
     sourceFrame = 0,
     drawableKey = "trainer:front:CASTLE_VALET",
-    image = "trainer/front-castle.png",
+    image = "trainer/front-castle.g4im",
     sourceIndices = {
       format = "source-index-rgba8",
       plane = "mainObj",
@@ -738,7 +738,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
   local backFrame = {
     sourceFrame = 0,
     drawableKey = "trainer:back:PKMN_TRAINER_ETHAN",
-    image = "trainer/back-ethan.png",
+    image = "trainer/back-ethan.g4im",
     sourceIndices = {
       format = "source-index-rgba8",
       plane = "mainObj",
@@ -760,8 +760,8 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
   for index = 1, 32 do
     castleWords[index] = index - 1
   end
-  local frontImage = "assets/generated/battle/trainer-pictures/front-CASTLE_VALET.png"
-  local backImage = "assets/generated/battle/trainer-pictures/back-PKMN_TRAINER_ETHAN.png"
+  local frontImage = "assets/generated/battle/trainer-pictures/front-CASTLE_VALET.g4im"
+  local backImage = "assets/generated/battle/trainer-pictures/back-PKMN_TRAINER_ETHAN.g4im"
   frontFrame.image = frontImage
   frontFrame.rasterOffset = { x = 0, y = 0 }
   frontFrame.durationTicks = 1
@@ -828,7 +828,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
       frames = {
         {
           drawableKey = "battle-ball:POKE:0",
-          image = "assets/generated/battle/balls/POKE.png",
+          image = "assets/generated/battle/balls/POKE.g4im",
           width = 1,
           height = 1,
           sourceIndices = {
@@ -851,7 +851,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
         frames = {
           {
             drawableKey = "battle-ball-open:POKE:0",
-            image = "assets/generated/battle/balls/POKE-open-0.png",
+            image = "assets/generated/battle/balls/POKE-open-0.g4im",
             width = 1,
             height = 1,
             durationTicks = 10,
@@ -877,7 +877,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
       frames = {
         {
           drawableKey = "battle-ball:GREAT_BALL:0",
-          image = "assets/generated/battle/balls/GREAT_BALL.png",
+          image = "assets/generated/battle/balls/GREAT_BALL.g4im",
           width = 1,
           height = 1,
           sourceIndices = {
@@ -900,7 +900,7 @@ function T.trainer_map_uses_context_selected_physical_palette_layout()
         frames = {
           {
             drawableKey = "battle-ball-open:GREAT_BALL:0",
-            image = "assets/generated/battle/balls/GREAT_BALL-open-0.png",
+            image = "assets/generated/battle/balls/GREAT_BALL-open-0.g4im",
             width = 1,
             height = 1,
             durationTicks = 10,
@@ -2045,7 +2045,7 @@ function T.launch_and_idle_replacement_keep_a_single_scene_group()
     for _, path in ipairs(sceneArtPaths(recordA)) do
       pool.readyPaths[path] = true
     end
-    pool.readyPaths["assets/generated/battle/synthetic.png"] = true
+    pool.readyPaths["assets/generated/battle/synthetic.g4im"] = true
     driveWarmup(envelope, SCENE_KEY, 1, 128)
     Assert.deepEqual(
       pinnedSceneKeys(envelope),
@@ -2118,7 +2118,7 @@ function T.launch_and_idle_replacement_keep_a_single_scene_group()
       "further warmup acquires no new leases for the retired prediction"
     )
     for _, entry in ipairs(pool.acquired) do
-      if entry.path == "assets/generated/battle/synthetic.png" then
+      if entry.path == "assets/generated/battle/synthetic.g4im" then
         Assert.equal(releaseCount(pool, entry.lease), 0, "fixed art is never retired as scene-specific art")
       end
     end
@@ -2216,7 +2216,7 @@ function T.replacement_prediction_validates_once_and_keeps_predecessor_until_com
   for _, path in ipairs(sceneArtPaths(recordA)) do
     pool.readyPaths[path] = true
   end
-  pool.readyPaths["assets/generated/battle/synthetic.png"] = true
+  pool.readyPaths["assets/generated/battle/synthetic.g4im"] = true
   driveWarmup(envelope, SCENE_KEY, 1, 128)
   Assert.notNil(
     envelope:_preparationServices().drawable("scene:" .. SCENE_KEY),
@@ -3110,7 +3110,7 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
   local manifest = graphicsManifest()
   manifest.catalogIdentity = "synthetic-catalog"
   local trainerEntry = {
-    image = "trainer/modded-front.png",
+    image = "trainer/modded-front.g4im",
     paletteSource = { words = { 0, 1, 2, 3 } },
     animation = {
       sourceSequence = 0,
@@ -3124,7 +3124,7 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
             {
               sourceFrame = 0,
               drawableKey = "trainer:front:MODDED",
-              image = "trainer/modded-front.png",
+              image = "trainer/modded-front.g4im",
               rasterOffset = { x = 0, y = 0 },
               durationTicks = 1,
               userAttr = 0,
@@ -3140,7 +3140,7 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
     frames = {
       {
         drawableKey = "battle-ball:MODDED:0",
-        image = "balls/modded.png",
+        image = "balls/modded.g4im",
       },
     },
     opening = {
@@ -3149,7 +3149,7 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
       frames = {
         {
           drawableKey = "battle-ball-open:MODDED:0",
-          image = "balls/modded-open.png",
+          image = "balls/modded-open.g4im",
           durationTicks = 10,
         },
       },
@@ -3482,7 +3482,7 @@ function T.pending_scene_still_enrolls_known_party_layers()
   end
   local envelope = warmEnvelope(dualSceneCacheFs(record, nil), pool, nearHost({}, true))
   envelope._manifest.party = {
-    pages = { { key = "party:page/mon-menu", layers = { { image = "party-a.png" }, { image = "party-b.png" } } } },
+    pages = { { key = "party:page/mon-menu", layers = { { image = "party-a.g4im" }, { image = "party-b.g4im" } } } },
   }
   local ready, failure = envelope._services.prepare({
     launchId = "pending-scene-enrollment",
@@ -3497,7 +3497,7 @@ function T.pending_scene_still_enrolls_known_party_layers()
   Assert.equal(ready, false, "the scene art still decodes")
   Assert.isNil(failure, "waiting carries no failure")
   Assert.isTrue(
-    requested["party-a.png"] and requested["party-b.png"],
+    requested["party-a.g4im"] and requested["party-b.g4im"],
     "the known party layers enroll while the scene waits"
   )
   envelope:dispose()
@@ -3678,7 +3678,7 @@ function T.party_page_composite_returns_each_layer_borrow_exactly_once()
     local pool = pagePool(statusByPath)
     local envelope = newEnvelope(stagedCacheFs(sceneRecord(SCENE_KEY)), pool)
     envelope._manifest.party = {
-      pages = { { key = pageKey, layers = { { image = "party-a.png" }, { image = "party-b.png" } } } },
+      pages = { { key = pageKey, layers = { { image = "party-a.g4im" }, { image = "party-b.g4im" } } } },
     }
     return envelope, envelope:_preparationServices(), pool
   end
@@ -3691,13 +3691,13 @@ function T.party_page_composite_returns_each_layer_borrow_exactly_once()
     end
   end
 
-  local status = { ["party-a.png"] = "ready", ["party-b.png"] = "pending" }
+  local status = { ["party-a.g4im"] = "ready", ["party-b.g4im"] = "pending" }
   local envelope, services, pool = pageEnvelope(status)
   for _ = 1, 4 do
     Assert.isNil(services.drawable(pageKey), "a pending second layer keeps the page pending")
   end
   Assert.equal(#pool.acquired, 1, "retries resume the ready first layer instead of borrowing it again")
-  status["party-b.png"] = "ready"
+  status["party-b.g4im"] = "ready"
   Assert.notNil(services.drawable(pageKey), "both ready layers publish the page")
   Assert.equal(#pool.acquired, 2, "each layer is borrowed once")
   services.release(pageKey)
@@ -3705,7 +3705,7 @@ function T.party_page_composite_returns_each_layer_borrow_exactly_once()
   envelope:dispose()
   Assert.equal(#pool.released, 2, "disposal returns nothing twice")
 
-  local failingStatus = { ["party-a.png"] = "ready", ["party-b.png"] = "failed" }
+  local failingStatus = { ["party-a.g4im"] = "ready", ["party-b.g4im"] = "failed" }
   local failEnvelope, failServices, failPool = pageEnvelope(failingStatus)
   local page, failure = failServices.drawable(pageKey)
   Assert.isNil(page, "a failed second layer never publishes the page")
@@ -3714,7 +3714,7 @@ function T.party_page_composite_returns_each_layer_borrow_exactly_once()
   failEnvelope:dispose()
   Assert.equal(#failPool.released, 1, "disposal returns nothing twice")
 
-  local dropStatus = { ["party-a.png"] = "ready", ["party-b.png"] = "pending" }
+  local dropStatus = { ["party-a.g4im"] = "ready", ["party-b.g4im"] = "pending" }
   local dropEnvelope, dropServices, dropPool = pageEnvelope(dropStatus)
   Assert.isNil(dropServices.drawable(pageKey), "the page pends on its second layer")
   dropEnvelope:_dropLaunch()

@@ -44,7 +44,6 @@ local PcSources = require("romdump.src.config.PcSources")
 local NB = require("tests.support.NitroBuilder")
 local NsbmdFixture = require("tests.support.NsbmdFixture")
 local NativeTextureBank = require("libs.assets.src.model.NativeTextureBank")
-local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
 
 local StarterLab = require("romdump.src.catalog.hgss.starter_lab")
 local TF = require("tests.support.TextureFixtures")
@@ -265,24 +264,18 @@ local function textureRgba(selector, textures)
   end
   local key = assert(tostring(selector.file):match("([^/]+)%.g4tx$"), "selector names a texture bank")
   local bank = assert(NativeTextureBank.read(assert(textures[key], "no compiled texture bank for " .. selector.file)))
-  local texture = assert(bank:texture(selector.textureName))
-  local palette = selector.paletteName and assert(bank:palette(selector.paletteName)) or nil
-  local opts = {
-    format = texture.formatRaw,
-    width = texture.width,
-    height = texture.height,
-    color0Transparent = texture.color0Transparent,
-    texel = texture.texels,
-    palette = palette and palette.data or "",
-  }
-  if texture.indexData then
-    opts.indexData = texture.indexData
+  Assert.equal(bank.textureName, selector.textureName, "resolved pair keeps its texture selector")
+  Assert.equal(bank.paletteName, selector.paletteName, "resolved pair keeps its palette selector")
+  local raster = bank.raster
+  if raster.representation == "rgba8" then
+    return raster.indexData
   end
-  local rgba = love.data.newByteData(texture.width * texture.height * 4)
-  TextureDecoder.decodeInto(opts, rgba:getFFIPointer(), rgba:getSize(), TextureDecoder.newScratch(), {
-    name = texture.name,
-  })
-  return rgba:getString()
+  local out = {}
+  for offset = 1, #raster.indexData do
+    local slot = raster.indexData:byte(offset)
+    out[#out + 1] = raster.paletteData:sub(slot * 4 + 1, slot * 4 + 4)
+  end
+  return table.concat(out)
 end
 
 -- ---- neighbour-ring fixtures ----

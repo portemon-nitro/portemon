@@ -6,7 +6,7 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local DisplayContext = require("libs.ui.src.DisplayContext")
@@ -5645,16 +5645,16 @@ end
 function T.editor_generated_images_use_borrowed_classified_images_and_free_on_exit(scope)
   local visualSets = {
     {
-      incNormal = "assets/generated/editor-staging/set-a/inc-normal.png",
-      incPressed = "assets/generated/editor-staging/set-a/inc-pressed.png",
-      decNormal = "assets/generated/editor-staging/set-a/dec-normal.png",
-      decPressed = "assets/generated/editor-staging/set-a/dec-pressed.png",
+      incNormal = "assets/generated/editor-staging/set-a/inc-normal.g4im",
+      incPressed = "assets/generated/editor-staging/set-a/inc-pressed.g4im",
+      decNormal = "assets/generated/editor-staging/set-a/dec-normal.g4im",
+      decPressed = "assets/generated/editor-staging/set-a/dec-pressed.g4im",
     },
     {
-      incNormal = "assets/generated/editor-staging/set-b/inc-normal.png",
-      incPressed = "assets/generated/editor-staging/set-b/inc-pressed.png",
-      decNormal = "assets/generated/editor-staging/set-b/dec-normal.png",
-      decPressed = "assets/generated/editor-staging/set-b/dec-pressed.png",
+      incNormal = "assets/generated/editor-staging/set-b/inc-normal.g4im",
+      incPressed = "assets/generated/editor-staging/set-b/inc-pressed.g4im",
+      decNormal = "assets/generated/editor-staging/set-b/dec-normal.g4im",
+      decPressed = "assets/generated/editor-staging/set-b/dec-pressed.g4im",
     },
   }
   -- The editor draws from the selected epoch's resident generated view, so
@@ -5669,14 +5669,16 @@ function T.editor_generated_images_use_borrowed_classified_images_and_free_on_ex
     for _, path in pairs(set) do
       seed = seed + 17
       local pixel = string.char(seed % 256, (seed + 60) % 256, (seed + 120) % 256, 255)
-      local png = PngWriter.encode(8, 8, string.rep(pixel, 8 * 8))
-      entries[#entries + 1] = {
-        path = path,
-        data = assert(love.data.newByteData(png)),
-        size = #png,
-        sourceId = sourceId,
-        contentId = "editor-staging-convergence-probe\0" .. path,
-      }
+      local raster = RasterEncoder.encode(8, 8, string.rep(pixel, 8 * 8))
+      local logicalData = assert(love.data.newByteData(raster))
+      local entry = ResidentCache.pack(logicalData, path)
+      if entry.body ~= logicalData then
+        logicalData:release()
+      end
+      entry.path = path
+      entry.sourceId = sourceId
+      entry.contentId = "editor-staging-convergence-probe\0" .. path
+      entries[#entries + 1] = entry
     end
   end
   store:commit(store:prepare(entries))
@@ -5768,6 +5770,9 @@ function T.editor_generated_images_use_borrowed_classified_images_and_free_on_ex
   end)
   local disposeOk, disposeErr = pcall(pool.dispose, pool)
   local removeOk, removeErr = pcall(store.close, store)
+  for _, entry in ipairs(entries) do
+    entry.body:release()
+  end
   if not ok then
     error(err, 0)
   end

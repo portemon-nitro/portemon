@@ -502,9 +502,9 @@ local function checkEncounterParticles(sets, sceneKey, context)
         .. setIndex
         .. "-"
         .. texture.id
-        .. ".png"
+        .. ".g4im"
       if texture.image ~= expected then
-        fail(CODE_SCENE, textureField .. ".image must be the staged particle texture PNG of its scene", context)
+        fail(CODE_SCENE, textureField .. ".image must be the staged particle texture raster of its scene", context)
       end
       byId[texture.id] = texture
     end

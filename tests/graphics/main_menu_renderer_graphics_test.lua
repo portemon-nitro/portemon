@@ -55,7 +55,7 @@ local INTRO_WIDGETS = {
 local function introManifest()
   local widgets = {}
   for _, id in ipairs(INTRO_WIDGETS) do
-    local path = "assets/generated/intro/" .. id .. ".png"
+    local path = "assets/generated/intro/" .. id .. ".g4im"
     widgets[id] = {
       image = path,
       width = 32,
@@ -103,7 +103,7 @@ local function introManifest()
     variant = "heartgold",
     sourceReference = { width = 256, height = 192 },
     background = {
-      image = "assets/generated/intro/background.png",
+      image = "assets/generated/intro/background.g4im",
       width = 1,
       height = 192,
       sampling = "linear",

@@ -8,7 +8,7 @@
 local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local Contract = require("libs.assets.src.DerivedAssetContract")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local DisplayContext = require("libs.ui.src.DisplayContext")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local RomImporter = require("romdump.src.source.RomImporter")
@@ -452,7 +452,7 @@ local COMPOSITE_GENERATION = "composite-graphics-generation"
 ---@param b integer
 ---@return string png bytes of one solid opaque image
 local function solidPng(width, height, r, g, b)
-  return PngWriter.encode(width, height, string.rep(string.char(r, g, b, 255), width * height))
+  return RasterEncoder.encode(width, height, string.rep(string.char(r, g, b, 255), width * height))
 end
 
 ---@param sceneNumber integer retail scene position
@@ -596,7 +596,7 @@ local function fillerEmitter(id, group, root)
     polygonRotationAxis = "y",
     polygonPlane = "xy",
     texture = id,
-    textureImage = root .. "particles/texture" .. id .. ".png",
+    textureImage = root .. "particles/texture" .. id .. ".g4im",
     animations = {},
     child = nil,
     fields = {},
@@ -618,7 +618,7 @@ local function fillerScene(sceneNumber)
         format = 1,
         width = 16,
         height = 16,
-        image = root .. "particles/texture" .. id .. ".png",
+        image = root .. "particles/texture" .. id .. ".g4im",
         sourceHash = string.rep("d", 40),
       }
     end
@@ -635,8 +635,8 @@ local function fillerScene(sceneNumber)
   end
   return compositeScene(
     sceneNumber,
-    { compositeLayer(0, root .. "layers/fill-upper.png", 256, 192) },
-    { compositeLayer(0, root .. "layers/fill-lower.png", 256, 192) },
+    { compositeLayer(0, root .. "layers/fill-upper.g4im", 256, 192) },
+    { compositeLayer(0, root .. "layers/fill-lower.g4im", 256, 192) },
     {},
     { emitters = emitters, textures = textures },
     { { id = "fill", events = eventIndexes, ["until"] = { kind = "duration", ticks = 10 } } },
@@ -764,10 +764,10 @@ end
 
 local function composite_layers_pan_independently_with_true_blending(scope)
   local root = sceneArtRoot(1)
-  local bottomImage = root .. "layers/sky-bottom.png"
-  local middleImage = root .. "layers/sky-middle.png"
-  local topImage = root .. "layers/sky-top.png"
-  local groundImage = root .. "layers/ground.png"
+  local bottomImage = root .. "layers/sky-bottom.g4im"
+  local middleImage = root .. "layers/sky-middle.g4im"
+  local topImage = root .. "layers/sky-top.g4im"
+  local groundImage = root .. "layers/ground.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   -- Back-to-front band order is authored priority, not slot order: the
   -- fullscreen bottom paints first (priority 2) so the panned middle and
@@ -903,7 +903,7 @@ local function quadrantPng(size, topLeft, topRight, bottomLeft, bottomRight)
     end
     rows[#rows + 1] = table.concat(cells)
   end
-  return PngWriter.encode(size, size, table.concat(rows))
+  return RasterEncoder.encode(size, size, table.concat(rows))
 end
 
 ---@param width integer chart width in pixels
@@ -922,13 +922,13 @@ local function halvesPng(width, height, left, right)
     end
     rows[#rows + 1] = table.concat(cells)
   end
-  return PngWriter.encode(width, height, table.concat(rows))
+  return RasterEncoder.encode(width, height, table.concat(rows))
 end
 
 local function native_viewports_wrap_across_source_extents(scope)
   local root = sceneArtRoot(1)
-  local baseImage = root .. "layers/chart-base.png"
-  local groundImage = root .. "layers/chart-ground.png"
+  local baseImage = root .. "layers/chart-base.g4im"
+  local groundImage = root .. "layers/chart-ground.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local art = {
     [baseImage] = quadrantPng(512, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 0 }),
@@ -1000,9 +1000,9 @@ end
 
 local function swapped_viewports_follow_the_active_image_extents(scope)
   local root = sceneArtRoot(1)
-  local baseImage = root .. "layers/swap-base.png"
-  local altImage = root .. "layers/swap-alt.png"
-  local groundImage = root .. "layers/swap-ground.png"
+  local baseImage = root .. "layers/swap-base.g4im"
+  local altImage = root .. "layers/swap-alt.g4im"
+  local groundImage = root .. "layers/swap-ground.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local art = {
     [baseImage] = solidPng(512, 512, 255, 0, 0),
@@ -1086,8 +1086,8 @@ end
 ---@return table strict synthetic opening-scene manifest
 local function fillerRomScene(versionId, generationId, sceneNumber, art)
   local root = sceneArtRoot(sceneNumber)
-  local upperImage = root .. "layers/fill-upper.png"
-  local lowerImage = root .. "layers/fill-lower.png"
+  local upperImage = root .. "layers/fill-upper.g4im"
+  local lowerImage = root .. "layers/fill-lower.g4im"
   art[upperImage] = solidPng(256, 192, 64, 64, 64)
   art[lowerImage] = solidPng(256, 192, 64, 64, 64)
   -- The fourth scene always carries its nine staged starter emitters, so
@@ -1097,7 +1097,7 @@ local function fillerRomScene(versionId, generationId, sceneNumber, art)
   if sceneNumber == 4 then
     for id = 0, 8 do
       local group = id < 3 and "water" or (id < 6 and "fire" or "grass")
-      local textureImage = root .. "particles/texture" .. id .. ".png"
+      local textureImage = root .. "particles/texture" .. id .. ".g4im"
       emitters[#emitters + 1] = fillerEmitter(id, group, root)
       textures[#textures + 1] = {
         id = id,
@@ -1197,9 +1197,9 @@ end
 
 local function authored_sprites_stay_on_their_engine_with_frame_offsets(scope)
   local root = sceneArtRoot(1)
-  local stageImage = root .. "layers/stage.png"
-  local pitImage = root .. "layers/pit.png"
-  local clipId = root .. "sprites/hero.g4sprite"
+  local stageImage = root .. "layers/stage.g4im"
+  local pitImage = root .. "layers/pit.g4im"
+  local clipId = root .. "sprites/hero.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local scenes, cacheFs = compositePack(
     compositeScene(
@@ -1269,8 +1269,8 @@ end
 
 local function step_relative_fades_composite_on_the_gpu(scope)
   local root = sceneArtRoot(1)
-  local sunriseImage = root .. "layers/sunrise.png"
-  local groundImage = root .. "layers/ground.png"
+  local sunriseImage = root .. "layers/sunrise.g4im"
+  local groundImage = root .. "layers/ground.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local steps = {
     { id = "setup", events = { 1, 2 }, ["until"] = { kind = "duration", ticks = 30 } },
@@ -1658,9 +1658,13 @@ local function assertGpuCleanAfterTownFailure(scope, movie, width, height, basel
   if movie ~= nil then
     movie:dispose()
   end
+  collectgarbage("collect")
   local afterFailure = love.graphics.getStats()
-  Assert.equal(afterFailure.images, baseline.images, "a failed town acquisition releases its staged images")
-  Assert.equal(afterFailure.canvases, baseline.canvases, "a failed town acquisition leaves no canvas behind")
+  -- Unrelated idle host images may be finalized during this deliberately
+  -- failing journey; the ownership contract is that this movie leaves no new
+  -- image or canvas behind, not that global host counts never decrease.
+  Assert.isTrue(afterFailure.images <= baseline.images, "a failed town acquisition releases its staged images")
+  Assert.isTrue(afterFailure.canvases <= baseline.canvases, "a failed town acquisition leaves no canvas behind")
 end
 
 ---@param models table[] compiled town model records in play order
@@ -1692,6 +1696,7 @@ end
 
 local function soulsilver_town_texture_failure_aborts_with_a_typed_error(scope, context)
   local versionId = selectedVersionId(context)
+  collectgarbage("collect")
   local baseline = love.graphics.getStats()
   local baseFs = GeneratedCacheFixture.reader(versionId)
   local scenes = loadScenes(versionId)
@@ -1741,6 +1746,7 @@ end
 
 local function soulsilver_town_clip_failure_aborts_with_a_typed_error(scope, context)
   local versionId = selectedVersionId(context)
+  collectgarbage("collect")
   local baseline = love.graphics.getStats()
   local scenes = loadScenes(versionId)
   local third = {}
@@ -1774,6 +1780,7 @@ end
 
 local function soulsilver_town_model_failure_aborts_with_a_typed_error(scope, context)
   local versionId = selectedVersionId(context)
+  collectgarbage("collect")
   local baseline = love.graphics.getStats()
   local scenes = loadScenes(versionId)
   local third = {}
@@ -2090,8 +2097,8 @@ end
 ---@return table scene manifest, table<string, string> staged art
 local function singleBeatScene()
   local root = sceneArtRoot(1)
-  local upperImage = root .. "layers/solid-upper.png"
-  local lowerImage = root .. "layers/solid-lower.png"
+  local upperImage = root .. "layers/solid-upper.g4im"
+  local lowerImage = root .. "layers/solid-lower.g4im"
   local scene = compositeScene(
     1,
     { compositeLayer(0, upperImage, 256, 192) },
@@ -2119,9 +2126,9 @@ end
 ---@return table scene manifest, table<string, string> staged art
 local function pairedFlipScene()
   local root = sceneArtRoot(4)
-  local upperImage = root .. "layers/pair-upper.png"
-  local lowerImage = root .. "layers/pair-lower.png"
-  local clipId = root .. "sprites/hero.g4sprite"
+  local upperImage = root .. "layers/pair-upper.g4im"
+  local lowerImage = root .. "layers/pair-lower.g4im"
+  local clipId = root .. "sprites/hero.g4im"
   local emitters = {}
   local textures = {}
   for id = 0, 8 do
@@ -2132,7 +2139,7 @@ local function pairedFlipScene()
       format = 1,
       width = 16,
       height = 16,
-      image = root .. "particles/texture" .. id .. ".png",
+      image = root .. "particles/texture" .. id .. ".g4im",
       sourceHash = string.rep("d", 40),
     }
   end
@@ -2410,7 +2417,7 @@ end
 
 local function construction_fails_before_the_first_frame_unless_all_five_scenes_acquire(scope)
   local gray16 = solidPng(16, 16, 128, 128, 128)
-  local poisoned = sceneArtRoot(5) .. "layers/fill-lower.png"
+  local poisoned = sceneArtRoot(5) .. "layers/fill-lower.g4im"
   local state = { poisonedReads = 0 }
   local healthyScenes, healthyFs = customPack(fillerScene(5), 5, {}, gray16)
   local _ = healthyScenes
@@ -2576,11 +2583,11 @@ end
 
 local function synthetic_color_overlap_proves_bg_ordering(scope)
   local root = sceneArtRoot(1)
-  local frontImage = root .. "layers/front.png"
-  local middleImage = root .. "layers/middle.png"
-  local backImage = root .. "layers/back.png"
-  local hiddenImage = root .. "layers/hidden.png"
-  local groundImage = root .. "layers/ground.png"
+  local frontImage = root .. "layers/front.g4im"
+  local middleImage = root .. "layers/middle.g4im"
+  local backImage = root .. "layers/back.g4im"
+  local hiddenImage = root .. "layers/hidden.g4im"
+  local groundImage = root .. "layers/ground.g4im"
   local art = {
     [frontImage] = solidPng(256, 192, 255, 0, 0),
     [middleImage] = solidPng(256, 192, 0, 255, 0),
@@ -2619,10 +2626,10 @@ end
 
 local function synthetic_window_masks_isolate_engine_planes(scope)
   local root = sceneArtRoot(1)
-  local mainBg1 = root .. "layers/main-bg1.png"
-  local mainBg2 = root .. "layers/main-bg2.png"
-  local subBg1 = root .. "layers/sub-bg1.png"
-  local subBg2 = root .. "layers/sub-bg2.png"
+  local mainBg1 = root .. "layers/main-bg1.g4im"
+  local mainBg2 = root .. "layers/main-bg2.g4im"
+  local subBg1 = root .. "layers/sub-bg1.g4im"
+  local subBg2 = root .. "layers/sub-bg2.g4im"
   local art = {
     [mainBg1] = solidPng(256, 192, 255, 0, 0),
     [mainBg2] = solidPng(256, 192, 0, 0, 255),
@@ -2704,11 +2711,11 @@ end
 
 local function synthetic_dual_coefficients_saturate_both_weights_per_pixel(scope)
   local root = sceneArtRoot(1)
-  local frontImage = root .. "layers/dual-front.png"
-  local midImage = root .. "layers/dual-mid.png"
-  local backImage = root .. "layers/dual-back.png"
-  local grayImage = root .. "layers/dual-gray.png"
-  local probeClip = root .. "sprites/dual-probe.g4sprite"
+  local frontImage = root .. "layers/dual-front.g4im"
+  local midImage = root .. "layers/dual-mid.g4im"
+  local backImage = root .. "layers/dual-back.g4im"
+  local grayImage = root .. "layers/dual-gray.g4im"
+  local probeClip = root .. "sprites/dual-probe.g4im"
   local art = {
     [frontImage] = solidPng(256, 192, 255, 0, 0),
     [midImage] = solidPng(256, 192, 0, 255, 0),
@@ -2848,10 +2855,10 @@ end
 
 local function synthetic_masked_pairs_use_raw_under_pixels_without_cascading(scope)
   local root = sceneArtRoot(1)
-  local frontImage = root .. "layers/pair-front.png"
-  local midImage = root .. "layers/pair-mid.png"
-  local backImage = root .. "layers/pair-back.png"
-  local grayImage = root .. "layers/pair-gray.png"
+  local frontImage = root .. "layers/pair-front.g4im"
+  local midImage = root .. "layers/pair-mid.g4im"
+  local backImage = root .. "layers/pair-back.g4im"
+  local grayImage = root .. "layers/pair-gray.g4im"
   local art = {
     [frontImage] = solidPng(256, 192, 255, 0, 0),
     [midImage] = solidPng(256, 192, 0, 255, 0),
@@ -3681,8 +3688,8 @@ end
 ---@param name string staged path carried for diagnostics
 ---@return love.ImageData decoded art pixels owned by the scope
 local function decodedArt(scope, pngBytes, name)
-  local fileData = love.filesystem.newFileData(pngBytes, name)
-  return scope:own(love.image.newImageData(fileData))
+  local imageData = require("libs.hgss.src.presentation.ImageDerivative").imageDataFromBytes(pngBytes, name)
+  return scope:own(imageData)
 end
 
 -- Front-to-back visible stack with staged art for one source engine.
@@ -4904,8 +4911,8 @@ end
 -- byte-identical before and after every kind.
 local function synthetic_wipe_kinds_paint_the_source_inside_outside_masks_and_backdrops(scope)
   local root = sceneArtRoot(1)
-  local mainImage = root .. "layers/mask-main.png"
-  local subImage = root .. "layers/mask-sub.png"
+  local mainImage = root .. "layers/mask-main.g4im"
+  local subImage = root .. "layers/mask-sub.g4im"
   local art = {
     [mainImage] = solidPng(256, 192, 255, 0, 0),
     [subImage] = solidPng(256, 192, 0, 255, 0),
@@ -4999,8 +5006,8 @@ end
 -- hold instead of stacking washes.
 local function synthetic_terminal_wipe_brightness_holds_only_for_the_retail_kinds(scope)
   local root = sceneArtRoot(1)
-  local mainImage = root .. "layers/hold-main.png"
-  local subImage = root .. "layers/hold-sub.png"
+  local mainImage = root .. "layers/hold-main.g4im"
+  local subImage = root .. "layers/hold-sub.g4im"
   local art = {
     [mainImage] = solidPng(256, 192, 255, 0, 0),
     [subImage] = solidPng(256, 192, 0, 255, 0),
@@ -5091,8 +5098,8 @@ end
 -- resizes advance nothing on any stage size.
 local function synthetic_scene_five_shutter_opens_main_center_out_before_sub_bottom_up(scope)
   local root = sceneArtRoot(5)
-  local mainImage = root .. "layers/shutter-main.png"
-  local subImage = root .. "layers/shutter-sub.png"
+  local mainImage = root .. "layers/shutter-main.g4im"
+  local subImage = root .. "layers/shutter-sub.g4im"
   local art = {
     [mainImage] = solidPng(256, 192, 255, 0, 0),
     [subImage] = solidPng(256, 192, 0, 255, 0),
@@ -6050,7 +6057,7 @@ local function transparentQuadrantsPng(size, topLeft, topRight, bottomRight)
     end
     rows[#rows + 1] = table.concat(cells)
   end
-  return PngWriter.encode(size, size, table.concat(rows))
+  return RasterEncoder.encode(size, size, table.concat(rows))
 end
 
 -- Vertical bands alternating opaque color and fully transparent columns so
@@ -6070,7 +6077,7 @@ local function transparentBandsPng(width, height, color)
       end
     end
   end
-  return PngWriter.encode(width, height, table.concat(cells))
+  return RasterEncoder.encode(width, height, table.concat(cells))
 end
 
 -- Wrapped backgrounds sample the independent modulo oracle across native
@@ -6078,10 +6085,10 @@ end
 -- allocate no GPU quads on the sprite-free scene.
 local function wrapped_backgrounds_match_the_modulo_oracle_without_per_draw_quads(scope)
   local root = sceneArtRoot(1)
-  local chartImage = root .. "layers/wrap-chart.png"
-  local magentaImage = root .. "layers/wrap-magenta.png"
-  local bandsImage = root .. "layers/wrap-bands.png"
-  local deepImage = root .. "layers/wrap-deep.png"
+  local chartImage = root .. "layers/wrap-chart.g4im"
+  local magentaImage = root .. "layers/wrap-magenta.g4im"
+  local bandsImage = root .. "layers/wrap-bands.g4im"
+  local deepImage = root .. "layers/wrap-deep.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local art = {
     [chartImage] = transparentQuadrantsPng(512, { 255, 0, 0 }, { 0, 255, 0 }, { 255, 255, 0 }),
@@ -6170,11 +6177,11 @@ end
 -- window-sliced pan advances, and neither allocates GPU quads per draw.
 local function swapped_alternates_and_window_sliced_pans_keep_wrap_pixels_without_per_draw_quads(scope)
   local root = sceneArtRoot(1)
-  local chartImage = root .. "layers/slice-chart.png"
-  local bandsImage = root .. "layers/slice-bands.png"
-  local altImage = root .. "layers/slice-alt.png"
-  local groundImage = root .. "layers/slice-ground.png"
-  local probeImage = root .. "sprites/slice-probe.g4sprite"
+  local chartImage = root .. "layers/slice-chart.g4im"
+  local bandsImage = root .. "layers/slice-bands.g4im"
+  local altImage = root .. "layers/slice-alt.g4im"
+  local groundImage = root .. "layers/slice-ground.g4im"
+  local probeImage = root .. "sprites/slice-probe.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local art = {
     [chartImage] = quadrantPng(512, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 0 }),
@@ -6629,11 +6636,11 @@ end
 local function source_cases_dispatch_one_per_fixed_update(scope)
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local root1 = sceneArtRoot(1)
-  local base1 = root1 .. "layers/case-base.png"
-  local sub1 = root1 .. "layers/case-sub.png"
+  local base1 = root1 .. "layers/case-base.g4im"
+  local sub1 = root1 .. "layers/case-sub.g4im"
   local root2 = sceneArtRoot(2)
-  local base2 = root2 .. "layers/case-base.png"
-  local sub2 = root2 .. "layers/case-sub.png"
+  local base2 = root2 .. "layers/case-base.g4im"
+  local sub2 = root2 .. "layers/case-sub.g4im"
   local first = compositeScene(
     1,
     { compositeLayer(0, base1, 256, 192) },
@@ -6784,9 +6791,9 @@ end
 local function conjunctive_effect_guard_holds_mutation_until_both_effects_finish(scope)
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local root = sceneArtRoot(1)
-  local base = root .. "layers/guard-base.png"
-  local rocket = root .. "layers/guard-rocket.png"
-  local sub = root .. "layers/guard-sub.png"
+  local base = root .. "layers/guard-base.g4im"
+  local rocket = root .. "layers/guard-rocket.g4im"
+  local sub = root .. "layers/guard-sub.g4im"
   local mainLayer = compositeLayer(0, base, 256, 192)
   mainLayer.variants = { { image = rocket, width = 256, height = 192 } }
   local custom = compositeScene(1, { mainLayer }, { compositeLayer(0, sub, 256, 192) }, {}, { emitters = {} }, {
@@ -6890,8 +6897,8 @@ end
 -- boundary until an authored reset.
 local function scoped_sub_brightness_out_holds_black_while_main_stays_clear(scope)
   local root = sceneArtRoot(1)
-  local mainImage = root .. "layers/fade-main.png"
-  local subImage = root .. "layers/fade-sub.png"
+  local mainImage = root .. "layers/fade-main.g4im"
+  local subImage = root .. "layers/fade-sub.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local steps = {
     { id = "setup", events = { 1, 2 }, ["until"] = { kind = "duration", ticks = 2 } },
@@ -6971,8 +6978,8 @@ end
 -- masks rather than a uniform alpha rectangle.
 local function both_engine_line_shutters_sample_source_rows_not_uniform_alpha(scope)
   local root = sceneArtRoot(1)
-  local mainImage = root .. "layers/shutter-main.png"
-  local subImage = root .. "layers/shutter-sub.png"
+  local mainImage = root .. "layers/shutter-main.g4im"
+  local subImage = root .. "layers/shutter-sub.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local steps = {
     { id = "setup", events = { 1, 2 }, ["until"] = { kind = "duration", ticks = 1 } },
@@ -7096,8 +7103,8 @@ end
 -- lands back on the origin and later ticks hold it there.
 local function absolute_scroll_position_overwrites_and_cancels_the_running_scroll(scope)
   local root = sceneArtRoot(1)
-  local mainImage = root .. "layers/scroll-wide.png"
-  local subImage = root .. "layers/scroll-sub.png"
+  local mainImage = root .. "layers/scroll-wide.g4im"
+  local subImage = root .. "layers/scroll-sub.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local steps = {
     { id = "setup", events = { 1, 2 }, ["until"] = { kind = "duration", ticks = 1 } },
@@ -7130,7 +7137,7 @@ local function absolute_scroll_position_overwrites_and_cancels_the_running_scrol
       events
     ),
     {
-      [mainImage] = PngWriter.encode(512, 192, table.concat(rows)),
+      [mainImage] = RasterEncoder.encode(512, 192, table.concat(rows)),
       [subImage] = solidPng(256, 192, 0, 255, 0),
     },
     gray16
@@ -7164,9 +7171,9 @@ end
 -- until a later authored start runs the same clip normally.
 local function paused_sprite_clip_holds_its_first_frame_until_started(scope)
   local root = sceneArtRoot(1)
-  local stageImage = root .. "layers/stage.png"
-  local pitImage = root .. "layers/pit.png"
-  local clipId = root .. "sprites/hero.g4sprite"
+  local stageImage = root .. "layers/stage.g4im"
+  local pitImage = root .. "layers/pit.g4im"
+  local clipId = root .. "sprites/hero.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local steps = {
     { id = "setup", events = { 1, 2 }, ["until"] = { kind = "duration", ticks = 1 } },
@@ -7246,7 +7253,7 @@ local function paused_sprite_clip_holds_its_first_frame_until_started(scope)
     {
       [stageImage] = solidPng(256, 192, 255, 0, 255),
       [pitImage] = solidPng(256, 192, 0, 255, 0),
-      [clipId] = PngWriter.encode(32, 16, table.concat(clipRows)),
+      [clipId] = RasterEncoder.encode(32, 16, table.concat(clipRows)),
     },
     gray16
   )
@@ -7273,8 +7280,8 @@ end
 -- the sub engine clears only the sub hold while the main hold survives.
 local function sub_engine_neutral_resets_only_the_sub_engine(scope)
   local root = sceneArtRoot(1)
-  local mainImage = root .. "layers/top-main.png"
-  local subImage = root .. "layers/top-sub.png"
+  local mainImage = root .. "layers/top-main.g4im"
+  local subImage = root .. "layers/top-sub.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local steps = {
     { id = "setup", events = { 1, 2, 3 }, ["until"] = { kind = "duration", ticks = 2 } },
@@ -7649,10 +7656,10 @@ end
 -- with no tick run on the incoming scene: mapping and both physical
 -- holds are already staged, and the host panes already paint them.
 function EntryHolds.entry_mapping_and_physical_holds_cover_the_handoff_before_the_first_tick(scope)
-  local firstMain = sceneArtRoot(1) .. "layers/hold-main.png"
-  local firstSub = sceneArtRoot(1) .. "layers/hold-sub.png"
-  local secondMain = sceneArtRoot(2) .. "layers/hold-main.png"
-  local secondSub = sceneArtRoot(2) .. "layers/hold-sub.png"
+  local firstMain = sceneArtRoot(1) .. "layers/hold-main.g4im"
+  local firstSub = sceneArtRoot(1) .. "layers/hold-sub.g4im"
+  local secondMain = sceneArtRoot(2) .. "layers/hold-main.g4im"
+  local secondSub = sceneArtRoot(2) .. "layers/hold-sub.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local scenes, cacheFs = EntryHolds.packFive({
     EntryHolds.entryHoldScene(1, firstMain, firstSub, "lower", "neutral", "neutral"),
@@ -7696,9 +7703,9 @@ end
 -- bottom wipe begins, and only the wipe releases the hold.
 function EntryHolds.staged_sprites_stay_visible_while_the_physical_bottom_holds_black_until_its_wipe(scope)
   local root = sceneArtRoot(3)
-  local mainImage = root .. "layers/rival-main.png"
-  local subImage = root .. "layers/rival-sub.png"
-  local clipId = root .. "sprites/silver.g4sprite"
+  local mainImage = root .. "layers/rival-main.g4im"
+  local subImage = root .. "layers/rival-sub.g4im"
+  local clipId = root .. "sprites/silver.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local scene = compositeScene(
     3,
@@ -7803,8 +7810,8 @@ end
 -- authored neutral reset clears one.
 function EntryHolds.engine_holds_follow_their_engine_across_mapping_flips_and_neutral_resets(scope)
   local root = sceneArtRoot(1)
-  local mainImage = root .. "layers/pin-main.png"
-  local subImage = root .. "layers/pin-sub.png"
+  local mainImage = root .. "layers/pin-main.g4im"
+  local subImage = root .. "layers/pin-sub.g4im"
   local gray16 = solidPng(16, 16, 128, 128, 128)
   local scene = compositeScene(
     1,
@@ -7940,11 +7947,11 @@ local OcclusionCases = {}
 ---@param withBlend boolean true adds an active alpha program around the same planes
 function OcclusionCases.scene(withBlend)
   local root = sceneArtRoot(2)
-  local backImage = root .. "layers/occlusion-back.png"
-  local frontImage = root .. "layers/occlusion-front.png"
-  local groundImage = root .. "layers/occlusion-ground.png"
-  local midClip = root .. "sprites/occlusion-mid.g4sprite"
-  local tieClip = root .. "sprites/occlusion-tie.g4sprite"
+  local backImage = root .. "layers/occlusion-back.g4im"
+  local frontImage = root .. "layers/occlusion-front.g4im"
+  local groundImage = root .. "layers/occlusion-ground.g4im"
+  local midClip = root .. "sprites/occlusion-mid.g4im"
+  local tieClip = root .. "sprites/occlusion-tie.g4im"
   local art = {
     [backImage] = solidPng(256, 192, 0, 0, 255),
     [frontImage] = solidPng(256, 192, 255, 0, 0),
@@ -8118,9 +8125,9 @@ local T = GraphicsSmoke.suite({
       Assert.near(b, eb, 0.05, label .. " carries its register blue")
     end
     local root = sceneArtRoot(1)
-    local frontImage = root .. "layers/register-front.png"
-    local midImage = root .. "layers/register-mid.png"
-    local backImage = root .. "layers/register-back.png"
+    local frontImage = root .. "layers/register-front.g4im"
+    local midImage = root .. "layers/register-mid.g4im"
+    local backImage = root .. "layers/register-back.g4im"
     local art = {
       [frontImage] = solidPng(256, 192, 255, 0, 0),
       [midImage] = solidPng(256, 192, 0, 255, 0),
@@ -8134,7 +8141,7 @@ local T = GraphicsSmoke.suite({
           compositeLayer(1, midImage, 256, 192, true, 1),
           compositeLayer(2, backImage, 256, 192, true, 2),
         },
-        { compositeLayer(0, root .. "layers/register-lower.png", 256, 192) },
+        { compositeLayer(0, root .. "layers/register-lower.g4im", 256, 192) },
         {},
         { emitters = {} },
         { { id = "reveal", events = { 1, 2, 3, 4, 5, 6 }, ["until"] = { kind = "duration", ticks = 20 } } },

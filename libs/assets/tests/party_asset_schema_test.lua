@@ -36,10 +36,10 @@ local function panel(originX, originY)
     statusRect = rect(originX + 24, originY + 40, 24, 8),
     cursorSequence = 1,
     chrome = {
-      normal = imageRef("assets/generated/party/panel-normal.png", 128, 48),
-      selected = imageRef("assets/generated/party/panel-selected.png", 128, 48),
-      fainted = imageRef("assets/generated/party/panel-fainted.png", 128, 48),
-      selectedFainted = imageRef("assets/generated/party/panel-selected-fainted.png", 128, 48),
+      normal = imageRef("assets/generated/party/panel-normal.g4im", 128, 48),
+      selected = imageRef("assets/generated/party/panel-selected.g4im", 128, 48),
+      fainted = imageRef("assets/generated/party/panel-fainted.g4im", 128, 48),
+      selectedFainted = imageRef("assets/generated/party/panel-selected-fainted.g4im", 128, 48),
     },
     text = {
       name = rect(originX + 48, originY + 8, 72, 16),
@@ -59,7 +59,7 @@ local function manifest()
   end
   local digits = {}
   for digit = 0, 9 do
-    digits[digit + 1] = imageRef("assets/generated/party/digit-" .. digit .. ".png", 8, 8)
+    digits[digit + 1] = imageRef("assets/generated/party/digit-" .. digit .. ".g4im", 8, 8)
   end
   local dpadRow = {}
   for entry = 1, 8 do
@@ -80,54 +80,54 @@ local function manifest()
     visuals = {
       cursor = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/cursor-0.png") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/cursor-0.g4im") }, loopFrom = 1, playback = "static" },
         },
       },
       balls = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/ball-0.png") }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/ball-1.png") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/ball-0.g4im") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/ball-1.g4im") }, loopFrom = 1, playback = "static" },
         },
       },
       buttons = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/button-0.png") }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/button-1.png") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/button-0.g4im") }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/button-1.g4im") }, loopFrom = 1, playback = "static" },
         },
       },
       held = {
         sequences = {
-          { frames = { frameRef("assets/generated/party/held-0.png", 8, 8) }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/held-1.png", 8, 8) }, loopFrom = 1, playback = "static" },
-          { frames = { frameRef("assets/generated/party/held-2.png", 8, 8) }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/held-0.g4im", 8, 8) }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/held-1.g4im", 8, 8) }, loopFrom = 1, playback = "static" },
+          { frames = { frameRef("assets/generated/party/held-2.g4im", 8, 8) }, loopFrom = 1, playback = "static" },
         },
       },
       status = {
-        paralysis = imageRef("assets/generated/party/status-paralysis.png", 24, 8),
-        freeze = imageRef("assets/generated/party/status-freeze.png", 24, 8),
-        sleep = imageRef("assets/generated/party/status-sleep.png", 24, 8),
-        poison = imageRef("assets/generated/party/status-poison.png", 24, 8),
-        burn = imageRef("assets/generated/party/status-burn.png", 24, 8),
-        faint = imageRef("assets/generated/party/status-faint.png", 24, 8),
+        paralysis = imageRef("assets/generated/party/status-paralysis.g4im", 24, 8),
+        freeze = imageRef("assets/generated/party/status-freeze.g4im", 24, 8),
+        sleep = imageRef("assets/generated/party/status-sleep.g4im", 24, 8),
+        poison = imageRef("assets/generated/party/status-poison.g4im", 24, 8),
+        burn = imageRef("assets/generated/party/status-burn.g4im", 24, 8),
+        faint = imageRef("assets/generated/party/status-faint.g4im", 24, 8),
       },
       feedback = {
         frames = {
-          frameRef("assets/generated/party/feedback-0.png", 16, 16, 3),
-          frameRef("assets/generated/party/feedback-1.png", 16, 16, 2),
+          frameRef("assets/generated/party/feedback-0.g4im", 16, 16, 3),
+          frameRef("assets/generated/party/feedback-1.g4im", 16, 16, 2),
         },
         loopFrom = 1,
         playback = "once",
         hideAtFrame = 3,
       },
-      backdropMain = imageRef("assets/generated/party/backdrop-main.png", 256, 256),
-      backdropSub = imageRef("assets/generated/party/backdrop-sub.png", 256, 256),
-      detailSub = imageRef("assets/generated/party/detail-sub.png", 256, 256),
-      decoration = imageRef("assets/generated/party/decoration.png", 128, 16),
-      auxPanel = imageRef("assets/generated/party/panel-aux.png", 128, 48),
+      backdropMain = imageRef("assets/generated/party/backdrop-main.g4im", 256, 256),
+      backdropSub = imageRef("assets/generated/party/backdrop-sub.g4im", 256, 256),
+      detailSub = imageRef("assets/generated/party/detail-sub.g4im", 256, 256),
+      decoration = imageRef("assets/generated/party/decoration.g4im", 128, 16),
+      auxPanel = imageRef("assets/generated/party/panel-aux.g4im", 128, 48),
       hpBars = {
-        green = imageRef("assets/generated/party/hp-green.png", 48, 4),
-        yellow = imageRef("assets/generated/party/hp-yellow.png", 48, 4),
-        red = imageRef("assets/generated/party/hp-red.png", 48, 4),
+        green = imageRef("assets/generated/party/hp-green.g4im", 48, 4),
+        yellow = imageRef("assets/generated/party/hp-yellow.g4im", 48, 4),
+        red = imageRef("assets/generated/party/hp-red.g4im", 48, 4),
       },
     },
     controls = { cancel = { anchor = { x = 232, y = 176 } } },
@@ -161,8 +161,8 @@ local function manifest()
       advance = 8,
       height = 8,
       digits = digits,
-      slash = imageRef("assets/generated/party/slash.png", 8, 8),
-      level = imageRef("assets/generated/party/level.png", 16, 8),
+      slash = imageRef("assets/generated/party/slash.g4im", 8, 8),
+      level = imageRef("assets/generated/party/level.g4im", 16, 8),
     },
     shinyLeaves = {
       anchors = {
@@ -177,12 +177,12 @@ local function manifest()
       crownSequence = 7,
       paletteBank = 1,
       leaves = {
-        frames = { frameRef("assets/generated/party/leaf-0.png", 16, 16, 4) },
+        frames = { frameRef("assets/generated/party/leaf-0.g4im", 16, 16, 4) },
         loopFrom = 1,
         playback = "loop",
       },
       crown = {
-        frames = { frameRef("assets/generated/party/crown-0.png", 16, 16, 4) },
+        frames = { frameRef("assets/generated/party/crown-0.g4im", 16, 16, 4) },
         loopFrom = 1,
         playback = "loop",
       },
@@ -300,14 +300,14 @@ local function v3manifest()
     fillPalette = { raised = colorRef(0, 0, 248), depressed = colorRef(0, 248, 0) },
     frames = {
       standard = {
-        raised = imageRef("assets/generated/party/context-standard-raised.png", 128, 32),
-        selected = imageRef("assets/generated/party/context-standard-selected.png", 128, 32),
-        pressed = imageRef("assets/generated/party/context-standard-pressed.png", 128, 32),
+        raised = imageRef("assets/generated/party/context-standard-raised.g4im", 128, 32),
+        selected = imageRef("assets/generated/party/context-standard-selected.g4im", 128, 32),
+        pressed = imageRef("assets/generated/party/context-standard-pressed.g4im", 128, 32),
       },
       cancel = {
-        raised = imageRef("assets/generated/party/context-cancel-raised.png", 56, 40),
-        selected = imageRef("assets/generated/party/context-cancel-selected.png", 56, 40),
-        pressed = imageRef("assets/generated/party/context-cancel-pressed.png", 56, 40),
+        raised = imageRef("assets/generated/party/context-cancel-raised.g4im", 56, 40),
+        selected = imageRef("assets/generated/party/context-cancel-selected.g4im", 56, 40),
+        pressed = imageRef("assets/generated/party/context-cancel-pressed.g4im", 56, 40),
       },
     },
   }
@@ -340,7 +340,7 @@ local function v7manifest()
     cancel = { raised = commandRaised, depressed = commandDepressed },
   }
   for _, panel in ipairs(data.panels) do
-    panel.chrome.switchSelection = imageRef("assets/generated/party/panel-switch-selection.png", 128, 48)
+    panel.chrome.switchSelection = imageRef("assets/generated/party/panel-switch-selection.g4im", 128, 48)
   end
   data.text.templates.takeNoItem = { segments = { { kind = "text", value = "Nothing held." } } }
   data.text.templates.bagFull = { segments = { { kind = "text", value = "The Bag is full." } } }
@@ -436,18 +436,18 @@ end
 function T.producer_tail_sequences_remain_validated()
   local currentProducer = v7manifest()
   currentProducer.visuals.buttons.sequences[3] = {
-    frames = { frameRef("assets/generated/party/button-2.png") },
+    frames = { frameRef("assets/generated/party/button-2.g4im") },
     loopFrom = 1,
     playback = "static",
   }
   currentProducer.visuals.buttons.sequences[4] = {
-    frames = { frameRef("assets/generated/party/button-3.png") },
+    frames = { frameRef("assets/generated/party/button-3.g4im") },
     loopFrom = 1,
     playback = "static",
   }
   Assert.isTrue(PartyAssetSchema.isValidManifest(currentProducer), "the producer's four-button output is valid")
 
-  currentProducer.visuals.buttons.sequences[4].frames[1].image = "assets/generated/bag/other.png"
+  currentProducer.visuals.buttons.sequences[4].frames[1].image = "assets/generated/bag/other.g4im"
   Assert.isFalse(
     PartyAssetSchema.isValidManifest(currentProducer),
     "producer-tail sequences still receive structural validation"
@@ -456,7 +456,7 @@ end
 
 function T.schema_rejects_malformed_references()
   local bad = manifest()
-  bad.visuals.cursor.sequences[1].frames[1].image = "assets/generated/bag/other.png"
+  bad.visuals.cursor.sequences[1].frames[1].image = "assets/generated/bag/other.g4im"
   local err = Assert.throws(function()
     PartyAssetSchema.assertManifest(bad)
   end)
@@ -511,11 +511,11 @@ function T.schema_requires_exact_semantic_status_visuals()
   Assert.isFalse(PartyAssetSchema.isValidManifest(missing), "every semantic status visual is required")
 
   local extra = v7manifest()
-  extra.visuals.status.ok = imageRef("assets/generated/party/status-ok.png", 24, 8)
+  extra.visuals.status.ok = imageRef("assets/generated/party/status-ok.g4im", 24, 8)
   Assert.isFalse(PartyAssetSchema.isValidManifest(extra), "healthy status is not a runtime visual")
 
   local wrongDimensions = v7manifest()
-  wrongDimensions.visuals.status.faint = imageRef("assets/generated/party/status-faint.png", 24, 9)
+  wrongDimensions.visuals.status.faint = imageRef("assets/generated/party/status-faint.g4im", 24, 9)
   Assert.isFalse(PartyAssetSchema.isValidManifest(wrongDimensions), "status visuals keep their 24x8 size")
 end
 
@@ -549,7 +549,7 @@ end
 
 function T.modded_animated_visuals_pass_without_a_fixed_frame_count()
   local modded = v7manifest()
-  modded.visuals.balls.sequences[1].frames[2] = frameRef("assets/generated/party/ball-1.png", 40, 40, 12)
+  modded.visuals.balls.sequences[1].frames[2] = frameRef("assets/generated/party/ball-1.g4im", 40, 40, 12)
   Assert.isTrue(PartyAssetSchema.isValidManifest(modded), "animated visual frame counts and sizes remain flexible")
 end
 

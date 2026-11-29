@@ -24,7 +24,7 @@ local DynamicModelCompiler = require("romdump.src.digest.model.DynamicModelCompi
 local MapPropAnimCompiler = require("romdump.src.digest.model.MapPropAnimCompiler")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local ModelAssetCompiler = require("romdump.src.digest.model.ModelAssetCompiler")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local Lz10 = require("romdump.src.digest.Lz10")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
@@ -634,11 +634,11 @@ local function _compile(romFs)
     readMember(main, MAIN_ARCHIVE, CHOOSER_WINDOW_PALETTE_MEMBER, "chooser-text-palette", dependencies)
   local textColors = compileChooserTextColors(paletteBytes)
   local infoBase = compileBackground(main, INFO_BG_BASE, "background:info-base", dependencies)
-  local infoBasePath = StarterChoiceAssetCache.assetDir() .. "/info-base.png"
+  local infoBasePath = StarterChoiceAssetCache.assetDir() .. "/info-base.g4im"
   local infoOverlay = compileBackground(main, INFO_BG_OVERLAY, "background:info-overlay", dependencies)
-  local infoOverlayPath = StarterChoiceAssetCache.assetDir() .. "/info-overlay.png"
+  local infoOverlayPath = StarterChoiceAssetCache.assetDir() .. "/info-overlay.g4im"
   local machineBackground = compileBackground(main, MACHINE_BG, "background:machine", dependencies)
-  local machineBackgroundPath = StarterChoiceAssetCache.assetDir() .. "/machine-background.png"
+  local machineBackgroundPath = StarterChoiceAssetCache.assetDir() .. "/machine-background.g4im"
   local manifest = {
     schema = StarterChoiceAssetCache.SCHEMA,
     reference = { width = 256, height = 192 },
@@ -764,10 +764,10 @@ local function _compile(romFs)
   for key, bytes in pairs(textures) do
     assets[MapAssetCache.textureBankPath(key)] = assert(bytes, "compiled texture bank is missing its bytes")
   end
-  assets[infoBasePath] = PngWriter.encode(infoBase.width, infoBase.height, infoBase.rgba)
-  assets[infoOverlayPath] = PngWriter.encode(infoOverlay.width, infoOverlay.height, infoOverlay.rgba)
+  assets[infoBasePath] = RasterEncoder.encode(infoBase.width, infoBase.height, infoBase.rgba)
+  assets[infoOverlayPath] = RasterEncoder.encode(infoOverlay.width, infoOverlay.height, infoOverlay.rgba)
   assets[machineBackgroundPath] =
-    PngWriter.encode(machineBackground.width, machineBackground.height, machineBackground.rgba)
+    RasterEncoder.encode(machineBackground.width, machineBackground.height, machineBackground.rgba)
 
   local dependencyRecord = {
     cacheFormat = StarterChoiceAssetCache.FORMAT,

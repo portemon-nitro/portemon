@@ -31,7 +31,7 @@ local function validManifest()
     schema = FieldMoveCutInBannerAssetCache.SCHEMA,
     reference = { width = 256, height = 256 },
     assets = {
-      banner = { image = ASSET_DIR .. "/banner.png", width = 256, height = 256 },
+      banner = { image = ASSET_DIR .. "/banner.g4im", width = 256, height = 256 },
     },
     banner = "banner",
     paletteSlot = 12,
@@ -110,16 +110,16 @@ function T.assets_must_carry_exactly_the_banner_in_root_dimensions()
     m.assets.banner.width = math.huge
   end)
   reject(function(m)
-    m.assets.banner.image = "assets/generated/field/other/banner.png"
+    m.assets.banner.image = "assets/generated/field/other/banner.g4im"
   end)
   reject(function(m)
-    m.assets.banner.image = "assets/generated/field/cutin-banner/../cutin-banner/banner.png"
+    m.assets.banner.image = "assets/generated/field/cutin-banner/../cutin-banner/banner.g4im"
   end)
   reject(function(m)
     m.assets.banner.image = ""
   end)
   reject(function(m)
-    m.assets.orphan = { image = ASSET_DIR .. "/orphan.png", width = 8, height = 8 }
+    m.assets.orphan = { image = ASSET_DIR .. "/orphan.g4im", width = 8, height = 8 }
   end)
 end
 
@@ -147,7 +147,7 @@ function T.readiness_requires_the_marker_manifest_and_the_banner_file()
   cache:remove(FieldMoveCutInBannerAssetCache.markerPath())
   Assert.isFalse(FieldMoveCutInBannerAssetCache.isReady(cache, MARKER), "an absent marker is not ready")
   local missingFile = publishedCache()
-  missingFile:remove(ASSET_DIR .. "/banner.png")
+  missingFile:remove(ASSET_DIR .. "/banner.g4im")
   Assert.isFalse(FieldMoveCutInBannerAssetCache.isReady(missingFile, MARKER), "a missing banner file is not ready")
   local wrongSchema = validManifest()
   wrongSchema.schema = "g4-field-move-cut-in-banner-v0"

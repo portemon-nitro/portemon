@@ -1231,7 +1231,7 @@ function T.a_disk_backed_request_dispatches_its_source_read_before_any_decode()
   local host = fakeThreadHost()
   withLove(host.love, function()
     local queue = newQueue(diskCacheFs())
-    local path = "assets/generated/field/30/package.png"
+    local path = "assets/generated/field/30/package.g4im"
     local token = queue:request("image-derivative", path, "demand")
     local dispatched = pushesFor(host, token)
     Assert.equal(#dispatched, 1, "one physical dispatch happens for the pending selected source")
@@ -1250,7 +1250,7 @@ function T.consumers_of_one_disk_source_share_a_single_physical_read()
   local host = fakeThreadHost()
   withLove(host.love, function()
     local queue = newQueue(diskCacheFs())
-    local path = "assets/generated/field/30/shared-package.png"
+    local path = "assets/generated/field/30/shared-package.g4im"
     local primary = queue:request("image-derivative", path, "demand")
     local follower = queue:request("image-derivative", path, "demand")
     local sourcePushes = 0
@@ -1325,7 +1325,7 @@ function T.a_compact_acquisition_joins_the_pending_selected_source()
   withLove(host.love, function()
     local cacheFs = diskCacheFs()
     local queue = newQueue(cacheFs)
-    local path = "assets/generated/field/30/pending-compact.png"
+    local path = "assets/generated/field/30/pending-compact.g4im"
     local decode = queue:request("image-derivative", path, "demand")
     local requestIndex = requestChannelIndexFor(host, decode)
     local response = sourceResponse(decode, path, string.rep("s", 24))
@@ -1352,7 +1352,7 @@ function T.cancelling_a_dispatched_source_owner_keeps_the_read_for_its_successor
   withLove(host.love, function()
     local cacheFs = diskCacheFs()
     local queue = newQueue(cacheFs)
-    local path = "assets/generated/field/30/forwarded-source.png"
+    local path = "assets/generated/field/30/forwarded-source.g4im"
     local owner = queue:request("image-derivative", path, "demand")
     local requestIndex = requestChannelIndexFor(host, owner)
     local waiter = queue:request("source", path, "demand")
@@ -1393,7 +1393,7 @@ function T.release_keeps_dispatched_source_lease_until_worker_join()
   })
   withLove(host.love, function()
     local queue = AssetPreparationQueue.new(diskCacheFs(), { decoded = decoded, thread = host.love.thread })
-    local path = "assets/generated/field/30/leased-package.png"
+    local path = "assets/generated/field/30/leased-package.g4im"
     local token = queue:request("image-derivative", path, "demand")
     local sourceRequest = requestChannelIndexFor(host, token)
     responseChannelFor(host, sourceRequest):push(sourceResponse(token, path, string.rep("p", 24)))
@@ -1852,14 +1852,14 @@ function T.worker_death_keeps_a_healthy_decode_input_pinned_until_release()
       thread = host.love.thread,
       workerSlots = 2,
     })
-    local pathA = "assets/generated/field/30/pinned-a.png"
+    local pathA = "assets/generated/field/30/pinned-a.g4im"
     local tokenA = queue:request("image-derivative", pathA, "demand")
     responseChannelFor(host, requestChannelIndexFor(host, tokenA)):push(
       sourceResponse(tokenA, pathA, string.rep("a", 24))
     )
     Assert.equal(queue:poll(tokenA), "pending", "the first source reply dispatches its decode")
 
-    local pathB = "assets/generated/field/30/pinned-b.png"
+    local pathB = "assets/generated/field/30/pinned-b.g4im"
     local tokenB = queue:request("image-derivative", pathB, "demand")
     local sourceB = requestChannelIndexFor(host, tokenB)
     Assert.notNil(sourceB, "the second source read takes the second slot")

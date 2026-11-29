@@ -1317,7 +1317,7 @@ function T.tests.native_letter_plan_prepares_without_draw_and_reports_missing_ar
         error("failed preparation never opens the shared editor", 0)
       end,
       prepare = function(_)
-        return false, "mailbox image missing at assets/generated/pc/stationery-0-write-background.png"
+        return false, "mailbox image missing at assets/generated/pc/stationery-0-write-background.g4im"
       end,
       manifest = manifest,
       measureDisplay = function()

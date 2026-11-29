@@ -5,7 +5,7 @@ local Contract = require("libs.assets.src.DerivedAssetContract")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local Presentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
 local DisplayContext = require("libs.ui.src.DisplayContext")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 local WalkingPoolFixture = require("tests.support.WalkingPoolFixture")
@@ -35,18 +35,18 @@ local function cache(versionId)
   local reads = { data = {} }
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = visual(),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = visual(),
     },
   }
   local followers = {}
   for _, speciesId in ipairs(SPECIES_IDS) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = visual(),
     }
   end
@@ -57,7 +57,7 @@ local function cache(versionId)
     heroes = heroes,
     followers = followers,
   }
-  local encoded = PngWriter.encode(1, 1, string.char(0, 0, 0, 0))
+  local encoded = RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0))
   return {
     reads = reads,
     loadLua = function()
@@ -104,12 +104,18 @@ function T.loading_images_release_owned_data_and_keep_borrowed_store_bodies()
     end,
   })
   local assets = cache(nil)
-  local body = assert(love.data.newByteData(PngWriter.encode(1, 1, string.char(0, 0, 0, 0))))
+  local body = assert(love.data.newByteData(RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0))))
   local ok, failure = xpcall(function()
-    Assert.isTrue(presentation:adoptGeneratedAssets(assets), "the selected walking pair adopts: " .. tostring(presentation.artFailure))
+    Assert.isTrue(
+      presentation:adoptGeneratedAssets(assets),
+      "the selected walking pair adopts: " .. tostring(presentation.artFailure)
+    )
     Assert.equal(#assets.reads.data, 2, "each atlas has one owned source allocation")
     for index, data in ipairs(assets.reads.data) do
-      Assert.isFalse(releaseIfLive(data), "loading image " .. index .. " releases its source Data after ImageData creation")
+      Assert.isFalse(
+        releaseIfLive(data),
+        "loading image " .. index .. " releases its source Data after ImageData creation"
+      )
     end
 
     local borrowed = cache(nil)
@@ -119,9 +125,13 @@ function T.loading_images_release_owned_data_and_keep_borrowed_store_bodies()
     borrowed.readData = function()
       return body
     end
-    local borrowedImage = presentation:_loadImage(borrowed, "atlas.png")
+    local borrowedImage = presentation:_loadImage(borrowed, "atlas.g4im")
     Assert.isTrue(borrowedImage ~= nil)
-    Assert.equal(body:getString(), PngWriter.encode(1, 1, string.char(0, 0, 0, 0)), "a borrowed STORE body stays live")
+    Assert.equal(
+      body:getString(),
+      RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0)),
+      "a borrowed STORE body stays live"
+    )
     borrowedImage:release()
   end, debug.traceback)
   for _, data in ipairs(assets.reads.data) do
@@ -153,7 +163,7 @@ function T.loading_image_decode_failure_releases_owned_source_data()
     end,
   })
   local assets = cache(nil)
-  local path = "assets/generated/startup/loader/subjects/heroes/ethan.png"
+  local path = "assets/generated/startup/loader/subjects/heroes/ethan.g4im"
   local realNewImageData = love.image.newImageData
   love.image.newImageData = function()
     error("injected image decode failure", 0)
@@ -653,23 +663,23 @@ end
 
 local function startupPairCacheFs(pairIndex, versionId, heroWidth, heroHeight, followerWidth, followerHeight)
   local choice = require("libs.assets.src.StartupAssetCache").walkerChoice(pairIndex)
-  local heroPath = "assets/generated/startup/loader/subjects/heroes/" .. choice.heroId .. ".png"
-  local followerPath = "assets/generated/startup/loader/subjects/followers/" .. choice.followerSpeciesId .. ".png"
+  local heroPath = "assets/generated/startup/loader/subjects/heroes/" .. choice.heroId .. ".g4im"
+  local followerPath = "assets/generated/startup/loader/subjects/followers/" .. choice.followerSpeciesId .. ".g4im"
   local reads = {}
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = startupPairVisual(heroWidth, heroHeight),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = startupPairVisual(heroWidth, heroHeight),
     },
   }
   local followers = {}
   for _, speciesId in ipairs(SPECIES_IDS) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = startupPairVisual(followerWidth, followerHeight),
     }
   end
@@ -691,11 +701,15 @@ local function startupPairCacheFs(pairIndex, versionId, heroWidth, heroHeight, f
       return true
     end,
     resolveAsset = function(_, path)
-      return { path = path, size = #PngWriter.encode(1, 1, string.char(0, 0, 0, 0)), physicalPath = "__package/" .. path }
+      return {
+        path = path,
+        size = #RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0)),
+        physicalPath = "__package/" .. path,
+      }
     end,
     readData = function(_, path)
       reads[#reads + 1] = path
-      return assert(love.data.newByteData(PngWriter.encode(1, 1, string.char(0, 0, 0, 0)))), path
+      return assert(love.data.newByteData(RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0)))), path
     end,
   }
 end
@@ -875,18 +889,18 @@ local function generationCacheFs(pairIndex, versionId, generationId, heroWidth, 
   local choice = require("libs.assets.src.StartupAssetCache").walkerChoice(pairIndex)
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = startupPairVisual(heroWidth, 24),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = startupPairVisual(heroWidth, 24),
     },
   }
   local followers = {}
   for _, speciesId in ipairs(SPECIES_IDS) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = startupPairVisual(followerWidth, 20),
     }
   end
@@ -905,10 +919,14 @@ local function generationCacheFs(pairIndex, versionId, generationId, heroWidth, 
       return true
     end,
     resolveAsset = function(_, path)
-      return { path = path, size = #PngWriter.encode(1, 1, string.char(0, 0, 0, 0)), physicalPath = "__package/" .. path }
+      return {
+        path = path,
+        size = #RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0)),
+        physicalPath = "__package/" .. path,
+      }
     end,
     readData = function(_, path)
-      return assert(love.data.newByteData(PngWriter.encode(1, 1, string.char(0, 0, 0, 0)))), path
+      return assert(love.data.newByteData(RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0)))), path
     end,
   }
 end

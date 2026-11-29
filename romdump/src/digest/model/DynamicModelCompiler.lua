@@ -5,13 +5,14 @@ local DsPolygonAttr = require("libs.nds.src.gx.DsPolygonAttr")
 local Hashing = require("romdump.src.digest.Hashing")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapUnits = require("romdump.src.digest.map.MapUnits")
-local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
+local NativeGeometryCompiler = require("romdump.src.digest.model.NativeGeometryCompiler")
 local PoseContract = require("libs.assets.src.model.PoseContract")
 local NsbmdStaticTransforms = require("romdump.src.digest.model.NsbmdStaticTransforms")
 local AnimationClip = require("libs.assets.src.model.AnimationClip")
 local NsbmdDynamicModel = require("romdump.src.digest.model.NsbmdDynamicModel")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 local PolygonState = require("libs.assets.src.model.PolygonState")
+local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
 
 local DynamicModelCompiler = {}
 
@@ -48,14 +49,19 @@ local function patternVariants(clips, materials)
   return byMaterial
 end
 
-local function resolvePatternVariants(embeddedTex, variantSets, textures, unresolved, context)
+local function resolvePatternVariants(embeddedTex, variantSets, textures, unresolved, context, pairCache, scratch)
   local byMaterial = {}
   for materialName, set in pairs(variantSets) do
     local variants = {}
     for variantName, pair in pairs(set) do
       local fakeMat = { name = variantName, textureName = pair.texName, paletteName = pair.plttName }
-      local resolved =
-        MaterialCompiler.resolveTexture(fakeMat, embeddedTex, textures, unresolved, { context = context })
+      local resolved = MaterialCompiler.resolveTexture(
+        fakeMat,
+        embeddedTex,
+        textures,
+        unresolved,
+        { context = context, pairs = pairCache, scratch = scratch }
+      )
       local variant = { name = variantName }
       if resolved.texture then
         variant.texture = resolved.texture
@@ -105,19 +111,17 @@ local function dynamicMaterials(dynamicModel, matCompiled, variantsByName)
   return out
 end
 
--- One native bank draw per visible pose segment: the source display-list
--- command bytes plus the segment position the transform-preserving replay keeps,
--- so the runtime re-derives the same pose segments instead of loading expanded
--- triangles. Command bytes are shared by the segments of one draw.
+-- One native bank draw per visible pose segment: the producer persists the
+-- segment's prepared geometry while the descriptor keeps its runtime transform
+-- source and pose segment identity.
 ---@param dynamicModel table<string, unknown>
 ---@param model table<string, unknown>
 ---@param meshes table<string, unknown>
 ---@return table[] batches
 local function dynamicBatches(dynamicModel, model, meshes)
   local draws = NsbmdStaticTransforms.evaluate(model)
-  -- The UV divisor the runtime replay divides the draw's texel-unit UVs by:
-  -- the material's authored texture extent, the same base the compile above
-  -- normalized against (a material with no bound texture authors none).
+  -- The authored texture extent is the UV divisor the producer applies while
+  -- packing this segment's prepared vertices.
   local textureSizes = dynamicModel.textureSizes
   local shapeByIndex = {}
   for _, shape in ipairs(model.shapes) do
@@ -182,7 +186,7 @@ local function dynamicBatches(dynamicModel, model, meshes)
       out[#out + 1] = record
     end
   end
-  local bankBytes = NativeGxFormat.encode({ draws = bankDraws })
+  local bankBytes = NativeGeometryCompiler.compile(bankDraws)
   local bankKey = Hashing.sha1hex(bankBytes)
   meshes[bankKey] = bankBytes
   local bankFile = MapAssetCache.modelBankPath(bankKey)
@@ -198,7 +202,7 @@ end
 ---@param animResult table<string, unknown>
 ---@param context table<string, unknown>
 ---@param memberId integer
----@param textures table<string, table<string, unknown>>
+---@param textures table<string, string>
 ---@param meshes table<string, table<string, unknown>>
 ---@return table<string, unknown>, table[]
 function DynamicModelCompiler.compile(
@@ -215,7 +219,12 @@ function DynamicModelCompiler.compile(
     context.geometryArena:reset()
   end
   local dynamicModel = NsbmdDynamicModel.compile(buildingModel, context)
-  local base = MaterialCompiler.compile(buildingModel.materials, texPack, { context = context })
+  local texturePairs, textureScratch = {}, TextureDecoder.newScratch()
+  local base = MaterialCompiler.compile(buildingModel.materials, texPack, {
+    context = context,
+    pairs = texturePairs,
+    scratch = textureScratch,
+  })
   for sha1, tex in pairs(base.textures) do
     textures[sha1] = tex
   end
@@ -225,7 +234,8 @@ function DynamicModelCompiler.compile(
   local embeddedTex = buildingNsbmd.embeddedTextures
   local variants = patternVariants(animResult.clips, buildingModel.materials)
   if embeddedTex then
-    variantsByName = resolvePatternVariants(embeddedTex, variants, textures, unresolved, context)
+    variantsByName =
+      resolvePatternVariants(embeddedTex, variants, textures, unresolved, context, texturePairs, textureScratch)
   elseif next(variants) then
     unresolved[#unresolved + 1] = {
       material = buildingModel.name,

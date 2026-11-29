@@ -40,7 +40,7 @@ end
 local function validManifest()
   local widgets = {}
   for _, id in ipairs(WIDGETS) do
-    local path = "assets/generated/intro/" .. id .. ".png"
+    local path = "assets/generated/intro/" .. id .. ".g4im"
     widgets[id] = {
       image = path,
       width = 32,
@@ -56,8 +56,8 @@ local function validManifest()
     widgets[id].sourceCenter = { x = 160, y = 80 }
   end
   widgets.ball_open.frames = {
-    frame("assets/generated/intro/ball-open-0.png", 32, 32, 1),
-    frame("assets/generated/intro/ball-open-1.png", 32, 32, 4),
+    frame("assets/generated/intro/ball-open-0.g4im", 32, 32, 1),
+    frame("assets/generated/intro/ball-open-1.g4im", 32, 32, 4),
   }
   for _, id in ipairs({ "ball_open", "marill_appear", "marill", "gender_male", "gender_female" }) do
     widgets[id].playMode = id == "marill" and "forward_loop" or "forward"
@@ -74,7 +74,7 @@ local function validManifest()
     variant = "heartgold",
     sourceReference = { width = 256, height = 192 },
     background = {
-      image = "assets/generated/intro/background.png",
+      image = "assets/generated/intro/background.g4im",
       width = 1,
       height = 192,
       sampling = "linear",
@@ -177,7 +177,7 @@ function T.stale_and_malformed_manifests_fail_before_composition()
     manifest.genderSelector.defaultTone.r = 256
   end, "invalid selector default tone")
   reject(cache, function(manifest)
-    manifest.genderSelector.buttons.male.fillMaskImage = "assets/generated/intro/male-fill.png"
+    manifest.genderSelector.buttons.male.fillMaskImage = "assets/generated/intro/male-fill.g4im"
   end, "mask-shaped selector field")
   reject(cache, function(manifest)
     manifest.genderSelector.buttons.male.unknown = true
@@ -196,13 +196,13 @@ function T.stale_and_malformed_manifests_fail_before_composition()
   end, "removed gender hit bounds")
   reject(cache, function(manifest)
     manifest.widgets.confirmation_yes = {
-      image = "assets/generated/intro/confirmation_yes.png",
+      image = "assets/generated/intro/confirmation_yes.g4im",
       width = 120,
       height = 56,
       anchor = { x = 0, y = 0 },
       sourceBounds = { x = 0, y = 0, width = 120, height = 56 },
       sampling = "nearest",
-      frames = { frame("assets/generated/intro/confirmation_yes.png", 120, 56, 1) },
+      frames = { frame("assets/generated/intro/confirmation_yes.g4im", 120, 56, 1) },
     }
   end, "old confirmation widget is unknown")
   reject(cache, function(manifest)
@@ -281,7 +281,7 @@ function T.semantic_records_do_not_add_files_to_cache_readiness()
   end
   Assert.isTrue(cache.isReady(cacheFs, "ready"), "semantic geometry does not require persisted files")
   cacheFs.exists = function(_, path)
-    return path ~= "assets/generated/intro/ball_open.png"
+    return path ~= "assets/generated/intro/ball_open.g4im"
   end
   Assert.isFalse(cache.isReady(cacheFs, "ready"), "missing widget files are not ready")
 end

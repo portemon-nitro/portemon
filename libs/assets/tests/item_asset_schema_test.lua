@@ -143,7 +143,7 @@ end
 local function validManifest()
   return {
     schema = "g4-item-icons-v1",
-    atlas = "assets/generated/item/icons.png",
+    atlas = "assets/generated/item/icons.g4im",
     entries = {
       POTION = { x = 0, y = 0, width = 32, height = 32 },
       POKE_BALL = { x = 32, y = 0, width = 32, height = 32 },

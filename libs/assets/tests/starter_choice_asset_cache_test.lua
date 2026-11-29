@@ -165,7 +165,7 @@ local function validManifest()
       },
     },
     background = {
-      image = "assets/generated/starter_choice/backdrop.png",
+      image = "assets/generated/starter_choice/backdrop.g4im",
       width = 512,
       height = 192,
     },
@@ -257,18 +257,18 @@ local function validV7Manifest()
     },
     backgrounds = {
       machine = {
-        image = "assets/generated/starter_choice/machine-background.png",
+        image = "assets/generated/starter_choice/machine-background.g4im",
         width = 256,
         height = 192,
       },
       info = {
         base = {
-          image = "assets/generated/starter_choice/info-base.png",
+          image = "assets/generated/starter_choice/info-base.g4im",
           width = 256,
           height = 192,
         },
         overlay = {
-          image = "assets/generated/starter_choice/info-overlay.png",
+          image = "assets/generated/starter_choice/info-overlay.g4im",
           width = 256,
           height = 192,
         },
@@ -356,7 +356,7 @@ end
 function T.legacy_schema_fields_are_rejected()
   reject(function(manifest)
     manifest.speciesSprites = {
-      chikorita = { image = "assets/generated/starter_choice/chikorita.png", width = 32, height = 32 },
+      chikorita = { image = "assets/generated/starter_choice/chikorita.g4im", width = 32, height = 32 },
     }
   end, "fixed species image catalog")
   reject(function(manifest)
@@ -432,13 +432,13 @@ end
 
 function T.bad_reference_paths_are_rejected()
   reject(function(manifest)
-    manifest.backgrounds.info.base.image = "assets/generated/intro/backdrop.png"
+    manifest.backgrounds.info.base.image = "assets/generated/intro/backdrop.g4im"
   end, "backdrop outside the starter-choice subtree")
 end
 
 function T.source_archive_identities_are_rejected()
   reject(function(manifest)
-    manifest.backgrounds.info.base.image = "assets/generated/starter_choice/NARC_application_choose.png"
+    manifest.backgrounds.info.base.image = "assets/generated/starter_choice/NARC_application_choose.g4im"
   end, "source archive symbol in a backdrop path")
 end
 
@@ -528,7 +528,7 @@ end
 function T.missing_referenced_files_are_not_ready()
   local module = cache()
   local cacheFs, marker = readyCache()
-  cacheFs:remove("assets/generated/starter_choice/info-base.png")
+  cacheFs:remove("assets/generated/starter_choice/info-base.g4im")
   Assert.isFalse(module.isReady(cacheFs, marker))
 end
 
@@ -564,7 +564,7 @@ function T.previous_schema_manifests_are_rejected()
   end, "older schema identity")
   rejectManifest(function(manifest)
     manifest.background = {
-      image = "assets/generated/starter_choice/backdrop.png",
+      image = "assets/generated/starter_choice/backdrop.g4im",
       width = 512,
       height = 192,
     }
@@ -688,7 +688,7 @@ function T.info_background_roles_and_blend_are_exact()
   end, "base layer at host dimensions")
   rejectManifest(function(candidate)
     candidate.backgrounds.host = {
-      image = "assets/generated/starter_choice/backdrop.png",
+      image = "assets/generated/starter_choice/backdrop.g4im",
       width = 512,
       height = 192,
     }
@@ -703,7 +703,7 @@ function T.unknown_surface_fields_and_source_identities_are_rejected()
     manifest.surfaces.info.message.memberId = 11
   end, "source member identity in a surface record")
   rejectManifest(function(manifest)
-    manifest.backgrounds.info.base.image = "assets/generated/starter_choice/NARC_application.png"
+    manifest.backgrounds.info.base.image = "assets/generated/starter_choice/NARC_application.g4im"
   end, "source archive symbol in a background path")
   rejectManifest(function(manifest)
     manifest.backgrounds = nil
@@ -718,15 +718,15 @@ function T.normalized_referenced_paths_cover_every_image()
   for _, path in ipairs(paths) do
     seen[path] = (seen[path] or 0) + 1
   end
-  Assert.isNil(seen["assets/generated/starter_choice/backdrop.png"], "no host image is referenced")
+  Assert.isNil(seen["assets/generated/starter_choice/backdrop.g4im"], "no host image is referenced")
   Assert.equal(
-    seen["assets/generated/starter_choice/machine-background.png"],
+    seen["assets/generated/starter_choice/machine-background.g4im"],
     1,
     "the machine image is referenced exactly once"
   )
-  Assert.equal(seen["assets/generated/starter_choice/info-base.png"], 1, "the base image is referenced exactly once")
+  Assert.equal(seen["assets/generated/starter_choice/info-base.g4im"], 1, "the base image is referenced exactly once")
   Assert.equal(
-    seen["assets/generated/starter_choice/info-overlay.png"],
+    seen["assets/generated/starter_choice/info-overlay.g4im"],
     1,
     "the overlay image is referenced exactly once"
   )
@@ -743,7 +743,7 @@ function T.missing_normalized_images_are_not_ready()
   end
   cacheFs:write(module.markerPath(), marker)
   Assert.isTrue(module.isReady(cacheFs, marker))
-  cacheFs:remove("assets/generated/starter_choice/machine-background.png")
+  cacheFs:remove("assets/generated/starter_choice/machine-background.g4im")
   Assert.isFalse(module.isReady(cacheFs, marker), "a missing machine image is not ready")
 end
 

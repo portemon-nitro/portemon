@@ -50,19 +50,19 @@ local function stagedManifest()
   local manifest = ManifestFixture.manifest()
   for _, name in ipairs({ "command", "moves", "target", "twoOption" }) do
     local section = manifest.menus[name]
-    section.image = stageImage(manifest, ART .. name .. "-section.png")
-    section.screens[1].image = stageImage(manifest, ART .. name .. "-screen-1.png")
+    section.image = stageImage(manifest, ART .. name .. "-section.g4im")
+    section.screens[1].image = stageImage(manifest, ART .. name .. "-screen-1.g4im")
   end
   local command = manifest.menus.command.screens[1]
   command.backgrounds = {
-    general = ART .. "command-screen-1-general.png",
-    building_1 = ART .. "command-screen-1-building-1.png",
+    general = ART .. "command-screen-1-general.g4im",
+    building_1 = ART .. "command-screen-1-building-1.g4im",
   }
-  command.touchBackgrounds = { general = ART .. "command-screen-1-touch-general.png" }
+  command.touchBackgrounds = { general = ART .. "command-screen-1-touch-general.g4im" }
   command.feedback = {
     fight = {
       pressed = {
-        image = stageImage(manifest, ART .. "command-fight-pressed.png", 8, 8),
+        image = stageImage(manifest, ART .. "command-fight-pressed.g4im", 8, 8),
         x = 0,
         y = 0,
         width = 8,
@@ -79,11 +79,11 @@ local function stagedManifest()
       y = 0,
       width = 8,
       height = 8,
-      empty = stageImage(manifest, ART .. stem .. "-empty.png", 8, 8),
+      empty = stageImage(manifest, ART .. stem .. "-empty.g4im", 8, 8),
       types = {
         fire = {
-          normal = stageImage(manifest, ART .. stem .. "-fire-normal.png", 8, 8),
-          pressed = stageImage(manifest, ART .. stem .. "-fire-pressed.png", 8, 8),
+          normal = stageImage(manifest, ART .. stem .. "-fire-normal.g4im", 8, 8),
+          pressed = stageImage(manifest, ART .. stem .. "-fire-pressed.g4im", 8, 8),
         },
       },
       sourceIndices = {
@@ -502,17 +502,17 @@ local function demandSceneRecord()
         palette = { path = ART .. "scene.palette" },
       },
     },
-    introLayer = { image = ART .. "scene-intro.png", width = 256, height = 192 },
+    introLayer = { image = ART .. "scene-intro.g4im", width = 256, height = 192 },
     terrainSprites = {
       player = {
-        image = ART .. "terrain-player.png",
+        image = ART .. "terrain-player.g4im",
         width = 48,
         height = 24,
         origin = { x = 0, y = 0 },
         sourceIndices = terrainSource("player", 48, 24),
       },
       foe = {
-        image = ART .. "terrain-foe.png",
+        image = ART .. "terrain-foe.g4im",
         width = 40,
         height = 20,
         origin = { x = 0, y = 0 },
@@ -697,7 +697,7 @@ end
 function T.tutorial_finger_resolves_its_staged_image()
   local manifest = stagedManifest()
   manifest.bag.finger = {
-    image = stageImage(manifest, ART .. "battle-finger.png", 16, 32),
+    image = stageImage(manifest, ART .. "battle-finger.g4im", 16, 32),
     width = 16,
     height = 32,
   }
@@ -729,12 +729,12 @@ end
 function T.battle_detail_icons_resolve_through_their_staged_manifests()
   local manifest = stagedManifest()
   local categoryVisual = {
-    image = ART .. "move-category-physical.png",
+    image = ART .. "move-category-physical.g4im",
     width = 32,
     height = 16,
     offset = { x = -16, y = -8 },
   }
-  local statusVisual = { image = ART .. "party-status-poison.png", width = 24, height = 8 }
+  local statusVisual = { image = ART .. "party-status-poison.g4im", width = 24, height = 8 }
   local partyManifest = { visuals = { status = { poison = statusVisual } } }
   local cacheFs = { versionId = "staged-art-detail-icons-probe" }
   function cacheFs:resolveAsset()

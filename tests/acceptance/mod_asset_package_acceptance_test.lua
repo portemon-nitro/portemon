@@ -19,7 +19,7 @@ local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
 local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local ModPackageFixture = require("tests.support.ModPackageFixture")
-local PngEncoder = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
 
 local T = {
@@ -374,9 +374,11 @@ function T.tests.broken_selection_and_broken_payload_stay_visible_at_their_sourc
     for _, mismatch in ipairs({
       { field = "versionId", value = versionId == "soulsilver" and "heartgold" or "soulsilver" },
       { field = "assetRevision", value = identity.assetRevision + 1 },
+      { field = "assetRevision", value = 19, label = "pre-cutover" },
       { field = "scriptApi", value = identity.scriptApi + 1 },
     }) do
-      local basename = "mismatch-" .. mismatch.field .. ".zip"
+      local caseName = mismatch.label or mismatch.field
+      local basename = "mismatch-" .. caseName .. ".zip"
       local manifestIdentity = {
         versionId = identity.versionId,
         assetRevision = identity.assetRevision,
@@ -384,13 +386,13 @@ function T.tests.broken_selection_and_broken_payload_stay_visible_at_their_sourc
       }
       manifestIdentity[mismatch.field] = mismatch.value
       ModPackageFixture.writeArchive(versionId, basename, manifestIdentity, {
-        id = "mismatched-" .. mismatch.field,
+        id = "mismatched-" .. caseName,
         files = {
           [overridePath] = ModPackageFixture.messageBank(OVERRIDE_BANK, "PACKAGE"),
         },
       })
       writingWatched(function()
-        rejecting(basename, "mismatched-" .. mismatch.field, incompatible)
+        rejecting(basename, "mismatched-" .. caseName, incompatible)
       end)
     end
 
@@ -555,7 +557,7 @@ end
 ---@return string 4x4 opaque RGBA scanlines
 local function pngBytes()
   local row = string.rep(string.char(0x20, 0x60, 0xA0, 0xFF), 4)
-  return PngEncoder.encode(4, 4, string.rep(row, 4))
+  return RasterEncoder.encode(4, 4, string.rep(row, 4))
 end
 
 -- A synthetic audio family whose two sequences sound the same sample on two
@@ -612,7 +614,7 @@ function T.tests.package_source_leases_are_shared_pinned_and_released_before_unm
   local versionId = AcceptanceHarness.defaultVersion()
   local identity = ModPackageFixture.identity(versionId)
   local base = GeneratedCacheFixture.reader(versionId)
-  local pngPath = "assets/generated/acceptance/selected.png"
+  local pngPath = "assets/generated/acceptance/selected.g4im"
   local big = ModPackageFixture.pcmSample(4000)
   Assert.isTrue(#big.data:getString() > 1024, "the oversized fixture payload exceeds the small idle limit")
 
@@ -879,7 +881,8 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
     end
     Assert.isTrue(measurements.closedBaseArchiveBytes > 0, "a persisted complete base has archive bytes")
     Assert.isTrue(
-      measurements.closedBaseResidentBytes > 0 and measurements.closedBaseResidentBytes <= measurements.closedBaseArchiveBytes,
+      measurements.closedBaseResidentBytes > 0
+        and measurements.closedBaseResidentBytes <= measurements.closedBaseArchiveBytes,
       "the resident base carries the compressed payload bodies stored by the archive"
     )
 
@@ -992,8 +995,16 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
         )
         provider:releaseBank(OVERRIDE_BANK)
         local providerAfter = provider:stats()
-        Assert.equal(providerAfter.live, providerBefore.live, "round " .. round .. " closes every message bank it opened")
-        Assert.equal(providerAfter.references, providerBefore.references, "round " .. round .. " returns every message reference it took")
+        Assert.equal(
+          providerAfter.live,
+          providerBefore.live,
+          "round " .. round .. " closes every message bank it opened"
+        )
+        Assert.equal(
+          providerAfter.references,
+          providerBefore.references,
+          "round " .. round .. " returns every message reference it took"
+        )
         game:step()
         local decoded = assert(game.runtime.decoded, "the running field borrows the shared decoded owner")
         local stats = decoded:stats()

@@ -1,6 +1,7 @@
 -- Draws the production Storage child through FieldPresentationResources with
 -- compiled PC graphics while a replacement wallpaper stays pending.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
@@ -17,7 +18,7 @@ local PcApplicationHost = require("game.hgss.src.pc.PcApplicationHost")
 local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
 local PcStorageState = require("game.hgss.src.pc.StorageScreenState")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
@@ -57,7 +58,7 @@ local function pixelMonService()
 end
 
 local function solidPng(red, green, blue, width, height)
-  return PngWriter.encode(width, height, string.rep(string.char(red, green, blue, 255), width * height))
+  return RasterEncoder.encode(width, height, string.rep(string.char(red, green, blue, 255), width * height))
 end
 
 local function pixelVisualPaths(manifest)
@@ -154,7 +155,7 @@ function T.pending_wallpaper_replacement_repaints_the_admitted_pixels(scope)
     end
   end
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  local white = PngWriter.encode(1, 1, string.char(255, 255, 255, 255))
+  local white = RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
   for _, visual in ipairs(pixelVisualPaths(manifest)) do
     cache:write(visual.image, white)
   end
@@ -179,11 +180,11 @@ function T.pending_wallpaper_replacement_repaints_the_admitted_pixels(scope)
     end
     return table.concat(parts, ",")
   end)() .. "}, pages = { [0] = { width = 80, height = 80 } } }")
-  local portraitPath = "assets/generated/mon/portraits/0.png"
+  local portraitPath = "assets/generated/mon/portraits/0.g4im"
   cache:write(portraitPath, solidPng(10, 20, 30, 80, 80))
   local typePaths = {}
   for _, typeKey in ipairs({ "grass", "poison" }) do
-    local path = "assets/generated/move-icons/type-" .. typeKey .. ".png"
+    local path = "assets/generated/move-icons/type-" .. typeKey .. ".g4im"
     typePaths[#typePaths + 1] = path
     cache:write(path, solidPng(40, 50, 60, 32, 16))
   end
@@ -201,7 +202,7 @@ function T.pending_wallpaper_replacement_repaints_the_admitted_pixels(scope)
   for _, visual in ipairs(pixelVisualPaths(manifest)) do
     seeded[visual.image] = true
     local bytes = assert(cache:read(visual.image), "fixture writes every visual")
-    local image = love.graphics.newImage(love.filesystem.newFileData(bytes, visual.image))
+    local image = love.graphics.newImage(ImageDerivative.imageDataFromBytes(bytes, visual.image))
     inner:seedPhysical(visual.image, PIXEL_SAMPLER, {
       image = image,
       width = image:getWidth(),
@@ -211,7 +212,7 @@ function T.pending_wallpaper_replacement_repaints_the_admitted_pixels(scope)
   for _, path in ipairs({ portraitPath, typePaths[1], typePaths[2] }) do
     if not seeded[path] then
       local bytes = assert(cache:read(path), "fixture writes the info images")
-      local image = love.graphics.newImage(love.filesystem.newFileData(bytes, path))
+      local image = love.graphics.newImage(ImageDerivative.imageDataFromBytes(bytes, path))
       inner:seedPhysical(path, PIXEL_SAMPLER, {
         image = image,
         width = image:getWidth(),

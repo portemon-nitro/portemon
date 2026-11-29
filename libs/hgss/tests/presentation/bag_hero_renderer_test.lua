@@ -117,12 +117,12 @@ local function validManifest()
     logicalSize = { width = 256, height = 192 },
     hero = {
       background = {
-        male = imageRef("assets/generated/bag/hero-backdrop-male.png"),
-        female = imageRef("assets/generated/bag/hero-backdrop-female.png"),
+        male = imageRef("assets/generated/bag/hero-backdrop-male.g4im"),
+        female = imageRef("assets/generated/bag/hero-backdrop-female.g4im"),
       },
       description = {
         frame = {
-          image = "assets/generated/bag/description-frame.png",
+          image = "assets/generated/bag/description-frame.g4im",
           rect = rect(0, 144, 256, 48),
         },
         textRect = rect(20, 144, 228, 40),
@@ -1066,7 +1066,7 @@ local function texturedManifest()
   local manifest = validManifest()
   manifest.hero.model.male = heroDescriptor("male")
   manifest.hero.model.male.materials = {
-    { id = 0, name = "hero", texture = "assets/generated/bag/hero.png", wrap = { x = "clamp", y = "clamp" } },
+    { id = 0, name = "hero", texture = "assets/generated/bag/hero.g4im", wrap = { x = "clamp", y = "clamp" } },
   }
   return manifest
 end

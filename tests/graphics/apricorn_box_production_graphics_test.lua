@@ -1,5 +1,6 @@
 -- Production-composed graphics coverage for both Apricorn Box modes.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
@@ -122,7 +123,7 @@ local function assertPromptButtons(image, cacheFs, uiManifest, placement, prompt
     local visual = assert(uiManifest.yesNoPrompt.shapes.compact[choice][state])
     local asset = assert(uiManifest.assets[visual.asset])
     local data = assert(cacheFs:read(asset.image), "the source prompt-button image exists")
-    local source = love.image.newImageData(love.filesystem.newFileData(data, asset.image))
+    local source = ImageDerivative.imageDataFromBytes(data, asset.image)
     local button = assert(prompt.buttons[choice], "the active prompt exposes its button rectangle")
     local matchingPixels = 0
     local opaquePixels = 0

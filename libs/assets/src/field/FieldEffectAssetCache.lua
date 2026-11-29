@@ -671,7 +671,7 @@ local function validHoOhAppearanceDefinition(definition, _)
         if
           type(frame) ~= "table"
           or type(frame.path) ~= "string"
-          or not frame.path:match("^assets/generated/field/effects/textures/[%da-f]+%.png$")
+          or not frame.path:match("^assets/generated/field/effects/textures/[%da-f]+%.g4im$")
           or frame.width ~= 256
           or frame.height ~= 256
         then
@@ -1139,10 +1139,10 @@ end
 function FieldEffectAssetCache.texturePath(sha1)
   return ASSET_DIR .. "/textures/" .. sha1 .. ".g4tx"
 end
--- Retained 2D effect images (rasterized cinematic layers) keep the readable
--- PNG contract beside the 3D texture banks.
+-- Retained 2D effect images (rasterized cinematic layers) keep the canonical
+-- G4IM contract beside the 3D texture banks.
 function FieldEffectAssetCache.imagePath(sha1)
-  return ASSET_DIR .. "/textures/" .. sha1 .. ".png"
+  return ASSET_DIR .. "/textures/" .. sha1 .. ".g4im"
 end
 
 -- Repoint one compiled model descriptor's content-addressed assets at this

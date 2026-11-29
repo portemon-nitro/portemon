@@ -12,7 +12,7 @@
 local BinaryReader = require("libs.codec.src.BinaryReader")
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local SplResource = require("libs.nds.src.nitro.spl.SplResource")
 local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
 
@@ -61,13 +61,13 @@ end
 
 ---@param record table<string, unknown> decoded SplResource texture record
 ---@param decoded table<string, unknown> decoded texture pixels
----@return string pngBytes
-local function encodeTexturePng(record, decoded)
-  local png = PngWriter.encode(decoded.width, decoded.height, decoded.pixels)
-  if png == nil then
+---@return string canonical G4IM bytes
+local function encodeTextureRaster(record, decoded)
+  local raster = RasterEncoder.encode(decoded.width, decoded.height, decoded.pixels)
+  if raster == nil then
     sourceError("particle texture could not be encoded", { texture = record.id })
   end
-  return assert(png, "particle texture encoding is malformed")
+  return assert(raster, "particle texture encoding is malformed")
 end
 
 ---@param field table<string, unknown> decoded SplResource field record
@@ -481,7 +481,7 @@ end
 
 ---@class SplEmitterCompileOptions
 ---@field texturePath (fun(textureId: integer): string)|nil output path a staged texture image takes; nil exactly when embedPixels is set
----@field embedPixels boolean|nil true to carry each texture's RGBA pixels in its record instead of staging a PNG
+---@field embedPixels boolean|nil true to carry each texture's RGBA pixels in its record instead of staging a G4IM raster
 ---@field emitterCount integer|nil required emitter count, or nil for no requirement
 ---@field group (fun(emitterId: integer): string|nil)|nil group tag per emitter; returning nil rejects the emitter
 
@@ -529,7 +529,7 @@ local function compileEmitters(memberBytes, options)
       staged.pixels = pixels.pixels
     else
       staged.image = options.texturePath(texture.id)
-      files[staged.image] = encodeTexturePng(texture, pixels)
+      files[staged.image] = encodeTextureRaster(texture, pixels)
     end
     textures[#textures + 1] = staged
     byTexture[texture.id] = staged

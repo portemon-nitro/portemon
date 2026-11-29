@@ -143,19 +143,19 @@ function MapAssetCache.geometryPath(sha1)
   return string.format("%s/maps/geometry/%s.g4mesh", DERIVED_ASSETS, sha1)
 end
 
--- Generated 2D images: the human-editable PNG contract.
+-- Generated 2D images: the canonical G4IM raster contract.
 function MapAssetCache.texturePath(sha1)
-  return string.format("%s/maps/textures/%s.png", DERIVED_ASSETS, sha1)
+  return string.format("%s/maps/textures/%s.g4im", DERIVED_ASSETS, sha1)
 end
 
--- One source model's native model bank (ordered draw command spans), keyed by
+-- One source model's native model bank (ordered upload-ready draws), keyed by
 -- the bank's own immutable content.
 function MapAssetCache.modelBankPath(key)
   return string.format("%s/maps/models/%s.g4gx", DERIVED_ASSETS, key)
 end
 
--- One source texture pack's native texture bank (named texels and palettes),
--- keyed by the bank's own immutable content.
+-- One resolved texture/palette pair's native envelope, keyed by its own
+-- immutable content.
 function MapAssetCache.textureBankPath(key)
   return string.format("%s/maps/texture-banks/%s.g4tx", DERIVED_ASSETS, key)
 end

@@ -1,28 +1,28 @@
 -- ROM conformance: the New Bark central map and its neighbor models carry no
--- unmatched cross-batch boundary T-junctions once their draws are decoded from
--- their native model banks.
+-- unmatched cross-batch boundary T-junctions once their prepared draw packets
+-- are compiled into their native model banks.
 --
 -- Separately rendered terrain batches of one model can segment a shared
 -- boundary span differently. The runtime decodes every terrain-eligible draw of
 -- one source model bank together and repairs the group before any of them
 -- reaches the GPU, so this suite compiles the real New Bark map through the
--- production compiler, replays the grouped draws exactly like the runtime, and
+-- production compiler, inspects the persisted grouped draw packets, and
 -- checks the invariant over the central scene batches and each neighbor model.
 -- Material names identify the known grass02_r/grass01 exemplar only; production
 -- behavior takes no per-material branch.
 
 local Assert = require("tests.support.Assert")
-local GxDisplayList = require("libs.nds.src.gx.GxDisplayList")
 local GxGeometryBuffer = require("libs.nds.src.gx.GxGeometryBuffer")
 local MapAssetCompiler = require("romdump.src.digest.map.MapAssetCompiler")
 local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
+local ffi = require("ffi")
 
 local T = {}
 
 ---@class NewBarkGeometrySlice: G4GxGeometrySlice
 ---@field materialIndex integer
 
-local CONFORMER_MODULE = "libs.hgss.src.presentation.TerrainBoundaryConformer"
+local CONFORMER_MODULE = "romdump.src.digest.model.TerrainBoundaryConformer"
 
 local function conformer()
   local ok, mod = pcall(require, CONFORMER_MODULE)
@@ -42,48 +42,52 @@ local function bundleFor(romFs, versionId)
   return bundles[versionId]
 end
 
--- Replay the terrain-eligible draws of each source-model bank the records
--- select, exactly like the runtime worker: one arena, the whole eligible group
--- decoded together, then the shared repair over that group. Returns the
--- repaired slices.
+-- Adapt persisted upload packets to the conformance inspector's geometry
+-- slices. This reads packed floats/indices only; it performs no source replay.
 local function conformedSlices(bundle, records)
-  local conformer = conformer()
   local arena = GxGeometryBuffer.new()
-  local scratch = GxDisplayList.newScratch()
-  local groups = {}
-  local order = {}
+  local groups, order = {}, {}
   for _, record in ipairs(records) do
     local selector = record.geometry
-    Assert.equal(type(selector), "table", "a terrain draw selects its native model bank")
     local key = assert(tostring(selector.file):match("([^/]+)%.g4gx$"), "terrain geometry names a model bank")
     if groups[key] == nil then
-      local bank = assert(NativeGxFormat.read(assert(bundle.meshes[key], "the shared bank pool holds " .. key)))
-      local eligible = {}
-      for _, draw in ipairs(bank.draws) do
-        if draw.terrainBoundaryEligible then
-          local geom = assert(GxDisplayList.decode(draw.commands, {
-            arena = arena,
-            scratch = scratch,
-            collectCommands = false,
-            matrix = draw.matrix,
-            restoreStack = draw.restoreStack,
-          }))
-          eligible[#eligible + 1] = {
-            arena = geom.slice.arena,
-            vertexOffset = geom.slice.vertexOffset,
-            vertexCount = geom.slice.vertexCount,
-            indexOffset = geom.slice.indexOffset,
-            indexCount = geom.slice.indexCount,
-            materialIndex = draw.materialIndex,
-          }
-        end
-      end
-      if #eligible > 1 then
-        conformer.conform(eligible)
-      end
-      groups[key] = eligible
+      groups[key] = {}
       order[#order + 1] = key
     end
+    local bank = assert(NativeGxFormat.read(assert(bundle.meshes[key], "the shared bank pool holds " .. key)))
+    local draw = assert(bank.draws[selector.drawIndex + 1], "terrain batch selects a persisted draw")
+    arena:reserve(draw.vertexCount, draw.indexCount)
+    local slice = arena:beginSlice()
+    local floats = ffi.cast("const float *", draw.vertexData)
+    for index = 0, draw.vertexCount - 1 do
+      local vertex = arena.numeric[slice.vertexOffset + index]
+      local base = index * 13
+      vertex.x, vertex.y, vertex.z = floats[base], floats[base + 1], floats[base + 2]
+      vertex.u, vertex.v = floats[base + 3], floats[base + 4]
+      vertex.nx, vertex.ny, vertex.nz = floats[base + 5], floats[base + 6], floats[base + 7]
+      local color = arena.attrib[slice.vertexOffset + index]
+      color.r, color.g, color.b =
+        math.floor(floats[base + 8] * 255 + 0.5),
+        math.floor(floats[base + 9] * 255 + 0.5),
+        math.floor(floats[base + 10] * 255 + 0.5)
+      color.a, color.colorSource = math.floor(floats[base + 11] * 255 + 0.5), floats[base + 12]
+    end
+    if draw.indexWidth == 2 then
+      local indices = ffi.cast("const uint16_t *", draw.indexData)
+      for index = 0, draw.indexCount - 1 do
+        arena.indices[slice.indexOffset + index] = indices[index]
+      end
+    else
+      local indices = ffi.cast("const uint32_t *", draw.indexData)
+      for index = 0, draw.indexCount - 1 do
+        arena.indices[slice.indexOffset + index] = indices[index]
+      end
+    end
+    arena.vertexCount = slice.vertexOffset + draw.vertexCount
+    arena.indexCount = slice.indexOffset + draw.indexCount
+    arena:finishSlice(slice)
+    slice.materialIndex = record.material
+    groups[key][#groups[key] + 1] = slice
   end
   local out = {}
   for _, key in ipairs(order) do

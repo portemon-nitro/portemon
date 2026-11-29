@@ -125,7 +125,7 @@ function T.the_lower_pane_draws_indicators_player_and_the_menu(scope)
   local data = draw(scope, resources, selector, "lower")
   Assert.equal(
     pixelKey(data, 2, 2),
-    keyOf("assets/generated/pokegear/fly-foreground.png"),
+    keyOf("assets/generated/pokegear/fly-foreground.g4im"),
     "the chrome frame draws over the world"
   )
   selector:updateFixed({ { type = "confirm" } })

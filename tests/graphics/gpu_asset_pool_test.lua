@@ -14,7 +14,7 @@ local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local BinaryWriter = require("libs.codec.src.BinaryWriter")
 local ErrorCodes = require("libs.assets.src.ErrorCodes")
 local GpuAssetPool = require("libs.hgss.src.presentation.GpuAssetPool")
@@ -64,7 +64,7 @@ local function fakeCacheFs()
   local blob = {
     [GEOM_PATH] = MeshWriter.encode(triangleBatch()),
     [EMPTY_GEOM_PATH] = emptyMeshBytes(),
-    [TEX_PATH] = PngWriter.encode(1, 1, string.char(255, 0, 0, 255)),
+    [TEX_PATH] = RasterEncoder.encode(1, 1, string.char(255, 0, 0, 255)),
   }
   return {
     read = function(_, path)
@@ -623,37 +623,54 @@ local function bankBytes(value)
   return value:getString()
 end
 
--- A model bank of two draws: draw 0 spans x[0,2] z[0,6], draw 1 spans
--- x[-6,-4] z[0,3] (VTX_16 carries signed 1.3.12, so a negative span is how one
--- draw is kept clearly apart from the other).
+local Float32 = require("libs.codec.src.Float32")
+local function floats(values)
+  local out = {}
+  for _, value in ipairs(values) do
+    local bits = Float32.bits(value)
+    out[#out + 1] = string.char(
+      bits % 256,
+      math.floor(bits / 256) % 256,
+      math.floor(bits / 65536) % 256,
+      math.floor(bits / 16777216) % 256
+    )
+  end
+  return table.concat(out)
+end
+
+local function preparedTriangle(x0, x1, x2, z0, z1, z2)
+  local vertices = {}
+  for _, xyz in ipairs({ { x0, 0, z0 }, { x1, 0, z1 }, { x2, 0, z2 } }) do
+    vertices[#vertices + 1] = floats({ xyz[1], xyz[2], xyz[3], 0, 0, 0, 0, 1, 1, 1, 1, 1, 0 })
+  end
+  local minX, maxX = math.min(x0, x1, x2), math.max(x0, x1, x2)
+  local minZ, maxZ = math.min(z0, z1, z2), math.max(z0, z1, z2)
+  return {
+    vertexData = table.concat(vertices),
+    indexData = string.char(0, 0, 1, 0, 2, 0),
+    vertexCount = 3,
+    indexCount = 3,
+    indexWidth = 2,
+    minX = minX,
+    maxX = maxX,
+    minY = 0,
+    maxY = 0,
+    minZ = minZ,
+    maxZ = maxZ,
+    centerX = (minX + maxX) / 2,
+    centerY = 0,
+    centerZ = (minZ + maxZ) / 2,
+  }
+end
+
 local function twoDrawBank()
-  local ok, NativeGxFormat = pcall(require, "libs.assets.src.model.NativeGxFormat")
-  Assert.isTrue(
-    ok and type(NativeGxFormat) == "table",
-    "the native model bank format is missing: the GPU owner cannot acquire one draw out of a source model bank"
-  )
-  return bankBytes(NativeGxFormat.encode({
+  local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
+  return NativeGxFormat.encode({
     draws = {
-      {
-        commands = bankCommands({ { 0, 0, 0 }, { 2, 0, 0 }, { 0, 0, 6 } }),
-        nodeIndex = 0,
-        materialIndex = 0,
-        shapeIndex = 0,
-        transformMode = "static",
-        seedColorSource = 0,
-        seedColor = { 255, 255, 255 },
-      },
-      {
-        commands = bankCommands({ { -6, 0, 0 }, { -4, 0, 0 }, { -6, 0, 3 } }),
-        nodeIndex = 0,
-        materialIndex = 1,
-        shapeIndex = 0,
-        transformMode = "static",
-        seedColorSource = 0,
-        seedColor = { 255, 255, 255 },
-      },
+      preparedTriangle(0, 2, 0, 0, 0, 6),
+      preparedTriangle(-6, -4, -6, 0, 0, 3),
     },
-  }))
+  })
 end
 
 -- A native model bank is one decoded worker payload shared by every selected

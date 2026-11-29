@@ -9,7 +9,7 @@
 
 local LuaWriter = require("libs.codec.src.LuaWriter")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local PartyCache = require("libs.assets.src.PartyCache")
 local BagCache = require("libs.assets.src.BagCache")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
@@ -39,7 +39,7 @@ local function solidPng(width, height)
   for _ = 1, width * height do
     pixels[#pixels + 1] = string.char(255, 255, 255, 255)
   end
-  return PngWriter.encode(width, height, table.concat(pixels))
+  return RasterEncoder.encode(width, height, table.concat(pixels))
 end
 
 -- Minimal schema-valid party manifest: the same shapes the PartyCache test
@@ -74,11 +74,11 @@ local function partyManifest()
       statusRect = rect(origin[1] + 24, origin[2] + 40, 24, 8),
       cursorSequence = 1,
       chrome = {
-        normal = imageRef("assets/generated/party/fixture-panel.png", 128, 48),
-        selected = imageRef("assets/generated/party/fixture-panel.png", 128, 48),
-        fainted = imageRef("assets/generated/party/fixture-panel.png", 128, 48),
-        selectedFainted = imageRef("assets/generated/party/fixture-panel.png", 128, 48),
-        switchSelection = imageRef("assets/generated/party/fixture-panel-switch-selection.png", 128, 48),
+        normal = imageRef("assets/generated/party/fixture-panel.g4im", 128, 48),
+        selected = imageRef("assets/generated/party/fixture-panel.g4im", 128, 48),
+        fainted = imageRef("assets/generated/party/fixture-panel.g4im", 128, 48),
+        selectedFainted = imageRef("assets/generated/party/fixture-panel.g4im", 128, 48),
+        switchSelection = imageRef("assets/generated/party/fixture-panel-switch-selection.g4im", 128, 48),
       },
       text = {
         name = rect(origin[1] + 48, origin[2] + 8, 72, 16),
@@ -94,7 +94,7 @@ local function partyManifest()
   end
   local digits = {}
   for digit = 0, 9 do
-    digits[digit + 1] = imageRef("assets/generated/party/fixture-digit-" .. digit .. ".png", 8, 8)
+    digits[digit + 1] = imageRef("assets/generated/party/fixture-digit-" .. digit .. ".g4im", 8, 8)
   end
   local anchors = {}
   for leaf = 0, 4 do
@@ -108,7 +108,7 @@ local function partyManifest()
   local function sequences(path, width, height, count)
     local result = {}
     for sequenceIndex = 1, count or 1 do
-      local sequencePath = sequenceIndex == 1 and path or path .. "-" .. sequenceIndex .. ".png"
+      local sequencePath = sequenceIndex == 1 and path or path .. "-" .. sequenceIndex .. ".g4im"
       result[sequenceIndex] = {
         frames = { frameRef(sequencePath, width, height, 8) },
         loopFrom = 1,
@@ -165,36 +165,36 @@ local function partyManifest()
       prompt = { x = 200, y = 80 },
     },
     visuals = {
-      cursor = sequences("assets/generated/party/fixture-cursor-0.png", 32, 32),
-      balls = sequences("assets/generated/party/fixture-ball-0.png", 32, 32, 2),
-      buttons = sequences("assets/generated/party/fixture-button-0.png", 32, 32, 2),
-      held = sequences("assets/generated/party/fixture-held-0.png", 8, 8, 3),
+      cursor = sequences("assets/generated/party/fixture-cursor-0.g4im", 32, 32),
+      balls = sequences("assets/generated/party/fixture-ball-0.g4im", 32, 32, 2),
+      buttons = sequences("assets/generated/party/fixture-button-0.g4im", 32, 32, 2),
+      held = sequences("assets/generated/party/fixture-held-0.g4im", 8, 8, 3),
       status = {
-        paralysis = imageRef("assets/generated/party/fixture-status-paralysis.png", 24, 8),
-        freeze = imageRef("assets/generated/party/fixture-status-freeze.png", 24, 8),
-        sleep = imageRef("assets/generated/party/fixture-status-sleep.png", 24, 8),
-        poison = imageRef("assets/generated/party/fixture-status-poison.png", 24, 8),
-        burn = imageRef("assets/generated/party/fixture-status-burn.png", 24, 8),
-        faint = imageRef("assets/generated/party/fixture-status-faint.png", 24, 8),
+        paralysis = imageRef("assets/generated/party/fixture-status-paralysis.g4im", 24, 8),
+        freeze = imageRef("assets/generated/party/fixture-status-freeze.g4im", 24, 8),
+        sleep = imageRef("assets/generated/party/fixture-status-sleep.g4im", 24, 8),
+        poison = imageRef("assets/generated/party/fixture-status-poison.g4im", 24, 8),
+        burn = imageRef("assets/generated/party/fixture-status-burn.g4im", 24, 8),
+        faint = imageRef("assets/generated/party/fixture-status-faint.g4im", 24, 8),
       },
       feedback = {
         frames = {
-          frameRef("assets/generated/party/fixture-feedback-0.png", 16, 16, 3),
-          frameRef("assets/generated/party/fixture-feedback-1.png", 16, 16, 2),
+          frameRef("assets/generated/party/fixture-feedback-0.g4im", 16, 16, 3),
+          frameRef("assets/generated/party/fixture-feedback-1.g4im", 16, 16, 2),
         },
         loopFrom = 1,
         playback = "once",
         hideAtFrame = 3,
       },
-      backdropMain = imageRef("assets/generated/party/fixture-backdrop-main.png", 256, 256),
-      backdropSub = imageRef("assets/generated/party/fixture-backdrop-sub.png", 256, 256),
-      detailSub = imageRef("assets/generated/party/fixture-detail-sub.png", 256, 256),
-      decoration = imageRef("assets/generated/party/fixture-decoration.png", 128, 16),
-      auxPanel = imageRef("assets/generated/party/fixture-panel-aux.png", 128, 48),
+      backdropMain = imageRef("assets/generated/party/fixture-backdrop-main.g4im", 256, 256),
+      backdropSub = imageRef("assets/generated/party/fixture-backdrop-sub.g4im", 256, 256),
+      detailSub = imageRef("assets/generated/party/fixture-detail-sub.g4im", 256, 256),
+      decoration = imageRef("assets/generated/party/fixture-decoration.g4im", 128, 16),
+      auxPanel = imageRef("assets/generated/party/fixture-panel-aux.g4im", 128, 48),
       hpBars = {
-        green = imageRef("assets/generated/party/fixture-hp-green.png", 48, 4),
-        yellow = imageRef("assets/generated/party/fixture-hp-yellow.png", 48, 4),
-        red = imageRef("assets/generated/party/fixture-hp-red.png", 48, 4),
+        green = imageRef("assets/generated/party/fixture-hp-green.g4im", 48, 4),
+        yellow = imageRef("assets/generated/party/fixture-hp-yellow.g4im", 48, 4),
+        red = imageRef("assets/generated/party/fixture-hp-red.g4im", 48, 4),
       },
     },
     controls = {
@@ -232,14 +232,14 @@ local function partyManifest()
       },
       frames = {
         standard = {
-          raised = imageRef("assets/generated/party/fixture-context-standard-raised.png", 128, 32),
-          selected = imageRef("assets/generated/party/fixture-context-standard-selected.png", 128, 32),
-          pressed = imageRef("assets/generated/party/fixture-context-standard-pressed.png", 128, 32),
+          raised = imageRef("assets/generated/party/fixture-context-standard-raised.g4im", 128, 32),
+          selected = imageRef("assets/generated/party/fixture-context-standard-selected.g4im", 128, 32),
+          pressed = imageRef("assets/generated/party/fixture-context-standard-pressed.g4im", 128, 32),
         },
         cancel = {
-          raised = imageRef("assets/generated/party/fixture-context-cancel-raised.png", 56, 40),
-          selected = imageRef("assets/generated/party/fixture-context-cancel-selected.png", 56, 40),
-          pressed = imageRef("assets/generated/party/fixture-context-cancel-pressed.png", 56, 40),
+          raised = imageRef("assets/generated/party/fixture-context-cancel-raised.g4im", 56, 40),
+          selected = imageRef("assets/generated/party/fixture-context-cancel-selected.g4im", 56, 40),
+          pressed = imageRef("assets/generated/party/fixture-context-cancel-pressed.g4im", 56, 40),
         },
       },
     },
@@ -298,8 +298,8 @@ local function partyManifest()
       advance = 8,
       height = 8,
       digits = digits,
-      slash = imageRef("assets/generated/party/fixture-slash.png", 8, 8),
-      level = imageRef("assets/generated/party/fixture-level.png", 16, 8),
+      slash = imageRef("assets/generated/party/fixture-slash.g4im", 8, 8),
+      level = imageRef("assets/generated/party/fixture-level.g4im", 16, 8),
       placement = {
         level = { x = 5, y = 2 },
         current = { x = 0, y = 2 },
@@ -314,12 +314,12 @@ local function partyManifest()
       crownSequence = 7,
       paletteBank = 1,
       leaves = {
-        frames = { frameRef("assets/generated/party/fixture-leaf-0.png", 16, 16, 4) },
+        frames = { frameRef("assets/generated/party/fixture-leaf-0.g4im", 16, 16, 4) },
         loopFrom = 1,
         playback = "loop",
       },
       crown = {
-        frames = { frameRef("assets/generated/party/fixture-crown-0.png", 16, 16, 4) },
+        frames = { frameRef("assets/generated/party/fixture-crown-0.g4im", 16, 16, 4) },
         loopFrom = 1,
         playback = "loop",
       },
@@ -376,7 +376,7 @@ function FieldStatePresentationFixture.cache()
   for _ = 1, 64 * 64 do
     pixels[#pixels + 1] = string.char(255, 0, 0, 255)
   end
-  cache:write(MonCache.iconPagePath(0), PngWriter.encode(64, 64, table.concat(pixels)))
+  cache:write(MonCache.iconPagePath(0), RasterEncoder.encode(64, 64, table.concat(pixels)))
   -- Minimal item icon manifest/atlas and bag manifest/images so the eager
   -- bag presentation resources resolve during FieldState construction.
   cache:writeLua(ItemCache.iconManifestPath(), {

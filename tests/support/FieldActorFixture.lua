@@ -224,7 +224,7 @@ function FieldActorFixture.visual(spriteId, opts)
     spriteId = spriteId,
     render = {
       kind = "atlas",
-      image = string.format("assets/generated/field/actors/%04d.png", spriteId),
+      image = string.format("assets/generated/field/actors/%04d.g4im", spriteId),
       frameWidth = 32,
       frameHeight = 32,
       frameCount = frameCount,

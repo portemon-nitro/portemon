@@ -104,12 +104,12 @@ end
 -- before publishing per-path pixel identity, like the real background
 -- worker. Sized to the largest staged battle page so frame bounds checks
 -- pass against stub pixels.
-local function stubQueue()
+local function stubQueue(cacheFs)
   local jobs = {}
   local nextJob = 0
   local queue = {}
   function queue:request(kind, path, _)
-    assert(kind == "image-derivative", "the stub queue serves image derivatives only")
+    assert(kind == "image-derivative" or kind == "source", "the stub queue serves image derivatives and sources")
     nextJob = nextJob + 1
     jobs[nextJob] = { state = "pending", polls = 0, path = path, kind = kind }
     return nextJob
@@ -119,18 +119,22 @@ local function stubQueue()
     if record.state == "pending" then
       record.polls = record.polls + 1
       if record.polls >= 3 then
-        local pixels = string.rep("\7\11\13\255", 640 * 320)
         record.state = "ready"
-        record.payload = {
-          sourceHash = "stub-source-for-" .. record.path,
-          pixelHash = "stub-pixels-for-" .. record.path,
-          width = 640,
-          height = 320,
-          kind = "rgba8",
-          colors = 0,
-          indexData = love.data.newByteData(pixels),
-          paletteData = nil,
-        }
+        if record.kind == "source" then
+          record.data = assert(cacheFs:read(record.path), "fixture source is staged")
+        else
+          local pixels = string.rep("\7\11\13\255", 640 * 320)
+          record.payload = {
+            sourceHash = "stub-source-for-" .. record.path,
+            pixelHash = "stub-pixels-for-" .. record.path,
+            width = 640,
+            height = 320,
+            kind = "rgba8",
+            colors = 0,
+            indexData = love.data.newByteData(pixels),
+            paletteData = nil,
+          }
+        end
       end
     end
     return record.state
@@ -142,6 +146,18 @@ local function stubQueue()
     -- The stub worker publishes an already-classified payload, so its take
     -- hands back the kernel lease shape the session owner returns through.
     return { value = { kind = record.kind, payload = record.payload } }
+  end
+  function queue:takeSource(job)
+    local record = assert(jobs[job], "unknown preparation token")
+    assert(record.state == "ready" and record.kind == "source", "source result is not ready")
+    jobs[job] = nil
+    local value = assert(love.data.newByteData(record.data))
+    return {
+      value = value,
+      release = function()
+        value:release()
+      end,
+    }
   end
   function queue:cancel(job)
     assert(jobs[job], "unknown preparation token")
@@ -228,7 +244,8 @@ function T.retired_scene_layer_reacquires_before_its_next_launch()
   for _, versionId in ipairs(readyVersions()) do
     local cacheFs = GeneratedCacheFixture.reader(versionId)
     local graphics = stubGraphics()
-    local pool = ImageAssetPool.new(cacheFs, { graphics = graphics, queue = stubQueue(), decoded = stubDecoded() })
+    local pool =
+      ImageAssetPool.new(cacheFs, { graphics = graphics, queue = stubQueue(cacheFs), decoded = stubDecoded() })
     local envelope = FieldBattlePresentation.new({
       cacheFs = cacheFs,
       windows = recordingWindows(),

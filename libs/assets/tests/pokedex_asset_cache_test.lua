@@ -236,7 +236,7 @@ local function fixtureManifest(catalog)
     versionId = "heartgold",
     fonts = { body = 0, header = 4 },
     pages = pages,
-    chrome = { panel = { path = "assets/generated/pokedex/panel.png", width = 64, height = 64 } },
+    chrome = { panel = { path = "assets/generated/pokedex/panel.g4im", width = 64, height = 64 } },
     cells = {
       ["panel-cell"] = {
         bounds = { x = 0, y = 0, width = 16, height = 16 },

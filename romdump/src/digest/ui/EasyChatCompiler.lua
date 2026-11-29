@@ -15,7 +15,7 @@ local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local Hashing = require("romdump.src.digest.Hashing")
 local Lz10 = require("romdump.src.digest.Lz10")
-local PngEncoder = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local EasyChatAssetSchema = require("libs.assets.src.EasyChatAssetSchema")
 local EasyChatCache = require("libs.assets.src.EasyChatCache")
 local EasyChatSources = require("romdump.src.config.EasyChatSources")
@@ -463,7 +463,7 @@ local function _compilePresentation(romFs, versionId, data)
   local assets = {}
   local layers = {}
   for _, layer in ipairs(LAYER_ROLES) do
-    local path = EasyChatCache.assetDir() .. "/layer-" .. layer.role .. ".png"
+    local path = EasyChatCache.assetDir() .. "/layer-" .. layer.role .. ".g4im"
     local rendered = G2dRasterizer.renderScreen(
       mustDecode(chars[layer.charMember], "chars"),
       mustDecode(palettes[layer.paletteMember], "palette"),
@@ -471,7 +471,7 @@ local function _compilePresentation(romFs, versionId, data)
       { role = "word-editor.layer." .. layer.role },
       {}
     )
-    assets[path] = PngEncoder.encode(rendered.width, rendered.height, rendered.pixels)
+    assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
     layers[#layers + 1] = {
       role = layer.role,
       image = path,
@@ -503,11 +503,11 @@ local function _compilePresentation(romFs, versionId, data)
       if type(frame.duration) ~= "number" or frame.duration <= 0 or frame.duration % 1 ~= 0 then
         error("word editor sequence carries non-integral frame timing", 0)
       end
-      local path = EasyChatCache.assetDir() .. "/sequence-" .. animationId .. "-" .. frameIndex .. ".png"
+      local path = EasyChatCache.assetDir() .. "/sequence-" .. animationId .. "-" .. frameIndex .. ".g4im"
       local cell = type(frame.cell) == "number" and cells.cells[frame.cell + 1] or nil
       local minX, minY = 0, 0
       if cell ~= nil and type(cell.objs) == "table" and #cell.objs == 0 then
-        assets[path] = PngEncoder.encode(1, 1, string.char(0, 0, 0, 0))
+        assets[path] = RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0))
       else
         local rendered = G2dRasterizer.renderAnimationFrame(
           mustDecode(chars[9], "chars"),
@@ -517,7 +517,7 @@ local function _compilePresentation(romFs, versionId, data)
           frameIndex,
           { role = "word-editor.sequence." .. animationId, frame = frameIndex - 1 }
         )
-        assets[path] = PngEncoder.encode(rendered.width, rendered.height, rendered.pixels)
+        assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
         local sourceCell = cells.cells[frame.cell + 1]
         if sourceCell ~= nil then
           minX, minY = cellBounds(sourceCell)

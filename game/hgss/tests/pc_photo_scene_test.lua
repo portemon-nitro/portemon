@@ -9,7 +9,7 @@ local FakeCache = require("tests.support.FakeCache")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
 local FieldActorFixture = require("tests.support.FieldActorFixture")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local FieldCellCache = require("libs.assets.src.field.FieldCellCache")
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local CollisionFixture = require("tests.support.CollisionFixture")
@@ -318,7 +318,7 @@ local function indoorCache()
   cache:writeLua(FieldActorCache.visualPath(AVATAR_SPRITE), FieldActorFixture.visual(AVATAR_SPRITE, { frameCount = 5 }))
   cache:write(
     FieldActorCache.atlasPath(AVATAR_SPRITE),
-    PngWriter.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
+    RasterEncoder.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
   )
   return cache
 end
@@ -553,7 +553,7 @@ local function multiSubjectCache()
     cache:writeLua(FieldActorCache.visualPath(spriteId), FieldActorFixture.visual(spriteId, { frameCount = 5 }))
     cache:write(
       FieldActorCache.atlasPath(spriteId),
-      PngWriter.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
+      RasterEncoder.encode(160, 32, string.rep(string.char(180, 60, 80, 255), 160 * 32))
     )
   end
   return cache

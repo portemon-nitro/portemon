@@ -1287,55 +1287,15 @@ local function dispatchExecute(artifact, job, context)
   return descriptorFor(job.kind).execute(artifact, context, job)
 end
 
--- A job whose authored outputs carry deferred images keeps its output open
--- until the compiler pool's low-priority continuation writes every PNG: only
--- then does the artifact seal, exactly once, with complete pixels. A job
--- without images seals here.
----@param artifact PreparedArtifact
----@param marker string
----@return table<string, unknown> worker result: a sealed artifact or the pending image packet
+-- Generated rasters are encoded on their owning compiler worker, so a
+-- completed artifact can seal immediately.
 local function settleArtifact(artifact, marker)
-  local images = artifact:pendingImages()
-  if #images == 0 then
-    return { status = "prepared", sealed = artifact:finishSuccess({ marker = marker }) }
-  end
-  local captured = artifact:captureOutput()
-  return {
-    status = "images-pending",
-    marker = marker,
-    ownedRoots = captured.ownedRoots,
-    sharedPaths = captured.sharedPaths,
-    entries = captured.entries,
-    images = images,
-  }
-end
-
--- The parent's deferred continuation writes each image through `writeImage`
--- and then seals the same output. The pool owns packet identity checks; a
--- rejected or stale continuation never reaches this call.
----@param artifact PreparedArtifact
----@param marker string
----@param writeImage fun(image: PreparedArtifact.DeferredImage)
----@return PreparedArtifact.Sealed
-function ArtifactJobs.completeDeferredImages(artifact, marker, writeImage)
-  for _, image in ipairs(artifact:pendingImages()) do
-    writeImage(image)
-  end
-  return artifact:finishSuccess({ marker = marker })
-end
-
--- A failed continuation seals nothing and drops the remaining RGBA rows with
--- the private output: the previously committed generation stays untouched.
----@param artifact PreparedArtifact
----@param failure unknown
----@param traceback string?
-function ArtifactJobs.abandonDeferredImages(artifact, failure, traceback)
-  artifact:finishFailure(failure, traceback)
+  return { status = "prepared", sealed = artifact:finishSuccess({ marker = marker }) }
 end
 
 ---@param job ArtifactJobs.Job
 ---@param context table<string, unknown>
----@return table<string, unknown> worker result carrying the sealed output or its pending images
+---@return table<string, unknown> worker result carrying the sealed output
 function ArtifactJobs.execute(job, context)
   assert(type(job) == "table", "worker job must be a table")
   assert(type(job.kind) == "string" and job.kind ~= "", "worker job kind is required")

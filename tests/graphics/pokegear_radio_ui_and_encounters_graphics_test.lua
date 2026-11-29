@@ -49,7 +49,7 @@ end
 -- requires the dim roles on every validating manifest.
 local function phoneDimSection()
   local section = {
-    panel = visualRef("assets/generated/pokegear/phone-panel.png", 256, 192),
+    panel = visualRef("assets/generated/pokegear/phone-panel.g4im", 256, 192),
     foregroundDim = {},
     foregroundDimChoice = {},
     dimShellForeground = {},
@@ -73,7 +73,7 @@ local function phoneDimSection()
     dimSprites[sequence] = {
       frames = {
         {
-          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.png",
+          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.g4im",
           width = 16,
           height = 16,
           anchorX = -8,
@@ -99,31 +99,31 @@ local function fixtureManifest()
   local shellForeground, shellInformation = {}, {}
   local radioMain, radioSecond, radioUpper, radioPanel = {}, {}, {}, {}
   for skin = 0, 5 do
-    shellForeground[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".png", 256, 192)
-    shellInformation[skin] = visualRef("assets/generated/pokegear/shell-information-skin-" .. skin .. ".png", 256, 192)
-    radioMain[skin] = visualRef("assets/generated/pokegear/radio-main-skin-" .. skin .. ".png", 256, 192)
-    radioSecond[skin] = visualRef("assets/generated/pokegear/radio-second-skin-" .. skin .. ".png", 256, 192)
-    radioUpper[skin] = visualRef("assets/generated/pokegear/radio-upper-skin-" .. skin .. ".png", 256, 192)
-    radioPanel[skin] = visualRef("assets/generated/pokegear/radio-panel-skin-" .. skin .. ".png", 240, 64)
+    shellForeground[skin] = visualRef("assets/generated/pokegear/shell-foreground-skin-" .. skin .. ".g4im", 256, 192)
+    shellInformation[skin] = visualRef("assets/generated/pokegear/shell-information-skin-" .. skin .. ".g4im", 256, 192)
+    radioMain[skin] = visualRef("assets/generated/pokegear/radio-main-skin-" .. skin .. ".g4im", 256, 192)
+    radioSecond[skin] = visualRef("assets/generated/pokegear/radio-second-skin-" .. skin .. ".g4im", 256, 192)
+    radioUpper[skin] = visualRef("assets/generated/pokegear/radio-upper-skin-" .. skin .. ".g4im", 256, 192)
+    radioPanel[skin] = visualRef("assets/generated/pokegear/radio-panel-skin-" .. skin .. ".g4im", 240, 64)
   end
   return {
     schema = "g4-pokegear-assets-v4",
     skins = skins,
     shell = { foreground = shellForeground, information = shellInformation },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png", 256, 192) },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im", 256, 192) },
     phone = phoneDimSection(),
-    map = { base = visualRef("assets/generated/pokegear/map-base.png", 256, 192) },
-    fly = { base = visualRef("assets/generated/pokegear/fly-base.png", 256, 192) },
+    map = { base = visualRef("assets/generated/pokegear/map-base.g4im", 256, 192) },
+    fly = { base = visualRef("assets/generated/pokegear/fly-base.g4im", 256, 192) },
     radio = {
       main = radioMain,
       second = radioSecond,
       upper = radioUpper,
       panel = radioPanel,
       pulse = {
-        visualRef("assets/generated/pokegear/radio-pulse-frame-0.png", 16, 16),
-        visualRef("assets/generated/pokegear/radio-pulse-frame-1.png", 16, 16),
+        visualRef("assets/generated/pokegear/radio-pulse-frame-0.g4im", 16, 16),
+        visualRef("assets/generated/pokegear/radio-pulse-frame-1.g4im", 16, 16),
       },
-      corner = visualRef("assets/generated/pokegear/radio-corner.png", 16, 16),
+      corner = visualRef("assets/generated/pokegear/radio-corner.g4im", 16, 16),
     },
     catalog = {
       contacts = {},

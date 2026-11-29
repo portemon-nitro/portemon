@@ -525,12 +525,12 @@ end
 function T.ball_particles_stage_for_every_reproducible_ball(romFs, versionId)
   local compiler = requireBoundary("romdump.src.digest.battle.BattlePresentationCompiler", "compiler loads")
   local Sources = requireBoundary("romdump.src.config.BattlePresentationSources", "sources load")
-  local entries, pngs = {}, {}
+  local entries, rasters = {}, {}
   for itemKey in pairs(Sources.BALL_PARTICLES.entries) do
     local leaf = compiler.compileBallForSelector(romFs, { versionId = versionId }, "ball:" .. itemKey)
     entries[leaf.selector] = leaf.entry
-    for image, png in pairs(leaf.pngImages) do
-      pngs[image] = png
+    for image, raster in pairs(leaf.rasterImages) do
+      rasters[image] = raster
     end
   end
   for itemKey in pairs(Sources.BALL_PARTICLES.entries) do
@@ -544,7 +544,7 @@ function T.ball_particles_stage_for_every_reproducible_ball(romFs, versionId)
       Assert.isTrue(particles.clickEmitter < #particles.burst.emitters, versionId .. ": the click emitter exists")
       for _, set in ipairs({ particles.seal, particles.burst }) do
         for _, texture in ipairs(set.textures) do
-          Assert.notNil(pngs[texture.image], versionId .. ": " .. texture.image .. " stages")
+          Assert.notNil(rasters[texture.image], versionId .. ": " .. texture.image .. " stages")
         end
       end
     end

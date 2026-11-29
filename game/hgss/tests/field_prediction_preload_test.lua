@@ -21,6 +21,8 @@ local AudioFixture = require("tests.support.AudioFixture")
 local AudioAssetProvider = require("libs.hgss.src.audio.AudioAssetProvider")
 local FieldAudioController = require("libs.hgss.src.audio.FieldAudioController")
 local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+local ResidentCache = require("libs.storage.src.ResidentCache")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = { tests = {} }
 
@@ -239,7 +241,22 @@ local function fakeThreadHost()
   return state
 end
 
+-- Incompressible synthetic G4IM bytes keep the probe on the direct STORE
+-- decode path, so tests can drive classification replies without a source
+-- materialization round.
+local function probeRasterBytes()
+  local rgba = {}
+  for counter = 0, 127 do
+    local digest = love.data.hash("sha256", "near-ram-probe:" .. counter)
+    for index = 1, #digest do
+      rgba[#rgba + 1] = digest:sub(index, index)
+    end
+  end
+  return RasterEncoder.encode(32, 32, table.concat(rgba))
+end
+
 local function fakeCacheFs()
+  local references = {}
   return {
     versionId = "near-ram-probe",
     resolve = function(_, relativePath)
@@ -248,13 +265,24 @@ local function fakeCacheFs()
     -- The queue resolves one immutable payload reference per request; this
     -- probe states only that shape, and a main-thread byte read stays an error.
     resolveAsset = function(_, relativePath)
-      return {
-        path = relativePath,
-        sourceId = "base:near-ram-probe",
-        contentId = "near-ram-probe\0" .. relativePath,
-        size = 2,
-        data = love.data.newByteData("{}"),
-      }
+      if references[relativePath] == nil then
+        local packed = ResidentCache.pack(love.data.newByteData(probeRasterBytes()), relativePath)
+        assert(
+          packed.method == 0,
+          "the direct decode probe needs an uncompressed member: " .. packed.size .. " -> " .. packed.body:getSize()
+        )
+        references[relativePath] = {
+          path = relativePath,
+          sourceId = "base:near-ram-probe",
+          contentId = "near-ram-probe\0" .. relativePath,
+          size = packed.size,
+          method = packed.method,
+          body = packed.body,
+          unsignedCrc32 = packed.unsignedCrc32,
+          compressedSha256 = packed.compressedSha256,
+        }
+      end
+      return references[relativePath]
     end,
     read = function()
       error("the preparation queue must not read cache bytes on the main thread", 0)
@@ -456,13 +484,13 @@ function T.tests.predicted_near_sounds_and_images_rest_in_ram_before_first_use(c
   local host = fakeThreadHost()
   local pool = imagePool(graphics, host)
   local sampler = matchingSampler()
-  local nearToken = pool:request("gen/field/near-a.png", sampler, "prefetch")
+  local nearToken = pool:request("assets/generated/field/near-a.g4im", sampler, "prefetch")
   local job = requestedJobToken(host, "image-derivative")
   Assert.notNil(job, "near image interest enrolls background classification work")
   replyTo(host, job, imageDerivativeReply(2, 1, "near-a"))
   Assert.equal(pool:poll(nearToken), "ready", "near image classification stages without blocking gameplay")
   local nearLease = pool:acquire(nearToken)
-  local againToken = pool:request("gen/field/near-a.png", sampler, "prefetch")
+  local againToken = pool:request("assets/generated/field/near-a.g4im", sampler, "prefetch")
   local againJob = requestedJobToken(host, "image-derivative", { [job] = true })
   replyTo(host, againJob, imageDerivativeReply(2, 1, "near-a"))
   Assert.equal(pool:poll(againToken), "ready", "the repeated near request stages as well")
@@ -547,10 +575,25 @@ function T.tests.predicted_near_sounds_and_images_rest_in_ram_before_first_use(c
       local keys = AudioBank.sampleKeys(liveProvider:bank(bankId)) or {}
       for _, key in ipairs(keys) do
         local lease = liveProvider:acquireSample(key)
-        Assert.isTrue(
-          assert(lease.value).pcm.data == cacheFs:readData(AudioCache.samplePath(key)),
-          "the predicted sample for bank " .. tostring(bankId) .. " is borrowed from the installed bytes"
-        )
+        local samplePath = AudioCache.samplePath(key)
+        local reference = assert(cacheFs:resolveAsset(samplePath))
+        local installed = assert(cacheFs:readData(samplePath))
+        local borrowed = assert(lease.value).pcm.data
+        if reference.method == 0 then
+          Assert.isTrue(
+            borrowed == installed,
+            "the predicted STORE sample for bank " .. tostring(bankId) .. " borrows the installed bytes"
+          )
+        else
+          Assert.equal(
+            borrowed:getString(),
+            installed:getString(),
+            "the predicted compressed sample for bank " .. tostring(bankId) .. " matches its installed logical bytes"
+          )
+        end
+        if reference.method == 8 then
+          installed:release()
+        end
         lease:release()
       end
     end
@@ -619,8 +662,8 @@ function T.tests.new_predictions_supersede_stale_audio_work_without_dropping_liv
   -- prefetch: demand dispatches before queued prefetch, cancelled stale
   -- work never transfers, and the current round takes exactly its payload.
   local queue, host, decoded = preparationQueue()
-  local prefetchToken = queue:request("image-derivative", "gen/field/stale.png", "prefetch")
-  local demandToken = queue:request("image-derivative", "gen/audio/current.png", "demand")
+  local prefetchToken = queue:request("image-derivative", "assets/generated/field/stale.g4im", "prefetch")
+  local demandToken = queue:request("image-derivative", "assets/generated/audio/current.g4im", "demand")
   local firstDispatched = nil
   for _, entry in ipairs(host.allPushes) do
     local value = entry.value
@@ -654,7 +697,7 @@ function T.tests.image_idle_budget_trims_oldest_first_and_reuse_shields_the_pred
   local otherSampler = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
   local seen = {}
   local function warm(tag, width, height)
-    local token = pool:request("gen/field/" .. tag .. ".png", sampler, "prefetch")
+    local token = pool:request("assets/generated/field/" .. tag .. ".g4im", sampler, "prefetch")
     local job = requestedJobToken(host, "image-derivative", seen)
     Assert.notNil(job, "image interest enrolls classification work for " .. tag)
     replyTo(host, job, imageDerivativeReply(width or 2, height or 1, tag))
@@ -667,7 +710,7 @@ function T.tests.image_idle_budget_trims_oldest_first_and_reuse_shields_the_pred
   -- genuine miss still enrolls classification work, and the pushed job is
   -- consumed so later demand resolves its own token.
   local function reuse(tag, useSampler)
-    local path = "gen/field/" .. tag .. ".png"
+    local path = "assets/generated/field/" .. tag .. ".g4im"
     local token = pool:request(path, useSampler, "prefetch")
     local job = requestedJobToken(host, "image-derivative", seen)
     if job == nil then
@@ -736,7 +779,7 @@ function T.tests.image_idle_budget_trims_oldest_first_and_reuse_shields_the_pred
   local overPool = budgetedImagePool(overGraphics, overHost, 25)
   local overSeen = {}
   local function warmBig(tag)
-    local token = overPool:request("gen/field/" .. tag .. ".png", sampler, "prefetch")
+    local token = overPool:request("assets/generated/field/" .. tag .. ".g4im", sampler, "prefetch")
     local job = requestedJobToken(overHost, "image-derivative", overSeen)
     Assert.notNil(job, "oversize interest enrolls classification work for " .. tag)
     replyTo(overHost, job, {

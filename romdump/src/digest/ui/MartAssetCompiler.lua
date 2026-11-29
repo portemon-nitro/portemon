@@ -5,7 +5,7 @@
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
 local Lz10 = require("romdump.src.digest.Lz10")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local MartAssetSchema = require("libs.assets.src.MartAssetSchema")
 local MartCache = require("libs.assets.src.MartCache")
 local ItemSources = require("romdump.src.config.ItemSources")
@@ -143,8 +143,8 @@ local function bottomEdgeColor(screen)
 end
 
 local function imageAsset(image, role, assets)
-  local path = MartCache.assetDir() .. "/" .. role .. ".png"
-  assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+  local path = MartCache.assetDir() .. "/" .. role .. ".g4im"
+  assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
   return { image = path, width = image.width, height = image.height, offsetX = 0, offsetY = 0 }
 end
 
@@ -642,8 +642,8 @@ local function _compile(romFs)
   local function controlVisual(cellId, name, paletteOverride)
     local cell = assert(cellData.cells[cellId + 1], "control cell exists")
     if #cell.objs == 0 then
-      local path = MartCache.assetDir() .. "/" .. name .. ".png"
-      assets[path] = PngWriter.encode(1, 1, string.char(0, 0, 0, 0))
+      local path = MartCache.assetDir() .. "/" .. name .. ".g4im"
+      assets[path] = RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0))
       return { image = path, width = 1, height = 1, offsetX = 0, offsetY = 0 }
     end
     local source = { role = name }

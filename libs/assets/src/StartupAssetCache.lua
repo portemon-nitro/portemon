@@ -2198,14 +2198,14 @@ local function heroSubjectPath(path, heroId)
   if not generatedPath(path, "loader") then
     return false
   end
-  return path == "assets/generated/startup/loader/subjects/heroes/" .. heroId .. ".png"
+  return path == "assets/generated/startup/loader/subjects/heroes/" .. heroId .. ".g4im"
 end
 
 local function followerSubjectPath(path, speciesId)
   if not generatedPath(path, "loader") then
     return false
   end
-  return path == "assets/generated/startup/loader/subjects/followers/" .. tostring(speciesId) .. ".png"
+  return path == "assets/generated/startup/loader/subjects/followers/" .. tostring(speciesId) .. ".g4im"
 end
 
 local function validSubjectEntry(entry, atlasPath)
@@ -2232,7 +2232,7 @@ function StartupAssetCache.loadWalker(cacheFs, versionId)
     return nil, invalid("walking catalog heroes must name exactly ethan and lyra", path)
   end
   for _, heroId in ipairs({ "ethan", "lyra" }) do
-    local expected = "assets/generated/startup/loader/subjects/heroes/" .. heroId .. ".png"
+    local expected = "assets/generated/startup/loader/subjects/heroes/" .. heroId .. ".g4im"
     local hero = heroes[heroId]
     if not validSubjectEntry(hero, expected) or not heroSubjectPath(hero.atlasPath, heroId) then
       return nil, invalid("walking catalog hero needs an animated east walk atlas with source pivot", path)
@@ -2252,7 +2252,7 @@ function StartupAssetCache.loadWalker(cacheFs, versionId)
     if speciesId == nil or speciesId % 1 ~= 0 or not FOLLOWER_SPECIES[speciesId] or key ~= tostring(speciesId) then
       return nil, invalid("walking catalog follower key is unknown", path)
     end
-    local expected = "assets/generated/startup/loader/subjects/followers/" .. key .. ".png"
+    local expected = "assets/generated/startup/loader/subjects/followers/" .. key .. ".g4im"
     if not validSubjectEntry(follower, expected) or not followerSubjectPath(follower.atlasPath, speciesId) then
       return nil, invalid("walking catalog follower needs an animated east walk atlas with source pivot", path)
     end

@@ -97,12 +97,12 @@ local function barStub(length)
       critical = { r = 255, g = 0, b = 0 },
     },
     empty = {
-      image = "assets/generated/summary/syn-bar-empty.png",
+      image = "assets/generated/summary/syn-bar-empty.g4im",
       width = 8,
       height = 8,
     },
     full = {
-      image = "assets/generated/summary/syn-bar-full.png",
+      image = "assets/generated/summary/syn-bar-full.g4im",
       width = 8,
       height = 8,
     },

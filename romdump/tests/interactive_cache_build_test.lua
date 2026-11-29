@@ -23,6 +23,7 @@ local InteractiveCacheCompletion = require("romdump.src.build.InteractiveCacheCo
 local MenuProtocol = require("libs.assets.src.MenuProtocol")
 local MonCache = require("libs.assets.src.MonCache")
 local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local ScriptCache = require("libs.assets.src.ScriptCache")
 local StorageErrors = require("libs.storage.src.errors")
 
@@ -455,12 +456,19 @@ local function newControlledHost(processorCount, hostFs)
   local host = { dispatched = {}, channels = {}, threads = {} }
   local function newChannel()
     local values = {}
-    local channel = { log = {} }
+    local channel = { log = {}, thread = nil }
     function channel:push(value)
       values[#values + 1] = value
       channel.log[#channel.log + 1] = value
       if type(value) == "table" and value.jobKey ~= nil and value.status == nil then
         host.dispatched[#host.dispatched + 1] = value.jobKey
+      end
+      if type(value) == "table" and value.kind == "close-context" and channel.thread then
+        local thread = channel.thread
+        thread.output:push({ workerId = thread.id, status = "context-closed", closeToken = value.closeToken })
+        thread.alive = false
+      elseif type(value) == "table" and value.kind == "stop" and channel.thread then
+        channel.thread.alive = false
       end
       return true
     end
@@ -485,11 +493,15 @@ local function newControlledHost(processorCount, hostFs)
   end
   local function spawnThread()
     local thread = { starts = 0, waits = 0, alive = true, threadError = nil }
-    function thread:start()
+    function thread:start(_, workerId, input, output)
       self.starts = self.starts + 1
+      self.id = workerId
+      self.input, self.output = input, output
+      input.thread, output.thread = self, self
     end
     function thread:wait()
       self.waits = self.waits + 1
+      self.alive = false
     end
     function thread:getError()
       return self.threadError
@@ -498,6 +510,7 @@ local function newControlledHost(processorCount, hostFs)
       return self.starts > 0 and self.alive
     end
     host.threads[#host.threads + 1] = thread
+    thread.id = #host.threads
     return thread
   end
   host.love = {
@@ -517,6 +530,7 @@ local function newControlledHost(processorCount, hostFs)
   }
   return host
 end
+
 local function openLiveSession(options)
   local realLove = assert(rawget(_G, "love"), "the suite runs under the host runtime")
   local realFs = assert(realLove.filesystem, "the suite runs with a host filesystem")
@@ -672,7 +686,24 @@ local function replyToDispatch(env, kind, key, status, sealedOrError)
     message.marker = sealed.marker
     message.ownedRoots = sealed.ownedRoots
     message.sharedPaths = sealed.sharedPaths
-    message.entries = sealed.entries
+    local entries = {}
+    for _, entry in ipairs(sealed.entries) do
+      local packed = ResidentCache.pack(entry.data, entry.path)
+      entries[#entries + 1] = {
+        path = entry.path,
+        size = packed.size,
+        method = packed.method,
+        body = packed.body,
+        unsignedCrc32 = packed.unsignedCrc32,
+        compressedSha256 = packed.compressedSha256,
+        sourceId = "base:" .. env.session.generationId,
+        contentId = env.session.generationId .. "\0" .. entry.path,
+      }
+      if packed.body ~= entry.data then
+        entry.data:release()
+      end
+    end
+    message.entries = entries
   elseif sealedOrError ~= nil then
     message.error = sealedOrError
   end

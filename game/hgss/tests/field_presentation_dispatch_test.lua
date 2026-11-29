@@ -26,7 +26,7 @@ local PcApplicationHost = require("game.hgss.src.pc.PcApplicationHost")
 local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
 local PcStorageState = require("game.hgss.src.pc.StorageScreenState")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local FakePreparationQueue = require("tests.support.FakePreparationQueue")
@@ -2394,7 +2394,7 @@ local function transitionRenderer(pool)
     end
   end
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  local image = PngWriter.encode(1, 1, string.char(255, 255, 255, 255))
+  local image = RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
   for _, visual in ipairs(transitionVisualPaths(manifest)) do
     cache:write(visual.image, image)
   end
@@ -2415,7 +2415,7 @@ local function transitionRenderer(pool)
   )
   cache:write(
     MoveIconCache.manifestPath(),
-    "return { schema = 'g4-move-icons-v1', types = { grass = { image = 'assets/generated/move-icons/type-grass.png', width = 32, height = 16, offset = { x = -16, y = -8 } }, poison = { image = 'assets/generated/move-icons/type-poison.png', width = 32, height = 16, offset = { x = -16, y = -8 } }, water = { image = 'assets/generated/move-icons/type-water.png', width = 32, height = 16, offset = { x = -16, y = -8 } } }, categories = {} }"
+    "return { schema = 'g4-move-icons-v1', types = { grass = { image = 'assets/generated/move-icons/type-grass.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } }, poison = { image = 'assets/generated/move-icons/type-poison.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } }, water = { image = 'assets/generated/move-icons/type-water.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } } }, categories = {} }"
   )
   local graphics = FakeGraphics.new({})
   local text = {

@@ -43,7 +43,7 @@ function OpeningParticleCompiler.compile(memberBytes, sceneRoot)
   ---@param textureId integer
   ---@return string
   local function texturePath(textureId)
-    return sceneRoot .. "/particles/texture" .. textureId .. ".png"
+    return sceneRoot .. "/particles/texture" .. textureId .. ".g4im"
   end
   return SplEmitterCompiler.compile(memberBytes, {
     emitterCount = STARTER_EMITTER_COUNT,

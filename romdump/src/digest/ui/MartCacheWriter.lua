@@ -3,6 +3,7 @@
 
 local Errors = require("libs.errors.src.Errors")
 local MartAssetSchema = require("libs.assets.src.MartAssetSchema")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local MartCache = require("libs.assets.src.MartCache")
 
 local MartCacheWriter = {}
@@ -11,6 +12,15 @@ MartCacheWriter.ERROR = {
   BUNDLE_INVALID = "MART_CACHE_BUNDLE_INVALID",
   READBACK_FAILED = "MART_CACHE_READBACK_FAILED",
 }
+
+local function isRaster(bytes)
+  if type(bytes) ~= "string" then
+    return false
+  end
+  return pcall(RasterImageFormat.read, bytes, function()
+    return ""
+  end)
+end
 
 function MartCacheWriter.isReady(cacheFs, marker)
   return MartCache.isReady(cacheFs, marker)
@@ -55,7 +65,7 @@ local function validateBundle(bundle)
       or path:sub(1, #MartCache.assetDir() + 1) ~= MartCache.assetDir() .. "/"
       or path:find("..", 1, true)
       or type(bytes) ~= "string"
-      or bytes:sub(1, 8) ~= "\137PNG\r\n\26\n"
+      or not isRaster(bytes)
       or not referenced[path]
     then
       Errors.raise(MartCacheWriter.ERROR.BUNDLE_INVALID, "mart bundle carries an invalid or unreferenced image", {

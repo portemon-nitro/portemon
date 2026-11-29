@@ -145,7 +145,7 @@ function T.rolls_back_the_actor_subtree_on_a_failed_write()
   local cache = CacheFs.forVersion("heartgold", backend)
   local original = backend.write
   backend.write = function(self, path, data)
-    if path:find("0029.png", 1, true) then
+    if path:find("0029.g4im", 1, true) then
       error("injected write failure")
     end
     return original(self, path, data)

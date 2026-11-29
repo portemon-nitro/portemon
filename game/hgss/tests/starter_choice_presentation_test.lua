@@ -192,18 +192,18 @@ local function semanticManifest()
     },
     backgrounds = {
       machine = {
-        image = "assets/generated/starter_choice/machine-background.png",
+        image = "assets/generated/starter_choice/machine-background.g4im",
         width = 256,
         height = 192,
       },
       info = {
         base = {
-          image = "assets/generated/starter_choice/info-base.png",
+          image = "assets/generated/starter_choice/info-base.g4im",
           width = 256,
           height = 192,
         },
         overlay = {
-          image = "assets/generated/starter_choice/info-overlay.png",
+          image = "assets/generated/starter_choice/info-overlay.g4im",
           width = 256,
           height = 192,
         },

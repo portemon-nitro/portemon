@@ -164,18 +164,18 @@ function T.startup_writer_owns_disjoint_roots_and_stages_manifest_last()
   local subjectPixels = string.char(200, 180, 120, 255) .. string.char(0, 0, 0, 0)
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = pairVisual(1, 1),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = pairVisual(1, 1),
     },
   }
   local followers = {}
   for _, speciesId in ipairs(WalkingPoolFixture.followerSpeciesIds()) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = pairVisual(1, 1),
     }
   end
@@ -212,7 +212,7 @@ function T.startup_writer_owns_disjoint_roots_and_stages_manifest_last()
   end
   local staged = {}
   for _, write in ipairs(writes) do
-    if write.path:sub(-4) == ".png" then
+    if write.path:sub(-5) == ".g4im" then
       Assert.isTrue(declared[write.path], "a staged image names a declared subject: " .. write.path)
       Assert.isNil(staged[write.path], "a declared subject stages one image: " .. write.path)
       staged[write.path] = true
@@ -702,8 +702,8 @@ local function validTitleManifest()
       pattern = titlePatternClip("startup-title:pattern"),
     },
     surfaces = {
-      editionLogo = titleSurface("assets/generated/startup/title/edition-logo.png"),
-      subscreenLower = titleSurface("assets/generated/startup/title/subscreen-lower.png"),
+      editionLogo = titleSurface("assets/generated/startup/title/edition-logo.g4im"),
+      subscreenLower = titleSurface("assets/generated/startup/title/subscreen-lower.g4im"),
     },
     sparkle = {
       model = titleModel("startup-title:sparkle"),
@@ -868,7 +868,7 @@ function T.title_reader_rejects_pre_change_and_unlit_manifests()
   Assert.notNil(staleErr, "a pre-change title schema reports its cause")
 
   local decorated = deepCopy(validTitleManifest())
-  decorated.surfaces.bogusRole = titleSurface("assets/generated/startup/title/edition-logo.png")
+  decorated.surfaces.bogusRole = titleSurface("assets/generated/startup/title/edition-logo.g4im")
   local decoratedLoaded, decoratedErr = StartupAssetCache.loadTitle(titleCacheFs(decorated, nil), "heartgold")
   Assert.isNil(decoratedLoaded, "an unknown third title surface is not a ready title")
   Assert.notNil(decoratedErr, "an unknown third title surface reports its cause")
@@ -990,18 +990,18 @@ end
 local function sharedCatalogManifest(versionId)
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = startupPairVisual(16, 24),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = startupPairVisual(16, 24),
     },
   }
   local followers = {}
   for _, speciesId in ipairs(WalkingPoolFixture.followerSpeciesIds()) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = startupPairVisual(12, 20),
     }
   end
@@ -1085,7 +1085,7 @@ function T.shared_catalog_reader_rejects_invalid_edition_subjects_and_defects()
   Assert.isNil(rejected, "a catalog without the source bottom-center pivot is rejected")
   Assert.notNil(rejectErr, "the pivot defect reports its cause")
   local badPath = sharedCatalogManifest("heartgold")
-  badPath.followers["25"].atlasPath = "assets/generated/startup/loader/pairs/5/follower.png"
+  badPath.followers["25"].atlasPath = "assets/generated/startup/loader/pairs/5/follower.g4im"
   local pathFs = {
     loadLua = function()
       return badPath
@@ -1119,7 +1119,7 @@ end
 function T.shared_catalog_failed_publish_keeps_previous_live_catalog()
   local StartupCacheWriter = require("romdump.src.digest.startup.StartupCacheWriter")
   local cacheFs = emptyCache()
-  local livePng = "assets/generated/startup/loader/subjects/heroes/ethan.png"
+  local livePng = "assets/generated/startup/loader/subjects/heroes/ethan.g4im"
   local catalogPath = StartupAssetCache.walkerCatalogPath()
   cacheFs:write(livePng, "previous pixels")
   cacheFs:writeLua(catalogPath, { generationId = "previous-generation" })
@@ -1226,7 +1226,7 @@ end
 
 local function openingClip(root, name)
   return {
-    id = root .. "/sprites/" .. name .. ".png",
+    id = root .. "/sprites/" .. name .. ".g4im",
     bank = "synthetic",
     sequence = 0,
     frameCount = 2,
@@ -1240,7 +1240,7 @@ local function openingClip(root, name)
 end
 
 local function openingEvents(sceneNumber, root)
-  local clip = root .. "/sprites/clip0.png"
+  local clip = root .. "/sprites/clip0.g4im"
   if sceneNumber == 1 then
     return {
       { op = "setScreenMapping", stepId = "copyright", atStepTick = 0, mainPhysical = "lower" },
@@ -1250,7 +1250,7 @@ local function openingEvents(sceneNumber, root)
         atStepTick = 0,
         engine = "main",
         bgSlot = 0,
-        image = root .. "/main-bg.png",
+        image = root .. "/main-bg.g4im",
         visible = true,
         priority = 0,
       },
@@ -1260,7 +1260,7 @@ local function openingEvents(sceneNumber, root)
         atStepTick = 0,
         engine = "sub",
         bgSlot = 0,
-        image = root .. "/sub-bg.png",
+        image = root .. "/sub-bg.g4im",
         visible = true,
         priority = 0,
       },
@@ -1354,7 +1354,7 @@ local function openingEvents(sceneNumber, root)
       atStepTick = 0,
       engine = "main",
       bgSlot = 0,
-      image = root .. "/main-bg.png",
+      image = root .. "/main-bg.g4im",
       visible = true,
       priority = 0,
     },
@@ -1422,7 +1422,7 @@ local function openingEmitter(id, group)
     polygonRotationAxis = "y",
     polygonPlane = "xy",
     texture = 0,
-    textureImage = "assets/generated/startup/opening/4/particles/texture0.png",
+    textureImage = "assets/generated/startup/opening/4/particles/texture0.g4im",
     animations = {},
     child = nil,
     fields = {},
@@ -1451,17 +1451,17 @@ local function validOpeningManifest(sceneNumber, versionId)
     sceneNumber = sceneNumber,
     sourceTickRate = 30,
     layers = {
-      main = { openingLayer("main", 0, root .. "/main-bg.png") },
-      sub = { openingLayer("sub", 0, root .. "/sub-bg.png") },
+      main = { openingLayer("main", 0, root .. "/main-bg.g4im") },
+      sub = { openingLayer("sub", 0, root .. "/sub-bg.g4im") },
     },
     spriteClips = { openingClip(root, "clip0") },
     models = {},
     particles = { emitters = {} },
     timeline = { steps = openingSteps(sceneNumber), events = openingEvents(sceneNumber, root) },
     assets = {
-      [root .. "/main-bg.png"] = true,
-      [root .. "/sub-bg.png"] = true,
-      [root .. "/sprites/clip0.png"] = true,
+      [root .. "/main-bg.g4im"] = true,
+      [root .. "/sub-bg.g4im"] = true,
+      [root .. "/sprites/clip0.g4im"] = true,
     },
   }
   if sceneNumber == 4 then
@@ -1560,7 +1560,7 @@ function T.opening_scene_reader_rejects_mismatched_and_malformed_bundles()
   Assert.isNil(rejectedEmitter, "an emitter outside the nine source emitters is rejected")
   Assert.notNil(rejectedEmitterErr, "the unsupported emitter reports its cause")
   local escapedRoot = deepCopy(manifest)
-  escapedRoot.layers.main[1].image = "assets/generated/startup/opening/2/main-bg.png"
+  escapedRoot.layers.main[1].image = "assets/generated/startup/opening/2/main-bg.g4im"
   local escaped, escapedErr = StartupAssetCache.loadOpeningScene(openingCacheFs(escapedRoot, nil), 4, "heartgold")
   Assert.isNil(escaped, "a scene never references a sibling scene asset root")
   Assert.notNil(escapedErr, "the escaped asset root reports its cause")
@@ -1588,7 +1588,7 @@ function T.opening_scene_reader_enforces_the_strict_versioned_contract()
   local unknownClip = deepCopy(manifest)
   for _, event in ipairs(unknownClip.timeline.events) do
     if event.op == "setSpriteClip" then
-      event.clipId = "assets/generated/startup/opening/1/sprites/ghost.png"
+      event.clipId = "assets/generated/startup/opening/1/sprites/ghost.g4im"
     end
   end
   local badClip, badClipErr = StartupAssetCache.loadOpeningScene(openingCacheFs(unknownClip, nil), 1, "heartgold")
@@ -1695,9 +1695,9 @@ function T.opening_scene_writer_preserves_sibling_scenes()
     local bundle = {
       manifest = manifest,
       files = {
-        [root .. "/main-bg.png"] = "main",
-        [root .. "/sub-bg.png"] = "sub",
-        [root .. "/sprites/clip0.png"] = "clip",
+        [root .. "/main-bg.g4im"] = "main",
+        [root .. "/sub-bg.g4im"] = "sub",
+        [root .. "/sprites/clip0.g4im"] = "clip",
       },
       dependencies = { versionId = "heartgold" },
     }
@@ -1736,9 +1736,9 @@ function T.opening_scene_staged_failure_keeps_the_previous_live_output()
   local facts = ArtifactState.new("current-generation")
   local function seedScene(sceneNumber)
     local root = "assets/generated/startup/opening/" .. tostring(sceneNumber)
-    cacheFs:write(root .. "/main-bg.png", "previous art")
-    cacheFs:write(root .. "/sub-bg.png", "previous art")
-    cacheFs:write(root .. "/sprites/clip0.png", "previous clip")
+    cacheFs:write(root .. "/main-bg.g4im", "previous art")
+    cacheFs:write(root .. "/sub-bg.g4im", "previous art")
+    cacheFs:write(root .. "/sprites/clip0.g4im", "previous clip")
     cacheFs:writeLua(StartupAssetCache.openingScenePath(sceneNumber), {
       schema = OPENING_SCHEMA,
       generationId = goodGeneration,
@@ -1753,8 +1753,8 @@ function T.opening_scene_staged_failure_keeps_the_previous_live_output()
   local bundle = {
     manifest = validCurrentOpeningManifest(4, "heartgold"),
     files = {
-      [root .. "/main-bg.png"] = "first",
-      [root .. "/sub-bg.png"] = "second",
+      [root .. "/main-bg.g4im"] = "first",
+      [root .. "/sub-bg.g4im"] = "second",
     },
   }
   local artifact = ResidentArtifactFixture.new(cacheFs, "opening-scene", "4", "current-generation")
@@ -1769,7 +1769,7 @@ function T.opening_scene_staged_failure_keeps_the_previous_live_output()
     "the previous good scene 4 manifest remains intact"
   )
   Assert.equal(
-    cacheFs:read("assets/generated/startup/opening/4/main-bg.png"),
+    cacheFs:read("assets/generated/startup/opening/4/main-bg.g4im"),
     "previous art",
     "the previous good scene 4 art remains intact"
   )
@@ -1874,17 +1874,17 @@ local function validOpeningManifestV3(sceneNumber, versionId)
     sourceTickRate = 30,
     initialDisplay = { mainPhysical = "upper", brightness = { main = "neutral", sub = "neutral" } },
     layers = {
-      main = { openingLayerV3("main", 0, root .. "/main-bg.png", true) },
-      sub = { openingLayerV3("sub", 0, root .. "/sub-bg.png", false) },
+      main = { openingLayerV3("main", 0, root .. "/main-bg.g4im", true) },
+      sub = { openingLayerV3("sub", 0, root .. "/sub-bg.g4im", false) },
     },
     spriteClips = { openingClip(root, "clip0") },
     models = {},
     particles = { emitters = {} },
     timeline = { steps = openingSteps(3), events = openingEvents(3, root) },
     assets = {
-      [root .. "/main-bg.png"] = true,
-      [root .. "/sub-bg.png"] = true,
-      [root .. "/sprites/clip0.png"] = true,
+      [root .. "/main-bg.g4im"] = true,
+      [root .. "/sub-bg.g4im"] = true,
+      [root .. "/sprites/clip0.g4im"] = true,
     },
   }
   -- The generic scene-3-shaped program owns every event below; scenes that
@@ -2057,9 +2057,9 @@ local function typedOpeningManifest()
   manifest.initialDisplay = { mainPhysical = "upper", brightness = { main = "neutral", sub = "neutral" } }
   local root = "assets/generated/startup/opening/1"
   manifest.layers.main[1].variants = {
-    { image = root .. "/main-bg-alt.png", width = 512, height = 512 },
+    { image = root .. "/main-bg-alt.g4im", width = 512, height = 512 },
   }
-  manifest.assets[root .. "/main-bg-alt.png"] = true
+  manifest.assets[root .. "/main-bg-alt.g4im"] = true
   local function appendLogoEvent(event)
     manifest.timeline.events[#manifest.timeline.events + 1] = event
     local steps = manifest.timeline.steps
@@ -2099,10 +2099,10 @@ end
 
 local function typedOpeningFiles(root)
   return {
-    [root .. "/main-bg.png"] = "main art",
-    [root .. "/sub-bg.png"] = "sub art",
-    [root .. "/main-bg-alt.png"] = "alternate art",
-    [root .. "/sprites/clip0.png"] = "clip",
+    [root .. "/main-bg.g4im"] = "main art",
+    [root .. "/sub-bg.g4im"] = "sub art",
+    [root .. "/main-bg-alt.g4im"] = "alternate art",
+    [root .. "/sprites/clip0.g4im"] = "clip",
   }
 end
 
@@ -2130,10 +2130,10 @@ function T.opening_scene_reader_rejects_legacy_and_malformed_typed_records()
   Assert.notNil(legacyErr, "the legacy shape reports its cause")
   local cases = {}
   local bareVariant = deepCopy(typedOpeningManifest())
-  bareVariant.layers.main[1].variants = { root .. "/main-bg-alt.png" }
+  bareVariant.layers.main[1].variants = { root .. "/main-bg-alt.g4im" }
   cases[#cases + 1] = { manifest = bareVariant, label = "a bare-path alternate" }
   local missingExtent = deepCopy(typedOpeningManifest())
-  missingExtent.layers.main[1].variants = { { image = root .. "/main-bg-alt.png", width = 512 } }
+  missingExtent.layers.main[1].variants = { { image = root .. "/main-bg-alt.g4im", width = 512 } }
   cases[#cases + 1] = { manifest = missingExtent, label = "an alternate without its own height" }
   local negativeDuration = deepCopy(typedOpeningManifest())
   negativeDuration.timeline.events[#negativeDuration.timeline.events - 2].ticks = -2
@@ -2148,7 +2148,7 @@ function T.opening_scene_reader_rejects_legacy_and_malformed_typed_records()
   unknownKind.timeline.events[#unknownKind.timeline.events].kind = 7
   cases[#cases + 1] = { manifest = unknownKind, label = "a wipe kind outside its set" }
   local escapedImage = deepCopy(typedOpeningManifest())
-  escapedImage.timeline.events[2].image = "assets/generated/startup/opening/2/main-bg.png"
+  escapedImage.timeline.events[2].image = "assets/generated/startup/opening/2/main-bg.g4im"
   cases[#cases + 1] = { manifest = escapedImage, label = "a layer pointing outside its scene root" }
   for _, case in ipairs(cases) do
     local rejected, reason = StartupAssetCache.loadOpeningScene(openingCacheFs(case.manifest, nil), 1, "heartgold")
@@ -2200,7 +2200,7 @@ function T.opening_scene_writer_publishes_typed_bundles_atomically()
   local liveFact = ArtifactState.read(facts, "opening-scene", "1")
   Assert.notNil(liveFact, "the typed scene commits its completion fact")
   local broken = deepCopy(manifest)
-  broken.assets[root .. "/main-bg-alt.png"] = nil
+  broken.assets[root .. "/main-bg-alt.g4im"] = nil
   local brokenArtifact = ResidentArtifactFixture.new(cacheFs, "opening-scene", "1", "broken-generation")
   local brokenOk, brokenErr = pcall(
     OpeningMovieCacheWriter.stageScene,
@@ -2230,12 +2230,12 @@ end
 function T.opening_scene_reader_resolves_owned_variant_images_through_layer_changes()
   local root = "assets/generated/startup/opening/1"
   local manifest = typedOpeningManifest()
-  manifest.timeline.events[2].image = root .. "/main-bg-alt.png"
+  manifest.timeline.events[2].image = root .. "/main-bg-alt.g4im"
   local loaded, err = StartupAssetCache.loadOpeningScene(openingCacheFs(manifest, nil), 1, "heartgold")
   Assert.notNil(loaded, "a layer change pointing at an owned alternate reads ready: " .. tostring(err))
   local shadowed = deepCopy(manifest)
   shadowed.layers.main[1].variants = {
-    { image = root .. "/main-bg.png", width = 512, height = 512 },
+    { image = root .. "/main-bg.g4im", width = 512, height = 512 },
   }
   local rejected, reason = StartupAssetCache.loadOpeningScene(openingCacheFs(shadowed, nil), 1, "heartgold")
   Assert.isNil(rejected, "an alternate shadowing its own base image never validates")
@@ -2266,13 +2266,13 @@ function T.shared_loader_catalog_names_every_walking_subject()
   )
   local subjectVisual = startupPairVisual(16, 24)
   local heroes = {
-    ethan = { atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png", visual = subjectVisual },
-    lyra = { atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png", visual = subjectVisual },
+    ethan = { atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im", visual = subjectVisual },
+    lyra = { atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im", visual = subjectVisual },
   }
   local followers = {}
   for _, speciesId in ipairs(WalkingPoolFixture.followerSpeciesIds()) do
     followers[tostring(speciesId)] = {
-      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png",
+      atlasPath = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im",
       visual = subjectVisual,
     }
   end

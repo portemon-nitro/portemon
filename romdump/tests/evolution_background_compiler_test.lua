@@ -193,7 +193,7 @@ function T.evolution_graphics_compiles_exact_main_and_sub_members_to_screen_rast
   )
   Assert.equal(
     compiled.records.cursor.animations.select.frames[1].image,
-    "assets/generated/battle/evolution-cursor-select-0.png",
+    "assets/generated/battle/evolution-cursor-select-0.g4im",
     "select frames name normalized images"
   )
   Assert.equal(compiled.provenance.cursor.members.palette, 11, "cursor palette member stays producer provenance")

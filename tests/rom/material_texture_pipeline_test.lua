@@ -4,7 +4,6 @@
 -- source pack does.
 
 local Assert = require("tests.support.Assert")
-local ffi = require("ffi")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local NativeTextureBank = require("libs.assets.src.model.NativeTextureBank")
 local AreaData = require("romdump.src.digest.map.AreaData")
@@ -50,17 +49,21 @@ end
 -- The RGBA pixels one named texel/palette pairing inside a bank decodes to.
 local function bankPixels(bytes, textureName, paletteName)
   local bank = assert(NativeTextureBank.read(bytes))
-  local texture = assert(bank:texture(textureName), "the bank holds the bound texture")
-  local palette = assert(bank:palette(paletteName), "the bank holds the bound palette")
-  return TextureDecoder.decode({
-    format = texture.formatRaw,
-    width = texture.width,
-    height = texture.height,
-    color0Transparent = texture.color0Transparent,
-    texel = texture.texels,
-    indexData = texture.indexData,
-    palette = palette.data,
-  })
+  Assert.equal(bank.textureName, textureName, "the envelope keeps the bound texture")
+  Assert.equal(bank.paletteName, paletteName, "the envelope keeps the bound palette")
+  local raster = bank.raster
+  local pixels
+  if raster.representation == "rgba8" then
+    pixels = raster.indexData
+  else
+    local out = {}
+    for offset = 1, #raster.indexData do
+      local slot = raster.indexData:byte(offset)
+      out[#out + 1] = raster.paletteData:sub(slot * 4 + 1, slot * 4 + 4)
+    end
+    pixels = table.concat(out)
+  end
+  return { width = raster.width, height = raster.height, pixels = pixels }
 end
 
 function T.map_material_bundle_carries_final_texture_bank(romFs)
@@ -77,17 +80,13 @@ function T.map_material_bundle_carries_final_texture_bank(romFs)
 
   local bytes = assert(bundle.textures[key], "the compiled map bundle carries the referenced texture bank")
   Assert.equal(type(bytes), "string", "the cache bundle carries the bank bytes")
-  Assert.isTrue(bytes:sub(1, 4) == NativeTextureBank.MAGIC, "the bound texture is a native bank, not a PNG")
+  Assert.isTrue(bytes:sub(1, 4) == NativeTextureBank.MAGIC, "the bound texture is a resolved native pair")
 
   local actual = bankPixels(bytes, texture.name, palette.name)
   local reference = TextureDecoder.decode(Nsbtx.decoderOpts(pack, texture, palette))
   Assert.equal(actual.width, reference.width, "the bank keeps the source texture width")
   Assert.equal(actual.height, reference.height, "the bank keeps the source texture height")
-  Assert.equal(
-    ffi.string(actual.pixels, #actual.pixels),
-    ffi.string(reference.pixels, #reference.pixels),
-    "the bank decodes to the same pixels the source pack does"
-  )
+  Assert.equal(actual.pixels, reference.pixels, "the bank decodes to the same pixels the source pack does")
   Assert.deepEqual(sceneMaterial.alphaUsage, reference.alphaUsage, "material alpha classification remains unchanged")
 end
 

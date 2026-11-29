@@ -366,7 +366,7 @@ local function publishAudioFamily(cache, marker)
 end
 
 local function publishMonFamily(cache, marker)
-  local PngWriter = require("tests.support.PngEncoder")
+  local RasterEncoder = require("tests.support.RasterEncoder")
   local function manifestFor(schema, pageImage, pageWidth, pageHeight, cell)
     local portrait = schema == MonCache.PORTRAIT_MANIFEST_SCHEMA
     local page = { pageId = 0, image = pageImage, width = pageWidth, height = pageHeight }
@@ -400,8 +400,8 @@ local function publishMonFamily(cache, marker)
   cache:writeLua(MonCache.portraitManifestPath(), portraits)
   local iconPixels = string.rep("\0", 256 * 128 * 4)
   local portraitPixels = string.rep("\0", 640 * 320 * 4)
-  local iconPng = PngWriter.encode(256, 128, iconPixels)
-  local portraitPng = PngWriter.encode(640, 320, portraitPixels)
+  local iconPng = RasterEncoder.encode(256, 128, iconPixels)
+  local portraitPng = RasterEncoder.encode(640, 320, portraitPixels)
   cache:write(MonCache.iconPagePath(0), iconPng)
   cache:write(MonCache.portraitPagePath(0), portraitPng)
   cache:write(MonCache.portraitIndexPagePath(0), string.rep("\0", 640 * 320))
@@ -538,9 +538,9 @@ local function publishFieldEntryFamily(cache, marker)
   local assets = {}
   for style = 0, FieldEntry.BANNER_STYLE_COUNT - 1 do
     local key = "banner/" .. style
-    assets[key] = { image = "assets/generated/field/entry/banner/" .. style .. ".png", width = 136, height = 32 }
+    assets[key] = { image = "assets/generated/field/entry/banner/" .. style .. ".g4im", width = 136, height = 32 }
   end
-  assets["preview/0"] = { image = "assets/generated/field/entry/preview/0.png", width = 256, height = 192 }
+  assets["preview/0"] = { image = "assets/generated/field/entry/preview/0.g4im", width = 256, height = 192 }
   local bannerStyles, palettes = {}, {}
   for style = 0, FieldEntry.BANNER_STYLE_COUNT - 1 do
     bannerStyles[style] = "banner/" .. style
@@ -1352,7 +1352,7 @@ local function publishIntroFamily(cache)
   local centered = { gender_male = true, gender_female = true, ball_open = true, marill_appear = true, marill = true }
   local widgets = {}
   for _, id in ipairs(IntroCache.REQUIRED_ASSETS) do
-    local image = "assets/generated/intro/" .. id .. ".png"
+    local image = "assets/generated/intro/" .. id .. ".g4im"
     local widget = {
       image = image,
       width = 8,
@@ -1379,7 +1379,7 @@ local function publishIntroFamily(cache)
     end
     widgets[id] = widget
   end
-  local backgroundImage = "assets/generated/intro/background.png"
+  local backgroundImage = "assets/generated/intro/background.g4im"
   local manifest = {
     schemaVersion = IntroCache.SCHEMA_VERSION,
     variant = "heartgold",
