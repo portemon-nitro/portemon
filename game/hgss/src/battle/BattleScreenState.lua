@@ -102,9 +102,9 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _registrationChild table<string, unknown>? open battle-owned registration presentation
 ---@field _graphicsScope BattleScreenState.GraphicsScope? persistent scope-counting forwarder over the host graphics
 ---@field _registrationComplete boolean true once the card completes its terminal return
----@field _cardFade integer? parent-owned battle fade around the card: climbs to black after the card announcement settles, holds black through the popup, then falls as the restored scene fades back in; nil while no card runs
+---@field _cardFade integer? parent-owned battle fade around the card: native MAIN_BG/MAIN_OBJ palette coefficient 0..16 (even steps, wait 1) climbing to black after the card announcement settles, holding black through the popup, then falling as the restored scene fades back in; nil while no card runs
 ---@field _restoredFadeArmed boolean true once the black handoff frame after a card presented, releasing the restored fade
----@field _cardFadeSub integer banked source ticks toward the next restored-fade coefficient
+---@field _cardFadeSub integer palette wait step 0..1 toward the next even coefficient (native wait=1, step=2)
 ---@field _pokedex table<string, unknown>? borrowed field presentation resource owner behind the card
 ---@field _registrationAudio table<string, unknown>? borrowed registration audio adapter behind the card
 ---@field _onResultMusic fun(word: string): boolean? bound terminal-music beat behind the outcome narration
@@ -2776,25 +2776,34 @@ function BattleScreenState:_snapshot(borrowStatic)
   -- committed capture identity and its staged front portrait, never by
   -- copying the live battle battler with a blacklist of pose fields.
   if self:_postCatchIncomingActive() then
-    -- Bind the donor portrait to the committed capture identity:
-    -- the portrait selector names its species/form, so a mismatched
-    -- donor never stands in for the caught mon.
+    -- Bind the donor portrait to the committed capture identity.
+    -- The donor is the live battle battler for the caught mon, so its
+    -- full portrait selector (species/form/gender/shiny/front) already
+    -- names the correct art; matching species/form only selects which
+    -- foe donated it in doubles. A mismatched or missing donor never
+    -- stands in: the snapshot fails loudly instead of publishing the
+    -- old roster as a plausible specimen scene.
     local subject = self._completion ~= nil and self._completion.subject or nil
-    local subjectSpecies, subjectForm
-    if type(subject) == "table" then
-      if type(subject.species) == "string" then
-        subjectSpecies = subject.species
-      elseif type(subject.species) == "number" and self._monCatalog ~= nil then
-        local ok, facts = pcall(function()
-          return self._monCatalog:speciesByNativeId(subject.species)
-        end)
-        if ok and type(facts) == "table" and type(facts.name) == "string" then
-          subjectSpecies = facts.name
-        end
-      end
-      if type(subject.form) == "number" then
-        subjectForm = subject.form
-      end
+    assert(type(subject) == "table", "the specimen scene requires the committed capture subject")
+    local subjectSpecies
+    if type(subject.species) == "string" then
+      subjectSpecies = subject.species
+    elseif type(subject.species) == "number" then
+      local catalog = assert(self._monCatalog, "numeric capture subjects resolve through the mon catalog")
+      local ok, facts = pcall(function()
+        return catalog:speciesByNativeId(subject.species)
+      end)
+      assert(
+        ok and type(facts) == "table" and type(facts.name) == "string",
+        "numeric capture subjects resolve to a species"
+      )
+      subjectSpecies = facts.name
+    else
+      error("capture subjects carry their species", 0)
+    end
+    local subjectForm
+    if type(subject.form) == "number" then
+      subjectForm = subject.form
     end
     local donor = nil
     local portraitSelector = nil
@@ -2802,27 +2811,45 @@ function BattleScreenState:_snapshot(borrowStatic)
       if type(candidate) == "table" and candidate.side ~= 1 and type(candidate.portraitSelector) == "string" then
         local selector = candidate.portraitSelector --[[@as string]]
         local species, form = selector:match("^([A-Z0-9_]+)/f(%d+)/")
-        if type(subject) == "table" then
-          if subjectSpecies ~= nil and species ~= subjectSpecies then
-            -- A different species never stands in for the caught mon.
-          elseif subjectForm ~= nil and tonumber(form) ~= nil and tonumber(form) ~= subjectForm then
-            -- A different form never stands in for the caught mon.
-          else
-            donor = candidate
-            portraitSelector = selector
-            break
-          end
+        assert(species ~= nil, "donor portraits carry a canonical species/form selector")
+        if species ~= subjectSpecies then
+          -- A different species never stands in for the caught mon.
+        elseif subjectForm ~= nil and tonumber(form) ~= nil and tonumber(form) ~= subjectForm then
+          -- A different form never stands in for the caught mon.
+        else
+          local attributes = BattleScene.pictureAttributes(self._manifest, selector)
+          assert(attributes ~= nil, "donor portraits resolve staged front picture attributes")
+          assert(selector:match("/back$") == nil, "the specimen scene stages the front-facing Pokepic")
+          donor = candidate
+          portraitSelector = selector
+          break
         end
       end
     end
+    assert(
+      type(portraitSelector) == "string" and type(donor) == "table",
+      "the specimen scene requires a staged donor portrait matching the caught identity"
+    )
     -- The committed capture subject names the caught identity; the
     -- staged donor portrait names its front art. Either source alone
-    -- is insufficient, so the scene requires both.
-    if type(subject) == "table" and type(portraitSelector) == "string" and type(donor) == "table" then
+    -- is insufficient, so the scene requires both (asserted above).
+    do
       local donorView = donor --[[@as table<string, unknown>]]
       local sourceHeight = type(donorView.sourceHeight) == "number" and donorView.sourceHeight or 0
       local probe = { side = 2, portraitSelector = portraitSelector, sourceHeight = sourceHeight }
       local row = BattleScene.slotRow(probe, nil, self._manifest.battlefield.slots)
+      -- Native first catches keep the already-lit centered picture while
+      -- the restored BG/OBJ palettes fade in (no second Pokepic fade);
+      -- repeat catches construct a fresh front-facing Pokepic at (128,72)
+      -- and fade both planes from black. First catches banked black
+      -- through the registration card, repeats entered with no card.
+      local repeatCatch = self._registrationComplete ~= true
+      local fadeIntensity = nil
+      if repeatCatch and self._cardFade ~= nil and self._cardFade > 0 then
+        fadeIntensity = self._cardFade
+      end
+      local specimenFade = fadeIntensity ~= nil and { applied = true, targetColor = 0, intensity = fadeIntensity }
+        or nil
       local specimen = {
         portraitSelector = portraitSelector,
         side = 2,
@@ -2857,7 +2884,8 @@ function BattleScreenState:_snapshot(borrowStatic)
         affineMode = nil,
         affineWidth = nil,
         affineHeight = nil,
-        paletteFade = nil,
+        -- The repeat specimen rides its own Pokepic fade (nil while lit).
+        paletteFade = specimenFade,
         motionBlend = nil,
         scaleX = 1,
         scaleY = 1,
@@ -2866,6 +2894,21 @@ function BattleScreenState:_snapshot(borrowStatic)
       -- Scene replacement, not an extra foe: the old player, HUD, and
       -- donor records retire with the battle main.
       battlers = { specimen }
+    end
+  end
+  -- Native outgoing fades MAIN_BG + MAIN_OBJ together: the compositor
+  -- battlefield fade covers BG3 while the old battler pictures ride the
+  -- same palette coefficient as OBJ fades.
+  if
+    self:_postCatchSpecimenActive()
+    and not self:_postCatchIncomingActive()
+    and self._cardFade ~= nil
+    and self._cardFade > 0
+  then
+    for _, battler in ipairs(battlers) do
+      if type(battler) == "table" then
+        battler.paletteFade = { applied = true, targetColor = 0, intensity = self._cardFade }
+      end
     end
   end
   local roster, foes, names = snapshotRoster(self, battlers)
@@ -2971,14 +3014,15 @@ function BattleScreenState:_snapshot(borrowStatic)
     compositor.battlefieldFade = { color = { r = 0, g = 0, b = 0 }, amount = fadeAmount }
     sceneAnimation = copy
   end
-  -- The incoming specimen scene retires the old battle records: explicit
-  -- conditionals (never `cond and nil or fallback`, which cannot suppress
-  -- a non-nil fallback in Lua) so no retired raster/trainer/intro leaks
-  -- through the centered portrait.
-  local retiredBackground = nil
-  if not nicknameIncoming then
-    retiredBackground = self._scene:hasBackground() and self._scene:backgroundRaster() or nil
-  end
+  -- The incoming specimen scene retires the old battle records except the
+  -- restored BG3: native BattleSystem_ReinitMainBgLayers reloads the same
+  -- battle background (characters backgroundId+3, time-of-day palette,
+  -- screen 2) over black, so the staged background raster stays visible
+  -- through the hold and restored fade. Terrain, trainers, intro, HUD,
+  -- and effects retire; the single centered specimen owns the main.
+  -- Explicit conditionals (never `cond and nil or fallback`, which cannot
+  -- suppress a non-nil fallback in Lua) so no retired actor leaks through.
+  local retiredBackground = self._scene:hasBackground() and self._scene:backgroundRaster() or nil
   local retiredIntro = nil
   if not nicknameIncoming then
     retiredIntro = self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil)
@@ -3033,12 +3077,12 @@ function BattleScreenState:_snapshot(borrowStatic)
     menuPulse = self._menuPulseBlend,
     battlers = battlers,
     bgScroll = self._scene:scroll(),
-    -- The nickname specimen scene replaces the battle main: no retired
-    -- background raster, terrain, trainer, HUD, or effects leak through
-    -- the centered portrait. The renderer paints black behind the single
-    -- specimen while the fade runs. The replacement waits for the
-    -- outgoing old-battle fade; the fade itself runs during both
-    -- phases so the old battle fades out before the specimen fades in.
+    -- The nickname specimen scene replaces the battle main over the
+    -- restored BG3: terrain, trainer, HUD, and effects retire with the
+    -- old battle, while the staged background raster stays as the
+    -- reinitialized battle background. The replacement waits for the
+    -- outgoing old-battle fade; the fade itself runs during both phases
+    -- so the old battle fades out before the specimen fades in.
     backgroundRaster = retiredBackground,
     nicknameScene = nicknameIncoming == true,
     -- The specimen scene carries no live battle primitives: the old
@@ -3929,9 +3973,11 @@ function BattleScreenState:_consumeCompletion(event)
     return self:_consumeEvolutionCompletion(event)
   end
   if completion.stage == "question" then
-    -- The nickname question accepts nothing until the restored scene
-    -- finishes fading back in after a card retires.
-    if self:_restoredSceneFading() then
+    -- The nickname question accepts nothing until the capture handoff
+    -- settles: the incoming phase must be reached/armed and its fade
+    -- complete. Initial and final zero are not interchangeable, so the
+    -- settled phase (not raw coefficient positivity) owns readiness.
+    if not self:_captureHandoffSettled() then
       return true
     end
     if event.type == "navigate" then
@@ -4011,11 +4057,6 @@ function BattleScreenState:_drainCompletion()
   end
 end
 
----@return boolean fading true while a retired card still fades its restored scene back in
-function BattleScreenState:_restoredSceneFading()
-  return self._cardFade ~= nil and self._cardFade > 0 and self:_postCatchSpecimenActive()
-end
-
 ---@return boolean active true while the capture-nickname Yes/No question owns the outcome prompt
 function BattleScreenState:_completionQuestionActive()
   local completion = self._completion
@@ -4042,6 +4083,33 @@ function BattleScreenState:_postCatchSpecimenActive()
   end
   local completion = self._completion
   return completion ~= nil and completion.kind == "capture_nickname" and self._outcomeDone == true
+end
+
+-- Steps the capture palette coefficient toward its target with the native
+-- timed-fade cadence (wait 1, step 2): each even coefficient holds for two
+-- source ticks, matching PaletteData_BeginPaletteFade(..., wait=1, ...) and
+-- the concurrent Pokepic 1-per-tick average duration (16 ticks each way).
+-- _cardFadeSub carries the wait step 0..1.
+---@param target integer palette target coefficient (0 or 16)
+---@param sourceTicks integer accepted source ticks to consume
+function BattleScreenState:_stepCardFadeToward(target, sourceTicks)
+  if self._cardFade == nil then
+    return
+  end
+  for _ = 1, sourceTicks do
+    if self._cardFade == target then
+      self._cardFadeSub = 0
+    elseif self._cardFadeSub < 1 then
+      self._cardFadeSub = self._cardFadeSub + 1
+    else
+      self._cardFadeSub = 0
+      if target > self._cardFade then
+        self._cardFade = math.min(target, self._cardFade + 2)
+      else
+        self._cardFade = math.max(target, self._cardFade - 2)
+      end
+    end
+  end
 end
 
 -- Whether the capture handoff settled: the outgoing fade climbed to black,
@@ -6380,9 +6448,9 @@ function BattleScreenState:_pollRegistrationChild(dt, sourceTicks)
   -- The outgoing battle fade runs after the borrowed announcement settles
   -- and before the popup publishes: while the card still waits on its
   -- announcement text with the cue settled, hold the card and step the
-  -- real scene fade toward black one coefficient per source tick instead
-  -- of snapping it. The card fade-in starts from black once the scene
-  -- reaches it.
+  -- real scene fade toward black with the native palette cadence
+  -- (wait 1, step 2) instead of snapping it. The card fade-in starts
+  -- from black once the scene reaches it.
   local phase = type(status.phase) == "string" and status.phase or ""
   local fade = self._cardFade
   if fade == nil then
@@ -6391,7 +6459,7 @@ function BattleScreenState:_pollRegistrationChild(dt, sourceTicks)
   if phase == "announcement" and self._timeline:settled() and fade < 16 then
     local steps = type(sourceTicks) == "number" and sourceTicks or 0
     if steps > 0 then
-      self._cardFade = math.min(16, fade + steps)
+      self:_stepCardFadeToward(16, steps)
     end
     return
   end
@@ -6638,10 +6706,12 @@ function BattleScreenState:_consume(event)
       -- arms and its release falls away through the shared capture check.
       -- The capture-nickname question answers its tapped cell directly
       -- instead: Yes opens naming, No declines, like the held offers.
+      -- Pointer arming follows the same settled-handoff gate as keyboard
+      -- input so an early tap cannot answer behind the outgoing fade.
       local control = event.control --[[@as table<string, unknown>?]]
       if
         self:_completionQuestionActive()
-        and not self:_restoredSceneFading()
+        and self:_captureHandoffSettled()
         and type(control) == "table"
         and control.scope == "two-option"
         and (control.id == "confirm" or control.id == "back")
@@ -6671,7 +6741,7 @@ function BattleScreenState:_consume(event)
         local control = event.control --[[@as table<string, unknown>?]]
         if
           self:_completionQuestionActive()
-          and not self:_restoredSceneFading()
+          and self:_captureHandoffSettled()
           and type(control) == "table"
           and control.scope == "two-option"
           and (control.id == "confirm" or control.id == "back")
@@ -8924,13 +8994,14 @@ function BattleScreenState:updateFixed(dt)
     self:_disposeRegistrationChild()
   end
   self:_drainCompletion()
-  -- One explicit nickname phase per accepted source tick with shared
-  -- outgoing/restored semantics: repeat catches fade the retired battle
-  -- out to black, hold one black frame, then fade the centered specimen
-  -- scene back in one coefficient per four source ticks. First catches
-  -- already banked black through the card announcement, so they hold
-  -- and fade in directly. The prompt stays hidden until the fade
-  -- reaches zero; input follows the same gate.
+  -- One explicit nickname phase per accepted source tick with native
+  -- palette semantics: repeat catches fade the retired battle out to
+  -- black (wait 1, step 2), hold one black frame, then fade the restored
+  -- scene back in with the same cadence. First catches already banked
+  -- black through the card announcement, so they hold and fade in
+  -- directly. The prompt stays hidden until the handoff settles; input
+  -- follows the same settled gate so an early answer cannot skip the
+  -- transition.
   if
     self._registrationChild == nil
     and self._cardFade ~= nil
@@ -8942,20 +9013,12 @@ function BattleScreenState:updateFixed(dt)
     -- hosts agree. Zero-tick polls never arm the hold.
     for _ = 1, sourceTicks do
       if self._cardFade < 16 and not self._restoredFadeArmed then
-        self._cardFade = self._cardFade + 1
-        if self._cardFade >= 16 then
-          self._cardFade = 16
-          self._cardFadeSub = 0
-        end
+        self:_stepCardFadeToward(16, 1)
       elseif not self._restoredFadeArmed then
         self._restoredFadeArmed = true
         self._cardFadeSub = 0
       else
-        self._cardFadeSub = self._cardFadeSub + 1
-        while self._cardFadeSub >= 4 do
-          self._cardFadeSub = self._cardFadeSub - 4
-          self._cardFade = math.max(0, self._cardFade - 1)
-        end
+        self:_stepCardFadeToward(0, 1)
       end
     end
   end

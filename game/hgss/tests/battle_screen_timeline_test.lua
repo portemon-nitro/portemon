@@ -3918,11 +3918,17 @@ function T.recall_forces_native_frame_holds_across_create_and_second_hold()
   end
   Assert.notNil(timeline._recallOpen, "the recall stages its in-place occurrence")
   local cellsByTick = {}
+  local burstTicks = {}
   for _ = 1, 60 do
     timeline:update(TICK, function(_)
       return true
     end)
-    timeline:takeBallParticleStarts()
+    for _, start in ipairs(timeline:takeBallParticleStarts()) do
+      if type(start) == "table" and start.effect == "generic-burst" then
+        local recall = timeline._recallOpen
+        burstTicks[#burstTicks + 1] = recall ~= nil and recall.tick or -1
+      end
+    end
     local recall = timeline._recallOpen
     if recall == nil then
       break
@@ -3937,11 +3943,14 @@ function T.recall_forces_native_frame_holds_across_create_and_second_hold()
     end
   end
   Assert.equal(
-    cellsByTick[4],
+    cellsByTick[3],
     "cell:POKE_BALL:open:0",
-    "ticks 1-4 hold frame 0"
+    "ticks 1-3 hold frame 0"
   )
-  Assert.equal(cellsByTick[5], "cell:POKE_BALL:open:2", "the burst edge forces frame 2")
+  Assert.equal(cellsByTick[4], "cell:POKE_BALL:open:2", "tick 4 forces frame 2")
+  Assert.equal(cellsByTick[5], "cell:POKE_BALL:open:2", "tick 5 holds frame 2 across the native create edge")
+  Assert.equal(#burstTicks, 1, "the recall requests one generic burst")
+  Assert.equal(burstTicks[1], 6, "the burst starts on tick 6, two ticks after the frame-2 edge")
   Assert.equal(
     cellsByTick[11],
     "cell:POKE_BALL:open:2",

@@ -2753,6 +2753,7 @@ function T.repeat_catch_fades_outgoing_before_specimen_replacement()
   Assert.isFalse(screen:_postCatchIncomingActive(), "the outgoing battle fades before replacement")
   local outgoing = screen:_snapshot()
   Assert.isFalse(outgoing.nicknameScene == true, "the outgoing phase keeps the old battle")
+  local outgoingBackground = outgoing.backgroundRaster
   local outgoingPlayer = false
   for _, battler in ipairs(outgoing.battlers) do
     if type(battler) == "table" and battler.side == 1 and battler.visible ~= false then
@@ -2765,7 +2766,11 @@ function T.repeat_catch_fades_outgoing_before_specimen_replacement()
   Assert.isTrue(screen:_postCatchIncomingActive(), "the black hold replaces with the specimen scene")
   local incoming = screen:_snapshot()
   Assert.isTrue(incoming.nicknameScene == true, "the incoming scene replaces the battle main")
-  Assert.isNil(incoming.backgroundRaster, "the retired battle raster stays retired")
+  if outgoingBackground ~= nil then
+    Assert.notNil(incoming.backgroundRaster, "the reinitialized BG3 stays visible through the specimen scene")
+  else
+    Assert.isNil(incoming.backgroundRaster, "no staged background stays absent through the specimen scene")
+  end
   Assert.isNil(incoming.introScene, "the retired intro scene stays retired")
   Assert.isTrue(type(incoming.message) ~= "string" or incoming.message == "", "the old narration never leaks through the specimen")
   Assert.isNil(incoming.levelUpStats, "the old level-up window never leaks through the specimen")
@@ -2782,6 +2787,149 @@ function T.repeat_catch_fades_outgoing_before_specimen_replacement()
     (specimen.portraitSelector --[[@as string]]):match("^EEVEE/") ~= nil,
     "the donor portrait binds the committed EEVEE identity"
   )
+  -- Repeat catches fade a fresh Pokepic from black alongside the restored
+  -- BG: the held specimen carries the incoming palette coefficient.
+  local fade = specimen.paletteFade --[[@as table<string, unknown>?]]
+  Assert.notNil(fade, "the repeat specimen fades in from black")
+  assert(fade ~= nil, "the repeat fade exists")
+  Assert.equal(fade.intensity, 16, "the held repeat specimen starts fully faded")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- The repeat nickname question owns no input until the handoff settles:
+-- an immediate confirm/cancel behind the outgoing fade consumes nothing,
+-- and the prompt stays hidden until the incoming fade completes.
+function T.repeat_catch_blocks_nickname_input_until_handoff_settles()
+  local modules = battleScreenModules("repeat input gate", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-repeat-gate",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:gate",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 0 },
+  }
+  screen._cardFade = 0
+  screen._restoredFadeArmed = false
+  screen._cardFadeSub = 0
+  -- Initial zero is outgoing, not settled: no rows offered, no answer consumed.
+  Assert.isFalse(screen:_captureHandoffSettled(), "initial zero is outgoing, not settled")
+  Assert.isNil(screen:_completionChildView(nil) and screen:_completionChildView(nil).rows, "no rows offered behind the outgoing fade")
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.isNil(screen._completionResult, "an immediate confirm consumes nothing")
+  Assert.equal(screen._completion.stage, "question", "the question stays open behind the fade")
+  screen:_consumeCompletion({ type = "cancel" })
+  Assert.isNil(screen._completionResult, "an immediate cancel consumes nothing")
+  -- Partial outgoing still gates.
+  screen._cardFade = 8
+  screen._restoredFadeArmed = false
+  Assert.isFalse(screen:_captureHandoffSettled(), "partial outgoing never settles")
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.isNil(screen._completionResult, "outgoing confirm consumes nothing")
+  -- Black hold still gates.
+  screen._cardFade = 16
+  screen._restoredFadeArmed = false
+  Assert.isFalse(screen:_captureHandoffSettled(), "the black hold never settles")
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.isNil(screen._completionResult, "hold confirm consumes nothing")
+  -- Partial incoming still gates.
+  screen._cardFade = 8
+  screen._restoredFadeArmed = true
+  Assert.isFalse(screen:_captureHandoffSettled(), "partial incoming never settles")
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.isNil(screen._completionResult, "incoming confirm consumes nothing")
+  -- Settled handoff offers rows and accepts the answer.
+  screen._cardFade = 0
+  screen._restoredFadeArmed = true
+  Assert.isTrue(screen:_captureHandoffSettled(), "zero with the hold armed settles")
+  local view = screen:_completionChildView(nil)
+  Assert.notNil(view and view.rows, "settled handoff offers the Yes/No rows")
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.notNil(screen._completionResult, "settled confirm seals an answer")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- A mismatched donor never stands in for the caught mon: the snapshot
+-- fails loudly instead of publishing the old battle roster as a plausible
+-- specimen scene.
+function T.repeat_catch_rejects_mismatched_donor_instead_of_old_roster()
+  local modules = battleScreenModules("mismatched donor", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-mismatched-donor",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:mismatch",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "TOTODILE", form = 0 },
+  }
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  local ok, err = pcall(function()
+    return screen:_snapshot()
+  end)
+  Assert.isFalse(ok, "a mismatched donor fails instead of publishing the old roster")
+  Assert.isTrue(
+    tostring(err):match("donor portrait") ~= nil,
+    "the mismatch names the donor contract: " .. tostring(err)
+  )
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- First catches keep the already-lit centered picture while the restored
+-- BG fades in (no second Pokepic fade); repeats fade a fresh picture.
+function T.first_catch_keeps_lit_specimen_while_repeat_fades()
+  local modules = battleScreenModules("first lit specimen", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-first-lit",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "first:lit",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = { species = "EEVEE", form = 0 },
+  }
+  screen._registrationComplete = true
+  screen._cardFade = 8
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  local snapshot = screen:_snapshot()
+  local specimen = nil
+  for _, battler in ipairs(snapshot.battlers) do
+    if type(battler) == "table" and battler.side ~= 1 and type(battler.portraitSelector) == "string" then
+      specimen = battler
+      break
+    end
+  end
+  Assert.notNil(specimen, "the first-catch scene shows the centered specimen")
+  assert(specimen ~= nil, "the first specimen exists")
+  Assert.isNil(specimen.paletteFade, "the first-catch specimen stays lit while the BG fades in")
   screen:dispose()
   rig.battle:dispose()
 end

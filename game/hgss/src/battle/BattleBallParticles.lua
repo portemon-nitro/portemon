@@ -38,11 +38,10 @@ local RAW_ONE = 4096
 -- start after the darken cue, so the particle system only bridges one
 -- handoff tick.
 local CLICK_START_TICK = 1
--- The mode-5 recall timeline already waits for the native frame-2 edge
--- before requesting its generic burst, so the particle owner starts the
--- requested effect at once instead of adding a second delay behind the
--- same edge.
-local GENERIC_BURST_START_TICK = 0
+-- The mode-5 recall timeline owns the native create/start scheduling and
+-- requests the generic burst on the start edge, so the particle owner
+-- starts the requested effect at once on its start tick (the shared
+-- immediate default) instead of adding a second delay behind it.
 
 -- Ticks past an effect's start tick that its textures may still be staging
 -- before the effect is dropped.
@@ -162,9 +161,8 @@ local function startTick(start, particles)
   if start.effect == "burst" then
     return particles.burstStartTick --[[@as integer]]
   end
-  if start.effect == "generic-burst" then
-    return GENERIC_BURST_START_TICK
-  end
+  -- Generic bursts ride the timeline's start edge at once through the
+  -- shared immediate default below.
   return start.effect == "click" and CLICK_START_TICK or 0
 end
 

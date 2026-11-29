@@ -416,12 +416,15 @@ local function driveToNicknameQuestion(rig, budget)
     ackNarration(rig)
     local completion = rig.screen:status().completion
     -- The native prompt waits for the restored fade: the stage opens
-    -- before the rows do, so hold until the Yes/No rows are actually
-    -- offered (fade complete) instead of answering behind the fade.
+    -- before the rows do, so hold until the handoff settles and the
+    -- Yes/No rows are actually offered instead of answering behind the
+    -- fade. Initial and final zero are not interchangeable.
     if type(completion) == "table" and completion.stage == "question" then
-      local fade = rig.screen._cardFade
-      if fade == nil or fade == 0 then
-        return completion
+      if rig.screen:_captureHandoffSettled() then
+        local childView = rig.screen:_completionChildView(nil)
+        if type(childView) == "table" and type(childView.rows) == "table" and #childView.rows > 0 then
+          return completion
+        end
       end
     end
   end
@@ -438,11 +441,13 @@ local function driveToNicknameQuestion(rig, budget)
   )
 end
 
--- The nickname question centers the caught specimen at (128,72) over
--- black instead of leaving black battlefield + question with no mon.
--- Both new and repeat catches enter the same scene from the hidden foe,
--- and the centered specimen composes behind the parent's planned dock.
-function T.nickname_question_centers_caught_specimen_over_black()
+-- The nickname question centers the caught specimen at (128,72) over the
+-- restored battle background instead of leaving black battlefield +
+-- question with no mon. Both new and repeat catches enter the same scene
+-- from the hidden foe, and the centered specimen composes behind the
+-- parent's planned dock. Native ReinitMainBgLayers restores the same BG3,
+-- so the background raster stays visible; black was a mistaken premise.
+function T.nickname_question_centers_caught_specimen_over_restored_background()
   local rig = openCaptureRig({
     launchId = "launch-centered-specimen",
     party = { "CHIKORITA", "TOTODILE", "EEVEE", "CHIKORITA", "TOTODILE" },
@@ -478,9 +483,15 @@ function T.nickname_question_centers_caught_specimen_over_black()
   local compositor = type(main) == "table" and main.compositor or nil
   local fade = type(compositor) == "table" and compositor.battlefieldFade or nil
   -- The outgoing/restored fade completes before the prompt appears:
-  -- the question arrives on a settled black specimen scene, not mid-fade.
+  -- the question arrives on a settled restored-background specimen scene,
+  -- not mid-fade.
   Assert.isTrue(type(fade) == "table" and fade.amount == 0, "the nickname prompt arrives after the fade")
-  Assert.isTrue(snapshot.backgroundRaster == nil, "the retired battle raster stays retired")
+  -- Native ReinitMainBgLayers restores the same battle background: the
+  -- snapshot retains its staged raster when the scene stages one, and the
+  -- renderer falls back to the static scene lease otherwise. Either path
+  -- must paint background, never black.
+  local hasBackground = snapshot.backgroundRaster ~= nil or rig.screen._assets:sceneImage() ~= nil
+  Assert.isTrue(hasBackground, "the reinitialized BG3 stays visible through the specimen scene")
   Assert.isTrue(snapshot.nicknameScene == true, "the specimen scene replaces the battle main")
   -- Scene replacement: exactly one visible specimen owns the main
   -- scene; the old player, donor foe, shadows, and HUD retire with
@@ -1296,7 +1307,7 @@ function T.first_catch_card_runs_ordinary_lifetime_into_a_gated_nickname_prompt(
   Assert.isNil(rig.screen._registrationChild, "the card retires before the nickname prompt paints")
   Assert.equal(releases, 1, "the handoff releases the card lease exactly once")
   Assert.equal(fadeAmount(), 16, "the nickname scene starts from the black battlefield")
-  for _ = 1, 60 do
+  for _ = 1, 5 do
     rig.pump(1)
   end
   Assert.isTrue((fadeAmount() or 16) < 16, "the restored scene fades back in after the card retires")

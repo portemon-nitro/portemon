@@ -3877,12 +3877,15 @@ CaptureActor.BREAKOUT_ARC_TICKS = 12
 CaptureActor.BREAKOUT_OPEN_EVENT_TICK = 8
 CaptureActor.BREAKOUT_OPEN_TICKS = 18
 -- BallThrow_OpenInPlace (mode 5) forces frame 0 after two mode ticks,
--- frame 2 after two more, creates/starts the generic burst, then
--- forces 2, 1, 0 in successive holds before waiting for the burst to
--- stop. The recall occurrence ticks 1-4 on frame 0, 5-17 on frame 2
--- (across the create/start steps and both six-frame holds), 18-23 on
--- frame 1, and 24+ on frame 0.
-CaptureActor.RECALL_BURST_TICK = 5
+-- frame 2 after two more, constructs the burst on the fifth update,
+-- starts it on the sixth, then forces 2, 1, 0 in successive holds before
+-- waiting for the burst to stop. The recall occurrence holds frame 0 on
+-- ticks 1-3, forces frame 2 on tick 4, requests the generic burst on
+-- tick 6 (across the native create/start edges), holds frame 2 through
+-- tick 17 (both six-frame holds), frame 1 on ticks 18-23, and frame 0 on
+-- tick 24+ while the join waits for the burst to retire.
+CaptureActor.RECALL_FRAME2_TICK = 4
+CaptureActor.RECALL_BURST_TICK = 6
 CaptureActor.RECALL_SEQUENCE_TICKS = 25
 
 --- Names the tick of the open cue that starts the opening burst:
@@ -6420,25 +6423,27 @@ function CaptureActor.cellForFrameIndex(cue, ballKey, frameIndex)
   return ballCellKey(ballKey, frameIndex)
 end
 
--- Names the forced mode-5 frame for one recall tick: 0 through tick 4,
--- 2 for the hold starting on the burst edge across the create/start
--- steps and both six-frame holds, 1 for the next six, and 0 thereafter
--- while the join waits for the burst to stop.
+-- Names the forced mode-5 frame for one recall tick: 0 through tick 3,
+-- 2 for the hold starting on the frame-2 edge (tick 4) across the
+-- create/start steps and both six-frame holds, 1 for the next six, and 0
+-- thereafter while the join waits for the burst to stop. The generic
+-- burst starts separately on tick 6, two ticks after the frame-2 edge,
+-- matching the native force/create/start ordering.
 ---@param tick integer one-based recall occurrence tick
 ---@return integer zero-based forced animation frame
 function CaptureActor.recallFrameIndex(tick)
   if tick >= 18 and tick <= 23 then
     return 1
   end
-  if tick >= CaptureActor.RECALL_BURST_TICK and tick <= 17 then
+  if tick >= CaptureActor.RECALL_FRAME2_TICK and tick <= 17 then
     return 2
   end
   return 0
 end
 
 -- Advances the live mode-5 recall occurrence by one source tick:
--- forces the native cell, starts the generic burst on the frame-2
--- edge, and keeps the actor visible through the shrink. Returns the
+-- forces the native cell on its own edge, starts the generic burst on the
+-- later start edge, and keeps the actor visible through the shrink. Returns the
 -- one-based occurrence tick after advancement, or nil with no live
 -- recall.
 ---@param self BattleTimeline

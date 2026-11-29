@@ -2495,11 +2495,9 @@ local function sceneLayer(resources, assets, view)
       end
     end
   end
-  -- The nickname specimen scene owns a black main: never fall back to
-  -- the retired battle raster or the static lease while it is active.
-  if view.nicknameScene == true then
-    return nil
-  end
+  -- The nickname specimen scene plays over the restored BG3: the staged
+  -- background raster stays visible through the hold and restored fade
+  -- (native ReinitMainBgLayers reloads the same battle background).
   if terrainVisible then
     scene = view.introScene --[[@as table<string, unknown>?]]
     assert(scene ~= nil, "visible terrain slides use the unbaked intro scene")
@@ -2928,13 +2926,8 @@ local function drawSourceMainScene(resources, view)
   local assets = assert(resources.assets, "the battle render borrows its asset holder")
   -- The background layer honors the viewport scroll on its own decoded
   -- layer; portraits and health boxes stay layer-independent. The
-  -- nickname specimen scene paints black behind its single portrait.
-  if view.nicknameScene == true then
-    graphics.setColor(0, 0, 0, 1)
-    graphics.rectangle("fill", 0, 0, 256, 192)
-    graphics.setColor(1, 1, 1, 1)
-    return
-  end
+  -- nickname specimen scene draws the restored BG3 behind its single
+  -- centered portrait (terrain, trainers, and HUD retire separately).
   local scene = sceneLayer(resources, assets, view)
   if scene ~= nil then
     local scrollX, scrollY = 0, 0
