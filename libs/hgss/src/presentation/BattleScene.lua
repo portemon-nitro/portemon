@@ -163,9 +163,13 @@ end
 function BattleScene.pictureAttributes(manifest, selector)
   assert(type(manifest) == "table", "picture attributes read their presentation manifest")
   assert(type(selector) == "string", "picture attributes read their canonical portrait selector")
-  local species, form, gender, variant, facing = selector:match("^([A-Z0-9_]+)/f(%d+)/([a-z]+)/([a-z]+)/([a-z]+)$")
+  -- Canonical selectors are `<speciesKey>/f<form>/<gender>/<finish>[/back]`
+  -- where species keys are mod-safe (lowercase, dots, etc.): split on
+  -- "/" instead of a narrower uppercase-only class so custom donor keys
+  -- accepted elsewhere resolve here too.
+  local species, form, gender, variant, facing = selector:match("^([^/]+)/f(%d+)/([a-z]+)/([a-z]+)/([a-z]+)$")
   if species == nil then
-    species, form, gender, variant = selector:match("^([A-Z0-9_]+)/f(%d+)/([a-z]+)/([a-z]+)$")
+    species, form, gender, variant = selector:match("^([^/]+)/f(%d+)/([a-z]+)/([a-z]+)$")
     facing = "front"
   end
   if
@@ -2309,6 +2313,15 @@ function BattleScene:backgroundRaster()
   if active ~= nil then
     return active.rasterizer:render()
   end
+  return self:baseBackgroundRaster()
+end
+
+-- Canonical restored BG3 raster behind the capture handoff: native
+-- BattleSystem_ReinitMainBgLayers reloads the same battle background
+-- (characters backgroundId+3) over black, never whatever effect layer
+-- happens to be active. Reads the persistent base layer directly.
+---@return table<string, unknown> canonical base BG3 raster
+function BattleScene:baseBackgroundRaster()
   if self._backgroundRasterizer == nil then
     local background = assert(self._background, "BG3 access requires an installed layer")
     self._backgroundRasterizer = NitroBg3.new({

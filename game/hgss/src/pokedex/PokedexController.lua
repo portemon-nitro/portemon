@@ -51,7 +51,7 @@ local PokedexSize = require("game.hgss.src.pokedex.PokedexSize")
 ---@field _coverSlide { target: integer }? snapping cover/list offset
 ---@field _held { left: boolean, right: boolean, touch: boolean } last held snapshot
 ---@field _transition { phase: string, tick: integer, ticks?: integer, inTicks?: integer, kind?: string, targetPage?: integer, targetCursor?: integer, direction?: integer, step?: integer, apply?: fun() } named visual phase and tick
----@field _flash { id: string, tick: integer, pendingEditor: string?, pendingPage: string? }? pressed-control flash owning its deferred editor or page switch atomically
+---@field _flash { id: string, tick: integer, pendingEditor: string?, pendingPage: string?, pendingEditorClose: string? }? pressed-control flash owning its deferred editor or page switch atomically
 local PokedexController = {}
 PokedexController.__index = PokedexController
 
@@ -450,7 +450,8 @@ end
 ---@param id string flash target behind the pressed rect
 ---@param pendingEditor string? deferred criterion editor owned by this flash
 ---@param pendingPage string? deferred page switch owned by this flash (source flash completes first)
-function PokedexController:_startFlash(id, pendingEditor, pendingPage)
+---@param pendingEditorClose string? deferred editor dismissal ("commit" or "cancel") owned by this flash
+function PokedexController:_startFlash(id, pendingEditor, pendingPage, pendingEditorClose)
   if type(id) ~= "string" or id == "" then
     return
   end
@@ -460,7 +461,16 @@ function PokedexController:_startFlash(id, pendingEditor, pendingPage)
   if pendingPage ~= nil and type(pendingPage) ~= "string" then
     return
   end
-  self._flash = { id = id, tick = 0, pendingEditor = pendingEditor, pendingPage = pendingPage }
+  if pendingEditorClose ~= nil and pendingEditorClose ~= "commit" and pendingEditorClose ~= "cancel" then
+    return
+  end
+  self._flash = {
+    id = id,
+    tick = 0,
+    pendingEditor = pendingEditor,
+    pendingPage = pendingPage,
+    pendingEditorClose = pendingEditorClose,
+  }
 end
 
 -- Starts the entry fade envelope around a tab switch or size restart.
@@ -474,17 +484,7 @@ end
 -- the source flash has completed, so the destination page, cover offset,
 -- and entry fade apply atomically with a demand bump.
 ---@param pendingPage string deferred destination page behind the flash
----@param flashId string completed flash action behind the switch
-function PokedexController:_commitFlashNavigation(pendingPage, flashId)
-  if pendingPage == "grid" and (flashId == "search-back" or flashId == "search-back-key") then
-    if self._page == "search" then
-      self._page = "grid"
-      self._coverOffset = 256
-      self:_startEntryFade()
-      self:_bumpKey()
-    end
-    return
-  end
+function PokedexController:_commitFlashNavigation(pendingPage)
   if pendingPage == "grid" then
     if self._page == "search" then
       self._page = "grid"
@@ -1085,12 +1085,23 @@ function PokedexController:updateFixed(events, preparation)
     end
     return
   end
+  local keyBeforeAdvance = self._key
   self:_advancePhases()
-  -- The flash owns its interval: while a deferred criterion editor or
-  -- page switch is pending, fresh inputs are dropped so no second action,
-  -- run/START, or cancel interleaves before the edge commits or discards
-  -- the pair.
-  if self._flash ~= nil and (self._flash.pendingEditor ~= nil or self._flash.pendingPage ~= nil) then
+  -- A tick that commits a new demand (key bump) retires the old input:
+  -- the new page has not been prepared or shown yet, so stale edges
+  -- must not be interpreted against it on the same tick. Wait for real
+  -- readiness instead.
+  if self._key ~= keyBeforeAdvance then
+    return
+  end
+  -- The flash owns its interval: while a deferred criterion editor,
+  -- editor dismissal, or page switch is pending, fresh inputs are
+  -- dropped so no second action, run/START, or cancel interleaves
+  -- before the edge commits or discards the pair.
+  if
+    self._flash ~= nil
+    and (self._flash.pendingEditor ~= nil or self._flash.pendingPage ~= nil or self._flash.pendingEditorClose ~= nil)
+  then
     return
   end
   if
@@ -1113,6 +1124,18 @@ function PokedexController:updateFixed(events, preparation)
   for _, event in ipairs(events) do
     if type(event) ~= "table" then
       fail("browser events are records", {})
+    end
+    -- Once an exclusive flash phase is created mid-batch, stop
+    -- dispatching fresh semantic edges (still settle gesture lifetime).
+    -- This keeps a criterion activation and a later editor-choice in the
+    -- same public batch from overwriting the deferred criterion.
+    if
+      self._flash ~= nil
+      and (self._flash.pendingEditor ~= nil or self._flash.pendingPage ~= nil or self._flash.pendingEditorClose ~= nil)
+      and event.type ~= "drag"
+      and event.type ~= "held"
+    then
+      break
     end
     if event.type == "held" then
       self._held = { left = event.left == true, right = event.right == true, touch = event.touch == true }
@@ -1142,7 +1165,11 @@ function PokedexController:_handleCancel()
   -- Every B edge behind the browser plays the cancel tone once: cover
   -- and grid close, editor dismissal, search and result dismissal,
   -- comparison dismissal, and entry return all funnel through here.
+  -- One policy owns the flash: any interrupted flash is discarded
+  -- regardless of source page so stale feedback never survives its
+  -- owning page.
   self:_emitSound("SEQ_SE_GS_GEARCANCEL")
+  self._flash = nil
   if self._page == "cover" or self._page == "grid" then
     self._closing = true
     self._transition = { phase = "close", tick = 0 }
@@ -1155,7 +1182,6 @@ function PokedexController:_handleCancel()
   if self._page == "search" then
     -- Cancelling the search root discards a pending flash editor with
     -- the flash itself: no hidden editor may survive the return to grid.
-    self._flash = nil
     if self._search:isEditorOpen() then
       self._search:closeEditor(false)
       self:_bumpKey()
@@ -1384,14 +1410,20 @@ function PokedexController:_advancePhases()
     if self._flash.tick >= PokedexController.FLASH_TICKS then
       local pendingEditor = self._flash.pendingEditor
       local pendingPage = self._flash.pendingPage
-      local flashId = self._flash.id
+      local pendingEditorClose = self._flash.pendingEditorClose
       self._flash = nil
-      if pendingEditor ~= nil and self._page == "search" and not self._search:isEditorOpen() then
+      if pendingEditorClose ~= nil then
+        if pendingEditorClose == "commit" then
+          self:_finishEditorCommit()
+        elseif pendingEditorClose == "cancel" then
+          self:_finishEditorCancel()
+        end
+      elseif pendingEditor ~= nil and self._page == "search" and not self._search:isEditorOpen() then
         self._search:openEditor(pendingEditor)
         self:_startEntryFade()
         self:_bumpKey()
       elseif pendingPage ~= nil then
-        self:_commitFlashNavigation(pendingPage, flashId)
+        self:_commitFlashNavigation(pendingPage)
       end
     end
   end
@@ -1608,8 +1640,20 @@ function PokedexController:_handleEvent(event)
     end
     return
   end
+  -- A pending deferred flash owns its interval: fresh semantic edges
+  -- are dropped so a later activate cannot overwrite the pending
+  -- editor or page switch with an unrelated visual-only flash.
+  if
+    self._flash ~= nil
+    and (self._flash.pendingEditor ~= nil or self._flash.pendingPage ~= nil or self._flash.pendingEditorClose ~= nil)
+  then
+    return
+  end
   -- Touch presses flash their control for 4 ticks through the visual
-  -- pipeline; key and navigation edges never start a flash.
+  -- pipeline; key and navigation edges never start a flash. Only
+  -- validated admitted actions start a flash: the page handlers below
+  -- own their deferred flashes, while this generic path covers
+  -- visual-only presses that name no deferred demand.
   if event.type == "activate" then
     local action = event.action
     if type(action) == "string" then
@@ -1973,14 +2017,29 @@ end
 
 -- Commits the open editor through its OK node: the source plays the
 -- decide tone and flashes the OK control before the page returns.
+-- The editor stays open through the flash interval so the editor role
+-- (and its editor-ok flash binding) publishes until the edge commits.
 function PokedexController:_commitEditor()
   local editor = self._search:editorView()
   if editor == nil then
     return
   end
-  local kind = editor.criterion
   self:_emitSound("SEQ_SE_GS_ZKN04")
-  self:_startFlash("editor-ok")
+  self:_startFlash("editor-ok", nil, nil, "commit")
+  self:_bumpKey()
+end
+
+-- Applies the deferred editor accept at the flash edge: the source
+-- commits the criterion, then the criteria page resumes.
+function PokedexController:_finishEditorCommit()
+  local editor = self._search:editorView()
+  if editor == nil then
+    return
+  end
+  if self._page ~= "search" then
+    return
+  end
+  local kind = editor.criterion
   self._search:closeEditor(true)
   self:_startEntryFade()
   self._searchFocus = kind
@@ -1992,14 +2051,27 @@ end
 
 -- Cancels the open editor through its cancel node: the source restores
 -- the criterion backup, plays the cancel tone, and flashes cancel.
+-- The editor stays open through the flash interval like the OK path.
 function PokedexController:_cancelEditor()
   local editor = self._search:editorView()
   if editor == nil then
     return
   end
-  local kind = editor.criterion
   self:_emitSound("SEQ_SE_GS_GEARCANCEL")
-  self:_startFlash("editor-cancel")
+  self:_startFlash("editor-cancel", nil, nil, "cancel")
+  self:_bumpKey()
+end
+
+-- Applies the deferred editor cancel at the flash edge.
+function PokedexController:_finishEditorCancel()
+  local editor = self._search:editorView()
+  if editor == nil then
+    return
+  end
+  if self._page ~= "search" then
+    return
+  end
+  local kind = editor.criterion
   self._search:closeEditor(false)
   self:_startEntryFade()
   self._searchFocus = kind
@@ -2541,18 +2613,21 @@ function PokedexController:_handleForms(event)
     elseif event.direction == "left" or event.direction == "right" then
       -- The retail forms keys move per screen: left reaches size when
       -- caught and area otherwise, right reaches the back tab. Key
-      -- moves play the cursor tone on change.
-      local before = self._page
+      -- moves play the cursor tone on accepted navigation: the deferred
+      -- tab flash keeps the source page through the interval, so the
+      -- accepted boolean (not a synchronous page comparison) drives
+      -- the tone like the area/size callers.
+      local accepted = false
       if event.direction == "left" then
         if tryDex(self._dex, "isCaught", self._entrySpecies) == true then
-          self:_switchEntryTab("size")
+          accepted = self:_switchEntryTab("size")
         else
-          self:_switchEntryTab("area")
+          accepted = self:_switchEntryTab("area")
         end
       else
-        self:_switchEntryTab("return")
+        accepted = self:_switchEntryTab("return")
       end
-      if self._page ~= before then
+      if accepted then
         self:_emitSound("SEQ_SE_GS_ZKN03")
       end
     end
@@ -2670,13 +2745,13 @@ function PokedexController:_handleReturn(event)
     self:_returnToOrigin()
   elseif event.type == "navigate" then
     if event.direction == "left" then
-      self._page = "forms"
-      self:_emitSound("SEQ_SE_GS_ZKN03")
-      self:_bumpKey()
+      if self:_switchEntryTab("forms") then
+        self:_emitSound("SEQ_SE_GS_ZKN03")
+      end
     elseif event.direction == "right" then
-      self._page = "area"
-      self:_emitSound("SEQ_SE_GS_ZKN03")
-      self:_bumpKey()
+      if self:_switchEntryTab("area") then
+        self:_emitSound("SEQ_SE_GS_ZKN03")
+      end
     end
   elseif event.type == "activate" then
     if event.action == "return-list" then
@@ -2706,13 +2781,9 @@ function PokedexController:_switchEntryTab(tab)
   -- like the native flash-then-next-sequence: defer the page switch to
   -- the flash edge instead of swapping under the flash. Callers play
   -- their own key (cursor) or touch (decide) tone at press time.
-  if tab == "area" or tab == "size" or tab == "forms" then
-    self:_startFlash("entry-tab:" .. tab, nil, "entry:" .. tab)
-    self:_bumpKey()
-    return true
-  end
-  self._page = "return"
-  self:_startEntryFade()
+  -- The return tab defers like the other tabs so its flash binding
+  -- publishes on the source page through the interval.
+  self:_startFlash("entry-tab:" .. tab, nil, "entry:" .. tab)
   self:_bumpKey()
   return true
 end
@@ -3494,9 +3565,10 @@ local function appendListInfo(controller, slots, listText, language)
     return
   end
   if controller._transition.phase == "turn" then
-    -- Native turn clears only the selected-name window 6: settled detail
-    -- (number, name bar, category/flavor, HT/WT) stays until the commit
-    -- calls UpdateListEntry. Suppress only grid.selected-name here.
+    -- Native turn clears only the controls name-bar window 6: the
+    -- settled information header (number, species name, category,
+    -- flavor, HT/WT) stays until the commit calls UpdateListEntry.
+    -- Suppress only grid.name-bar here.
     appendUiSlot(slots, "grid.info-label", listText.info, controller._nativeLanguage)
     local selection = controller._selection
     if type(selection.species) ~= "string" then
@@ -3506,7 +3578,7 @@ local function appendListInfo(controller, slots, listText, language)
       slots[#slots + 1] = { role = "grid.selected-number", kind = "numeric", value = padNumber(selection.dexNumber) }
     end
     slots[#slots + 1] =
-      { role = "grid.name-bar", kind = "species_name", species = selection.species, language = language }
+      { role = "grid.selected-name", kind = "species_name", species = selection.species, language = "english" }
     if selection.caught == true then
       slots[#slots + 1] =
         { role = "grid.category", kind = "category", species = selection.species, language = "english" }

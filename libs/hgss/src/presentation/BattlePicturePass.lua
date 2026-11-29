@@ -667,6 +667,9 @@ end
 --     native MAIN_BG fade-buffer grayscale on the battlefield plane.
 --     battlefieldFade {colorR,colorG,colorB 0..31, amount 0..16} fades
 --     the battlefield plane toward its target color by the amount.
+--     captureFade {colorR,colorG,colorB 0..31, amount 0..16} darkens the
+--     window and OBJ planes with the same capture coefficient; nil keeps
+--     ordinary move-effect coverage unchanged.
 --     Roles are world3d (main) or menu
 --     (sub), window, transition, battlefield, objects. The 3D layer
 --     blends its own per-pixel alpha whenever the plane beneath it is a
@@ -1122,6 +1125,18 @@ local function driveComposite(graphics, self, frame, worldRole)
   else
     shader:send("u_battlefieldFadeColor", { 0, 0, 0 })
     shader:send("u_battlefieldFadeAmount", 0)
+  end
+  local capture = animation.captureFade
+  if type(capture) == "table" then
+    shader:send("u_captureFadeColor", {
+      (capture.colorR or 0) / 31,
+      (capture.colorG or 0) / 31,
+      (capture.colorB or 0) / 31,
+    })
+    shader:send("u_captureFadeAmount", capture.amount or 0)
+  else
+    shader:send("u_captureFadeColor", { 0, 0, 0 })
+    shader:send("u_captureFadeAmount", 0)
   end
   local direction = 0
   if brightnessMode == "up" then

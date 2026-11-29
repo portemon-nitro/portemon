@@ -2749,6 +2749,7 @@ function T.repeat_catch_fades_outgoing_before_specimen_replacement()
   screen._cardFade = 0
   screen._restoredFadeArmed = false
   screen._cardFadeSub = 0
+  screen._capturePokepic = nil
   Assert.isTrue(screen:_postCatchSpecimenActive(), "the repeat completion owns the specimen phase")
   Assert.isFalse(screen:_postCatchIncomingActive(), "the outgoing battle fades before replacement")
   local outgoing = screen:_snapshot()
@@ -2761,8 +2762,29 @@ function T.repeat_catch_fades_outgoing_before_specimen_replacement()
     end
   end
   Assert.isTrue(outgoingPlayer, "the outgoing fade still shows the live player")
+  -- The outgoing BG/OBJ channel climbs with even steps; old battlers
+  -- ride the same coefficient and the capture-only window/OBJ channel
+  -- mirrors it, leaving ordinary move-effect coverage unchanged.
+  if screen._cardFade == 0 then
+    screen._cardFade = 8
+    screen._cardFadeSub = 0
+    local partial = screen:_snapshot()
+    local partialMain = type(partial.sceneAnimation) == "table" and partial.sceneAnimation.main or nil
+    local partialCompositor = type(partialMain) == "table" and partialMain.compositor or nil
+    local partialBg = type(partialCompositor) == "table" and partialCompositor.battlefieldFade or nil
+    local partialCapture = type(partialCompositor) == "table" and partialCompositor.captureFade or nil
+    Assert.notNil(partialBg, "the outgoing BG fade publishes its coefficient")
+    Assert.notNil(partialCapture, "the outgoing capture fade covers window/OBJ")
+    assert(partialBg ~= nil and partialCapture ~= nil, "the outgoing fades exist")
+    Assert.equal(partialBg.amount, 8, "the outgoing BG fade uses the even-step coefficient")
+    Assert.equal(partialCapture.amount, 8, "the outgoing window/OBJ fade mirrors the BG coefficient")
+    screen._cardFade = 0
+    screen._cardFadeSub = 0
+  end
   screen._cardFade = 16
   screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  screen._capturePokepic = 16
   Assert.isTrue(screen:_postCatchIncomingActive(), "the black hold replaces with the specimen scene")
   local incoming = screen:_snapshot()
   Assert.isTrue(incoming.nicknameScene == true, "the incoming scene replaces the battle main")
@@ -2772,7 +2794,10 @@ function T.repeat_catch_fades_outgoing_before_specimen_replacement()
     Assert.isNil(incoming.backgroundRaster, "no staged background stays absent through the specimen scene")
   end
   Assert.isNil(incoming.introScene, "the retired intro scene stays retired")
-  Assert.isTrue(type(incoming.message) ~= "string" or incoming.message == "", "the old narration never leaks through the specimen")
+  Assert.isTrue(
+    type(incoming.message) ~= "string" or incoming.message == "",
+    "the old narration never leaks through the specimen"
+  )
   Assert.isNil(incoming.levelUpStats, "the old level-up window never leaks through the specimen")
   local specimen = nil
   for _, battler in ipairs(incoming.battlers) do
@@ -2788,11 +2813,58 @@ function T.repeat_catch_fades_outgoing_before_specimen_replacement()
     "the donor portrait binds the committed EEVEE identity"
   )
   -- Repeat catches fade a fresh Pokepic from black alongside the restored
-  -- BG: the held specimen carries the incoming palette coefficient.
+  -- BG: the held specimen carries its own 1-per-tick Pokepic coefficient,
+  -- independent of the even-step BG/OBJ channel.
   local fade = specimen.paletteFade --[[@as table<string, unknown>?]]
   Assert.notNil(fade, "the repeat specimen fades in from black")
   assert(fade ~= nil, "the repeat fade exists")
   Assert.equal(fade.intensity, 16, "the held repeat specimen starts fully faded")
+  Assert.equal(screen._capturePokepic, 16, "the hold banks the Pokepic coefficient at black")
+  -- The restored scene uses the unbaked intro plane, never the baked
+  -- persistent raster: terrain platforms baked into the persistent BG3
+  -- must not survive the native background reinitialization.
+  if screen._scene:hasIntro() and screen._scene:hasBackground() then
+    local introPixels = screen._scene:introRaster()
+    local basePixels = screen._scene:baseBackgroundRaster()
+    if type(introPixels) == "table" and type(basePixels) == "table" and introPixels.pixels ~= basePixels.pixels then
+      Assert.equal(
+        incoming.backgroundRaster.pixels,
+        introPixels.pixels,
+        "the specimen scene restores the unbaked background"
+      )
+      Assert.isTrue(
+        incoming.backgroundRaster.pixels ~= basePixels.pixels,
+        "the specimen scene drops baked terrain platforms"
+      )
+    else
+      Assert.equal(
+        incoming.backgroundRaster.pixels,
+        introPixels.pixels,
+        "the specimen scene restores the unbaked background"
+      )
+    end
+  end
+  Assert.equal(incoming.bgScroll.x, 0, "the restored scene resets its BG scroll X")
+  Assert.equal(incoming.bgScroll.y, 0, "the restored scene resets its BG scroll Y")
+  -- The Pokepic and BG/OBJ channels step independently: one restored
+  -- tick drops the Pokepic by one while the even-step BG channel holds
+  -- its coefficient for the wait step.
+  screen._capturePokepic = 15
+  screen._cardFade = 16
+  local diverged = screen:_snapshot()
+  local divergedSpecimen = nil
+  for _, battler in ipairs(diverged.battlers) do
+    if type(battler) == "table" and battler.side ~= 1 and type(battler.portraitSelector) == "string" then
+      divergedSpecimen = battler
+      break
+    end
+  end
+  Assert.notNil(divergedSpecimen, "the diverged frame keeps its specimen")
+  assert(divergedSpecimen ~= nil, "the diverged specimen exists")
+  local divergedFade = divergedSpecimen.paletteFade --[[@as table<string, unknown>?]]
+  Assert.notNil(divergedFade, "the diverged specimen keeps its Pokepic fade")
+  assert(divergedFade ~= nil, "the diverged fade exists")
+  Assert.equal(divergedFade.intensity, 15, "the specimen rides the Pokepic cadence, not the BG steps")
   screen:dispose()
   rig.battle:dispose()
 end
@@ -2821,9 +2893,13 @@ function T.repeat_catch_blocks_nickname_input_until_handoff_settles()
   screen._cardFade = 0
   screen._restoredFadeArmed = false
   screen._cardFadeSub = 0
+  screen._capturePokepic = nil
   -- Initial zero is outgoing, not settled: no rows offered, no answer consumed.
   Assert.isFalse(screen:_captureHandoffSettled(), "initial zero is outgoing, not settled")
-  Assert.isNil(screen:_completionChildView(nil) and screen:_completionChildView(nil).rows, "no rows offered behind the outgoing fade")
+  Assert.isNil(
+    screen:_completionChildView(nil) and screen:_completionChildView(nil).rows,
+    "no rows offered behind the outgoing fade"
+  )
   screen:_consumeCompletion({ type = "confirm" })
   Assert.isNil(screen._completionResult, "an immediate confirm consumes nothing")
   Assert.equal(screen._completion.stage, "question", "the question stays open behind the fade")
@@ -2844,6 +2920,7 @@ function T.repeat_catch_blocks_nickname_input_until_handoff_settles()
   -- Partial incoming still gates.
   screen._cardFade = 8
   screen._restoredFadeArmed = true
+  screen._capturePokepic = 8
   Assert.isFalse(screen:_captureHandoffSettled(), "partial incoming never settles")
   screen:_consumeCompletion({ type = "confirm" })
   Assert.isNil(screen._completionResult, "incoming confirm consumes nothing")
@@ -2853,6 +2930,7 @@ function T.repeat_catch_blocks_nickname_input_until_handoff_settles()
   screen._cardFade = 8
   screen._restoredFadeArmed = false
   screen._cardFadeSub = 0
+  screen._capturePokepic = nil
   screen._armed = nil
   screen:_consume({ type = "battle_press", control = { scope = "two-option", id = "confirm" }, pointerId = "touch:0" })
   Assert.isNil(screen._armed, "an early pointer press never arms behind the fade")
@@ -2863,9 +2941,18 @@ function T.repeat_catch_blocks_nickname_input_until_handoff_settles()
     pointerId = "touch:0",
   })
   Assert.isNil(screen._completionResult, "an early pointer release consumes nothing")
+  -- A nonzero Pokepic coefficient still gates even after the BG channel
+  -- reaches zero: both channels must settle.
+  screen._cardFade = 0
+  screen._restoredFadeArmed = true
+  screen._capturePokepic = 4
+  Assert.isFalse(screen:_captureHandoffSettled(), "a live Pokepic fade never settles")
+  screen:_consumeCompletion({ type = "confirm" })
+  Assert.isNil(screen._completionResult, "a live Pokepic fade consumes nothing")
   -- Settled handoff offers rows and accepts the answer.
   screen._cardFade = 0
   screen._restoredFadeArmed = true
+  screen._capturePokepic = 0
   Assert.isTrue(screen:_captureHandoffSettled(), "zero with the hold armed settles")
   local view = screen:_completionChildView(nil)
   Assert.notNil(view and view.rows, "settled handoff offers the Yes/No rows")
@@ -2893,6 +2980,7 @@ function T.repeat_catch_blocks_nickname_input_until_handoff_settles()
   screen._completionChild = nil
   screen._cardFade = 0
   screen._restoredFadeArmed = true
+  screen._capturePokepic = nil
   screen._armed = nil
   screen:_consumeCompletion({ type = "confirm" })
   Assert.notNil(screen._completionResult, "settled confirm seals an answer")
@@ -2924,6 +3012,7 @@ function T.repeat_catch_rejects_mismatched_donor_instead_of_old_roster()
   screen._cardFade = 16
   screen._restoredFadeArmed = true
   screen._cardFadeSub = 0
+  screen._capturePokepic = 16
   local ok, err = pcall(function()
     return screen:_snapshot()
   end)
@@ -2950,11 +3039,27 @@ function T.repeat_catch_matches_numeric_subject_and_mod_key_donor()
   )
   driveToMode(rig, "command", 600)
   local screen = rig.screen
-  -- Canonical selectors admit mod-safe keys: dots and lowercase parse
-  -- as one species segment, unlike a narrow uppercase-only format.
-  local species, form = ("custom.alpha/f0/male/plain"):match("^([^/]+)/f(%d+)/")
-  Assert.equal(species, "custom.alpha", "donor parsing keeps the full mod-safe species key")
-  Assert.equal(form, "0", "donor parsing keeps the form segment")
+  -- Canonical selectors admit mod-safe keys: the production
+  -- picture-attributes lookup parses dots and lowercase as one species
+  -- segment, unlike a narrow uppercase-only format.
+  local BattleScene = require("libs.hgss.src.presentation.BattleScene")
+  local probeManifest = {
+    pictures = {
+      selectors = {
+        ["pokemon/custom.alpha/form-0/male/front"] = {
+          species = "custom.alpha",
+          form = 0,
+          gender = "male",
+          facing = "front",
+          attributes = "probe-attr",
+        },
+      },
+      attributes = { ["probe-attr"] = { marker = "probe" } },
+    },
+    battlefield = { slots = {} },
+  }
+  local probe = BattleScene.pictureAttributes(probeManifest, "custom.alpha/f0/male/plain")
+  Assert.notNil(probe, "the production lookup resolves mod-safe donor keys")
   screen._outcomeDone = true
   screen._completion = {
     completionId = "repeat:numeric",
@@ -2965,6 +3070,7 @@ function T.repeat_catch_matches_numeric_subject_and_mod_key_donor()
   screen._cardFade = 16
   screen._restoredFadeArmed = true
   screen._cardFadeSub = 0
+  screen._capturePokepic = 16
   local incoming = screen:_snapshot()
   Assert.isTrue(incoming.nicknameScene == true, "the numeric subject still replaces the battle main")
   local specimen = nil
@@ -3002,6 +3108,7 @@ function T.repeat_catch_rejects_form_mismatch_instead_of_old_roster()
   screen._cardFade = 16
   screen._restoredFadeArmed = true
   screen._cardFadeSub = 0
+  screen._capturePokepic = 16
   local ok, err = pcall(function()
     return screen:_snapshot()
   end)
@@ -3038,6 +3145,7 @@ function T.first_catch_keeps_lit_specimen_while_repeat_fades()
   screen._cardFade = 8
   screen._restoredFadeArmed = true
   screen._cardFadeSub = 0
+  screen._capturePokepic = nil
   local snapshot = screen:_snapshot()
   local specimen = nil
   for _, battler in ipairs(snapshot.battlers) do
@@ -3049,6 +3157,32 @@ function T.first_catch_keeps_lit_specimen_while_repeat_fades()
   Assert.notNil(specimen, "the first-catch scene shows the centered specimen")
   assert(specimen ~= nil, "the first specimen exists")
   Assert.isNil(specimen.paletteFade, "the first-catch specimen stays lit while the BG fades in")
+  -- First catches bank black through the card, then fade the restored
+  -- BG/OBJ channel back in with no second Pokepic fade. The restored
+  -- scene still uses the unbaked plane with a neutral scroll, and the
+  -- capture-only window/OBJ channel mirrors the BG coefficient.
+  Assert.isTrue(snapshot.nicknameScene == true, "the first catch replaces the battle main")
+  if screen._scene:hasIntro() then
+    local introPixels = screen._scene:introRaster()
+    Assert.notNil(snapshot.backgroundRaster, "the first-catch scene keeps its restored background")
+    assert(snapshot.backgroundRaster ~= nil, "the first background exists")
+    Assert.equal(
+      snapshot.backgroundRaster.pixels,
+      introPixels.pixels,
+      "the first-catch scene restores the unbaked background"
+    )
+  end
+  Assert.equal(snapshot.bgScroll.x, 0, "the first-catch scene resets its BG scroll X")
+  Assert.equal(snapshot.bgScroll.y, 0, "the first-catch scene resets its BG scroll Y")
+  local firstMain = type(snapshot.sceneAnimation) == "table" and snapshot.sceneAnimation.main or nil
+  local firstCompositor = type(firstMain) == "table" and firstMain.compositor or nil
+  local firstBg = type(firstCompositor) == "table" and firstCompositor.battlefieldFade or nil
+  local firstCapture = type(firstCompositor) == "table" and firstCompositor.captureFade or nil
+  Assert.notNil(firstBg, "the first-catch restored fade publishes its BG coefficient")
+  Assert.notNil(firstCapture, "the first-catch restored fade covers window/OBJ")
+  assert(firstBg ~= nil and firstCapture ~= nil, "the first fades exist")
+  Assert.equal(firstBg.amount, 8, "the first-catch BG fade uses the even-step coefficient")
+  Assert.equal(firstCapture.amount, 8, "the first-catch window/OBJ fade mirrors the BG coefficient")
   screen:dispose()
   rig.battle:dispose()
 end
@@ -3078,8 +3212,167 @@ function T.pal_park_captures_never_enter_specimen_scene()
   screen._cardFade = 16
   screen._restoredFadeArmed = true
   screen._cardFadeSub = 0
+  screen._capturePokepic = 16
   Assert.isFalse(screen:_postCatchSpecimenActive(), "pal-park never owns the specimen scene")
   Assert.isFalse(screen:_postCatchIncomingActive(), "pal-park never replaces the battle main")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- The capture channels step with independent native recurrences: the
+-- BG/OBJ coefficient holds each even value for two source ticks
+-- (wait 1, step 2) while the repeat Pokepic drops one coefficient per
+-- tick (delay 0). The same average duration never implies the same
+-- intermediate coefficients.
+function T.capture_channels_step_with_independent_native_recurrences()
+  local modules = battleScreenModules("capture cadence", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-cadence",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._cardFade = 10
+  screen._cardFadeSub = 0
+  screen._capturePokepic = 10
+  screen:_stepCardFadeToward(16, 1)
+  Assert.equal(screen._cardFade, 10, "the BG channel holds its even coefficient across the wait step")
+  screen:_stepPokepicFadeToward(16, 1)
+  Assert.equal(screen._capturePokepic, 11, "the Pokepic advances every tick")
+  screen:_stepCardFadeToward(16, 1)
+  Assert.equal(screen._cardFade, 12, "the BG channel steps by two after its wait")
+  screen:_stepPokepicFadeToward(16, 1)
+  Assert.equal(screen._capturePokepic, 12, "the Pokepic keeps its own 1-per-tick recurrence")
+  screen._cardFade = 12
+  screen._cardFadeSub = 0
+  screen._capturePokepic = 12
+  screen:_stepCardFadeToward(0, 1)
+  Assert.equal(screen._cardFade, 12, "the restored BG channel holds across its wait step")
+  screen:_stepPokepicFadeToward(0, 1)
+  Assert.equal(screen._capturePokepic, 11, "the restored Pokepic falls every tick")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- A first-catch outgoing fade runs while the registration card still
+-- owns the announcement (no nickname completion yet): old battler
+-- pictures ride the card fade as OBJ fades instead of staying lit
+-- until the popup replaces them.
+function T.first_catch_outgoing_fades_old_battlers_through_card_announcement()
+  local modules = battleScreenModules("first outgoing", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-first-outgoing",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  screen._registrationChild = { kind = "registration" }
+  screen._registrationComplete = false
+  screen._cardFade = 8
+  screen._cardFadeSub = 0
+  screen._capturePokepic = nil
+  local snapshot = screen:_snapshot()
+  Assert.isFalse(snapshot.nicknameScene == true, "the first outgoing keeps the old battle")
+  local faded = 0
+  for _, battler in ipairs(snapshot.battlers) do
+    if type(battler) == "table" and type(battler.paletteFade) == "table" then
+      faded = faded + 1
+      Assert.equal(battler.paletteFade.intensity, 8, "old battler pictures ride the card fade")
+    end
+  end
+  Assert.isTrue(faded > 0, "the first outgoing fades the old battle pictures")
+  local main = type(snapshot.sceneAnimation) == "table" and snapshot.sceneAnimation.main or nil
+  local compositor = type(main) == "table" and main.compositor or nil
+  local capture = type(compositor) == "table" and compositor.captureFade or nil
+  Assert.notNil(capture, "the first outgoing covers window/OBJ")
+  assert(capture ~= nil, "the first capture fade exists")
+  Assert.equal(capture.amount, 8, "the first outgoing window/OBJ fade mirrors the card")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- The no-donor path derives the exact front art from the committed
+-- subject through the canonical identity rule, never the first staged
+-- portrait of that species. A minimal subject without personality or
+-- trainer identity resolves nothing and fails loudly.
+function T.no_donor_derives_exact_front_art_instead_of_guessing()
+  local BattlePresentationModel = require("game.hgss.src.battle.BattlePresentationModel")
+  local CatalogFixture = require("libs.mons.tests.catalog_fixture")
+  local Personality = require("libs.mons.src.gen4.Personality")
+  local catalog = CatalogFixture.makeCatalog()
+  local factory = CatalogFixture.makeFactory(0x5EED0002, catalog)
+  local mon = factory:createNormal(CatalogFixture.normalRequest({ species = "EEVEE", level = 20 }))
+  local speciesRecord = catalog:species("EEVEE")
+  local expectedGender = Personality.gender(speciesRecord.genderRatio, mon.personality)
+  local expectedShiny = Personality.shiny(mon.origin.trainerId, mon.personality)
+  local expectedFinish = expectedShiny and "shiny" or "plain"
+  local selector = BattlePresentationModel.captureFrontSelector(mon, catalog)
+  Assert.notNil(selector, "the full capture identity resolves its exact front art")
+  assert(selector ~= nil, "the exact selector exists")
+  Assert.isTrue(
+    selector:match("^EEVEE/f0/" .. expectedGender .. "/" .. expectedFinish .. "$") ~= nil,
+    "the derived art names the true gender and finish: " .. tostring(selector)
+  )
+  local minimal = BattlePresentationModel.captureFrontSelector({ species = "EEVEE", form = 0 }, catalog)
+  Assert.isNil(minimal, "a minimal subject without identity facts resolves nothing")
+  local modules = battleScreenModules("no donor exact", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-no-donor",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  -- Hide every foe portrait so no live donor survives: the exact
+  -- subject derivation must still stage the true front art.
+  local originalBattlers = screen._timeline.battlers
+  screen._timeline.battlers = function(self)
+    local live = originalBattlers(self)
+    local kept = {}
+    for _, battler in ipairs(live) do
+      if type(battler) ~= "table" or battler.side == 1 then
+        kept[#kept + 1] = battler
+      end
+    end
+    return kept
+  end
+  screen._outcomeDone = true
+  screen._completion = {
+    completionId = "repeat:nodonor",
+    kind = "capture_nickname",
+    stage = "question",
+    subject = mon,
+  }
+  screen._cardFade = 16
+  screen._restoredFadeArmed = true
+  screen._cardFadeSub = 0
+  screen._capturePokepic = 16
+  local ok, snapshot = pcall(function()
+    return screen:_snapshot()
+  end)
+  screen._timeline.battlers = originalBattlers
+  Assert.isTrue(ok, "the exact subject stages without a live donor")
+  assert(ok, "the no-donor snapshot succeeds")
+  local specimen = nil
+  for _, battler in
+    ipairs((snapshot --[[@as table<string, unknown>]]).battlers)
+  do
+    if type(battler) == "table" and battler.side ~= 1 then
+      specimen = battler
+      break
+    end
+  end
+  Assert.notNil(specimen, "the no-donor scene stages its specimen")
+  assert(specimen ~= nil, "the no-donor specimen exists")
+  Assert.equal(specimen.portraitSelector, selector, "the no-donor specimen uses the exact derived art")
   screen:dispose()
   rig.battle:dispose()
 end

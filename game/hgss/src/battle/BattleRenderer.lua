@@ -1395,26 +1395,41 @@ local function compositionAnimation(view, engine, priorityOverride)
   -- their target color by the interpolated amount (retail
   -- BattleAnimFunc_FadeBgPalette over the battle BG mask); battler
   -- pictures and HUD keep their own colors.
+  local function fadeChannel(value)
+    if type(value) ~= "number" or value ~= value then
+      return 0
+    end
+    local floored = math.floor(value)
+    if floored < 0 then
+      return 0
+    elseif floored > 31 then
+      return 31
+    end
+    return floored
+  end
   local battlefieldFade = nil
   if engine == "main" and type(compositor.battlefieldFade) == "table" then
     local source = compositor.battlefieldFade --[[@as table<string, unknown>]]
     local color = type(source.color) == "table" and source.color --[[@as table<string, unknown>]] or {}
-    local function channel(value)
-      if type(value) ~= "number" or value ~= value then
-        return 0
-      end
-      local floored = math.floor(value)
-      if floored < 0 then
-        return 0
-      elseif floored > 31 then
-        return 31
-      end
-      return floored
-    end
     battlefieldFade = {
-      colorR = channel(color.r),
-      colorG = channel(color.g),
-      colorB = channel(color.b),
+      colorR = fadeChannel(color.r),
+      colorG = fadeChannel(color.g),
+      colorB = fadeChannel(color.b),
+      amount = clampCoefficient(source.amount),
+    }
+  end
+  -- Capture-only MAIN_BG/MAIN_OBJ fade for the post-catch handoff:
+  -- darkens the message window and OBJ planes with the same source
+  -- coefficient as the BG3 fade above. Ordinary move effects never set
+  -- this channel, so their window/OBJ coverage stays unchanged.
+  local captureFade = nil
+  if engine == "main" and type(compositor.captureFade) == "table" then
+    local source = compositor.captureFade --[[@as table<string, unknown>]]
+    local color = type(source.color) == "table" and source.color --[[@as table<string, unknown>]] or {}
+    captureFade = {
+      colorR = fadeChannel(color.r),
+      colorG = fadeChannel(color.g),
+      colorB = fadeChannel(color.b),
       amount = clampCoefficient(source.amount),
     }
   end
@@ -1429,6 +1444,7 @@ local function compositionAnimation(view, engine, priorityOverride)
     brightness = brightness,
     grayscaleBattlefield = grayscaleBattlefield,
     battlefieldFade = battlefieldFade,
+    captureFade = captureFade,
     objTargets = objTargets,
   }
 end
@@ -4911,7 +4927,30 @@ local function drawCompactScene(resources, view, content, compactUI)
   presentMainFrame(resources, view, layout, planes, objects)
   if type(ui.hud) == "function" then
     local hudDraw = ui.hud --[[@as fun()]]
-    hudDraw()
+    -- Capture-only MAIN_OBJ fade also darkens the compact HUD, which
+    -- paints after the compositor instead of through the OBJ plane.
+    -- Ordinary move effects never set this channel.
+    local captureAmount = 0
+    local animation = view.sceneAnimation --[[@as table<string, unknown>?]]
+    local main = type(animation) == "table" and animation.main or nil
+    local compositor = type(main) == "table" and main.compositor or nil
+    local capture = type(compositor) == "table" and compositor.captureFade or nil
+    if type(capture) == "table" and type(capture.amount) == "number" then
+      captureAmount = capture.amount
+    end
+    if captureAmount > 0 then
+      local graphics = assert(resources.graphics, "the compact HUD borrows its host graphics")
+      local dim = 1 - math.min(math.max(captureAmount, 0), 16) / 16
+      local r, g, b, a = saveColor(graphics)
+      graphics.setColor(dim, dim, dim, 1)
+      local ok, err = pcall(hudDraw)
+      restoreColor(graphics, r, g, b, a)
+      if not ok then
+        error(err, 0)
+      end
+    else
+      hudDraw()
+    end
   end
 end
 

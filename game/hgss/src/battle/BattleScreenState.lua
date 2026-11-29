@@ -105,6 +105,7 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _cardFade integer? parent-owned battle fade around the card: native MAIN_BG/MAIN_OBJ palette coefficient 0..16 (even steps, wait 1) climbing to black after the card announcement settles, holding black through the popup, then falling as the restored scene fades back in; nil while no card runs
 ---@field _restoredFadeArmed boolean true once the black handoff frame after a card presented, releasing the restored fade
 ---@field _cardFadeSub integer palette wait step 0..1 toward the next even coefficient (native wait=1, step=2)
+---@field _capturePokepic integer? repeat-catch Pokepic fade coefficient 0..16 (one per source tick, native delay 0): the fresh specimen starts at black during the hold and fades in alongside the restored BG/OBJ fade; nil while the first-catch specimen stays lit or no capture owns the scene
 ---@field _pokedex table<string, unknown>? borrowed field presentation resource owner behind the card
 ---@field _registrationAudio table<string, unknown>? borrowed registration audio adapter behind the card
 ---@field _onResultMusic fun(word: string): boolean? bound terminal-music beat behind the outcome narration
@@ -1227,6 +1228,7 @@ function BattleScreenState.new(opts)
     _cardFade = nil,
     _restoredFadeArmed = false,
     _cardFadeSub = 0,
+    _capturePokepic = nil,
     _pokedex = opts.pokedex,
     _registrationAudio = opts.registrationAudio,
     _onResultMusic = opts.onResultMusic,
@@ -2765,9 +2767,10 @@ function BattleScreenState:_snapshot(borrowStatic)
   self._scene:observe(battlers)
   enrichScene(self, battlers)
   -- The native nickname scene replaces the battle with the caught
-  -- specimen centered at (128,72) over black after the Dex popup
-  -- retires (ALREADY_CAUGHT constructs it there; first catches slide
-  -- it to center then delete the popup). Both new and repeat catches
+  -- specimen centered at (128,72) over the restored battle background
+  -- after the Dex popup retires (ALREADY_CAUGHT constructs it there;
+  -- first catches slide it to center then delete the popup). Both new
+  -- and repeat catches
   -- enter this scene from the hidden foe: project the staged portrait
   -- as the sole main-scene picture with a neutral pose, no shadow,
   -- HUD, or battle effects, instead of appending a copy behind the
@@ -2835,24 +2838,41 @@ function BattleScreenState:_snapshot(borrowStatic)
         "the specimen scene requires a staged donor portrait matching the caught identity"
       )
     end
-    if portraitSelector == nil then
-      -- Synthetic or staged views without live foe portraits still name
-      -- the caught identity: derive the front art from the committed
-      -- subject instead of publishing the old roster as a plausible
-      -- specimen. Live donors with a mismatched identity still fail
-      -- above; only the absence of any live donor falls back here.
-      local derivedForm = subjectForm or 0
-      local derived = nil
-      for _, gender in ipairs({ "male", "female" }) do
-        local probeSelector = subjectSpecies .. "/f" .. tostring(derivedForm) .. "/" .. gender .. "/plain"
-        if BattleScene.pictureAttributes(self._manifest, probeSelector) ~= nil then
-          derived = probeSelector
-          break
-        end
-      end
-      assert(derived ~= nil, "the specimen scene requires a staged donor portrait matching the caught identity")
+    if portraitSelector == nil and not hadLiveDonor then
+      -- No live foe portrait survived to donate: derive the exact front
+      -- selector from the committed capture identity through the same
+      -- canonical rule the foe display owns (species, form, personality,
+      -- trainer identity, gender ratio, shininess). Availability never
+      -- selects the art; the derived selector must resolve staged front
+      -- picture attributes or the snapshot fails loudly. Mismatched live
+      -- donors already failed above.
+      local captureFrontSelector = require("game.hgss.src.battle.BattlePresentationModel").captureFrontSelector
+      local derived = captureFrontSelector(self._completion.subject, self._monCatalog)
+      assert(
+        type(derived) == "string",
+        "the specimen scene requires the committed capture identity to resolve its exact front art"
+      )
+      local attributes = BattleScene.pictureAttributes(self._manifest, derived)
+      assert(attributes ~= nil, "the derived specimen selector resolves staged front picture attributes")
+      assert(derived:match("/back$") == nil, "the specimen scene stages the front-facing Pokepic")
       portraitSelector = derived
-      donor = { side = 2, portraitSelector = derived, sourceHeight = 0, combatant = 3, activation = 1 }
+      local derivedHeight = 0
+      if type(attributes.height) == "number" then
+        derivedHeight = attributes.height
+      end
+      donor = {
+        side = 2,
+        portraitSelector = derived,
+        sourceHeight = derivedHeight,
+        combatant = 3,
+        activation = 1,
+      }
+    end
+    if portraitSelector == nil then
+      assert(
+        type(portraitSelector) == "string" and type(donor) == "table",
+        "the specimen scene requires a staged donor portrait matching the caught identity"
+      )
     end
     -- The committed capture subject names the caught identity; the
     -- staged donor portrait names its front art. Either source alone
@@ -2865,12 +2885,24 @@ function BattleScreenState:_snapshot(borrowStatic)
       -- Native first catches keep the already-lit centered picture while
       -- the restored BG/OBJ palettes fade in (no second Pokepic fade);
       -- repeat catches construct a fresh front-facing Pokepic at (128,72)
-      -- and fade both planes from black. First catches banked black
-      -- through the registration card, repeats entered with no card.
+      -- and fade it from black with its own 1-per-tick Pokepic cadence
+      -- while the BG/OBJ channel fades with even steps. First catches
+      -- banked black through the registration card, repeats entered
+      -- with no card.
       local repeatCatch = self._registrationComplete ~= true
       local fadeIntensity = nil
-      if repeatCatch and self._cardFade ~= nil and self._cardFade > 0 then
-        fadeIntensity = self._cardFade
+      if repeatCatch and self._capturePokepic ~= nil and self._capturePokepic > 0 then
+        fadeIntensity = self._capturePokepic
+      elseif
+        repeatCatch
+        and self._capturePokepic == nil
+        and self._cardFade ~= nil
+        and self._cardFade == 16
+        and self._restoredFadeArmed == true
+      then
+        -- Legacy injected hold frames stage only the BG/OBJ coefficient:
+        -- at black both channels agree, so the held specimen reads 16.
+        fadeIntensity = 16
       end
       local specimenFade = fadeIntensity ~= nil and { applied = true, targetColor = 0, intensity = fadeIntensity }
         or nil
@@ -2922,16 +2954,18 @@ function BattleScreenState:_snapshot(borrowStatic)
   end
   -- Native outgoing fades MAIN_BG + MAIN_OBJ together: the compositor
   -- battlefield fade covers BG3 while the old battler pictures ride the
-  -- same palette coefficient as OBJ fades.
-  if
-    self:_postCatchSpecimenActive()
-    and not self:_postCatchIncomingActive()
-    and self._cardFade ~= nil
-    and self._cardFade > 0
-  then
-    for _, battler in ipairs(battlers) do
-      if type(battler) == "table" then
-        battler.paletteFade = { applied = true, targetColor = 0, intensity = self._cardFade }
+  -- same palette coefficient as OBJ fades. The first-catch outgoing runs
+  -- while the registration card still owns the announcement (no nickname
+  -- completion yet), so it must ride the card fade too, not only the
+  -- completion-owned interval.
+  do
+    local registrationActive = self._registrationChild ~= nil and self._registrationComplete ~= true
+    local completionOutgoing = self:_postCatchSpecimenActive() and not self:_postCatchIncomingActive()
+    if self._cardFade ~= nil and self._cardFade > 0 and (registrationActive or completionOutgoing) then
+      for _, battler in ipairs(battlers) do
+        if type(battler) == "table" then
+          battler.paletteFade = { applied = true, targetColor = 0, intensity = self._cardFade }
+        end
       end
     end
   end
@@ -2999,21 +3033,22 @@ function BattleScreenState:_snapshot(borrowStatic)
   end
   -- The native capture fades the actual battle main to black before
   -- destroying its graphics and creating the Dex popup; the nickname
-  -- question likewise centers the specimen over black. Fade the
-  -- battlefield only while the registration card is still running or the
-  -- nickname question owns the outcome prompt. The card-owned fade steps
-  -- from the settled announcement through the restored scene; catches
-  -- without a card hold black. A completed card kept for the handoff no
-  -- longer drives the fade on its own.
+  -- question centers the specimen over the restored background once the
+  -- restored fade releases. Fade the battlefield only while the
+  -- registration card is still running or the nickname handoff owns the
+  -- outcome prompt. The card-owned fade steps from the settled
+  -- announcement through the restored scene; catches without a card hold
+  -- black. A completed card kept for the handoff no longer drives the
+  -- fade on its own.
   local sceneAnimation = self._scene:animationFrame()
   local registrationActive = self._registrationChild ~= nil and self._registrationComplete ~= true
-  -- The centered specimen scene holds black from the card handoff
-  -- through the question, the naming child, and the sealed answer
-  -- until the host takes it; gating on the question alone would drop
-  -- the fade during naming and let the old battle reappear. The fade
-  -- runs during both the outgoing old-battle fade and the incoming
-  -- specimen fade, while the scene replacement itself waits for the
-  -- outgoing edge (see incoming below).
+  -- The centered specimen scene holds the BG/OBJ fade from the card
+  -- handoff through the restored fade; the question, naming child, and
+  -- sealed answer all paint after the fade releases to zero. Gating on
+  -- the question alone would drop the fade during naming and let the old
+  -- battle reappear. The fade runs during both the outgoing old-battle
+  -- fade and the incoming specimen fade, while the scene replacement
+  -- itself waits for the outgoing edge (see incoming below).
   local nicknameActive = self:_postCatchSpecimenActive()
   local nicknameIncoming = self:_postCatchIncomingActive()
   if registrationActive or nicknameActive then
@@ -3036,17 +3071,32 @@ function BattleScreenState:_snapshot(borrowStatic)
       fadeAmount = self._cardFade
     end
     compositor.battlefieldFade = { color = { r = 0, g = 0, b = 0 }, amount = fadeAmount }
+    -- Native MAIN_BG/MAIN_OBJ fades cover the BG3 plane and the OBJ
+    -- plane together: the battlefield fade above darkens BG3 while old
+    -- battler pictures ride the same coefficient through their own
+    -- palette fades. The message window and HUD sprites ride the same
+    -- source coefficient through this capture-only channel, leaving the
+    -- ordinary move-effect battlefieldFade contract untouched.
+    compositor.captureFade = { color = { r = 0, g = 0, b = 0 }, amount = fadeAmount }
     sceneAnimation = copy
   end
   -- The incoming specimen scene retires the old battle records except the
   -- restored BG3: native BattleSystem_ReinitMainBgLayers reloads the same
   -- battle background (characters backgroundId+3, time-of-day palette,
-  -- screen 2) over black, so the staged background raster stays visible
-  -- through the hold and restored fade. Terrain, trainers, intro, HUD,
-  -- and effects retire; the single centered specimen owns the main.
-  -- Explicit conditionals (never `cond and nil or fallback`, which cannot
-  -- suppress a non-nil fallback in Lua) so no retired actor leaks through.
-  local retiredBackground = self._scene:hasBackground() and self._scene:backgroundRaster() or nil
+  -- screen 2) over black, so the unbaked intro plane stays visible
+  -- through the hold and restored fade. Terrain platforms, trainers,
+  -- intro, HUD, and effects retire; the single centered specimen owns
+  -- the main. Explicit conditionals (never `cond and nil or fallback`,
+  -- which cannot suppress a non-nil fallback in Lua) so no retired actor
+  -- leaks through. Read the unbaked intro plane directly so baked
+  -- terrain platforms and active effect replacements never leak into
+  -- the restored scene.
+  local retiredBackground = nil
+  if nicknameIncoming and self._scene:hasIntro() then
+    retiredBackground = self._scene:introRaster()
+  elseif self._scene:hasBackground() then
+    retiredBackground = self._scene:baseBackgroundRaster()
+  end
   local retiredIntro = nil
   if not nicknameIncoming then
     retiredIntro = self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil)
@@ -3100,10 +3150,13 @@ function BattleScreenState:_snapshot(borrowStatic)
     messageScrollY = self._messageScrollY,
     menuPulse = self._menuPulseBlend,
     battlers = battlers,
-    bgScroll = self._scene:scroll(),
+    -- Native ReinitMainBgLayers resets the BG scroll with the restored
+    -- background; the specimen scene therefore publishes a neutral
+    -- origin while the outgoing battle keeps its live scroll.
+    bgScroll = nicknameIncoming and { x = 0, y = 0 } or self._scene:scroll(),
     -- The nickname specimen scene replaces the battle main over the
     -- restored BG3: terrain, trainer, HUD, and effects retire with the
-    -- old battle, while the staged background raster stays as the
+    -- old battle, while the unbaked intro raster stays as the
     -- reinitialized battle background. The replacement waits for the
     -- outgoing old-battle fade; the fade itself runs during both phases
     -- so the old battle fades out before the specimen fades in.
@@ -3702,6 +3755,7 @@ function BattleScreenState:openCompletion(intent)
       self._cardFade = 0
       self._restoredFadeArmed = false
       self._cardFadeSub = 0
+      self._capturePokepic = nil
     end
   end
   self:_invalidatePublishedView()
@@ -4117,8 +4171,7 @@ end
 
 -- Steps the capture palette coefficient toward its target with the native
 -- timed-fade cadence (wait 1, step 2): each even coefficient holds for two
--- source ticks, matching PaletteData_BeginPaletteFade(..., wait=1, ...) and
--- the concurrent Pokepic 1-per-tick average duration (16 ticks each way).
+-- source ticks, matching PaletteData_BeginPaletteFade(..., wait=1, ...).
 -- _cardFadeSub carries the wait step 0..1.
 ---@param target integer palette target coefficient (0 or 16)
 ---@param sourceTicks integer accepted source ticks to consume
@@ -4142,8 +4195,31 @@ function BattleScreenState:_stepCardFadeToward(target, sourceTicks)
   end
 end
 
+-- Steps the repeat-specimen Pokepic coefficient toward its target with the
+-- native Pokepic cadence (delay 0, one coefficient per source tick),
+-- matching Pokepic_StartPaletteFadeAll. The BG/OBJ fade above holds each
+-- even coefficient for two ticks; the Pokepic covers every coefficient so
+-- both planes share the same 16-tick duration with independent recurrences.
+---@param target integer Pokepic target coefficient (0 or 16)
+---@param sourceTicks integer accepted source ticks to consume
+function BattleScreenState:_stepPokepicFadeToward(target, sourceTicks)
+  if self._capturePokepic == nil then
+    return
+  end
+  for _ = 1, sourceTicks do
+    if self._capturePokepic == target then
+      break
+    elseif target > self._capturePokepic then
+      self._capturePokepic = math.min(target, self._capturePokepic + 1)
+    else
+      self._capturePokepic = math.max(target, self._capturePokepic - 1)
+    end
+  end
+end
+
 -- Whether the capture handoff settled: the outgoing fade climbed to black,
--- the hold armed, and the restored fade fell back to zero. A nil card fade
+-- the hold armed, and the restored fade fell back to zero on both the
+-- BG/OBJ channel and the repeat-specimen Pokepic channel. A nil card fade
 -- counts as settled; otherwise the prompt and controls derive from this
 -- phase, never from raw coefficient positivity.
 ---@return boolean settled true once the outgoing/hold/restored sequence completed
@@ -4151,7 +4227,13 @@ function BattleScreenState:_captureHandoffSettled()
   if self._cardFade == nil then
     return true
   end
-  return self._restoredFadeArmed == true and self._cardFade == 0
+  if self._restoredFadeArmed ~= true or self._cardFade ~= 0 then
+    return false
+  end
+  if self._capturePokepic ~= nil and self._capturePokepic ~= 0 then
+    return false
+  end
+  return true
 end
 
 -- Whether the incoming specimen replacement paints yet: the outgoing
@@ -6899,6 +6981,7 @@ function BattleScreenState:_openRegistrationChild()
   self._cardFade = 0
   self._restoredFadeArmed = false
   self._cardFadeSub = 0
+  self._capturePokepic = nil
 end
 
 ---@param entry table<string, unknown> accepted move option under sealing
@@ -9026,12 +9109,13 @@ function BattleScreenState:updateFixed(dt)
   self:_drainCompletion()
   -- One explicit nickname phase per accepted source tick with native
   -- palette semantics: repeat catches fade the retired battle out to
-  -- black (wait 1, step 2), hold one black frame, then fade the restored
-  -- scene back in with the same cadence. First catches already banked
-  -- black through the card announcement, so they hold and fade in
-  -- directly. The prompt stays hidden until the handoff settles; input
-  -- follows the same settled gate so an early answer cannot skip the
-  -- transition.
+  -- black (BG/OBJ wait 1, step 2), hold one black frame, then fade the
+  -- restored scene back in with the same BG/OBJ cadence while the fresh
+  -- Pokepic fades with its own 1-per-tick cadence. First catches already
+  -- banked black through the card announcement, so they hold and fade
+  -- in directly with a lit specimen. The prompt stays hidden until the
+  -- handoff settles; input follows the same settled gate so an early
+  -- answer cannot skip the transition.
   if
     self._registrationChild == nil
     and self._cardFade ~= nil
@@ -9047,8 +9131,16 @@ function BattleScreenState:updateFixed(dt)
       elseif not self._restoredFadeArmed then
         self._restoredFadeArmed = true
         self._cardFadeSub = 0
+        -- The fresh repeat Pokepic constructs at black during the hold;
+        -- the first-catch specimen stays lit, so it carries no Pokepic fade.
+        if self._registrationComplete ~= true then
+          self._capturePokepic = 16
+        else
+          self._capturePokepic = nil
+        end
       else
         self:_stepCardFadeToward(0, 1)
+        self:_stepPokepicFadeToward(0, 1)
       end
     end
   end

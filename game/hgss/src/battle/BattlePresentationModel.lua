@@ -1246,4 +1246,43 @@ function BattlePresentationModel.packet(beforeView, frame, afterView, context)
   return packet
 end
 
+-- Exact front-facing portrait selector for the committed capture subject:
+-- the same canonical identity rule the foe display owns (species, form,
+-- personality, trainer identity, gender ratio, shininess), never a guess
+-- from staged art availability. Returns nil when a required production
+-- fact is unavailable or invalid, so callers fail explicitly instead of
+-- painting a plausible but incorrect specimen.
+---@param subject table<string, unknown> committed capture mon record
+---@param catalog table<string, unknown>? mon catalog carrying species/form facts
+---@return string? canonical front selector, nil when the identity cannot resolve exactly
+function BattlePresentationModel.captureFrontSelector(subject, catalog)
+  if type(subject) ~= "table" then
+    return nil
+  end
+  local speciesKey = subject.species
+  if type(speciesKey) == "number" then
+    if type(catalog) ~= "table" or type(catalog.speciesKeyByNativeId) ~= "function" then
+      return nil
+    end
+    local ok, key = pcall(function()
+      return catalog:speciesKeyByNativeId(speciesKey --[[@as integer]])
+    end)
+    if not ok or type(key) ~= "string" then
+      return nil
+    end
+    speciesKey = key
+  end
+  if type(speciesKey) ~= "string" or speciesKey == "" then
+    return nil
+  end
+  local mon = {}
+  for key, value in pairs(subject) do
+    mon[key] = value
+  end
+  mon.species = speciesKey
+  local deps = { catalog = catalog }
+  local species = speciesRecord(deps, speciesKey --[[@as string]])
+  return portraitSelectorFor(deps, mon, species, "front")
+end
+
 return BattlePresentationModel

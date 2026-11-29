@@ -482,17 +482,40 @@ function T.nickname_question_centers_caught_specimen_over_restored_background()
   local main = type(animation) == "table" and animation.main or nil
   local compositor = type(main) == "table" and main.compositor or nil
   local fade = type(compositor) == "table" and compositor.battlefieldFade or nil
+  local capture = type(compositor) == "table" and compositor.captureFade or nil
   -- The outgoing/restored fade completes before the prompt appears:
   -- the question arrives on a settled restored-background specimen scene,
-  -- not mid-fade.
+  -- not mid-fade. Both the BG and the capture-only window/OBJ channels
+  -- release to zero together.
   Assert.isTrue(type(fade) == "table" and fade.amount == 0, "the nickname prompt arrives after the fade")
-  -- Native ReinitMainBgLayers restores the same battle background: the
-  -- snapshot retains its staged raster when the scene stages one, and the
-  -- renderer falls back to the static scene lease otherwise. Either path
-  -- must paint background, never black.
-  local hasBackground = snapshot.backgroundRaster ~= nil or rig.screen._assets:sceneImage() ~= nil
-  Assert.isTrue(hasBackground, "the reinitialized BG3 stays visible through the specimen scene")
+  Assert.isTrue(
+    type(capture) == "table" and capture.amount == 0,
+    "the nickname prompt arrives after the window/OBJ fade"
+  )
+  -- Native ReinitMainBgLayers restores the same battle background from
+  -- its unbaked characters: the snapshot retains the unbaked intro
+  -- raster when the scene stages one, and the renderer falls back to a
+  -- realized static scene drawable otherwise. Either path must paint a
+  -- realized background, never black or a bare image key.
+  local hasRaster = snapshot.backgroundRaster ~= nil
+  local hasSceneDrawable = false
+  local sceneKey = rig.screen._assets:sceneImage()
+  if type(sceneKey) == "string" then
+    local handle = rig.screen._assets:drawable(sceneKey)
+    hasSceneDrawable = handle ~= nil
+  end
+  Assert.isTrue(hasRaster or hasSceneDrawable, "the reinitialized BG3 stays visible through the specimen scene")
   Assert.isTrue(snapshot.nicknameScene == true, "the specimen scene replaces the battle main")
+  if hasRaster and rig.screen._scene:hasIntro() then
+    local introPixels = rig.screen._scene:introRaster()
+    Assert.equal(
+      snapshot.backgroundRaster.pixels,
+      introPixels.pixels,
+      "the real capture restores the unbaked background"
+    )
+  end
+  Assert.equal(snapshot.bgScroll.x, 0, "the real capture resets its BG scroll X")
+  Assert.equal(snapshot.bgScroll.y, 0, "the real capture resets its BG scroll Y")
   -- Scene replacement: exactly one visible specimen owns the main
   -- scene; the old player, donor foe, shadows, and HUD retire with
   -- the battle main instead of lingering behind the question.
