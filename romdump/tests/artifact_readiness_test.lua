@@ -484,6 +484,7 @@ local function publishMapDataRecord(cache, mapId, marker)
     battleBackground = "general",
     wildEncounterMemberId = 0,
     region = "JOHTO",
+    worldMap = { mainMatrix = true, x = 0, y = 0 },
     rockSmash = {
       odds = 0,
       items = {

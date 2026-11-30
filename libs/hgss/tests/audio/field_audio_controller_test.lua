@@ -1487,4 +1487,57 @@ function T.battle_bank_bridge_reports_pending_and_releases_holds()
   Assert.equal(plain:releaseBattleBankSources(12), 0, "no hold exists to return without the contract")
 end
 
+-- Retail PlayerAvatar_PlayFootstepSound + Sound_ApplyFootstepVariation: a
+-- footstep plays at volume 42, field-bank footsteps on the bank of the
+-- current field music.
+function T.footsteps_play_at_the_footstep_volume_and_field_bank_ones_use_the_field_music_bank()
+  local keyA = AudioFixture.key(1)
+  local keyB = AudioFixture.key(2)
+  local note = { { op = "note", key = 60, velocity = 127, duration = 1 }, { op = "end" } }
+  local provider = providerFor({
+    [10] = seq(10, "SEQ_GS_T_WAKABA", 12, 1, note),
+    [30] = seq(30, "SEQ_SE_GS_ASHIOTO_B", 13, 3, note),
+    [31] = seq(31, "SEQ_SE_GS_ASHIOTO_A_WALK", 13, 3, note),
+  }, { [12] = bankWithSamples(12, "BANK_A", keyA), [13] = bankWithSamples(13, "BANK_B", keyB) })
+  local mixer = VoiceMixer.new({ sampleRate = SAMPLE_RATE })
+  local sound = GameSound.new({
+    provider = provider,
+    player = newSequencePlayer({ sampleRate = SAMPLE_RATE, mixer = mixer, provider = provider }),
+  })
+  local calls = {}
+  local play, playWithBank = sound.play, sound.playWithBankOverride
+  sound.play = function(self, ref, volume)
+    calls[#calls + 1] = { ref = ref, volume = volume }
+    return play(self, ref, volume)
+  end
+  sound.playWithBankOverride = function(self, ref, bank, volume)
+    calls[#calls + 1] = { ref = ref, bank = bank, volume = volume }
+    return playWithBank(self, ref, bank, volume)
+  end
+  local fd = fieldDataWithSoundplates({})
+  local controller = FieldAudioController.new({
+    sound = sound,
+    provider = provider,
+    eventState = eventState(),
+    fieldPosition = function()
+      return 0, 0
+    end,
+    dayNight = function()
+      return "day"
+    end,
+    fieldDataForMap = function()
+      return fd
+    end,
+  })
+  controller:enterMap({ fieldData = fd }, { play = true })
+
+  controller:playFootstep("SEQ_SE_GS_ASHIOTO_B", true)
+  controller:playFootstep("SEQ_SE_GS_ASHIOTO_A_WALK", false)
+  Assert.deepEqual(calls, {
+    { ref = "SEQ_SE_GS_ASHIOTO_B", bank = 12, volume = 42 },
+    { ref = "SEQ_SE_GS_ASHIOTO_A_WALK", volume = 42 },
+  })
+  Assert.isTrue(controller:isEffectPlaying("SEQ_SE_GS_ASHIOTO_A_WALK"))
+end
+
 return { tests = T }

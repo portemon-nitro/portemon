@@ -1265,4 +1265,192 @@ function T.presentation_view_projects_own_summary_facts()
   Assert.isNil(thinOwn.nextExp, "records without progression carry no remaining experience")
 end
 
+-- A single trainer battle carries the opposing trainer's interjections
+-- on the packets that close each CheckTrainerMessage point: after the
+-- opening send-out and at the turn end before the next command input.
+-- Each fires once, only for kinds the trainer's message table carries.
+function T.single_trainer_battles_carry_mid_battle_trainer_messages()
+  local ScenarioFactory = require("libs.hgss.src.battle.HgssBattleScenarioFactory")
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local party = makeParty({ { species = "EEVEE", level = 5, seed = 0x77777777 } })
+  local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
+  local launch = { id = "launch-trainer-message", kind = "trainer", payload = { trainer = "rival-message" } }
+  local scenario = ScenarioFactory.fromTrainer({
+    id = "trainer-message",
+    trainers = {
+      {
+        id = "rival-message",
+        class = 2,
+        party = { foeRecord("TOTODILE", 5, 0x5EED00B1) },
+        partyLevels = { 5 },
+        prizeMoney = { trainerClass = 2, classRate = 4 },
+        aiPasses = {},
+        speechSelector = "trainer-speech:" .. string.rep("d", 40),
+        speechKinds = { 0, 1, 13, 15 },
+      },
+    },
+  }, {
+    party = party,
+    player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
+  })
+  local record = {
+    ready = true,
+    enters = 0,
+    packets = {},
+    enterPlans = {},
+    readyCalls = 0,
+    leaves = 0,
+    leavePlans = {},
+    disposed = 0,
+  }
+  local battle = startBattle(launch, scenario, party, bag, recordingPort(record), 0x0EED5678)
+  local spoken = {} ---@type table<integer, integer>
+  local function collect()
+    for _, packet in ipairs(record.packets) do
+      local message = packet.trainerMessage
+      if message ~= nil then
+        spoken[#spoken + 1] = message.kind
+      end
+    end
+    record.packets = {}
+  end
+  local opening = driveToDecision(battle, 400)
+  local openingPacket = nil
+  for _, packet in ipairs(record.packets) do
+    if packet.trainerMessage ~= nil then
+      openingPacket = packet
+    end
+  end
+  openingPacket = assert(openingPacket, "the opening check speaks for the lone enemy battler")
+  Assert.equal(openingPacket.packetId, 1, "the opening message rides the opening delivery")
+  collect()
+  Assert.deepEqual(spoken, { 15 }, "a lone enemy battler announces itself after the opening send-out")
+  local function strike(current)
+    local request = assert(current.request, "the battle asks for its next command")
+    local actor = assert(request.actors[1], "the command addresses the lead")
+    Assert.isTrue(
+      battle:submit(SessionFixture.replyFor(request, {
+        SessionFixture.attackChoice(actor, 0, SessionFixture.positionTarget(2)),
+      })),
+      "the strike is accepted"
+    )
+    return driveToDecision(battle, 400)
+  end
+  local second = strike(opening)
+  collect()
+  Assert.deepEqual(spoken, { 15, 13 }, "the first connecting hit speaks at the turn end")
+  local third = strike(second)
+  collect()
+  Assert.equal(third.phase, "running", "the battle continues into its third turn")
+  Assert.deepEqual(spoken, { 15, 13 }, "each message speaks once")
+  -- The victory names the lose speeches subscript_0004_BattleWin prints
+  -- for a lone trainer in a single battle.
+  local current = third
+  local result = nil
+  for _ = 1, 30 do
+    for _, packet in ipairs(record.packets) do
+      result = packet.result or result
+    end
+    record.packets = {}
+    if result ~= nil or current.request == nil then
+      break
+    end
+    current = strike(current)
+  end
+  result = assert(result, "the trainer battle reaches its terminal delivery")
+  Assert.equal(result.word, "win", "the lead outlasts the lone enemy battler")
+  Assert.equal(result.trainerFormat, "single", "the victory names the lone single trainer format")
+end
+
+-- The terminal delivery names the trainer battle type the end-of-battle
+-- scripts branch on (src/encounter.c SetupAndStartTrainerBattle): one
+-- trainer on both enemy slots, two trainers against the player alone
+-- (TAG), and two trainers against the player and a partner (MULTI). Each
+-- real doubles battle runs until its strong leads win.
+function T.trainer_victories_name_their_end_of_battle_format()
+  local ScenarioFactory = require("libs.hgss.src.battle.HgssBattleScenarioFactory")
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local function trainer(id, mons, double)
+    local party, levels = {}, {}
+    for index = 1, mons do
+      party[index] = foeRecord("CHIKORITA", 2, 0x5EED0100 + id * 4 + index)
+      levels[index] = 2
+    end
+    return {
+      id = id,
+      class = 2,
+      party = party,
+      partyLevels = levels,
+      prizeMoney = { trainerClass = 2, classRate = 4 },
+      aiPasses = {},
+      doubleBattle = double,
+    }
+  end
+  local cases = {
+    { format = "double", trainers = { trainer(11, 2, true) } },
+    { format = "tag", trainers = { trainer(12, 1, false), trainer(13, 1, false) } },
+    {
+      format = "multi",
+      trainers = { trainer(14, 1, false), trainer(15, 1, false) },
+      partner = { id = 16, party = { foeRecord("EEVEE", 60, 0x5EED0199) }, aiPasses = {} },
+    },
+  }
+  for _, case in ipairs(cases) do
+    local party = makeParty({
+      { species = "EEVEE", level = 60, seed = 0x77777771 },
+      { species = "EEVEE", level = 60, seed = 0x77777772 },
+    })
+    local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
+    local scenario = ScenarioFactory.fromTrainer({
+      id = "format-" .. case.format,
+      trainers = case.trainers,
+      partner = case.partner,
+    }, {
+      party = party,
+      player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
+    })
+    local record = {
+      ready = true,
+      enters = 0,
+      packets = {},
+      enterPlans = {},
+      readyCalls = 0,
+      leaves = 0,
+      leavePlans = {},
+      disposed = 0,
+    }
+    local launch = { id = "launch-format-" .. case.format, kind = "trainer", payload = { trainer = case.format } }
+    local battle = startBattle(launch, scenario, party, bag, recordingPort(record), 0x0EED9999)
+    local result = nil
+    local current = driveToDecision(battle, 400)
+    for _ = 1, 20 do
+      for _, packet in ipairs(record.packets) do
+        result = packet.result or result
+      end
+      record.packets = {}
+      if result ~= nil or current.request == nil then
+        break
+      end
+      local request = current.request
+      local accepted = false
+      for _, targets in ipairs({ { 3, 4 }, { 4, 3 }, { 3, 3 }, { 4, 4 } }) do
+        local choices = {}
+        for index, actor in ipairs(request.actors) do
+          choices[index] = SessionFixture.attackChoice(actor, 0, SessionFixture.positionTarget(targets[index]))
+        end
+        if battle:submit(SessionFixture.replyFor(request, choices)) then
+          accepted = true
+          break
+        end
+      end
+      Assert.isTrue(accepted, case.format .. ": the strong leads strike an enemy slot")
+      current = driveToDecision(battle, 400)
+    end
+    result = assert(result, case.format .. ": the battle reaches its terminal delivery")
+    Assert.equal(result.word, "win", case.format .. ": the strong leads win")
+    Assert.equal(result.trainerFormat, case.format, case.format .. ": the terminal names its battle type")
+    battle:dispose()
+  end
+end
+
 return { tests = T }

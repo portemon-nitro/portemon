@@ -1860,6 +1860,7 @@ local function gatedSessionOptions(input, lifecycles, enterMapActors)
       getVar = function()
         return 0
       end,
+      setFlag = function() end,
     },
   }
 end
@@ -2230,6 +2231,7 @@ function T.destination_frames_draw_and_acknowledge_only_after_successful_present
         getVar = function()
           return 0
         end,
+        setFlag = function() end,
       },
     })
     session:beginMapEntry()

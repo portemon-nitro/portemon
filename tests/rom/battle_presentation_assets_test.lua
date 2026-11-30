@@ -503,6 +503,30 @@ function T.global_catalog_compiles_without_per_effect_closures(romFs, versionId)
       )
     end
   end
+  -- Leader intros print GymLeaderIntroParams/EliteFourIntroParams.trainerId's
+  -- name through the BG2 window in member 16's text colours; the rival
+  -- intro buffers the saved rival name instead.
+  local function stagedText(key)
+    local entry = assert(bundle.manifest.messages.entries[key], versionId .. ": " .. key .. " is staged")
+    local out = {}
+    for _, token in ipairs(entry.tokens) do
+      if token.kind == "glyph" then
+        out[#out + 1] = token.text
+      end
+    end
+    return table.concat(out)
+  end
+  for routeKey, name in pairs({ ["trainer/falkner"] = "Falkner", ["trainer/lance"] = "Lance" }) do
+    local route = assert(bundle.manifest.transitions.routes[routeKey], versionId .. ": " .. routeKey .. " is staged")
+    Assert.equal(stagedText(route.messages[1]), name, versionId .. ": " .. routeKey .. " prints its fixed trainer")
+    for _, input in ipairs(route.requiredContext) do
+      Assert.isTrue(input ~= "trainerName", versionId .. ": " .. routeKey .. " needs no runtime trainer name")
+    end
+    local palette = bundle.manifest.resources[route.assetGroups.nameWindow.palette]
+    Assert.equal(palette.kind, "palette", versionId .. ": " .. routeKey .. " loads its name window palette")
+  end
+  local rival = bundle.manifest.transitions.routes["trainer/rival-or-passerby"]
+  Assert.deepEqual(rival.messages, { "transition/rival-name" }, versionId .. ": the rival intro prints the rival name")
   local arrowMiddle = bundle.manifest.hud.arrow.cells[4].objs
   Assert.equal(arrowMiddle[1].tile, 8, versionId .. ": arrow mapping-1 cell normalizes the first doubled tile index")
   Assert.equal(arrowMiddle[2].tile, 12, versionId .. ": arrow mapping-1 cell normalizes the second doubled tile index")
@@ -613,6 +637,51 @@ local function partyMessageEntries(romFs, versionId)
   Assert.isTrue(ok, versionId .. ": the global catalog compiles (" .. tostring(compileErr) .. ")")
   assert(bundle ~= nil, "the global catalog compiled")
   return assert(bundle.manifest.messages.entries, versionId .. ": the catalog stages message entries")
+end
+
+-- Falkner (trainer 20) displays his source name and carries
+-- TRMSG_LAST_POKE and TRMSG_LAST_POKE_HALF in
+-- the source pair table: the compiled trainer record names both kinds,
+-- the runtime check selects the last-mon speech for his lone remaining
+-- battler, and both speeches stage under his speech selector and decode
+-- to printable text.
+function T.leader_mid_battle_speeches_stage_and_resolve(romFs, versionId)
+  local TrainerCatalogCompiler = require("romdump.src.digest.battle.TrainerCatalogCompiler")
+  local HgssTrainerCatalog = require("libs.hgss.src.battle.HgssTrainerCatalog")
+  local BattleTrainerMessages = require("game.hgss.src.battle.BattleTrainerMessages")
+  local BattleStagedText = require("game.hgss.src.battle.BattleStagedText")
+  local compiled = assert(TrainerCatalogCompiler.compileFromDump(romFs, { versionId = versionId }))
+  local catalog = HgssTrainerCatalog.new(compiled)
+  local falkner = assert(HgssTrainerCatalog.trainer(catalog, 20), versionId .. ": Falkner is a compiled trainer")
+  Assert.deepEqual(falkner.nameReference, { name = "Falkner" }, versionId .. ": BufferTrainerName resolves Falkner")
+  local kinds = {} ---@type integer[]
+  for kind in pairs(falkner.fieldMessages) do
+    kinds[#kinds + 1] = kind
+  end
+  Assert.notNil(falkner.fieldMessages[15], versionId .. ": Falkner carries TRMSG_LAST_POKE")
+  Assert.notNil(falkner.fieldMessages[16], versionId .. ": Falkner carries TRMSG_LAST_POKE_HALF")
+  local messages = BattleTrainerMessages.new(kinds)
+  local snapshot = {
+    participants = { [1] = { side = 1, roster = { 1 } }, [2] = { side = 2, roster = { 2, 3 } } },
+    combatants = {
+      [1] = { hp = 30, maxHp = 30, active = { activation = 1 } },
+      [2] = { hp = 0, maxHp = 30 },
+      [3] = { hp = 14, maxHp = 30, active = { activation = 2 } },
+    },
+  }
+  Assert.equal(messages:check(snapshot), 15, versionId .. ": the lone battler announces itself first")
+  Assert.equal(messages:check(snapshot), 16, versionId .. ": the last battler at half health speaks next")
+  local compiler, _ = presentationBoundary(romFs, versionId)
+  local ok, bundle, compileErr = pcall(compiler.compileGlobal, romFs, { versionId = versionId })
+  Assert.isTrue(ok, versionId .. ": the global catalog compiles (" .. tostring(compileErr) .. ")")
+  assert(bundle ~= nil, "the global catalog compiled")
+  local speechKey = "battle/trainer-speech/" .. falkner.speechSelector
+  for _, kind in ipairs({ 1, 15, 16 }) do
+    local key = speechKey .. "/" .. tostring(kind)
+    Assert.notNil(bundle.manifest.messages.entries[key], versionId .. ": Falkner's TRMSG " .. kind .. " speech stages")
+    local text = BattleStagedText.decode(bundle.manifest, key, {})
+    Assert.isTrue(text:match("%a") ~= nil, versionId .. ": Falkner's TRMSG " .. kind .. " speech decodes to text")
+  end
 end
 
 -- Retail battle-bag screen and its widgets stage together: three

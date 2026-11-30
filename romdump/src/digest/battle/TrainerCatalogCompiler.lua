@@ -6,7 +6,7 @@
 -- and form identities, difficulty, level, held items, explicit custom moves,
 -- gender/ability overrides, and capsule facts. Default movesets stay
 -- unbuilt (nil marks native initial-learnset construction); the rival name
--- stays a save indirection while other names reference the message bank;
+-- stays a save indirection while other trainers carry their source name;
 -- AI flags become named passes without inventing policy. No LOVE objects or
 -- filesystem writes; callers publish through the battle-data cache paths.
 
@@ -18,6 +18,10 @@ local BattleSources = require("romdump.src.config.BattleSources")
 local HgssObjectMovement = require("romdump.src.digest.field.HgssObjectMovement")
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
 local BattleDataSchema = require("libs.assets.src.battle.BattleDataSchema")
+local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
+local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokenizer")
+local charmap = require("romdump.src.catalog.hgss.charmap")
 local Hashing = require("romdump.src.digest.Hashing")
 
 ---@class TrainerCatalogCompiler
@@ -27,13 +31,13 @@ local SOURCES = BattleSources.trainerSources
 local SUPPORTED_VERSIONS = { heartgold = true, soulsilver = true }
 
 ---@param trainerIndex integer producer-side trainer index
----@return string opaque semantic selector for this trainer's lose speech
-function TrainerCatalogCompiler.loseSpeechSelector(trainerIndex)
+---@return string opaque semantic selector for this trainer's battle speeches
+function TrainerCatalogCompiler.speechSelector(trainerIndex)
   assert(
     type(trainerIndex) == "number" and trainerIndex % 1 == 0 and trainerIndex >= 0,
     "trainer selectors use valid source identities"
   )
-  return "trainer-speech:" .. Hashing.hashLua({ trainerIndex = trainerIndex, messageKind = "lose" })
+  return "trainer-speech:" .. Hashing.hashLua({ trainerIndex = trainerIndex, role = "battle-speech" })
 end
 
 ---@generic T
@@ -284,11 +288,62 @@ local function projectAiPasses(aiFlags)
   return passes
 end
 
+-- Decodes the native trainer display names (src/message_format.c::
+-- BufferTrainerName): message trainerIndex of the names bank is one packed
+-- TRNAME substitution, unpacked to its display glyphs.
+---@param bankBytes string raw names message bank
+---@return table<integer, string>|nil names by trainer index
+---@return Errors.Error|nil
+function TrainerCatalogCompiler.decodeNames(bankBytes)
+  local bank, bankErr = FieldMessageBank.decode(bankBytes, { label = "trainer names" })
+  if bank == nil then
+    return nil, bankErr
+  end
+  local names = {}
+  for index, message in ipairs(bank.messages) do
+    local trainerIndex = index - 1
+    local tokens, tokenErr = FieldMessageTokenizer.tokenize(
+      message.raw,
+      charmap,
+      { bankId = BattleSources.trainerNames.messageBank, messageId = trainerIndex }
+    )
+    if tokens == nil then
+      return nil, tokenErr
+    end
+    local parts = {}
+    for _, token in ipairs(tokens) do
+      if token.kind == "eos" then
+        break
+      end
+      local glyphs = { token }
+      if token.kind == "substitution" and token.control == FieldMessageText.TRNAME then
+        local unpacked, unpackErr = FieldMessageTokenizer.trainerNameGlyphs(token, charmap)
+        if unpacked == nil then
+          return nil, unpackErr
+        end
+        glyphs = unpacked
+      end
+      for _, glyph in ipairs(glyphs) do
+        if glyph.kind ~= "glyph" then
+          return nil,
+            Errors.new("TRAINER_NAME_INVALID", "trainer " .. trainerIndex .. " name carries a non-glyph token", {
+              trainer = trainerIndex,
+              kind = glyph.kind,
+            })
+        end
+        parts[#parts + 1] = glyph.text
+      end
+    end
+    names[trainerIndex] = table.concat(parts)
+  end
+  return names
+end
+
 -- Compile synthetic native input into the trainer catalog. The input carries
 -- one header plus its concatenated party members per trainer index with its
 -- supported game. Malformed headers, truncated members, and unknown
 -- references fail before anything is published.
----@param nativeInput { versionId: string, trainers: table<integer, { data: string, members: string }>, messages?: { offsets: string, pairs: string } }
+---@param nativeInput { versionId: string, trainers: table<integer, { data: string, members: string }>, names: table<integer, string>, messages?: { offsets: string, pairs: string } }
 ---@return table<string, unknown>|nil, Errors.Error|nil
 function TrainerCatalogCompiler.compile(nativeInput)
   local versionId = nativeInput.versionId
@@ -300,6 +355,9 @@ function TrainerCatalogCompiler.compile(nativeInput)
   end
   if type(nativeInput.trainers) ~= "table" then
     return nil, Errors.new("TRAINER_INPUT_INVALID", "trainer input carries no trainer records", {})
+  end
+  if type(nativeInput.names) ~= "table" then
+    return nil, Errors.new("TRAINER_INPUT_INVALID", "trainer input carries no trainer names", {})
   end
   local fieldMessages = nil
   if nativeInput.messages ~= nil then
@@ -373,7 +431,16 @@ function TrainerCatalogCompiler.compile(nativeInput)
       if header.trainerClass == SOURCES.rivalClass then
         nameReference = { rival = true }
       else
-        nameReference = { trainerIndex = trainerIndex }
+        local name = nativeInput.names[trainerIndex]
+        if type(name) ~= "string" or name == "" then
+          error(
+            Errors.new("TRAINER_NAME_MISSING", "trainer " .. trainerIndex .. " has no source display name", {
+              trainer = trainerIndex,
+            }),
+            0
+          )
+        end
+        nameReference = { name = name }
       end
       -- The prize rate comes from the pinned class payout table: a class
       -- outside that table fails here instead of borrowing another
@@ -401,7 +468,7 @@ function TrainerCatalogCompiler.compile(nativeInput)
         items = items,
         prizeMoney = { trainerClass = header.trainerClass, classRate = classRate },
         messageSelectors = { intro = 0, lose = 1, after = 2 },
-        loseSpeechSelector = TrainerCatalogCompiler.loseSpeechSelector(trainerIndex),
+        speechSelector = TrainerCatalogCompiler.speechSelector(trainerIndex),
         encounterMusic = TrainerCatalogCompiler.encounterMusic(header.trainerClass),
         fieldMessages = fieldMessages ~= nil and fieldMessages[trainerIndex] or nil,
       }
@@ -457,6 +524,11 @@ function TrainerCatalogCompiler.compileFromDump(romFs, opts)
   if pairsArchive == nil then
     return nil, pairsErr
   end
+  local nameSource = BattleSources.trainerNames
+  local nameArchive, nameArchiveErr = romFs:openNarc(nameSource.messageArchive)
+  if nameArchive == nil then
+    return nil, nameArchiveErr
+  end
   local ok, result = pcall(function()
     local records = {}
     local count = headers:memberCount()
@@ -470,9 +542,11 @@ function TrainerCatalogCompiler.compileFromDump(romFs, opts)
     end
     local messageOffsets = must(offsets:readMember(messageSource.memberId))
     local messagePairs = must(pairsArchive:readMember(messageSource.memberId))
+    local names = must(TrainerCatalogCompiler.decodeNames(must(nameArchive:readMember(nameSource.messageBank))))
     return must(TrainerCatalogCompiler.compile({
       versionId = versionId,
       trainers = records,
+      names = names,
       messages = { offsets = messageOffsets, pairs = messagePairs },
     }))
   end)

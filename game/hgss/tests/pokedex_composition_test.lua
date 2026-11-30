@@ -335,7 +335,7 @@ local function syntheticRuntimeWithAudio(current)
     playerData = { profile = { name = "GOLD", gender = 0 } },
     pokegear = {
       mapContext = function()
-        return { explicitX = 3, explicitY = 5 }
+        return { cellX = 3, cellY = 5 }
       end,
     },
     _pokedexPreparation = {
@@ -430,7 +430,6 @@ end
 
 function T.map_context_reaches_the_browser_from_the_existing_authority(context)
   requireComposition("shared player-location authority")
-  local MapProjection = require("game.hgss.src.pokegear.MapProjection")
   for _, versionId in ipairs(requireVersions(context)) do
     withUnlockedRuntime(versionId, function(runtime)
       local pokegear = assert(runtime.pokegear, versionId .. " the runtime composes its gear feature")
@@ -440,36 +439,29 @@ function T.map_context_reaches_the_browser_from_the_existing_authority(context)
       )
       local facts = pokegear.mapContext()
       Assert.equal(type(facts), "table", versionId .. " the context resolves its location facts afresh")
-      local cell = MapProjection.openCell(facts)
       Assert.isTrue(
-        type(cell.x) == "number" and type(cell.y) == "number",
-        versionId .. " the existing projection resolves numeric block coordinates"
+        type(facts.cellX) == "number" and type(facts.cellY) == "number",
+        versionId .. " the shared context resolves numeric block coordinates"
       )
     end)
   end
 end
 
--- The reported field flow: the browser opens from an indoor map that has no
--- compiled phone location, no committed exterior, and no scripted special
--- spawn. Such a context proves no cell, so the capture anchors on the
--- context's own normalized cell instead of refusing the browser.
-function T.indoor_open_without_exterior_or_special_evidence_anchors_its_cell(context)
-  requireComposition("indoor capture without exterior evidence")
-  local MapProjection = require("game.hgss.src.pokegear.MapProjection")
+-- The reported field flow: the browser opens from the player's house, an
+-- interior with no compiled phone location and no recorded exterior. The
+-- source places the player by the map header's world-map cell (New Bark
+-- Town), never at the region map's origin corner.
+function T.indoor_open_places_the_player_on_the_header_world_map_cell(context)
+  requireComposition("indoor capture by header world-map cell")
   for _, versionId in ipairs(requireVersions(context)) do
     withUnlockedRuntimeOn(versionId, nil, function(runtime)
       local pokegear = assert(runtime.pokegear, versionId .. " the runtime composes its gear feature")
       local facts = pokegear.mapContext()
       Assert.equal(facts.fieldMap, MAP, versionId .. " the context names the indoor field map")
-      Assert.isNil(facts.lastExterior, versionId .. " a fresh boot committed no exterior")
-      Assert.isNil(facts.specialSpawn, versionId .. " the save recorded no special spawn")
-      Assert.equal(facts.explicitX, 0, versionId .. " the uncompiled indoor map declares zero headers")
-      Assert.equal(facts.explicitY, 0, versionId .. " the uncompiled indoor map declares zero headers")
-      local cell = MapProjection.openCell(facts)
       Assert.deepEqual(
-        cell,
-        { x = 0, y = 0 },
-        versionId .. " the unprovable indoor capture anchors on the origin cell its context declares"
+        { facts.cellX, facts.cellY },
+        { 21, 12 },
+        versionId .. " the interior places the player on its header world-map cell"
       )
       local descriptor = findPokedexDescriptor(runtime)
       Assert.notNil(descriptor, versionId .. " the existing catalogue routes the pokedex destination")
@@ -484,7 +476,7 @@ function T.indoor_open_without_exterior_or_special_evidence_anchors_its_cell(con
       if ok then
         child:dispose()
       end
-      Assert.isTrue(ok, versionId .. " the browser opens indoors without exterior evidence: " .. tostring(err))
+      Assert.isTrue(ok, versionId .. " the browser opens indoors: " .. tostring(err))
     end)
   end
 end

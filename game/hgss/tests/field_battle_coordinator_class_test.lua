@@ -12,7 +12,7 @@ local T = {}
 local function template(trainerClass)
   return {
     trainerClass = trainerClass,
-    nameReference = { trainerIndex = 7 },
+    nameReference = { name = "TRAINER7" },
     party = { { species = "CHIKORITA", level = 5 } },
     aiPasses = {},
     doubleBattle = false,

@@ -87,7 +87,11 @@ local function itemMovesMember(difficulty, level, speciesId, itemId, moves)
 end
 
 local function nativeInput(records)
-  return { versionId = "heartgold", trainers = records }
+  local names = {}
+  for trainerIndex in pairs(records) do
+    names[trainerIndex] = "TRAINER" .. tostring(trainerIndex)
+  end
+  return { versionId = "heartgold", trainers = records, names = names }
 end
 
 local function assertTemplateShape(template, label)
@@ -148,7 +152,7 @@ function T.every_party_member_variant_decodes_to_an_ordered_template()
   assert(BattleDataSchema.assertTrainerCatalog(compiled) ~= false, "the projected catalog passes the semantic schema")
 end
 
-function T.rival_names_stay_an_indirection_while_other_names_reference_the_bank()
+function T.rival_names_stay_an_indirection_while_other_trainers_carry_their_source_name()
   local TrainerCatalogCompiler = require("romdump.src.digest.battle.TrainerCatalogCompiler")
   local records = {
     [1] = {
@@ -167,11 +171,17 @@ function T.rival_names_stay_an_indirection_while_other_names_reference_the_bank(
     rival.nameReference ~= nil and rival.nameReference.rival == true,
     "the rival name stays a save-name indirection instead of a bank lookup"
   )
-  Assert.isTrue(
-    youngster.nameReference ~= nil and youngster.nameReference.trainerIndex == 8,
-    "an ordinary trainer keeps its message-bank name reference"
+  Assert.deepEqual(
+    youngster.nameReference,
+    { name = "TRAINER8" },
+    "an ordinary trainer carries its BufferTrainerName display name"
   )
   Assert.isNil(rival.name, "no concrete rival name is invented during import")
+  local unnamed = nativeInput(records)
+  unnamed.names[8] = nil
+  local missing, missingErr = TrainerCatalogCompiler.compile(unnamed)
+  Assert.isNil(missing, "an ordinary trainer without a source name never compiles")
+  Assert.equal(assert(missingErr).code, "TRAINER_NAME_MISSING")
   Assert.equal(rival.trainerClass, CLASS_RIVAL, "the rival class survives projection")
 end
 
@@ -241,14 +251,14 @@ function T.trainer_catalogs_carry_only_compact_real_item_lists()
       trainers = {
         [8] = {
           trainerClass = CLASS_YOUNGSTER,
-          nameReference = { trainerIndex = 8 },
+          nameReference = { name = "TRAINER8" },
           party = {},
           aiPasses = {},
           doubleBattle = false,
           items = items,
           prizeMoney = { trainerClass = CLASS_YOUNGSTER, classRate = 4 },
           messageSelectors = { intro = 0, lose = 1, after = 2 },
-          loseSpeechSelector = TrainerCatalogCompiler.loseSpeechSelector(8),
+          speechSelector = TrainerCatalogCompiler.speechSelector(8),
           encounterMusic = { johto = "SEQ_GS_EYE_J_SHOUNEN", kanto = "SEQ_GS_EYE_J_SHOUNEN" },
         },
       },
@@ -307,8 +317,7 @@ function T.trainer_prize_and_message_selectors_survive_projection()
   Assert.equal(trainer.prizeMoney.classRate, 4, "the prize record carries the pinned class rate")
   Assert.isTrue(type(trainer.messageSelectors) == "table", "message selectors survive projection")
   Assert.isTrue(
-    type(trainer.loseSpeechSelector) == "string"
-      and trainer.loseSpeechSelector:match("^trainer%-speech:[0-9a-f]+$") ~= nil,
+    type(trainer.speechSelector) == "string" and trainer.speechSelector:match("^trainer%-speech:[0-9a-f]+$") ~= nil,
     "trainer dialogue publishes an opaque semantic selector"
   )
   Assert.deepEqual(trainer.items, { "POTION" }, "held trainer items resolve to item keys in source order without gaps")
@@ -536,6 +545,12 @@ function T.successful_trainer_job_stages_publishes_and_reads_ready()
   local header = trdata(TRTYPE_MON, CLASS_YOUNGSTER, 1, {}, 0, 0)
   local members = plainMember(30, 5, 19)
   local emptyHeader = string.rep("\0", 20)
+  local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
+  local nameMessages = {}
+  for _ = 0, 8 do
+    nameMessages[#nameMessages + 1] = { 0x012F, 0x0150, 0xFFFF }
+  end
+  local nameBank = FieldMessageBank.encodeForTests(nameMessages, 0x2D91)
   local narcFor = function(member, count)
     return {
       memberCount = function()
@@ -569,6 +584,14 @@ function T.successful_trainer_job_stages_publishes_and_reads_ready()
       if alias == "NARC_poketool_trmsg_trtbl" then
         return narcFor("", 1)
       end
+      if alias == "NARC_msgdata_msg" then
+        return {
+          readMember = function(_, memberId)
+            assert(memberId == 729, "trainer names read bank 729")
+            return nameBank
+          end,
+        }
+      end
       return nil, "unknown archive " .. tostring(alias)
     end,
   }
@@ -588,9 +611,12 @@ function T.successful_trainer_job_stages_publishes_and_reads_ready()
   ResidentArtifactFixture.mirror(cacheFs, outcome.sealed)
   ResidentArtifactFixture.commitFact(facts, outcome.sealed)
   Assert.isTrue(ArtifactJobs.validate(cacheFs, facts, "trainers", "global", {}, nil), "the published stage reads ready")
-  local expected = assert(TrainerCatalogCompiler.compile(nativeInput({
+  local expectedInput = nativeInput({
     [8] = { data = header, members = members },
-  })))
+  })
+  expectedInput.names = assert(TrainerCatalogCompiler.decodeNames(nameBank))
+  Assert.isTrue(expectedInput.names[8] ~= "", "the bank names trainer 8")
+  local expected = assert(TrainerCatalogCompiler.compile(expectedInput))
   assert(BattleDataSchema.assertTrainerCatalog(expected) ~= false, "the expected catalog passes the schema")
   Assert.deepEqual(BattleDataCache.loadTrainers(cacheFs), expected, "the published catalog loads exactly")
 end
@@ -607,12 +633,12 @@ function T.stale_trainer_family_markers_never_read_ready()
   local FakeCache = require("tests.support.FakeCache")
   Assert.equal(
     DerivedAssetContract.trainerCatalog.cacheFormat,
-    "trainer-catalog-cache-v2",
+    "trainer-catalog-cache-v3",
     "the trainer cache family carries its current marker"
   )
   Assert.equal(
     DerivedAssetContract.trainerCatalog.schema,
-    "g4-trainer-catalog-v2",
+    "g4-trainer-catalog-v3",
     "the trainer schema family carries its current marker"
   )
   local sha = string.rep("b", 40)
@@ -707,7 +733,12 @@ function T.rejects_malformed_field_speech_tables()
   local base = nativeInput({
     [8] = { data = trdata(TRTYPE_MON, CLASS_YOUNGSTER, 1, {}, 0, 0), members = plainMember(30, 5, 19) },
   })
-  local misaligned = { versionId = "heartgold", trainers = base.trainers, messages = { offsets = "\0", pairs = "" } }
+  local misaligned = {
+    versionId = "heartgold",
+    trainers = base.trainers,
+    names = base.names,
+    messages = { offsets = "\0", pairs = "" },
+  }
   local compiled, err = TrainerCatalogCompiler.compile(misaligned)
   Assert.isNil(compiled, "a misaligned offset table never compiles")
   Assert.equal(assert(err).code, "TRAINER_MESSAGES_INVALID")
@@ -715,6 +746,7 @@ function T.rejects_malformed_field_speech_tables()
   local beyond = {
     versionId = "heartgold",
     trainers = base.trainers,
+    names = base.names,
     messages = { offsets = string.char(0, 0, 4, 0), pairs = "" },
   }
   local rejected, beyondErr = TrainerCatalogCompiler.compile(beyond)

@@ -102,29 +102,6 @@ function T.tests.the_card_opens_on_field_maps_without_compiled_coverage()
   Assert.equal(v.buttons.markings, "normal", "a selected location enables the markings button")
 end
 
-function T.tests.the_card_opens_on_unmapped_headers_without_an_exterior()
-  local context = Fixture.context()
-  context.fieldMap = "MAP_UNMAPPED"
-  context.explicitX, context.explicitY = 0, 0
-  local box = Fixture.openMap({ mapContext = context })
-  local v = view(box.controller)
-  Assert.equal(v.mode, "map", "the card opens in map mode without a proven exterior")
-  Assert.equal(v.panel.landmark, "Landmark 41", "the selection falls back to the anchor cell")
-end
-
--- A compiled location whose own source header declares both coordinates zero
--- promises a proven cell it cannot deliver without exterior or special
--- evidence: the card refuses that unprovable position instead of guessing one.
-function T.tests.the_card_refuses_source_zero_headers_without_an_exterior()
-  local context = Fixture.context()
-  context.explicitX, context.explicitY = 0, 0
-  local ok, err = pcall(Fixture.openMap, { mapContext = context })
-  Assert.isFalse(ok, "a compiled zero-coordinate header never guesses its cell")
-  Assert.equal(type(err), "table", "the refusal carries its structured attribution")
-  Assert.equal(err.code, "FEATURE_UNAVAILABLE", "the refusal names its recoverable cause")
-  Assert.notNil(tostring(err.message):find(context.fieldMap, 1, true), "the refusal names its map")
-end
-
 function T.tests.a_keyboard_move_selects_the_next_location_after_two_ticks()
   local box = Fixture.openMap()
   local before = view(box.controller).sprites.cursor.x
@@ -156,7 +133,7 @@ end
 
 function T.tests.touch_selects_a_cell_and_drags_the_map_without_moving_the_selection()
   local context = Fixture.context()
-  context.matrixX = 20 * 32 + 8
+  context.cellX = 20
   local box = Fixture.openMap({ mapContext = context })
   local v = view(box.controller)
   local cursor = v.sprites.cursor
@@ -177,7 +154,7 @@ function T.tests.the_markings_button_is_disabled_without_a_location_and_for_the_
   local box = Fixture.openMap({
     mapContext = (function()
       local context = Fixture.context()
-      context.matrixX, context.matrixY = 18 * 32, 8 * 32
+      context.cellX, context.cellY = 18, 8
       context.fieldMap = "MAP_A"
       return context
     end)(),

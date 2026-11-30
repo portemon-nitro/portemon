@@ -369,7 +369,9 @@ DerivedAssetContract.fieldMapData = {
   -- trainer subject (native identity, engagement-pair slot, authored sight,
   -- and the shared approach scene identity) with the shared trainer talk body
   -- as the object's peer interaction script.
-  fieldSchema = "g4-field-map-v18",
+  -- v19 carries the header's region-map placement (main-matrix membership
+  -- and world-map cell) and the flypoint flag a fly map sets on entry.
+  fieldSchema = "g4-field-map-v19",
   -- The teleport landing index is a separate family-level record carrying
   -- cited spawn-keyed outdoor arrival destinations (never source numeric
   -- identities); the runtime return planner reads it, never producer data.
@@ -606,9 +608,13 @@ DerivedAssetContract.battleData = {
   schema = "g4-battle-data-v5",
 }
 
+-- v3 names each trainer's battle speeches by one speechSelector instead of
+-- the lose-only selector, and an ordinary trainer's name reference carries
+-- its decoded display name instead of a bank index, so a stale v2 catalog
+-- must fail readiness.
 DerivedAssetContract.trainerCatalog = {
-  cacheFormat = "trainer-catalog-cache-v2",
-  schema = "g4-trainer-catalog-v2",
+  cacheFormat = "trainer-catalog-cache-v3",
+  schema = "g4-trainer-catalog-v3",
 }
 
 -- The battle presentation class carries the source-backed ordinary battle

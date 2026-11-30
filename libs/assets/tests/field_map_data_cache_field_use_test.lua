@@ -157,6 +157,24 @@ function T.absent_region_fails_readiness()
   Assert.isFalse(FieldMapDataCache.isReady(cache, 60, bundle.marker))
 end
 
+function T.absent_or_malformed_world_map_fails_readiness()
+  for index, mutate in ipairs({
+    function(field)
+      field.worldMap = nil
+    end,
+    function(field)
+      field.worldMap.mainMatrix = nil
+    end,
+    function(field)
+      field.entryFlypoint = 38
+    end,
+  }) do
+    local bundle = compile(60)
+    mutate(bundle.field)
+    Assert.isFalse(FieldMapDataCache.isReady(publishedCache(bundle), 60, bundle.marker), "mutation " .. index)
+  end
+end
+
 function T.old_schema_fails_readiness()
   local bundle = compile(60)
   bundle.field.schema = "g4-field-map-v10"

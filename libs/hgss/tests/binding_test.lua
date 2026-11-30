@@ -687,6 +687,11 @@ T["session script phase"] = function()
     takeCommittedTerrainSteps = function()
       return nil
     end,
+    takeInputMovementStart = function()
+      return nil
+    end,
+    playOutWallBump = function() end,
+    stopAndFace = function() end,
     collisionCandidates = function(self)
       return { { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId } }
     end,

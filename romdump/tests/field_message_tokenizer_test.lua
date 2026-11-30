@@ -74,6 +74,15 @@ function T.tokenizes_packed_trainer_name_without_losing_the_message_eos()
   Assert.deepEqual(tokens[2].raw, { FieldMessageText.EOS })
 end
 
+function T.packed_trainer_names_unpack_to_their_glyphs()
+  local tokens = tokenize({ FieldMessageText.TRNAME, 0x592B, 0x0FFC, 0xFFFF })
+  local glyphs = assert(Tokenizer.trainerNameGlyphs(tokens[1], charmap))
+  Assert.equal(#glyphs, 2, "two packed 9-bit codes precede the terminator")
+  Assert.equal(glyphs[1].code, 0x012B, "the first code reads the low nine bits")
+  Assert.equal(glyphs[2].code, 0x012C, "the second code straddles both units")
+  Assert.equal(glyphs[2].text, charmap.glyphs[0x012C], "codes print their charmap text")
+end
+
 function T.tokenizes_breaks_losslessly()
   local tokens = tokenize({ 0x0121, 0xE000, 0x0122, 0x25BC, 0x0123, 0x25BD, 0x0124, 0xFFFF })
   Assert.equal(tokens[2].kind, "line_break")

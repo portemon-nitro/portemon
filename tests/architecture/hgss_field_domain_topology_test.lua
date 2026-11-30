@@ -34,6 +34,7 @@ local DOMAINS = {
     "FieldNavigationBoundary",
     "FieldRegion",
     "FieldResidencyCoordinator",
+    "FieldStepSounds",
     "FieldTerrainEffectController",
     "FieldTerrainResponse",
     "FieldTraversal",

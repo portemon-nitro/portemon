@@ -38,21 +38,46 @@ local function gymFixture()
   for key, value in pairs(spriteResource("star")) do
     resources[key] = value
   end
-  resources["bg-palette"] = { colors = {} }
-  resources["bg-character"] = { tiles = "" }
-  resources["bg-map"] = { tiles = {} }
+  -- A 16x8 band: tile 0 is blank (transparent), tile 1 fills colour 1 of
+  -- bank 0. Entries name bank 3, which the source loader rewrites to bank 0.
+  local bankColors = { { r = 0, g = 0, b = 0 }, { r = 10, g = 200, b = 30 } }
+  for index = 3, 64 do
+    bankColors[index] = { r = 255, g = 0, b = 255 }
+  end
+  resources["bg-palette"] = { colors = bankColors }
+  resources["bg-character"] = { depth = 3, tiles = string.rep("\0", 32) .. string.rep(string.char(0x11), 32) }
+  resources["name-palette"] = {
+    colors = { { r = 0, g = 0, b = 0 }, { r = 248, g = 248, b = 248 }, { r = 80, g = 80, b = 88 } },
+  }
+  resources["bg-map"] = {
+    width = 16,
+    height = 8,
+    entries = {
+      { tile = 0, palette = 3, flipH = false, flipV = false },
+      { tile = 1, palette = 3, flipH = false, flipV = false },
+    },
+  }
   local route = {
     key = "trainer/falkner",
     role = "trainer-transition",
     task = { kind = "overlay115-gym-rival-intro", parameters = { endXFx32 = 214 * 4096 } },
-    messages = { "transition/trainer-name" },
+    messages = { "transition/trainer-name/20" },
     assetGroups = {
       record = spriteGroup("leader"),
       fixedSprite = spriteGroup("star"),
       background = { palette = "bg-palette", character = "bg-character", map = "bg-map" },
+      nameWindow = { palette = "name-palette" },
     },
   }
   return route, resources
+end
+
+local function gymContext()
+  return { messageText = { ["transition/trainer-name/20"] = "Falkner" } }
+end
+
+local function eliteContext(gender)
+  return { playerGender = gender, messageText = { ["transition/trainer-name/244"] = "LANCE" } }
 end
 
 local function eliteFixture(shakeTicks)
@@ -70,12 +95,16 @@ local function eliteFixture(shakeTicks)
     resources[prefix] = spriteGroup(group)
   end
   resources["particle-intro"], resources["particle-followup"] = TransitionParticlesFixture.pair()
+  resources["name-palette"] = {
+    colors = { { r = 0, g = 0, b = 0 }, { r = 248, g = 248, b = 248 }, { r = 80, g = 80, b = 88 } },
+  }
   local route = {
     key = "trainer/lance",
     role = "trainer-intro",
     task = { kind = "overlay115-elite-intro", parameters = { shakeTicks = shakeTicks } },
-    messages = { "transition/trainer-name" },
+    messages = { "transition/trainer-name/244" },
     assetGroups = {
+      nameWindow = { palette = "name-palette" },
       spriteVariants = { male = resources.male, female = resources.female },
       opponent = resources.opponent,
       nameplate = resources.nameplate,
@@ -88,7 +117,7 @@ end
 
 function T.gym_and_rival_routes_use_the_source_intro_schedule_and_release_route_art()
   local route, resources = gymFixture()
-  local effect = Overlay115Effect.new(route, resources, nil, { splRandomState = { state = 0 } })
+  local effect = Overlay115Effect.new(route, resources, gymContext(), { splRandomState = { state = 0 } })
   effect:start()
   Assert.equal(effect:stepSourceTick(), false, "native state zero initializes the gym runner")
   Assert.equal(effect:frame().sourcePhase, 1, "gym runner enters its flash-start state")
@@ -126,7 +155,7 @@ end
 
 function T.elite_routes_keep_gender_art_and_own_native_particle_setup()
   local route, resources = eliteFixture(9)
-  local effect = Overlay115Effect.new(route, resources, { playerGender = "female" }, { splRandomState = { state = 0 } })
+  local effect = Overlay115Effect.new(route, resources, eliteContext("female"), { splRandomState = { state = 0 } })
   effect:start()
   effect:stepSourceTick()
   effect:stepSourceTick()
@@ -167,7 +196,7 @@ end
 -- leave through completion rather than a timer.
 function T.elite_particle_systems_follow_the_source_load_create_free_sequence()
   local route, resources = eliteFixture(9)
-  local effect = Overlay115Effect.new(route, resources, { playerGender = "male" }, { splRandomState = { state = 0 } })
+  local effect = Overlay115Effect.new(route, resources, eliteContext("male"), { splRandomState = { state = 0 } })
   effect:prepareGraphics(love.graphics)
   effect:start()
   local function particleSystem()
@@ -221,6 +250,13 @@ function T.elite_particle_systems_follow_the_source_load_create_free_sequence()
     return effect:frame().sourcePhase == 10
   end)
   Assert.equal(particleSystem().resource, "followup", "the second member loads after the brightness ramp")
+  Assert.isTrue(effect:frame().window.visible, "BG2 shows the name once the slide-in counter turned it on")
+  Assert.equal(effect:frame().window.text, "LANCE", "the elite window prints the route's trainer name")
+  Assert.equal(effect:frame().window.x, 21, "the elite window opens at tile column 21")
+  stepUntil(function()
+    return effect:frame().sourcePhase == 13
+  end)
+  Assert.isFalse(effect:frame().window.visible, "BG2 turns off when the shake settles")
   Assert.equal(particleSystem().resourceLoads, 2, "each member loads exactly once")
   Assert.isTrue(particleSystem().simulation ~= firstSimulation, "the follow-up is a fresh system")
   Assert.equal(#particleSystem().simulation.emitters, 4, "the follow-up creates emitters 0 through 3")
@@ -236,6 +272,53 @@ function T.elite_particle_systems_follow_the_source_load_create_free_sequence()
   Assert.equal(effect._particles.resourceFrees, 2, "disposal after completion frees nothing twice")
 end
 
+-- LeadersEffect_RunGymLeaderIntro: BG3 carries the route band scrolling
+-- 30 pixels per tick, the name window (BG2) is offset once from the slide
+-- endpoint, and the leader palette stays blended toward black until the
+-- brightness peak restores it.
+function T.gym_route_scrolls_its_band_and_restores_the_leader_palette_at_the_peak()
+  local route, resources = gymFixture()
+  local effect = Overlay115Effect.new(route, resources, gymContext())
+  effect:prepareGraphics(love.graphics)
+  effect:start()
+  while effect:frame().sourcePhase ~= 4 do
+    effect:stepSourceTick()
+  end
+  local background = effect:frame().background
+  Assert.isTrue(background.imageHandle ~= nil, "the band uploads with the sprite cells")
+  Assert.equal(background.image.width, 16, "the band raster keeps the source map width")
+  Assert.equal(background.image.height, 8, "the band raster keeps the source map height")
+  local function pixel(x, y)
+    local offset = (y * background.image.width + x) * 4
+    return { string.byte(background.image.pixels, offset + 1, offset + 4) }
+  end
+  Assert.deepEqual(pixel(3, 3), { 0, 0, 0, 0 }, "colour zero stays transparent over the field")
+  Assert.deepEqual(pixel(11, 3), { 10, 200, 30, 255 }, "the loader forces every entry onto bank zero")
+  Assert.equal(background.scrollX, 0, "the wipe-start tick sets BG3 at its origin")
+  effect:stepSourceTick()
+  Assert.equal(effect:frame().background.scrollX, 30, "BG3 scrolls 30 pixels per native tick")
+  Assert.equal(effect:frame().sprites[1].paletteBlend, 14, "the leader slides in blended toward black")
+  Assert.isFalse(effect:frame().window.visible, "BG2 stays off before the brightness peak")
+
+  while effect:frame().sourcePhase ~= 10 do
+    effect:stepSourceTick()
+  end
+  Assert.equal(effect:frame().sprites[1].paletteBlend, 0, "the brightness peak reloads the unblended palette")
+  Assert.equal(effect:frame().window.scrollX, -122, "the name window shifts by the slide endpoint minus 92")
+  Assert.equal(effect:frame().window.text, "Falkner", "the window prints the route's expanded trainer name")
+  Assert.deepEqual(
+    effect:frame().window.palette.foreground,
+    { r = 248, g = 248, b = 248 },
+    "the name prints in colour 1 of the window palette"
+  )
+  Assert.isTrue(effect:frame().window.visible, "BG2 turns on at the brightness peak")
+  Assert.equal(effect:frame().blend.brightness, -14, "the field BG0 and backdrop darken by 14")
+  local scroll = effect:frame().background.scrollX
+  effect:stepSourceTick()
+  Assert.equal(effect:frame().background.scrollX, (scroll + 30) % 512, "the band keeps scrolling after the peak")
+  effect:dispose()
+end
+
 function T.unknown_tasks_and_invalid_particle_payloads_fail_closed()
   local route, resources = gymFixture()
   route.task.kind = "unrecognized-overlay115-task"
@@ -244,16 +327,16 @@ function T.unknown_tasks_and_invalid_particle_payloads_fail_closed()
 
   route, resources = eliteFixture(32)
   resources["particle-intro"].emitters[3] = nil
-  ok = pcall(Overlay115Effect.new, route, resources, { playerGender = "male" })
+  ok = pcall(Overlay115Effect.new, route, resources, eliteContext("male"))
   Assert.equal(ok, false, "elite route rejects a particle set missing an emitter the intro creates")
 end
 
 function T.gym_route_uploads_native_sprite_cells_before_start()
   local route, resources = gymFixture()
-  local effect = Overlay115Effect.new(route, resources)
+  local effect = Overlay115Effect.new(route, resources, gymContext())
   effect:prepareGraphics(love.graphics)
   Assert.equal(effect.started, false, "sprite upload precedes callback start")
-  Assert.equal(#effect.imageHandles, 3, "distinct route sprite cells and animation sequences are uploaded once each")
+  Assert.equal(#effect.imageHandles, 4, "distinct sprite cells, sequences, and the band upload once each")
   Assert.equal(effect.sprites[1].imageHandle, effect.imageHandles[1], "trainer sprite receives the uploaded cell")
   effect:dispose()
   Assert.equal(#effect.imageHandles, 0, "disposal releases transition-owned GPU images")

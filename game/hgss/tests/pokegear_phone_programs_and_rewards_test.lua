@@ -509,13 +509,18 @@ function T.tests.normal_hangup_runs_the_source_three_message_timer()
     "message",
     "the second call waits for a press after its script"
   )
+  local selectsBeforeWait = countPlayed(played, "SEQ_SE_DP_SELECT")
   call:step(secondHandle, { advance = true })
   Assert.equal(
     (call:view(secondHandle) --[[@as table<string, unknown>]]).stage,
     "hangingUp",
     "the second call reaches its staged hangup"
   )
-  Assert.equal(countPlayed(played, "SEQ_SE_DP_SELECT"), 1, "the completed script plays the pre-hangup button tone once")
+  Assert.equal(
+    countPlayed(played, "SEQ_SE_DP_SELECT"),
+    selectsBeforeWait + 1,
+    "the completed script plays the pre-hangup button tone once"
+  )
   local releasedBefore = countPlayed(played, "SEQ_SE_GS_PHONE_OFF")
   call:release(secondHandle)
   Assert.equal(
@@ -523,6 +528,135 @@ function T.tests.normal_hangup_runs_the_source_three_message_timer()
     releasedBefore,
     "forced release settles without replaying the tone"
   )
+end
+
+-- Every press that dismisses a fully printed page voices the source
+-- SELECT tone, like TextPrinterContinue behind each printer wait; a press
+-- that only fast-forwards a typing page stays silent. Incoming and
+-- outgoing calls print through the same stage.
+function T.tests.dismissing_a_printed_page_plays_the_source_select_tone()
+  local PhoneCall = require("game.hgss.src.pokegear.PhoneCall")
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  assert(record ~= nil, "the synthetic contact catalog must validate through the asset schema")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local glyph = function(text)
+    return { kind = "glyph", code = 1, text = text, raw = { 1 } }
+  end
+  for _, direction in ipairs({ "incoming", "outgoing" }) do
+    local state = PokegearState.new({ seed = 4244 }, catalogRefs(record))
+    state:registerContact("custom.kurt")
+    local played = {}
+    local messages = phoneMessages()
+    messages.resolveLine = function()
+      return {
+        tokens = {
+          glyph("A"),
+          glyph("B"),
+          glyph("C"),
+          { kind = "page_break", raw = { 1 } },
+          glyph("D"),
+          glyph("E"),
+          glyph("F"),
+        },
+      }
+    end
+    local call = PhoneCall.new({
+      state = state,
+      catalog = record.catalog,
+      messages = messages,
+      world = { flags = {}, rematchReady = {}, nativeSelectorFacts = localPhoneSelectorFacts() },
+      audio = recordingInstantAudio(played),
+      random = PokegearRandom.new(4244),
+    })
+    local handle =
+      call:begin({ id = "blip-" .. direction, contact = "custom.kurt", direction = direction, kind = "ordinary" })
+    settleDial(call, handle)
+    call:step(handle, {})
+    local view = call:view(handle) --[[@as table<string, unknown>]]
+    Assert.equal(view.stage, "message", direction .. " calls open on their printed text")
+    Assert.isTrue(view.revealed < view.total, direction .. " calls type their first page")
+    call:step(handle, { advance = true })
+    Assert.equal(countPlayed(played, "SEQ_SE_DP_SELECT"), 0, "fast-forwarding a typing page plays no tone")
+    local pages = #view.lines --[[@as table]]
+    Assert.isTrue(pages >= 2, "the synthetic script prints several pages")
+    for turned = 1, pages - 1 do
+      call:step(handle, { advance = true })
+      Assert.equal(
+        countPlayed(played, "SEQ_SE_DP_SELECT"),
+        turned,
+        direction .. " page turns play the source SELECT tone once each"
+      )
+      for _ = 1, 40 do
+        call:step(handle, {})
+      end
+    end
+  end
+end
+
+-- Source call text ends on a printer wait only when its last page asks
+-- for one: text without a trailing break hands its finished page straight
+-- to PhoneCall_WaitButtonBeforeHangup, so one press hangs up. A trailing
+-- break still holds the page for its own press first.
+function T.tests.final_page_waits_for_a_press_only_behind_a_trailing_break()
+  local PhoneCall = require("game.hgss.src.pokegear.PhoneCall")
+  local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  assert(record ~= nil, "the synthetic contact catalog must validate through the asset schema")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local PokegearRandom = require("game.hgss.src.pokegear.PokegearRandom")
+  local glyph = { kind = "glyph", code = 1, text = "A", raw = { 1 } }
+  local cases = {
+    { name = "unterminated text", tokens = { glyph, glyph }, presses = 1 },
+    {
+      name = "text behind a trailing break",
+      tokens = { glyph, glyph, { kind = "prompt_break", raw = { 1 } } },
+      presses = 2,
+    },
+  }
+  for _, case in ipairs(cases) do
+    local state = PokegearState.new({ seed = 4245 }, catalogRefs(record))
+    state:registerContact("custom.kurt")
+    local played = {}
+    local messages = phoneMessages()
+    messages.resolveLine = function()
+      return { tokens = case.tokens }
+    end
+    local call = PhoneCall.new({
+      state = state,
+      catalog = record.catalog,
+      messages = messages,
+      world = { flags = {}, rematchReady = {}, nativeSelectorFacts = localPhoneSelectorFacts() },
+      audio = recordingInstantAudio(played),
+      random = PokegearRandom.new(4245),
+    })
+    local handle =
+      call:begin({ id = "final-" .. case.name, contact = "custom.kurt", direction = "incoming", kind = "ordinary" })
+    settleDial(call, handle)
+    for _ = 1, 40 do
+      call:step(handle, {})
+    end
+    Assert.equal(
+      #(call:view(handle) --[[@as table]]).lines,
+      1,
+      case.name .. " prints one page"
+    )
+    for press = 1, case.presses do
+      Assert.equal(
+        (call:view(handle) --[[@as table<string, unknown>]]).stage,
+        "message",
+        case.name .. " holds its printed page before press " .. press
+      )
+      call:step(handle, { advance = true })
+      Assert.equal(countPlayed(played, "SEQ_SE_DP_SELECT"), press, case.name .. " voices each press once")
+    end
+    Assert.equal(
+      (call:view(handle) --[[@as table<string, unknown>]]).stage,
+      "hangingUp",
+      case.name .. " hangs up after its last press"
+    )
+  end
 end
 
 -- A player who confirms the finished conversation with B hears the same
@@ -557,7 +691,7 @@ function T.tests.button_wait_cancelled_with_b_plays_the_source_select_tone()
   settleDial(call, handle)
   call:step(handle, { advance = true })
   call:step(handle, { advance = true })
-  Assert.equal(countPlayed(played, "SEQ_SE_DP_SELECT"), 0, "the conversation itself plays no button tone")
+  local selectsBeforeWait = countPlayed(played, "SEQ_SE_DP_SELECT")
   call:step(handle, { cancel = true })
   Assert.equal(
     (call:view(handle) --[[@as table<string, unknown>]]).stage,
@@ -566,7 +700,7 @@ function T.tests.button_wait_cancelled_with_b_plays_the_source_select_tone()
   )
   Assert.equal(
     countPlayed(played, "SEQ_SE_DP_SELECT"),
-    1,
+    selectsBeforeWait + 1,
     "cancelling the button wait plays the source button tone once"
   )
   for _ = 1, 40 do
@@ -588,10 +722,11 @@ function T.tests.button_wait_cancelled_with_b_plays_the_source_select_tone()
   settleDial(call, second)
   call:step(second, { advance = true })
   call:step(second, { advance = true })
+  selectsBeforeWait = countPlayed(played, "SEQ_SE_DP_SELECT")
   call:cancel(second, "hangup")
   Assert.equal(
     countPlayed(played, "SEQ_SE_DP_SELECT"),
-    2,
+    selectsBeforeWait + 1,
     "forced cancellation at the button wait plays the source tone once"
   )
 end
@@ -2575,7 +2710,7 @@ local EXPECTATION_FIELDS = {
 ---@field rematchWins integer? wins carried by the staged invitation
 ---@field entryOpts { index: integer, fields: table<string, unknown> }[]? staged slot values
 ---@field noEntryOpts integer? slot whose staging must stay absent
----@field plays string[]? leading effects, in order
+---@field plays string[]? leading program effects, in order, apart from page tones
 ---@field flags string[]? story-flag writes
 
 ---@param name string scenario name carried by every failure message
@@ -2982,8 +3117,14 @@ local function runFamilyCase(case)
       Assert.equal(staged.record.wins, case.rematchWins, case.name .. " carries its staged win count")
     end
   end
+  local programEffects = {}
+  for _, sequence in ipairs(played.effects) do
+    if sequence ~= "SEQ_SE_DP_SELECT" then
+      programEffects[#programEffects + 1] = sequence
+    end
+  end
   for index, want in ipairs(case.plays or {}) do
-    Assert.equal(played.effects[index], want, case.name .. " plays source effect " .. index)
+    Assert.equal(programEffects[index], want, case.name .. " plays source effect " .. index)
   end
   if case.flags ~= nil then
     Assert.deepEqual(played.world.flags, case.flags, case.name .. " writes its story flags")

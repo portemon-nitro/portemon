@@ -241,11 +241,11 @@ end
 local function assertNameReference(reference, context)
   checkRecord(reference, nil, context, "BATTLE_DATA_INVALID", "trainer nameReference")
   if reference.rival == true then
-    if reference.trainerIndex ~= nil then
-      fail("BATTLE_DATA_INVALID", "a rival indirection carries no bank index", context)
+    if reference.name ~= nil then
+      fail("BATTLE_DATA_INVALID", "a rival indirection carries no fixed name", context)
     end
-  elseif type(reference.trainerIndex) ~= "number" or reference.trainerIndex % 1 ~= 0 then
-    fail("BATTLE_DATA_INVALID", "a bank name reference carries its trainer index", context)
+  elseif type(reference.name) ~= "string" or reference.name == "" then
+    fail("BATTLE_DATA_INVALID", "an ordinary trainer carries its display name", context)
   end
 end
 
@@ -263,7 +263,7 @@ local function assertTrainerRecord(trainerIndex, record)
     items = true,
     prizeMoney = true,
     messageSelectors = true,
-    loseSpeechSelector = true,
+    speechSelector = true,
     encounterMusic = true,
     fieldMessages = true,
   }, context, "BATTLE_DATA_INVALID", "trainer " .. tostring(trainerIndex))
@@ -299,12 +299,12 @@ local function assertTrainerRecord(trainerIndex, record)
   checkRecord(record.prizeMoney, nil, context, "BATTLE_DATA_INVALID", "trainer prizeMoney")
   checkRecord(record.messageSelectors, nil, context, "BATTLE_DATA_INVALID", "trainer messageSelectors")
   if
-    type(record.loseSpeechSelector) ~= "string"
-    or #record.loseSpeechSelector ~= 55
-    or record.loseSpeechSelector:sub(1, 15) ~= "trainer-speech:"
-    or record.loseSpeechSelector:sub(16):match("^[0-9a-f]+$") == nil
+    type(record.speechSelector) ~= "string"
+    or #record.speechSelector ~= 55
+    or record.speechSelector:sub(1, 15) ~= "trainer-speech:"
+    or record.speechSelector:sub(16):match("^[0-9a-f]+$") == nil
   then
-    fail("BATTLE_DATA_INVALID", "trainer lose speech uses an opaque semantic selector", context)
+    fail("BATTLE_DATA_INVALID", "trainer battle speech uses an opaque semantic selector", context)
   end
   -- The source eyes-meet selector answers one canonical sequence per native
   -- region (src/field_bgm.c::FieldBGM_GetEyesMeetForTrainer).

@@ -9,7 +9,6 @@
 
 local MapLocations = require("game.hgss.src.pokegear.map.MapLocations")
 local MapWorld = require("game.hgss.src.pokegear.map.MapWorld")
-local MapProjection = require("game.hgss.src.pokegear.MapProjection")
 
 ---@class FlyMapController
 ---@field _mode string "townMap" or "fly"
@@ -89,19 +88,18 @@ function FlyMapController.new(opts)
   local context = opts.context
   assert(
     context == nil
-      or (
-        type(context.matrixX) == "number"
-        and type(context.matrixY) == "number"
-        and type(context.unlockLevel) == "number"
-      ),
-    "the map context carries matrix facts and its progression tier"
+      or (type(context.cellX) == "number" and type(context.cellY) == "number" and type(context.unlockLevel) == "number"),
+    "the map context carries the player cell and its progression tier"
   )
   local unlock = context ~= nil and math.max(0, math.min(2, context.unlockLevel --[[@as number]])) or 0
   -- The fly entry never knows the Sinjoh or S.S. Aqua maps, so those stay hidden.
   local locations = MapLocations.new({ regionMap = catalog.regionMap, unlock = unlock, fieldMap = "" })
   local matrix = { x = 0, y = 0 }
   if context ~= nil then
-    matrix = MapProjection.openCell(context)
+    matrix = {
+      x = context.cellX --[[@as integer]],
+      y = context.cellY --[[@as integer]],
+    }
   end
   local self = setmetatable({
     _mode = opts.mode,

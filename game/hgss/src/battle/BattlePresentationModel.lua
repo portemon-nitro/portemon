@@ -739,8 +739,10 @@ function BattlePresentationModel.view(snapshot, scenario, deps)
         if type(trainer.name) == "string" and trainer.name ~= "" then
           entry.name = trainer.name
         end
-        if type(trainer.loseSpeechSelector) == "string" then
-          entry.loseSpeechKey = "battle/trainer-speech/" .. trainer.loseSpeechSelector
+        -- Each staged battle speech keys by its TRMSG kind under this
+        -- prefix.
+        if type(trainer.speechSelector) == "string" then
+          entry.speechKey = "battle/trainer-speech/" .. trainer.speechSelector
         end
         foeTrainers[#foeTrainers + 1] = entry
       end
@@ -1423,6 +1425,9 @@ function BattlePresentationModel.packet(beforeView, frame, afterView, context, d
   end
   if context.preparation ~= nil then
     packet.preparation = copyValue(context.preparation)
+  end
+  if context.trainerMessage ~= nil then
+    packet.trainerMessage = copyValue(context.trainerMessage)
   end
   BattleProtocol.validatePacket(packet)
   return packet

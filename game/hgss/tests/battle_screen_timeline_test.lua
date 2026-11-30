@@ -325,6 +325,15 @@ function T.intimidate_and_download_stage_changes_use_their_ability_messages()
   end
 end
 
+---@param presentation table<string, unknown>? opening presentation under inspection
+---@param combatant integer recalled battler
+---@return table<string, unknown>? the battler's mode-5 recall ball actor
+local function recallBallOf(presentation, combatant)
+  local balls = type(presentation) == "table" and presentation.recallBalls or nil
+  return type(balls) == "table" and balls[combatant] or nil
+end
+end
+
 ---@param battlers table displayed battler facts under inspection
 ---@param combatant integer
 ---@return table the displayed facts for one combatant
@@ -1737,6 +1746,150 @@ function T.trainer_exit_finishes_before_the_player_sendout_is_visible()
   end
   Assert.isTrue(ownVisible, "the player send-out completes within the source opening")
   Assert.isFalse(trainersVisibleAtSendout, "trainer sprites have left before the player's mon is revealed")
+end
+
+-- subscript_0041_TrainerMessage: after the opening, the opposing trainer
+-- slides back in from x=336 at y=50 five pixels per tick to x=224, its
+-- message prints and holds 60 ticks (acknowledgement ends it early), and
+-- it walks off to the right until hidden past x=296.
+function T.trainer_interjection_slides_in_speaks_and_slides_out()
+  local timeline = BattleTimeline.new({ sound = function(_) end, textSpeed = "fastest" })
+  local view = openingView()
+  timeline:reset(view)
+  timeline:intro(view, false)
+  for _ = 1, 3000 do
+    if timeline:settled() then
+      break
+    end
+    advance(timeline, TICK)
+    if timeline:messageActive() then
+      timeline:ack()
+    end
+  end
+  Assert.isTrue(timeline:settled(), "the trainer opening drains")
+  Assert.isFalse(timeline:openingPresentation().foeTrainerVisible, "the opposing trainer left during the opening")
+
+  timeline:interjectTrainer("Not bad!")
+  local function foeSlide()
+    local presentation = timeline:openingPresentation()
+    for _, slide in ipairs(assert(presentation.trainerSlides)) do
+      if slide.role == "foe" then
+        return slide, presentation
+      end
+    end
+    error("the trainer opening keeps the opposing trainer slide")
+  end
+  -- The slide holds until every frame of the recreated sprite resolves.
+  local pending = true
+  local function trainerFramesPending(key)
+    return not (pending and key:match("^trainer:front:") ~= nil)
+  end
+  for _ = 1, 3 do
+    timeline:update(TICK, trainerFramesPending)
+  end
+  local slide, presentation = foeSlide()
+  Assert.isFalse(slide.visible, "the trainer waits offscreen while its frames stage")
+  pending = false
+  advance(timeline, TICK)
+  slide, presentation = foeSlide()
+  Assert.isTrue(slide.visible, "the opposing trainer reappears")
+  Assert.isTrue(presentation.foeTrainerVisible, "the opposing trainer picture is staged again")
+  Assert.equal(slide.x, 331, "Task_TrainerSlideIn moves the new sprite on its first tick")
+  Assert.equal(slide.y, 50, "the slide-in keeps the source trainer row")
+  Assert.equal(slide.sourceSequence, 0, "the recreated sprite animates its first sequence")
+  Assert.isTrue(slide.drawRequired, "the slid trainer must draw")
+  for _ = 1, 21 do
+    advance(timeline, TICK)
+  end
+  Assert.equal(foeSlide().x, 226, "the slide-in moves five pixels per tick")
+  advance(timeline, TICK)
+  slide = foeSlide()
+  Assert.equal(slide.x, 224, "the 23rd tick clamps onto the source target")
+  Assert.isFalse(timeline:messageActive(), "the message waits for the slide-in")
+  advance(timeline, TICK)
+  Assert.isFalse(timeline:messageActive(), "the END frame reports completion before the message prints")
+  advance(timeline, TICK)
+  Assert.isTrue(timeline:messageActive(), "the message starts once the completion report releases the Wait")
+  for _ = 1, 20 do
+    advance(timeline, TICK)
+    if timeline:message() == "Not bad!" then
+      break
+    end
+  end
+  Assert.isTrue(timeline:messageActive(), "the trainer message prints once the trainer stands")
+  Assert.equal(timeline:message(), "Not bad!", "the trainer message prints in full")
+  for _ = 1, 3 do
+    advance(timeline, TICK)
+  end
+  Assert.equal(foeSlide().x, 224, "the trainer stands while its message holds")
+  timeline:ack()
+  local hidden = false
+  for _ = 1, 40 do
+    advance(timeline, TICK)
+    slide, presentation = foeSlide()
+    if not slide.visible then
+      hidden = true
+      break
+    end
+    Assert.isTrue(slide.x >= 224, "the trainer walks off to the right")
+  end
+  Assert.isTrue(hidden, "acknowledgement ends the 60-tick hold and the trainer leaves the screen")
+  Assert.isFalse(presentation.foeTrainerVisible, "the opposing trainer picture retires again")
+  Assert.isFalse(timeline:settled(), "the slide-out reports completion on its END frame")
+  advance(timeline, TICK)
+  Assert.isTrue(timeline:settled(), "the interjection drains")
+end
+
+-- subscript_0005_BattleLose before a trainer's win speech: both
+-- RecallPokemon commands run before one Wait, so each conscious enemy
+-- opens its own ball and shrinks on the same ticks, then the two enemy
+-- health boxes leave together under one HealthbarSlideOut command.
+function T.enemy_recalls_and_health_boxes_run_together_for_the_win_speech()
+  local timeline = BattleTimeline.new({ sound = function(_) end, textSpeed = "fastest" })
+  local view = openingView()
+  local second = {}
+  for key, value in pairs(view.foes[1]) do
+    second[key] = value
+  end
+  second.combatant = 4
+  second.participant = 4
+  view.foes[2] = second
+  timeline:reset(view)
+  local function shownFoes()
+    local out = {}
+    for _, shown in ipairs(timeline:battlers()) do
+      if shown.combatant == 3 or shown.combatant == 4 then
+        out[shown.combatant] = shown
+      end
+    end
+    return out
+  end
+  timeline:recallEnemies()
+  local bothBalls, together = false, true
+  for _ = 1, 600 do
+    advance(timeline, TICK)
+    timeline:takeBallParticleStarts()
+    local presentation = timeline:openingPresentation()
+    local ballThree = recallBallOf(presentation, 3)
+    local ballFour = recallBallOf(presentation, 4)
+    bothBalls = bothBalls or (ballThree ~= nil and ballFour ~= nil)
+    if (ballThree ~= nil) ~= (ballFour ~= nil) then
+      together = false
+    end
+    local shown = shownFoes()
+    if shown[3].visible ~= shown[4].visible or shown[3].hudOffsetX ~= shown[4].hudOffsetX then
+      together = false
+    end
+    if timeline:settled() then
+      break
+    end
+  end
+  Assert.isTrue(timeline:settled(), "the recalls and the box slide drain")
+  Assert.isTrue(bothBalls, "each recalled enemy opens its own ball")
+  Assert.isTrue(together, "both enemies recall and their boxes slide on the same ticks")
+  local shown = shownFoes()
+  Assert.isFalse(shown[3].visible or shown[4].visible, "both conscious enemies were recalled")
+  Assert.isFalse(shown[3].hudVisible or shown[4].hudVisible, "both enemy boxes slid out")
 end
 
 -- Wild battles send the lead out with no trainer on screen: the ball
@@ -3901,7 +4054,7 @@ function T.recall_wires_mode5_generic_burst_through_its_production_route()
   local seenCells = {}
   do
     local presentation = timeline:openingPresentation()
-    local actor = type(presentation) == "table" and presentation.ballThrow or nil
+    local actor = type(presentation) == "table" and recallBallOf(presentation, 1) or nil
     Assert.isTrue(type(actor) == "table" and actor.visible == true, "the recall stages its in-place ball actor")
     Assert.equal(actor.selector, "ball:POKE_BALL", "the recall actor rides the recalled ball")
     seenCells[#seenCells + 1] = actor.drawableKey
@@ -3916,7 +4069,7 @@ function T.recall_wires_mode5_generic_burst_through_its_production_route()
       return true
     end)
     local presentation = timeline:openingPresentation()
-    local actor = type(presentation) == "table" and presentation.ballThrow or nil
+    local actor = type(presentation) == "table" and recallBallOf(presentation, 1) or nil
     if type(actor) == "table" and actor.visible == true then
       seenCells[#seenCells + 1] = actor.drawableKey
     end
@@ -3945,7 +4098,7 @@ function T.recall_wires_mode5_generic_burst_through_its_production_route()
   Assert.isTrue(timeline:settled(), "the recall drains through its burst join before the send-out")
   do
     local presentation = timeline:openingPresentation()
-    local actor = type(presentation) == "table" and presentation.ballThrow or nil
+    local actor = type(presentation) == "table" and recallBallOf(presentation, 1) or nil
     Assert.isTrue(actor == nil or actor.visible ~= true, "the recall actor retires before the incoming scene")
   end
 end
@@ -4049,14 +4202,14 @@ function T.recall_forces_native_frame_holds_across_create_and_second_hold()
       return true
     end)
     timeline:takeBallParticleStarts()
-    if timeline._recallOpen ~= nil then
+    if timeline._recallOpens[1] ~= nil then
       break
     end
     if timeline:settled() then
       break
     end
   end
-  Assert.notNil(timeline._recallOpen, "the recall stages its in-place occurrence")
+  Assert.notNil(timeline._recallOpens[1], "the recall stages its in-place occurrence")
   local cellsByTick = {}
   local burstTicks = {}
   for _ = 1, 60 do
@@ -4065,16 +4218,16 @@ function T.recall_forces_native_frame_holds_across_create_and_second_hold()
     end)
     for _, start in ipairs(timeline:takeBallParticleStarts()) do
       if type(start) == "table" and start.effect == "generic-burst" then
-        local recall = timeline._recallOpen
+        local recall = timeline._recallOpens[1]
         burstTicks[#burstTicks + 1] = recall ~= nil and recall.tick or -1
       end
     end
-    local recall = timeline._recallOpen
+    local recall = timeline._recallOpens[1]
     if recall == nil then
       break
     end
     local presentation = timeline:openingPresentation()
-    local actor = type(presentation) == "table" and presentation.ballThrow or nil
+    local actor = type(presentation) == "table" and recallBallOf(presentation, 1) or nil
     if type(actor) == "table" and actor.visible == true then
       cellsByTick[recall.tick] = actor.drawableKey
     end
@@ -4424,7 +4577,7 @@ function T.mid_battle_send_out_flashes_the_ball_white_through_the_arc()
       end
       advance(timeline, TICK)
       timeline:takeBallParticleStarts()
-      local ball = timeline:openingPresentation().ballThrow
+      local ball = recallBallOf(timeline:openingPresentation(), 1)
       if type(ball) == "table" and ball.visible == true then
         sawRecall = true
       end
@@ -4576,7 +4729,7 @@ function T.mid_battle_foe_send_out_shows_the_source_open_cell_and_flash()
       end
       advance(timeline, TICK)
       timeline:takeBallParticleStarts()
-      local ball = timeline:openingPresentation().ballThrow
+      local ball = recallBallOf(timeline:openingPresentation(), 3)
       if type(ball) == "table" and ball.visible == true then
         sawRecall = true
       end

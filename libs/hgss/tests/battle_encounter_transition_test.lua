@@ -4,8 +4,10 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 
 local T = {}
 
-local function fixture()
+---@param messages string[]? message keys the selected route prints
+local function fixture(messages)
   local event = nil
+  local launched = nil
   local steps = 0
   local disposed = 0
   local cacheFs = {
@@ -19,6 +21,7 @@ local function fixture()
         ["trainer/red"] = {
           role = "red-trainer-transition",
           resources = { "transition/red/character" },
+          messages = messages,
         },
       },
       selection = {
@@ -47,6 +50,17 @@ local function fixture()
     resources = {
       ["transition/red/character"] = { path = "battle/transitions/red-character.lua" },
     },
+    messages = {
+      entries = {
+        ["transition/trainer-name"] = { tokens = { { kind = "substitution" }, { kind = "eos" } } },
+        ["transition/trainer-name/20"] = {
+          tokens = { { kind = "glyph", text = "FALK" }, { kind = "glyph", text = "NER" }, { kind = "eos" } },
+        },
+      },
+      routes = {
+        ["transition/rival-name"] = { template = "transition/trainer-name", inputs = { "rivalName" } },
+      },
+    },
   }
   local transition = BattleEncounterTransition.new({
     loadManifest = function()
@@ -64,6 +78,7 @@ local function fixture()
       end,
     },
     effectFactory = function(route, resources, launchContext)
+      launched = launchContext
       Assert.equal(route.role, "red-trainer-transition", "selected source route reaches its effect")
       Assert.equal(
         resources["transition/red/character"].path,
@@ -91,8 +106,35 @@ local function fixture()
     end,
   })
   return transition, function()
-    return event, steps, disposed
+    return event, steps, disposed, launched
   end
+end
+
+function T.route_messages_expand_to_launch_text_before_the_effect_starts()
+  local context = {
+    kind = "trainer",
+    trainerClass = "RIVAL",
+    doubleBattle = false,
+    specialBattle = false,
+    alternateTransition = false,
+    playerGender = "male",
+    rivalName = "SILVER",
+  }
+  local transition, state = fixture({ "transition/rival-name", "transition/trainer-name/20" })
+  Assert.equal(transition:prepare(context), "ready", "the route prepares with its messages")
+  transition:start()
+  local _, _, _, launched = state()
+  Assert.deepEqual(launched.messageText, {
+    ["transition/rival-name"] = "SILVER",
+    ["transition/trainer-name/20"] = "FALKNER",
+  }, "staged entries print whole and routes substitute their context inputs")
+  Assert.isNil(context.messageText, "the caller's context stays untouched")
+  transition:dispose()
+
+  local missing = fixture({ "transition/rival-name" })
+  context.rivalName = nil
+  Assert.equal(pcall(missing.prepare, missing, context), false, "a route without its input fails preparation")
+  Assert.equal(missing:status().phase, "failed", "the missing input is an observable preparation failure")
 end
 
 function T.selected_route_starts_music_at_effect_initialization_and_waits_for_native_done()

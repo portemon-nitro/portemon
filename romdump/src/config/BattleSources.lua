@@ -584,6 +584,14 @@ BattleSources.trainerFieldMessages = {
   messageBank = 728,
 }
 
+-- Native trainer display names, src/message_format.c::BufferTrainerName:
+-- msgdata bank 729 message trainerIndex holds the name as one packed
+-- TRNAME substitution.
+BattleSources.trainerNames = {
+  messageArchive = "NARC_msgdata_msg",
+  messageBank = 729,
+}
+
 -- src/field_bgm.c::FieldBGM_GetEyesMeetForTrainer and its
 -- sTrainerEncounterMusicParam table: the trainer class selects the eyes-meet
 -- sequence for the Johto and Kanto region variants, and a class outside the

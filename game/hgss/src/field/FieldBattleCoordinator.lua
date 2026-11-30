@@ -1098,6 +1098,13 @@ function FieldBattleCoordinator:_captureTransitionContext(request, environment)
       context.trainerClass = "SOURCE_UNKNOWN_TRAINER"
     end
     context.doubleBattle = context.doubleBattle or template.doubleBattle == true
+    -- The rival intro buffers the saved rival name; a staged-launch
+    -- override wins, as for the battle itself.
+    local rivalName = payload.rivalName
+    if type(rivalName) ~= "string" or rivalName == "" then
+      rivalName = fieldRuntime(self).playerData.profile.rivalName
+    end
+    context.rivalName = rivalName
   elseif request.kind == "wild" then
     local mon = payload.mon
     local species = payload.species

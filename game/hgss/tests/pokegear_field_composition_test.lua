@@ -157,7 +157,7 @@ local function composeGear(friends, latch)
         mapSymbol = "MAP_NEW_BARK",
         mapId = 60,
         mapSectionNativeId = 60,
-        fieldData = { transitionEnvironment = "outdoors" },
+        fieldData = { transitionEnvironment = "outdoors", worldMap = { mainMatrix = true, x = 0, y = 0 } },
       },
     },
     eventState = {
@@ -372,7 +372,7 @@ function T.tests.composed_map_tab_samples_live_roamers_without_moving_them()
       mapSymbol = "MAP_NEW_BARK",
       mapId = 60,
       mapSectionNativeId = 60,
-      fieldData = { transitionEnvironment = "outdoors" },
+      fieldData = { transitionEnvironment = "outdoors", worldMap = { mainMatrix = true, x = 0, y = 0 } },
     },
   }
   runtime.player = { fieldX = 695, fieldZ = 397 }
@@ -1031,16 +1031,19 @@ function T.tests.composition_rejects_the_unresolved_greeting_sentinel()
   Assert.isFalse(ok, "the unresolved sentinel is never installed silently")
 end
 
+-- The live owners channel selection reads: the current map with its
+-- header region and the world event store answering the given flags.
 ---@param mapSymbol string
----@param setFlags integer[] field flag identities read as set
----@return table runtime double behind channel selection
-local function radioRuntime(mapSymbol, setFlags)
+---@param region string the map header's native region
+---@param setFlags integer[]
+---@return table
+local function radioRuntime(mapSymbol, region, setFlags)
   local set = {}
   for _, id in ipairs(setFlags) do
     set[id] = true
   end
   return {
-    session = { currentMap = { mapSymbol = mapSymbol } },
+    session = { currentMap = { mapSymbol = mapSymbol, fieldData = { region = region } } },
     scripts = {
       worldState = {
         isFlagSet = function(_, id)
@@ -1051,13 +1054,9 @@ local function radioRuntime(mapSymbol, setFlags)
   }
 end
 
----@return table catalog double with region-carrying compiled locations and source-order reception sets
-local function regionCatalog()
+---@return table catalog double with source-order reception sets
+local function receptionCatalog()
   return {
-    locations = {
-      { key = "test.place.pallet", fieldMap = "MAP_PALLET", region = "kanto" },
-      { key = "test.place.violet", fieldMap = "MAP_VIOLET", region = "johto" },
-    },
     reception = {
       alph = { "MAP_RUINS_OF_ALPH_UNDERGROUND_HALL" },
       mahogany = { "MAP_MAHOGANY" },
@@ -1066,87 +1065,90 @@ local function regionCatalog()
   }
 end
 
-function T.tests.radio_facts_resolve_region_and_story_flags_from_compiled_data()
+-- Source Radio_GetAvailableChannels reads the region from the current map
+-- header (MapHeader_GetRegionNo), so every field map resolves its region,
+-- not only the maps the region-map catalog names.
+function T.tests.radio_facts_resolve_region_and_story_flags_from_the_map_header()
   local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
   local flagsByName = FieldScriptSymbols.flagsByName
-  local runtime = radioRuntime("MAP_PALLET", { flagsByName.FLAG_RESTORED_POWER, flagsByName.FLAG_GOT_EXPN_CARD })
-  local facts = PokegearComposition.radioFacts(runtime, regionCatalog())
+  local runtime =
+    radioRuntime("MAP_PALLET", "KANTO", { flagsByName.FLAG_RESTORED_POWER, flagsByName.FLAG_GOT_EXPN_CARD })
+  local facts = PokegearComposition.radioFacts(runtime, receptionCatalog())
   Assert.equal(facts.map.key, "MAP_PALLET", "channel selection names its live map")
-  Assert.equal(facts.map.region, "kanto", "the region resolves through the compiled location table")
+  Assert.equal(facts.map.region, "kanto", "the region resolves through the map header")
   Assert.isTrue(facts.flags.powerRestored, "restored power reads its field flag")
   Assert.isTrue(facts.flags.kantoExpansion, "the expansion card reads its field flag")
   Assert.isFalse(facts.flags.hideoutCleared, "an unset hideout flag reads clear")
   Assert.isFalse(facts.flags.rocketTakeover, "an unset takeover flag reads clear")
   local cleared = PokegearComposition.radioFacts(
-    radioRuntime("MAP_VIOLET", {
+    radioRuntime("MAP_VIOLET_POKECENTER_1F", "JOHTO", {
       flagsByName.FLAG_ROCKET_HIDEOUT_CLEARED,
       flagsByName.FLAG_ROCKET_TAKEOVER_ACTIVE,
     }),
-    regionCatalog()
+    receptionCatalog()
   )
-  Assert.equal(cleared.map.region, "johto", "the second map resolves its own region")
+  Assert.equal(cleared.map.region, "johto", "an interior resolves its own header region")
   Assert.isFalse(cleared.flags.powerRestored, "an unset power flag reads clear")
   Assert.isTrue(cleared.flags.hideoutCleared, "the cleared hideout reads its field flag")
   Assert.isTrue(cleared.flags.rocketTakeover, "the active takeover reads its field flag")
+  local route = PokegearComposition.radioFacts(radioRuntime("MAP_ROUTE_28", "KANTO", {}), receptionCatalog())
+  Assert.equal(route.map.region, "kanto", "a Kanto route outside the region-map catalog still reads Kanto")
 end
 
-function T.tests.map_init_covers_field_maps_without_compiled_locations()
+-- Source FieldSystem_InitPokegearArgs: main-matrix maps place the player by
+-- live coordinates over thirty-two, other maps by their header world-map
+-- cell, and maps whose header cell is zero by the special-spawn warp. No
+-- compiled location record is needed for any map.
+function T.tests.map_init_places_the_player_by_the_source_coordinate_roles()
   local PhoneWorldContext = require("game.hgss.src.pokegear.PhoneWorldContext")
   local friends = companion()
-  local world = PhoneWorldContext.new({ state = friends.state, runtime = {} })
-  local context = world:mapInit({
-    mapSymbol = "MAP_UNMAPPED",
-    playerX = 12 * 32 + 8,
-    playerZ = 8 * 32 + 8,
-    isOutdoor = true,
-    playerGender = "male",
-  }, friends.catalog)
-  Assert.equal(context.fieldMap, "MAP_UNMAPPED", "the fallback names the live field map")
-  Assert.equal(context.matrixX, 12 * 32 + 8, "the fallback keeps the live outdoor position")
-  Assert.equal(context.region, "johto", "the fallback region follows the player cell")
-  Assert.equal(context.unlockLevel, 0, "the fallback carries the saved progression tier")
-  Assert.equal(context.playerGender, "male", "the fallback carries the live gender")
-end
-
-function T.tests.map_init_holds_the_last_exterior_on_unmapped_indoor_maps()
-  local PhoneWorldContext = require("game.hgss.src.pokegear.PhoneWorldContext")
-  local friends = companion()
+  local spawn = nil
   local world = PhoneWorldContext.new({
     state = friends.state,
-    runtime = { worldSwapCoordinator = { pokegearLastExterior = { x = 12, y = 8 } } },
+    runtime = {
+      fieldTravel = {
+        specialSpawn = function()
+          return spawn
+        end,
+      },
+    },
   })
-  local context = world:mapInit({
-    mapSymbol = "MAP_UNMAPPED_INTERIOR",
-    playerX = 3,
-    playerZ = 4,
-    isOutdoor = false,
-    playerGender = "female",
-  }, friends.catalog)
-  Assert.equal(context.explicitX, 0, "the indoor fallback carries zero headers")
-  Assert.deepEqual(context.lastExterior, { x = 12, y = 8 }, "the indoor fallback holds the last exterior")
-  Assert.equal(context.region, "johto", "the indoor fallback region follows the exterior cell")
-  Assert.equal(context.playerGender, "female", "the indoor fallback carries the live gender")
-end
-
-function T.tests.radio_facts_refuse_maps_without_compiled_coverage()
-  local ok, err = pcall(PokegearComposition.radioFacts, radioRuntime("MAP_UNCOMPILED", {}), regionCatalog())
-  Assert.isFalse(ok, "a map without compiled coverage never defaults to Johto")
+  local function cell(worldMap)
+    local context = world:mapInit({
+      mapSymbol = "MAP_ANY",
+      playerX = 12 * 32 + 8,
+      playerZ = 8 * 32 + 31,
+      worldMap = worldMap,
+      playerGender = "female",
+    })
+    Assert.equal(context.fieldMap, "MAP_ANY", "the context names the live field map")
+    Assert.equal(context.unlockLevel, 0, "the context carries the saved progression tier")
+    Assert.equal(context.playerGender, "female", "the context carries the live gender")
+    return { context.cellX, context.cellY }
+  end
+  Assert.deepEqual(cell({ mainMatrix = true, x = 0, y = 0 }), { 12, 8 }, "main-matrix maps divide live coordinates")
+  Assert.deepEqual(cell({ mainMatrix = false, x = 21, y = 12 }), { 21, 12 }, "interiors use their header cell")
+  spawn = { map = "MAP_ROUTE_29", fieldX = 20 * 32 + 5, fieldZ = 12 * 32 + 1, warpId = -1, direction = "south" }
+  Assert.deepEqual(cell({ mainMatrix = false, x = 0, y = 0 }), { 20, 12 }, "zero headers use the special spawn")
+  spawn = nil
+  local ok, err = pcall(cell, { mainMatrix = false, x = 0, y = 0 })
+  Assert.isFalse(ok, "a zero header without a special spawn proves no cell")
   Assert.equal(err.code, "FEATURE_UNAVAILABLE", "the refusal carries its attribution")
-  Assert.notNil(tostring(err.message):find("MAP_UNCOMPILED", 1, true), "the refusal names its map")
 end
 
-function T.tests.radio_facts_resolve_reception_sets_without_a_location_record()
+function T.tests.radio_facts_resolve_reception_sets()
   local RadioReception = require("game.hgss.src.pokegear.RadioReception")
-  local forbidden = PokegearComposition.radioFacts(radioRuntime("MAP_UNION", {}), regionCatalog())
+  local forbidden = PokegearComposition.radioFacts(radioRuntime("MAP_UNION", "JOHTO", {}), receptionCatalog())
   Assert.equal(forbidden.map.key, "MAP_UNION", "the forbidden map names itself")
   Assert.isFalse(forbidden.map.allowsRadio, "the forbidden set closes the radio permission")
   Assert.equal(RadioReception.forContext(forbidden.map, forbidden.flags), "none", "a forbidden map tunes nothing")
-  local alph = PokegearComposition.radioFacts(radioRuntime("MAP_RUINS_OF_ALPH_UNDERGROUND_HALL", {}), regionCatalog())
-  Assert.isTrue(alph.map.allowsRadio, "a region-less special map keeps its permission")
+  local alph = PokegearComposition.radioFacts(radioRuntime("MAP_RUINS_OF_ALPH_UNDERGROUND_HALL", "JOHTO", {}),
+    receptionCatalog())
+  Assert.isTrue(alph.map.allowsRadio, "a special map keeps its permission")
   Assert.isTrue(alph.map.alph, "the Alph set marks its member")
   Assert.isFalse(alph.map.mahogany, "the Alph member is not a Mahogany member")
   Assert.equal(RadioReception.forContext(alph.map, alph.flags), "alph", "an Alph map tunes its own table")
-  local mahogany = PokegearComposition.radioFacts(radioRuntime("MAP_MAHOGANY", {}), regionCatalog())
+  local mahogany = PokegearComposition.radioFacts(radioRuntime("MAP_MAHOGANY", "JOHTO", {}), receptionCatalog())
   Assert.isTrue(mahogany.map.mahogany, "the Mahogany set marks its member")
   Assert.isFalse(mahogany.map.alph, "the Mahogany member is not an Alph member")
   Assert.equal(
@@ -1191,7 +1193,7 @@ local function openComposedFly(markerImpl)
       currentMap = {
         mapSymbol = "MAP_A",
         mapSectionNativeId = 10,
-        fieldData = { transitionEnvironment = "outdoors" },
+        fieldData = { transitionEnvironment = "outdoors", worldMap = { mainMatrix = true, x = 0, y = 0 } },
       },
     },
     eventState = {
@@ -1334,7 +1336,8 @@ function T.tests.radio_facts_reach_every_reception_table_in_production_resolutio
   local RadioReception = require("game.hgss.src.pokegear.RadioReception")
   local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
   local flagsByName = FieldScriptSymbols.flagsByName
-  local catalog = regionCatalog()
+  local catalog = receptionCatalog()
+  local regions = { MAP_PALLET = "KANTO" }
   local cases = {
     { map = "MAP_UNION", flags = {}, key = "none", why = "a forbidden map tunes nothing" },
     {
@@ -1372,7 +1375,7 @@ function T.tests.radio_facts_reach_every_reception_table_in_production_resolutio
   }
   local seen = {}
   for _, case in ipairs(cases) do
-    local facts = PokegearComposition.radioFacts(radioRuntime(case.map, case.flags), catalog)
+    local facts = PokegearComposition.radioFacts(radioRuntime(case.map, regions[case.map] or "JOHTO", case.flags), catalog)
     Assert.equal(RadioReception.forContext(facts.map, facts.flags), case.key, case.why .. " (" .. case.map .. ")")
     seen[case.key] = true
   end

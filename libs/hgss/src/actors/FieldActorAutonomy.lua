@@ -142,6 +142,28 @@ function FieldActorAutonomy:detach(actorId)
   self.states[actorId] = nil
 end
 
+-- Moves the named actors' states out of the registry so a replacement view
+-- of the same map can attach the same identities; reinstate returns them.
+---@param actorIds string[]
+---@return table<string, table<string, unknown>> the suspended states
+function FieldActorAutonomy:suspend(actorIds)
+  local suspended = {}
+  for _, actorId in ipairs(actorIds) do
+    suspended[actorId] = self.states[actorId]
+    self.states[actorId] = nil
+  end
+  return suspended
+end
+
+-- Returns suspended states to the registry after their replacement failed.
+---@param suspended table<string, table<string, unknown>>
+function FieldActorAutonomy:reinstate(suspended)
+  for actorId, state in pairs(suspended) do
+    assert(self.states[actorId] == nil, "field actor autonomy is already attached: " .. actorId)
+    self.states[actorId] = state
+  end
+end
+
 ---@param actorId string
 ---@param movementType string
 ---@param defer boolean?

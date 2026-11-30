@@ -41,9 +41,11 @@ local function gymFixture()
   for key, value in pairs(spriteResource("star")) do
     resources[key] = value
   end
-  resources["bg-palette"] = { colors = {} }
-  resources["bg-character"] = { tiles = "" }
-  resources["bg-map"] = { tiles = {} }
+  resources["bg-palette"] = { colors = { { r = 0, g = 0, b = 0 } } }
+  resources["bg-character"] = { depth = 3, tiles = string.rep("\0", 32) }
+  resources["name-palette"] =
+    { colors = { { r = 0, g = 0, b = 0 }, { r = 248, g = 248, b = 248 }, { r = 0, g = 0, b = 0 } } }
+  resources["bg-map"] = { width = 8, height = 8, entries = { { tile = 0, palette = 0, flipH = false, flipV = false } } }
   local route = {
     key = "trainer/falkner",
     role = "trainer-transition",
@@ -53,6 +55,7 @@ local function gymFixture()
       record = spriteGroup("leader"),
       fixedSprite = spriteGroup("star"),
       background = { palette = "bg-palette", character = "bg-character", map = "bg-map" },
+      nameWindow = { palette = "name-palette" },
     },
   }
   return route, resources
@@ -60,7 +63,13 @@ end
 
 function T.factory_routes_gym_trainer_callbacks_through_the_native_intro_task()
   local route, resources = gymFixture()
-  local effect = TransitionFamilyFactory.new(route, resources, love.graphics, {}, { playerGender = "male" })
+  local effect = TransitionFamilyFactory.new(
+    route,
+    resources,
+    love.graphics,
+    {},
+    { playerGender = "male", messageText = { ["transition/trainer-name"] = "FALKNER" } }
+  )
   effect:start()
   Assert.equal(effect:stepSourceTick(), false, "native state zero initializes the gym runner")
   Assert.equal(effect:frame().sourcePhase, 1, "factory-built gym runner enters its flash-start state")
@@ -87,6 +96,8 @@ function T.factory_routes_elite_callbacks_with_the_captured_trainer_gender()
     resources[prefix] = spriteGroup(group)
   end
   resources["particle-intro"], resources["particle-followup"] = TransitionParticlesFixture.pair()
+  resources["name-palette"] =
+    { colors = { { r = 0, g = 0, b = 0 }, { r = 248, g = 248, b = 248 }, { r = 0, g = 0, b = 0 } } }
   local route = {
     key = "trainer/lance",
     role = "trainer-intro",
@@ -98,9 +109,16 @@ function T.factory_routes_elite_callbacks_with_the_captured_trainer_gender()
       nameplate = resources.nameplate,
       fixedSprite = resources.star,
       particles = { intro = "particle-intro", followup = "particle-followup" },
+      nameWindow = { palette = "name-palette" },
     },
   }
-  local effect = TransitionFamilyFactory.new(route, resources, love.graphics, {}, { playerGender = "female" })
+  local effect = TransitionFamilyFactory.new(
+    route,
+    resources,
+    love.graphics,
+    {},
+    { playerGender = "female", messageText = { ["transition/trainer-name"] = "LANCE" } }
+  )
   effect:start()
   effect:stepSourceTick()
   effect:stepSourceTick()

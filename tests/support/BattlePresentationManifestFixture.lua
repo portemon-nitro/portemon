@@ -1732,10 +1732,29 @@ local function fullManifest()
         ["battle/narration/wild-appeared-doubles"] = messageRecord({ "A wild ", false, " and\n", false, " appeared!" }),
         ["battle/narration/trainer-challenged"] = messageRecord({ false, " ", false, " wants to battle!" }),
         ["battle/narration/trainer-victory"] = messageRecord({ "Player defeated ", false, " ", false, "!" }),
+        ["battle/narration/trainer-pair-victory"] = messageRecord({
+          "Player beat ",
+          false,
+          " ",
+          false,
+          " and ",
+          false,
+          " ",
+          false,
+          "!",
+        }),
         ["battle/narration/won-money"] = messageRecord({ false, " got $", false, " for winning!" }),
-        ["battle/trainer-speech/trainer-speech:684c5ef81ff6b4b3f804415f786cf50f7d6ccca1"] = messageRecord({}),
-        ["battle/trainer-speech/trainer-speech:596c78eb41b3a00c1ffb497f476cfa0a92d5ef7e"] = messageRecord({
+        ["battle/trainer-speech/trainer-speech:684c5ef81ff6b4b3f804415f786cf50f7d6ccca1/1"] = messageRecord({
+          "Partner reacts to defeat.",
+        }),
+        ["battle/trainer-speech/trainer-speech:684c5ef81ff6b4b3f804415f786cf50f7d6ccca1/20"] = messageRecord({
+          "Trainer gloats.",
+        }),
+        ["battle/trainer-speech/trainer-speech:596c78eb41b3a00c1ffb497f476cfa0a92d5ef7e/1"] = messageRecord({
           "Trainer reacts to defeat.",
+        }),
+        ["battle/trainer-speech/trainer-speech:596c78eb41b3a00c1ffb497f476cfa0a92d5ef7e/15"] = messageRecord({
+          "Trainer is down to one.",
         }),
         ["battle/narration/trainer-sent-out"] = messageRecord({ false, " ", false, " sent out ", false, "!" }),
         ["battle/narration/trainer-sent-out-doubles"] = messageRecord({

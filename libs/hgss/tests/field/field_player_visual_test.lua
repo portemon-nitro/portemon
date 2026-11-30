@@ -557,21 +557,47 @@ function T.sixteen_continuous_ticks_traverse_the_entire_rom_range()
   Assert.equal(framesAtTick[16], 1, "the cycle wraps to its first frame")
 end
 
-function T.the_first_genuinely_idle_tick_resets_the_phase()
+-- Retail BillboardMotion_Stand aligns the sequence frame down to a multiple
+-- of eight instead of restarting it, so a step taken after a stop resumes the
+-- gait with the other stride rather than replaying the first half-cycle.
+function T.stopping_holds_the_aligned_phase_so_the_next_step_alternates_strides()
   local subject = movingPlayer()
   local presentation = visual(subject)
+  local def = FieldActorFixture.visual(0, { frameCount = 8 })
+  for _, direction in pairs(def.directions) do
+    direction.walk = {
+      frames = {
+        { frameIndex = 1, ticks = 4 },
+        { frameIndex = 2, ticks = 4 },
+        { frameIndex = 3, ticks = 4 },
+        { frameIndex = 4, ticks = 4 },
+      },
+      loop = true,
+      durationTicks = 16,
+      sourceRange = { startFrame = 0, endFrame = 15, endMode = 0 },
+    }
+  end
   for _ = 1, 8 do
     walkTick(subject, presentation, "east")
   end
   Assert.equal(presentation.poseTick, 8)
-  Assert.equal(presentation.pose, "walk")
 
-  local walkingAtTickStart = subject.motion == "walking"
-  Assert.isFalse(walkingAtTickStart, "the player settled on the commit tick")
-  subject:updateFixed({})
-  presentation:updateFixed(walkingAtTickStart)
+  for _ = 1, 3 do
+    local walkingAtTickStart = subject.motion == "walking"
+    subject:updateFixed({})
+    presentation:updateFixed(walkingAtTickStart)
+  end
   Assert.equal(presentation.pose, "idle")
-  Assert.equal(presentation.poseTick, 0, "only a genuinely idle tick resets the clock")
+  Assert.equal(presentation.poseTick, 8, "standing holds the half-cycle boundary the step reached")
+
+  local frames = {}
+  for tick = 1, 8 do
+    walkTick(subject, presentation, "east")
+    frames[tick] = FieldActorPose.frameIndex(def, "east", "walk", presentation.poseTick)
+  end
+  Assert.equal(subject.fieldX, 2, "the second step committed")
+  Assert.equal(frames[4], 4, "the step after a stop shows the other stride")
+  Assert.equal(presentation.poseTick, 16)
 end
 
 function T.changing_facing_during_continuous_movement_resets_the_phase()

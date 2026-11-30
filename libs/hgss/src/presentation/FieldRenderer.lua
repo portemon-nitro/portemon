@@ -29,10 +29,14 @@ end
 
 ---@alias FieldRenderer.CaptureLayers { world: GxRenderer.Canvas, objects: GxRenderer.Canvas?, objectCoverage: GxRenderer.Canvas? }
 
+---@alias FieldRenderer.TextInk { r: number, g: number, b: number, a: number? }
+
+---@alias FieldRenderer.TextPalette { foreground: FieldRenderer.TextInk, shadow: FieldRenderer.TextInk, background: FieldRenderer.TextInk }
+
 ---@class FieldRenderer.TransitionFrame
 ---@field blendAlpha number?
----@field wipe { rows: integer[][][] }?
----@field sprites {visible: boolean, imageHandle: unknown?, position: {x: number, y: number}, affine: {translateX: number, translateY: number, scaleX: number, scaleY: number, rotation: number}, matrix: number[]?, image: {origin: {x: number, y: number}}, tint: {r: number, g: number, b: number}?, opacity: number?}[] | nil
+---@field wipe { rows: integer[][][], gatesBackgroundOnly: boolean? }? native scanline window; by default everything outside is black
+---@field sprites {visible: boolean, imageHandle: unknown?, position: {x: number, y: number}, affine: {translateX: number, translateY: number, scaleX: number, scaleY: number, rotation: number}, matrix: number[]?, image: {origin: {x: number, y: number}}, tint: {r: number, g: number, b: number}?, opacity: number?, paletteBlend: integer?}[] | nil
 ---@field affineValue number?
 ---@field motionBlur FieldRenderer.MotionBlur?
 ---@field requiresCurrentFieldLayers boolean? true when the source task consumes fresh world/object planes per tick
@@ -41,6 +45,9 @@ end
 ---@field brightness number|table<string, unknown>? source engine master-brightness value or an opaque native task record
 ---@field scanlineOffsets integer[]? source HBlank BG0 horizontal offsets, one per native scanline
 ---@field particleSystem { draw: FieldRenderer.TransitionParticles? }? source particle mode state
+---@field background { visible: boolean, imageHandle: love.Image?, scrollX: integer }? wrapping source text BG drawn above the field
+---@field blend { brightness: integer? }? source BG0/backdrop brightness blend, -16..16
+---@field window { visible: boolean?, x: integer, y: integer, scrollX: integer?, text: string?, palette: FieldRenderer.TextPalette? }? source BG2 text window in tiles
 ---@class FieldRenderer.TransitionParticles the 3D particle layer of a source task
 ---@field simulation SplParticleSimulation live emitters and particles
 ---@field textures table<integer, love.Image> repeat-wrapped drawable by source texture id
@@ -288,14 +295,14 @@ end
 -- scaled from the native 256x192 screen to the destination viewport.
 ---@param graphics table<string, function> host graphics namespace
 ---@param particles FieldRenderer.TransitionParticles
----@param destination { x: number, y: number, width: number, height: number }
-local function drawTransitionParticles(graphics, particles, destination)
+---@param native { x: number, y: number, scale: number } native screen placement
+local function drawTransitionParticles(graphics, particles, native)
   local function resolveTexture(_, particle, child)
     return assert(particles.textures[child ~= nil and child.texNo or particle.texNo], "particle texture is uploaded")
   end
   graphics.push()
-  graphics.translate(destination.x, destination.y)
-  graphics.scale(destination.width / NativeDisplay.WIDTH, destination.height / NativeDisplay.HEIGHT)
+  graphics.translate(native.x, native.y)
+  graphics.scale(native.scale, native.scale)
   SplParticleDraw.draw(graphics, particles.simulation, {
     centerX = NativeDisplay.WIDTH / 2,
     centerY = NativeDisplay.HEIGHT / 2,
@@ -307,7 +314,8 @@ end
 ---@param capture { world: GxRenderer.Canvas, objects: GxRenderer.Canvas? } launch-owned presentation-sized planes
 ---@param transitionFrame FieldRenderer.TransitionFrame source transition sprites and coefficients
 ---@param destination { x: number, y: number, width: number, height: number } live field viewport
-function FieldRenderer:drawTransition(capture, transitionFrame, destination)
+---@param text { drawTextWithPalette: fun(content: string, x: number, y: number, palette: FieldRenderer.TextPalette) }? field font services, required when the frame shows window text
+function FieldRenderer:drawTransition(capture, transitionFrame, destination, text)
   local graphics = assert(self._graphics, "transition field composition requires host graphics")
   assert(capture and capture.world, "transition composition requires its launch-owned world plane")
   local captureWidth = capture.world:getWidth()
@@ -330,10 +338,21 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
     "transition destination is a positive live viewport"
   )
   -- Native wipe rows, HBlank offsets, sprite anchors, and brightness stay
-  -- in 256x192 source units; physical field pixels blit through the
-  -- capture-to-destination transform.
-  local sourceScaleX = destination.width / NativeDisplay.WIDTH
-  local sourceScaleY = destination.height / NativeDisplay.HEIGHT
+  -- in 256x192 source units placed uniformly in the centre of the live
+  -- viewport; physical field pixels blit through the capture-to-destination
+  -- transform. Wipe spans touching a native edge extend to the viewport
+  -- edge so a wide viewport is covered the same way.
+  local nativeScale = math.min(destination.width / NativeDisplay.WIDTH, destination.height / NativeDisplay.HEIGHT)
+  local native = {
+    x = destination.x + (destination.width - NativeDisplay.WIDTH * nativeScale) / 2,
+    y = destination.y + (destination.height - NativeDisplay.HEIGHT * nativeScale) / 2,
+    scale = nativeScale,
+  }
+  local function nativeSpanX(left, right)
+    local x0 = left <= 0 and destination.x or native.x + left * nativeScale
+    local x1 = right >= NativeDisplay.WIDTH and destination.x + destination.width or native.x + right * nativeScale
+    return x0, x1 - x0
+  end
   local captureScaleX = destination.width / captureWidth
   local captureScaleY = destination.height / captureHeight
   local blend = transitionFrame.blendAlpha and transitionFrame.blendAlpha / 16 or 1
@@ -352,20 +371,17 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
             local left, right = span[1], span[2]
             assert(left >= 0 and right <= NativeDisplay.WIDTH and right >= left, "source wipe span is native bounded")
             if right > left then
-              graphics.rectangle(
-                "fill",
-                destination.x + left * sourceScaleX,
-                destination.y + (y - 1) * sourceScaleY,
-                (right - left) * sourceScaleX,
-                sourceScaleY
-              )
+              local x, width = nativeSpanX(left, right)
+              graphics.rectangle("fill", x, native.y + (y - 1) * nativeScale, width, nativeScale)
             end
           end
         end
       end, "replace", 1, true)
-      graphics.setColor(0, 0, 0, 1)
-      graphics.rectangle("fill", destination.x, destination.y, destination.width, destination.height)
-      graphics.setStencilTest("equal", 1)
+      if not wipe.gatesBackgroundOnly then
+        graphics.setColor(0, 0, 0, 1)
+        graphics.rectangle("fill", destination.x, destination.y, destination.width, destination.height)
+        graphics.setStencilTest("equal", 1)
+      end
     end
     if transitionFrame.motionBlur ~= nil then
       local motionBlur = assert(transitionFrame.motionBlur, "encounter motion blur draws while attached")
@@ -415,7 +431,7 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
           local sourceX = wrappedOffset * sampleScaleX
           local firstWidth = imageWidth - sourceX
           local firstQuad = graphics.newQuad(sourceX, sourceY, firstWidth, groupHeight, imageWidth, imageHeight)
-          local destinationY = destination.y + (y - 1) * sourceScaleY
+          local destinationY = destination.y + (y - 1) * (destination.height / NativeDisplay.HEIGHT)
           graphics.draw(capture.world, firstQuad, destination.x, destinationY, 0, captureScaleX, captureScaleY)
           if sourceX > 0 then
             local secondQuad = graphics.newQuad(0, sourceY, sourceX, groupHeight, imageWidth, imageHeight)
@@ -439,9 +455,39 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
         graphics.draw(capture.objects, destination.x, destination.y, 0, captureScaleX, captureScaleY)
       end
     end
+    local blendBrightness = transitionFrame.blend and transitionFrame.blend.brightness
+    if blendBrightness ~= nil then
+      -- G2_SetBlendBrightness over the field BG0 and the backdrop.
+      assert(blendBrightness >= -16 and blendBrightness <= 16, "source blend brightness stays within -16..16")
+      local shade = blendBrightness < 0 and 0 or 1
+      graphics.setColor(shade, shade, shade, math.abs(blendBrightness) / 16)
+      graphics.rectangle("fill", destination.x, destination.y, destination.width, destination.height)
+    end
+    local background = transitionFrame.background
+    local bandImage = background ~= nil and background.visible and background.imageHandle or nil
+    if background ~= nil and bandImage ~= nil then
+      if wipe ~= nil then
+        graphics.setStencilTest("equal", 1)
+      end
+      -- Text BGs wrap on hardware: the band repeats at its native period
+      -- across the whole viewport.
+      local image = bandImage
+      local period = image:getWidth() * nativeScale
+      local originX = native.x - (background.scrollX % image:getWidth()) * nativeScale
+      local firstX = originX - math.ceil((originX - destination.x) / period) * period
+      graphics.setColor(1, 1, 1, blend)
+      local x = firstX
+      while x < destination.x + destination.width do
+        graphics.draw(image, x, native.y, 0, nativeScale, nativeScale)
+        x = x + period
+      end
+      if wipe ~= nil and wipe.gatesBackgroundOnly then
+        graphics.setStencilTest()
+      end
+    end
     local particles = transitionFrame.particleSystem and transitionFrame.particleSystem.draw
     if particles ~= nil and not particles.aboveSprites then
-      drawTransitionParticles(graphics, particles, destination)
+      drawTransitionParticles(graphics, particles, native)
     end
     for _, sprite in ipairs(transitionFrame.sprites or {}) do
       if sprite.visible then
@@ -461,27 +507,42 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination)
         end
         local tint = sprite.tint or { r = 1, g = 1, b = 1 }
         local opacity = sprite.opacity or 1
+        -- A palette blended toward black by n/16 scales every colour.
+        local shade = 1 - (sprite.paletteBlend or 0) / 16
         assert(tint.r >= 0 and tint.r <= 1, "transition sprite red tint stays within 0..1")
         assert(tint.g >= 0 and tint.g <= 1, "transition sprite green tint stays within 0..1")
         assert(tint.b >= 0 and tint.b <= 1, "transition sprite blue tint stays within 0..1")
         assert(opacity >= 0 and opacity <= 1, "transition sprite opacity stays within 0..1")
-        graphics.setColor(tint.r, tint.g, tint.b, blend * opacity)
+        graphics.setColor(tint.r * shade, tint.g * shade, tint.b * shade, blend * opacity)
         graphics.draw(
           sprite.imageHandle,
-          destination.x + x * sourceScaleX,
-          destination.y + y * sourceScaleY,
+          native.x + x * nativeScale,
+          native.y + y * nativeScale,
           rotation,
-          scaleSpriteX * sourceScaleX,
-          scaleSpriteY * sourceScaleY,
+          scaleSpriteX * nativeScale,
+          scaleSpriteY * nativeScale,
           -sprite.image.origin.x,
           -sprite.image.origin.y
         )
       end
     end
     if particles ~= nil and particles.aboveSprites then
-      drawTransitionParticles(graphics, particles, destination)
+      drawTransitionParticles(graphics, particles, native)
     end
-    if wipe ~= nil then
+    local window = transitionFrame.window
+    if window ~= nil and window.visible and window.text ~= nil then
+      assert(text ~= nil, "transition window text draws through the field font services")
+      -- A text BG wraps at 256 pixels; the window prints at its tile
+      -- origin shifted by the BG2 scroll.
+      graphics.push()
+      graphics.translate(native.x, native.y)
+      graphics.scale(nativeScale, nativeScale)
+      local x = (window.x * 8 - (window.scrollX or 0)) % NativeDisplay.WIDTH
+      text.drawTextWithPalette(window.text, x, window.y * 8, assert(window.palette, "window text names its colours"))
+      graphics.pop()
+      graphics.setShader()
+    end
+    if wipe ~= nil and not wipe.gatesBackgroundOnly then
       graphics.setStencilTest()
     end
     local screenBrightness = transitionFrame.screenBrightness

@@ -390,11 +390,14 @@ local function terminalPacket(launchId, packetId, word, events, trainerClass, mo
       {
         classKey = trainerClass,
         name = "JACK",
-        loseSpeechKey = "battle/trainer-speech/trainer-speech:596c78eb41b3a00c1ffb497f476cfa0a92d5ef7e",
+        speechKey = "battle/trainer-speech/trainer-speech:596c78eb41b3a00c1ffb497f476cfa0a92d5ef7e",
       },
     } or {},
   }
   local result = { word = word }
+  if trainerClass ~= nil then
+    result.trainerFormat = "single"
+  end
   if word == "loss" then
     result.moneyLost = money or 0
   elseif word == "win" and trainerClass ~= nil then
@@ -636,8 +639,20 @@ function T.trainer_win_uses_lose_speech_then_the_planned_prize()
   end
   Assert.equal(rig.screen._timeline:messageId(), defeatedId, "msg 839 holds for 15 source ticks")
   Assert.isFalse(rig.port.leave({}), "the trainer win cannot leave before its response")
+  local function foeSlide()
+    for _, slide in ipairs(rig.screen._timeline:openingPresentation().trainerSlides) do
+      if slide.role == "foe" then
+        return slide
+      end
+    end
+    error("the trainer opening keeps its enemy trainer slide")
+  end
+  Assert.isFalse(foeSlide().visible, "the defeated trainer is offscreen through msg 839")
   local speechId = waitForCompleteOutcomeMessage(rig, "Trainer reacts to defeat.", defeatedId)
   Assert.isTrue(speechId > defeatedId, "the source trainer loss speech follows msg 839")
+  local slide = foeSlide()
+  Assert.isTrue(slide.visible, "the defeated trainer slid back in for its lose speech")
+  Assert.equal(slide.x, 224, "the lose speech prints with the trainer at its slide-in target")
   for _ = 1, 58 do
     rig.screen:updateFixed(TICK)
   end
@@ -653,6 +668,188 @@ function T.trainer_win_uses_lose_speech_then_the_planned_prize()
   Assert.isFalse(rig.port.leave({}), "the prize wait is required")
   rig.screen:updateFixed(TICK)
   Assert.isTrue(rig.port.leave({}), "the settled trainer win returns without an acknowledgment")
+  Assert.isTrue(foeSlide().visible, "the trainer stays on screen through the payout")
+  rig.envelope:dispose()
+end
+
+-- subscript_0041_TrainerMessage behind the opening check: the opposing
+-- trainer's staged speech for the delivered TRMSG kind prints once the
+-- opening send-out finished, with the trainer slid back in beside its
+-- battler, and the trainer leaves again before the command input.
+function T.trainer_interjection_follows_the_opening_send_out()
+  local rig = openPresentedLaunch("trainer", "YOUNGSTER", "fastest")
+  local packet = terminalPacket(rig.host.launchId, 1, "win", nil, "YOUNGSTER", 0)
+  packet.result = nil
+  packet.after.foes[1].hp = 10
+  packet.trainerMessage = { kind = 15 }
+  rig.port.present(packet)
+  local seen = {} ---@type string[]
+  local slideAtSpeech = nil
+  for _ = 1, 3000 do
+    rig.screen:updateFixed(TICK)
+    Assert.isTrue(
+      rig.screen:status().mode ~= "failed",
+      "the screen never fails: " .. tostring(rig.screen:status().error)
+    )
+    local message = rig.screen:view().message
+    if type(message) == "string" and message ~= "" and seen[#seen] ~= message then
+      seen[#seen + 1] = message
+    end
+    if message == "Trainer is down to one." and slideAtSpeech == nil then
+      for _, slide in ipairs(rig.screen._timeline:openingPresentation().trainerSlides) do
+        if slide.role == "foe" then
+          slideAtSpeech = { x = slide.x, visible = slide.visible }
+        end
+      end
+    end
+    if rig.screen._timeline:messageActive() then
+      rig.screen._timeline:ack()
+    end
+    if rig.screen._timeline:settled() and slideAtSpeech ~= nil then
+      break
+    end
+  end
+  local speechIndex, sentOutIndex = nil, nil
+  for index, message in ipairs(seen) do
+    if message == "Trainer is down to one." then
+      speechIndex = speechIndex or index
+    elseif message:find("LEAD", 1, true) ~= nil then
+      sentOutIndex = sentOutIndex or index
+    end
+  end
+  Assert.notNil(speechIndex, "the trainer speaks its staged kind-15 speech: " .. table.concat(seen, " | "))
+  Assert.notNil(sentOutIndex, "the opening sends out the lead")
+  Assert.isTrue(sentOutIndex < speechIndex, "the speech follows the opening send-out")
+  Assert.deepEqual(slideAtSpeech, { x = 224, visible = true }, "the trainer stands beside its battler while speaking")
+  local opening = rig.screen._timeline:openingPresentation()
+  Assert.isFalse(opening.foeTrainerVisible, "the trainer slides back out before the command input")
+  rig.envelope:dispose()
+end
+
+---@param rig table live rig under test driving
+local function driveToOutcomeMode(rig)
+  for _ = 1, 1800 do
+    rig.screen:updateFixed(TICK)
+    if rig.screen:status().mode == "outcome" then
+      return
+    end
+  end
+  error("the presented screen never reached its outcome: " .. tostring(rig.screen:status().error), 0)
+end
+
+---@param rig table live rig under test driving
+---@param trainer integer one-based opposing trainer slide
+---@return table<string, unknown> the trainer's current public slide
+local function foeSlideOf(rig, trainer)
+  local seen = 0
+  for _, slide in ipairs(rig.screen._timeline:openingPresentation().trainerSlides) do
+    if slide.role == "foe" then
+      seen = seen + 1
+      if seen == trainer then
+        return slide
+      end
+    end
+  end
+  error("the trainer opening keeps enemy trainer slide " .. tostring(trainer))
+end
+
+-- subscript_0004_BattleWin _MULTI_BATTLE_WIN: msg 953 names both trainers,
+-- the first slides in and speaks over a 30-tick hold, slides out, and the
+-- second slides in and speaks over a 60-tick hold before the payout.
+function T.paired_trainer_win_slides_each_trainer_in_for_its_speech()
+  local rig = openPresentedLaunch("trainer", "YOUNGSTER", "fastest")
+  local packet = terminalPacket(rig.host.launchId, 1, "win", nil, "YOUNGSTER", 250)
+  local view = packet.after
+  view.foeTrainers[2] = {
+    classKey = "LEADER_FALKNER",
+    name = "FALKNER",
+    speechKey = "battle/trainer-speech/trainer-speech:684c5ef81ff6b4b3f804415f786cf50f7d6ccca1",
+  }
+  view.participants[2] = { participant = 3, side = 2, controller = "trainer:3" }
+  packet.result.trainerFormat = "tag"
+  rig.port.present(packet)
+  driveToOutcomeMode(rig)
+  local defeatedId = waitForCompleteOutcomeMessage(rig, "FALKNER!")
+  Assert.isTrue(rig.screen:view().message:find("JACK", 1, true) ~= nil, "msg 953 names the first trainer")
+  local firstId = waitForCompleteOutcomeMessage(rig, "Trainer reacts to defeat.", defeatedId)
+  Assert.deepEqual(
+    { foeSlideOf(rig, 1).visible, foeSlideOf(rig, 1).x, foeSlideOf(rig, 2).visible },
+    { true, 224, false },
+    "the first trainer speaks alone at its slide-in target"
+  )
+  for _ = 1, 28 do
+    rig.screen:updateFixed(TICK)
+  end
+  Assert.equal(rig.screen._timeline:messageId(), firstId, "the first lose speech holds for 30 source ticks")
+  local secondId = waitForCompleteOutcomeMessage(rig, "Partner reacts to defeat.", firstId)
+  Assert.deepEqual(
+    { foeSlideOf(rig, 1).visible, foeSlideOf(rig, 2).visible, foeSlideOf(rig, 2).x },
+    { false, true, 224 },
+    "the first trainer slid out before the second speaks"
+  )
+  for _ = 1, 58 do
+    rig.screen:updateFixed(TICK)
+  end
+  Assert.equal(rig.screen._timeline:messageId(), secondId, "the second lose speech holds for 60 source ticks")
+  waitForCompleteOutcomeMessage(rig, "for winning!", secondId)
+  rig.envelope:dispose()
+end
+
+-- subscript_0005_BattleLose: a trainer carrying TRMSG_WIN recalls its
+-- conscious battler, slides the enemy health bar out, and slides in to
+-- speak over a 30-tick hold before the payout.
+function T.trainer_loss_recalls_the_enemy_and_plays_the_win_speech()
+  local rig = openPresentedLaunch("trainer", "YOUNGSTER", "fastest")
+  local packet = terminalPacket(rig.host.launchId, 1, "loss", nil, "YOUNGSTER", 250)
+  packet.after.foes[1].hp = 10
+  packet.after.foeTrainers[1].speechKey =
+    "battle/trainer-speech/trainer-speech:684c5ef81ff6b4b3f804415f786cf50f7d6ccca1"
+  rig.port.present(packet)
+  driveToOutcomeMode(rig)
+  local firstId = waitForCompleteOutcomeMessage(rig, "usable Pokémon!")
+  local speechId = waitForCompleteOutcomeMessage(rig, "Trainer gloats.", firstId)
+  local foe = nil
+  for _, shown in ipairs(rig.screen._timeline:battlers()) do
+    if shown.combatant == 2 then
+      foe = shown
+    end
+  end
+  foe = assert(foe, "the enemy battler stays displayed")
+  Assert.isFalse(foe.visible, "the conscious enemy battler was recalled")
+  Assert.isFalse(foe.hudVisible, "the enemy health bar slid out")
+  Assert.deepEqual({ foeSlideOf(rig, 1).visible, foeSlideOf(rig, 1).x }, { true, 224 }, "the trainer slid in")
+  for _ = 1, 28 do
+    rig.screen:updateFixed(TICK)
+  end
+  Assert.equal(rig.screen._timeline:messageId(), speechId, "the win speech holds for 30 source ticks")
+  waitForCompleteOutcomeMessage(rig, "to the winner.", speechId)
+  rig.envelope:dispose()
+end
+
+-- GetTrainerMessageByIdPair empties the buffer for a missing pair: the
+-- slid-in trainer prints a blank page and still holds the 60-tick wait.
+function T.missing_lose_speech_prints_the_emptied_buffer_and_holds()
+  local rig = openPresentedLaunch("trainer", "YOUNGSTER", "fastest")
+  local packet = terminalPacket(rig.host.launchId, 1, "win", nil, "YOUNGSTER", 250)
+  packet.after.foeTrainers[1].speechKey = "battle/trainer-speech/trainer-speech:" .. string.rep("0", 40)
+  rig.port.present(packet)
+  driveToOutcomeMode(rig)
+  local defeatedId = waitForCompleteOutcomeMessage(rig, "JACK!")
+  for _ = 1, 120 do
+    if rig.screen._timeline:messageId() > defeatedId then
+      break
+    end
+    rig.screen:updateFixed(TICK)
+  end
+  local blankId = rig.screen._timeline:messageId()
+  Assert.isTrue(blankId > defeatedId, "the emptied lose speech still prints a page")
+  Assert.equal(rig.screen:view().message, "", "the emptied buffer prints nothing")
+  Assert.deepEqual({ foeSlideOf(rig, 1).visible, foeSlideOf(rig, 1).x }, { true, 224 }, "the trainer slid in")
+  for _ = 1, 58 do
+    rig.screen:updateFixed(TICK)
+  end
+  Assert.equal(rig.screen._timeline:messageId(), blankId, "the emptied speech holds for 60 source ticks")
+  waitForCompleteOutcomeMessage(rig, "for winning!", blankId)
   rig.envelope:dispose()
 end
 

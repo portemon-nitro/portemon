@@ -689,6 +689,16 @@ local function compileMap(romFs, map, source, headerSource, sha1hex, hashLua, ge
     -- The native region a map belongs to: the source's encounter-music table
     -- answers a Johto and a Kanto variant per trainer class.
     region = map.region,
+    -- The header's region-map cell and whether the map lies on the main
+    -- world matrix (matrix member zero): the region map places the player
+    -- from live coordinates on main-matrix maps and from this cell elsewhere.
+    worldMap = {
+      mainMatrix = map.matrixMemberId == 0,
+      x = map.worldMapX,
+      y = map.worldMapY,
+    },
+    -- The flypoint flag index entering this fly map sets, nil elsewhere.
+    entryFlypoint = FieldMoveSources.ENTRY_FLYPOINTS[map.symbol],
     -- Map-header message/script associations (via the
     -- frozen catalog). Runtime code must never branch on map IDs to choose a
     -- bank; it reads these fields.

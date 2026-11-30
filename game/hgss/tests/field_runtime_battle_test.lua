@@ -2891,6 +2891,7 @@ function T.settled_roamer_battles_publish_one_lifecycle_word()
       native = { slot = 0 },
       lifecycle = case[1],
       revision = 1,
+      native = { slot = 0, routeIndex = 0 },
     })
     Assert.isTrue(decision.receipt.committed, "the settled battle reports its committed receipt")
     Assert.equal(#writes, 1, "the settlement publishes exactly one word for " .. case[1])

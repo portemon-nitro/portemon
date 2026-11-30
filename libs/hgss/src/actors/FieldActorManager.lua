@@ -301,6 +301,7 @@ FieldActorManager.__index = FieldActorManager
 ---@field occupancy FieldActorOccupancy
 ---@field autonomousActions table<string, table<string, unknown>>
 ---@field autonomousPresentationCarry table<string, boolean>
+---@field autonomySuspended boolean? the entry's autonomy states moved to a replacement view
 
 ---@class FieldActorManager.Position
 ---@field fieldX integer
@@ -766,7 +767,9 @@ function FieldActorManager:_destroy(entry, actor)
     entry.autonomousActions[actor.actorId] = nil
     actor:cancelAction()
   end
-  self.autonomy:detach(actor.actorId)
+  if not entry.autonomySuspended then
+    self.autonomy:detach(actor.actorId)
+  end
   actor:clearFacingOverride()
   -- Only solid actors ever occupy a cell, and only the exact occupant may
   -- vacate it: a non-solid or stale actor must never erase another actor's
@@ -1285,7 +1288,10 @@ end
 -- bound while the previous active entry is still live, so a construction or
 -- binding failure leaves the live actor world untouched. Entering the exact
 -- same runtime map again is idempotent, so a transition's overlapping load
--- and commit phases cannot duplicate a map's actors.
+-- and commit phases cannot duplicate a map's actors. A superseded view of the
+-- same map (a warp, Fly, or Teleport back onto the map being left) shares
+-- every actor identity with its replacement: its autonomy states step aside
+-- while the replacement builds and return if the replacement fails.
 ---@param runtimeMap RuntimeFieldMap
 ---@param eventState FieldEventState
 ---@param restoredObjects table<string, unknown>?
@@ -1312,18 +1318,38 @@ function FieldActorManager:enterMap(runtimeMap, eventState, restoredObjects)
     end
     return
   end
+  local suspended = nil
+  if existing then
+    local actorIds = {}
+    for _, actor in ipairs(existing.store:orderedActors()) do
+      actorIds[#actorIds + 1] = actor.actorId
+    end
+    suspended = self.autonomy:suspend(actorIds)
+    existing.autonomySuspended = true
+  end
+  -- Every failure below has already destroyed the replacement entry.
+  local function abandon(err)
+    if existing ~= nil then
+      existing.autonomySuspended = nil
+      self.autonomy:reinstate(assert(suspended))
+    end
+    error(err, 0)
+  end
   local entry = newEntry(runtimeMap)
   local removed = removedSetForSnapshot(self, mapId, restoredObjects)
-  populateEntry(self, entry, eventState, removed)
+  local populated, populateErr = pcall(populateEntry, self, entry, eventState, removed)
+  if not populated then
+    abandon(populateErr)
+  end
   local restored, restoreErr = pcall(self._restoreEntry, self, entry, eventState, restoredObjects)
   if not restored then
     destroyEntry(self, entry)
-    error(restoreErr, 0)
+    abandon(restoreErr)
   end
   local bound, bindErr = pcall(bindEventState, self, eventState)
   if not bound then
     destroyEntry(self, entry)
-    error(bindErr, 0)
+    abandon(bindErr)
   end
   if restoredObjects and restoredObjects.rng then
     self.autonomy:restoreRng(restoredObjects.rng)

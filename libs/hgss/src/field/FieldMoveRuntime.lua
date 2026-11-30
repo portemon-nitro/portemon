@@ -265,14 +265,11 @@ local function buildFlyPlan(self, request)
   local source = mapContext --[[@as table<string, unknown>]]
   assert(
     type(source.fieldMap) == "string"
-      and type(source.location) == "string"
-      and type(source.matrixX) == "number"
-      and type(source.matrixY) == "number"
-      and type(source.region) == "string"
+      and type(source.cellX) == "number"
+      and type(source.cellY) == "number"
       and type(source.unlockLevel) == "number"
-      and (source.specialMode == nil or type(source.specialMode) == "string")
       and type(source.playerGender) == "string",
-    "fly map contexts carry field, location, matrix, region, tier, and gender facts"
+    "fly map contexts carry field, cell, tier, and gender facts"
   )
   local destinations = request.destinations
   if type(destinations) ~= "table" then

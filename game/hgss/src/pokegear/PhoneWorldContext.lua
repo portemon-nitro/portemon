@@ -15,6 +15,16 @@ local ScriptErrors = require("libs.script.src.errors")
 local PhoneWorldContext = {}
 PhoneWorldContext.__index = PhoneWorldContext
 
+-- The region-map context: the live field map, the player's region-map
+-- cell (matrix row without the map view's two-row offset), the saved
+-- progression tier, and the player gender.
+---@class PhoneWorldContext.MapContext
+---@field fieldMap string
+---@field cellX integer
+---@field cellY integer
+---@field unlockLevel integer
+---@field playerGender string
+
 ---@param domain string
 ---@param message string
 local function missingOwner(domain, message)
@@ -364,34 +374,18 @@ local function splitKey(key)
     fact --[[@as string]]
 end
 
--- Maps a matrix cell without the source row offset to the displayed region
--- name behind unmapped field maps: Johto cells read as Johto, every other
--- cell reads as Kanto, matching the compiled location records (Indigo
--- Plateau itself is recorded as Kanto).
----@param cellX integer matrix column
----@param cellY integer matrix row
----@return string region "johto"|"kanto"
-local function fallbackRegion(cellX, cellY)
-  local MapLocations = require("game.hgss.src.pokegear.map.MapLocations")
-  if MapLocations.regionOf(cellX, cellY) == MapLocations.REGION.JOHTO then
-    return "johto"
-  end
-  return "kanto"
-end
+-- World units per region-map cell on the main world matrix.
+local MATRIX_CELL_SIZE = 32
 
--- Builds the source-normalized map context from the current field map,
--- its compiled location record, and live global player coordinates only
--- on outdoor maps. Indoor headers remain authoritative; zero headers may
--- use only the exterior captured by a committed world swap. Field maps
--- without a compiled location still open the region map instead of
--- refusing it: outdoor maps center on the live world position with the
--- cell's region, indoor maps hold the last exterior (or special spawn)
--- exactly like zero-coordinate headers, and maps with neither show the
--- origin corner rather than crashing the gear.
----@param field { mapSymbol: string, playerX: number, playerZ: number, isOutdoor: boolean, playerGender: string }
----@param catalog table<string, unknown> the borrowed compiled map catalog
----@return { fieldMap: string, location: string, matrixX: number, matrixY: number, explicitX: integer?, explicitY: integer?, lastExterior: { x: integer, y: integer }?, specialSpawn: { x: integer, y: integer }?, region: string, unlockLevel: integer, specialMode: string?, playerGender: string }
-function PhoneWorldContext:mapInit(field, catalog)
+-- Builds the region-map context of the live field (source
+-- FieldSystem_InitPokegearArgs): on main-matrix maps the player cell is the
+-- live world position over thirty-two; elsewhere it is the map header's
+-- world-map cell, and a header cell of zero places the player at the
+-- special-spawn warp over thirty-two. Without an established special spawn
+-- such a map proves no cell, and the map refuses instead of guessing one.
+---@param field { mapSymbol: string, playerX: integer, playerZ: integer, worldMap: { mainMatrix: boolean, x: integer, y: integer }, playerGender: string }
+---@return PhoneWorldContext.MapContext
+function PhoneWorldContext:mapInit(field)
   assert(type(field) == "table", "map initialization reads the field map and player facts")
   assert(type(field.mapSymbol) == "string" and field.mapSymbol ~= "", "map initialization names the actual field map")
   assert(
@@ -402,106 +396,45 @@ function PhoneWorldContext:mapInit(field, catalog)
     type(field.playerGender) == "string" and field.playerGender ~= "",
     "map initialization names the player gender"
   )
-  assert(type(field.isOutdoor) == "boolean", "map initialization distinguishes global outdoor coordinates")
+  local worldMap = field.worldMap
   assert(
-    type(catalog) == "table" and type(catalog.locations) == "table",
-    "map initialization borrows its location table"
+    type(worldMap) == "table"
+      and type(worldMap.mainMatrix) == "boolean"
+      and type(worldMap.x) == "number"
+      and type(worldMap.y) == "number",
+    "map initialization reads the header world-map placement"
   )
-  local record = nil
-  for _, entry in ipairs(catalog.locations) do
-    if type(entry) == "table" and entry.fieldMap == field.mapSymbol then
-      record = entry
-      break
-    end
-  end
   local state = self._owners.state
   assert(type(state) == "table", "phone world reads borrow the companion state")
   local preferences = state:readPreferences()
   assert(type(preferences) == "table", "map initialization reads the saved progression facts")
   local unlockLevel = preferences.mapUnlockLevel
   assert(type(unlockLevel) == "number", "the saved map unlock level is a number")
-  local runtime = self._owners.runtime
-  local worldSwapCoordinator = type(runtime) == "table" and runtime.worldSwapCoordinator or nil
-  local lastExterior = nil
-  if type(worldSwapCoordinator) == "table" then
-    local cell = worldSwapCoordinator.pokegearLastExterior
-    if cell ~= nil then
-      assert(
-        type(cell) == "table"
-          and type(cell.x) == "number"
-          and cell.x % 1 == 0
-          and type(cell.y) == "number"
-          and cell.y % 1 == 0,
-        "the committed exterior carries an integral world cell"
-      )
-      lastExterior = { x = cell.x, y = cell.y }
-    end
-  end
-  local specialSpawn
-  local travel = type(runtime) == "table" and runtime.fieldTravel or nil
-  if type(travel) == "table" and type(travel.specialSpawn) == "function" then
+  local cellX, cellY
+  if worldMap.mainMatrix then
+    cellX, cellY = math.floor(field.playerX / MATRIX_CELL_SIZE), math.floor(field.playerZ / MATRIX_CELL_SIZE)
+  elseif worldMap.x ~= 0 or worldMap.y ~= 0 then
+    cellX, cellY = worldMap.x, worldMap.y
+  else
+    local runtime = self._owners.runtime
+    local travel =
+      assert(type(runtime) == "table" and runtime.fieldTravel or nil, "map initialization reads the special-spawn warp")
     local spawn = travel:specialSpawn()
-    if type(spawn) == "table" and type(spawn.map) == "string" then
-      for _, entry in ipairs(catalog.locations) do
-        if type(entry) == "table" and entry.fieldMap == spawn.map then
-          local x, y = entry.explicitX, entry.explicitY
-          if type(x) == "number" and x % 1 == 0 and type(y) == "number" and y % 1 == 0 and (x ~= 0 or y ~= 0) then
-            specialSpawn = { x = x, y = y }
-          end
-          break
-        end
-      end
+    if spawn == nil then
+      Errors.raise(
+        ScriptErrors.FEATURE_UNAVAILABLE,
+        "the region map has no proven exterior position for " .. field.mapSymbol,
+        { map = field.mapSymbol }
+      )
     end
-  end
-  if record == nil then
-    local matrixX, matrixY = 0, 0
-    local region = "johto"
-    if field.isOutdoor then
-      matrixX, matrixY = field.playerX, field.playerZ
-      region = fallbackRegion(math.floor(matrixX / 32), math.floor(matrixY / 32))
-    elseif lastExterior ~= nil then
-      region = fallbackRegion(lastExterior.x, lastExterior.y)
-    elseif specialSpawn ~= nil then
-      region = fallbackRegion(specialSpawn.x, specialSpawn.y)
-    end
-    return {
-      fieldMap = field.mapSymbol,
-      location = field.mapSymbol,
-      matrixX = matrixX,
-      matrixY = matrixY,
-      explicitX = field.isOutdoor and nil or 0,
-      explicitY = field.isOutdoor and nil or 0,
-      lastExterior = lastExterior,
-      specialSpawn = specialSpawn,
-      region = region,
-      unlockLevel = unlockLevel,
-      specialMode = nil,
-      playerGender = field.playerGender,
-    }
-  end
-  assert(type(record.location) == "string", "compiled locations carry their displayed location")
-  assert(type(record.region) == "string", "compiled locations carry their region")
-  local matrix = record.matrix
-  assert(
-    type(matrix) == "table" and type(matrix.x) == "number" and type(matrix.y) == "number",
-    "compiled locations carry a source matrix anchor"
-  )
-  local matrixX, matrixY = matrix.x, matrix.y
-  if field.isOutdoor then
-    matrixX, matrixY = field.playerX, field.playerZ
+    assert(type(spawn) == "table", "the region map proves an exterior position for " .. field.mapSymbol)
+    cellX, cellY = math.floor(spawn.fieldX / MATRIX_CELL_SIZE), math.floor(spawn.fieldZ / MATRIX_CELL_SIZE)
   end
   return {
     fieldMap = field.mapSymbol,
-    location = record.location,
-    matrixX = matrixX,
-    matrixY = matrixY,
-    explicitX = record.explicitX,
-    explicitY = record.explicitY,
-    lastExterior = lastExterior,
-    specialSpawn = specialSpawn,
-    region = record.region,
+    cellX = cellX,
+    cellY = cellY,
     unlockLevel = unlockLevel,
-    specialMode = record.special,
     playerGender = field.playerGender,
   }
 end

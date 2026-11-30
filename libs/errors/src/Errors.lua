@@ -92,6 +92,7 @@ end
 ---@param code string
 ---@param message string
 ---@param context Errors.Context?
+---@noreturn
 function Errors.raise(code, message, context)
   error(Errors.new(code, message, context))
 end

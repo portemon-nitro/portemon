@@ -7,7 +7,6 @@
 -- is exception safe: a failed open releases what it acquired and raises
 -- the real cause before host input is captured.
 
-local MapProjection = require("game.hgss.src.pokegear.MapProjection")
 local PokedexController = require("game.hgss.src.pokedex.PokedexController")
 local PokedexScreenState = require("game.hgss.src.pokedex.PokedexScreenState")
 
@@ -15,9 +14,9 @@ local PokedexScreenState = require("game.hgss.src.pokedex.PokedexScreenState")
 local PokedexComposition = {}
 
 -- Resolves the player position once per open through the existing
--- authority: the read-only Pokégear map context closure over the live map,
--- projected through the shared page projection. Never derives the marker
--- from local player coordinates and never caches exterior state here.
+-- authority: the read-only Pokégear map context closure over the live map.
+-- Never derives the marker from local player coordinates and never caches
+-- exterior state here.
 ---@param runtime table<string, unknown> the owning field runtime
 ---@return { mapX: integer, mapY: integer } captured global block cell
 local function resolvePlayerCell(runtime)
@@ -25,12 +24,11 @@ local function resolvePlayerCell(runtime)
   assert(type(pokegear.mapContext) == "function", "the pokedex factory reads the shared player-location authority")
   local facts = pokegear.mapContext()
   assert(type(facts) == "table", "the shared map context resolves its location facts afresh")
-  local cell = MapProjection.openCell(facts)
   assert(
-    type(cell.x) == "number" and type(cell.y) == "number",
-    "the existing projection resolves numeric block coordinates"
+    type(facts.cellX) == "number" and type(facts.cellY) == "number",
+    "the shared map context resolves numeric block coordinates"
   )
-  return { mapX = cell.x, mapY = cell.y }
+  return { mapX = facts.cellX, mapY = facts.cellY }
 end
 
 ---@param runtime table<string, unknown> the owning field runtime

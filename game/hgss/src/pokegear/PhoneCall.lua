@@ -2217,12 +2217,18 @@ function PhoneCall:step(handle, input)
         end
         return
       end
-      if not forced then
-        return
-      end
-      forced = false
       local page = session.textPage --[[@as integer]]
       local lines = session.lines --[[@as table<integer, unknown>]]
+      if
+        page < #lines or (lines[page] --[[@as table<string, unknown>]]).awaitsPress == true
+      then
+        if not forced then
+          return
+        end
+        -- Dismissing a printed page voices the source printer-wait tone.
+        self:_playSequence(PhoneCall.SELECT_SEQUENCE)
+      end
+      forced = false
       if page < #lines then
         session.textPage = page + 1
         session.textRevealed, session.textTick = 0, 0
@@ -2407,12 +2413,18 @@ function PhoneCall:step(handle, input)
         end
         return
       end
-      if not forced then
-        return
-      end
-      forced = false
       local page = session.textPage --[[@as integer]]
       local lines = session.lines --[[@as table<integer, unknown>]]
+      if
+        page < #lines or (lines[page] --[[@as table<string, unknown>]]).awaitsPress == true
+      then
+        if not forced then
+          return
+        end
+        -- Dismissing a printed page voices the source printer-wait tone.
+        self:_playSequence(PhoneCall.SELECT_SEQUENCE)
+      end
+      forced = false
       if page < #lines then
         session.textPage = page + 1
         session.textRevealed, session.textTick = 0, 0
@@ -2453,7 +2465,8 @@ end
 -- Splits formatted source tokens into printable pages at page and
 -- prompt breaks, exactly like the greeting path. Shared by static
 -- greetings and dynamic Mother entries so Bank 664 multi-page intros
--- never pre-flatten.
+-- never pre-flatten. A page closed by a break keeps that printer wait
+-- as `awaitsPress`; unterminated final text continues without one.
 ---@param tokens table<integer, unknown> formatted source tokens
 ---@return table<integer, unknown> printable pages
 function PhoneCall:_pagesFromTokens(tokens)
@@ -2461,9 +2474,10 @@ function PhoneCall:_pagesFromTokens(tokens)
   local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
   local lines = {}
   local pageTokens = {}
-  local function finishPage()
+  local function finishPage(awaitsPress)
     if #pageTokens > 0 then
-      lines[#lines + 1] = { text = FieldMessageText.tokensToText(pageTokens), tokens = pageTokens }
+      lines[#lines + 1] =
+        { text = FieldMessageText.tokensToText(pageTokens), tokens = pageTokens, awaitsPress = awaitsPress }
       pageTokens = {}
     end
   end
@@ -2472,12 +2486,12 @@ function PhoneCall:_pagesFromTokens(tokens)
   do
     local kind = (token --[[@as table<string, unknown>]]).kind
     if kind == "page_break" or kind == "prompt_break" then
-      finishPage()
+      finishPage(true)
     else
       pageTokens[#pageTokens + 1] = token
     end
   end
-  finishPage()
+  finishPage(false)
   return lines
 end
 

@@ -374,6 +374,11 @@ local function makeFieldSession(opts)
     takeCommittedTerrainSteps = function()
       return nil
     end,
+    takeInputMovementStart = function()
+      return nil
+    end,
+    playOutWallBump = function() end,
+    stopAndFace = function() end,
     collisionCandidates = function(self)
       return { { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId } }
     end,
@@ -549,6 +554,7 @@ local function makeFieldSession(opts)
     },
     eventState = {
       getVar = function() end,
+      setFlag = function() end,
     },
     incomingCalls = opts.incomingCalls,
     pokegearApplications = opts.pokegearApplications,

@@ -28,12 +28,14 @@ local TransitionTrigger = require("libs.hgss.src.transition.TransitionTrigger")
 local WarpSystem = require("libs.hgss.src.transition.WarpSystem")
 local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
 local BuiltinScripts = require("libs.hgss.src.script.BuiltinScripts")
+local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
 local FieldMapEntryController = require("libs.hgss.src.field.FieldMapEntryController")
 local Errors = require("libs.errors.src.Errors")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
+local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 
 ---@class FieldSessionOptions
 ---@field versionId string
@@ -47,7 +49,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field input FieldInput
 ---@field interactions FieldSession.Interactions
 ---@field eventResolver table<string, unknown>
----@field eventState { getVar: fun(self: table<string, unknown>, id: integer): integer }
+---@field eventState FieldEventState
 ---@field scriptScheduler Scheduler
 ---@field scriptClient ScriptInteractionClient
 ---@field menuHost FieldMenuHost
@@ -72,7 +74,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field playerAvatar FieldPlayerAvatarState? surf-phase owner stepped once per fixed tick
 ---@field progression PlayerProgression? Running Shoes owner and badge reads; absent sessions never run or Surf
 ---@field partyKnowsMove (fun(move: string): boolean)? whether a party mon knows the mon catalog's move key (Surf's is SURF); absent sessions never resolve Surf
----@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string) }?
+---@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string), playFootstep: fun(self: table<string, unknown>, sequence: string, fieldBank: boolean) }?
 ---@field navigationBoundary table<string, unknown>?
 ---@field fieldMoves FieldSession.FieldMoves? validated push/disembark port; absent sessions bump boulders
 ---@field gymMechanism FieldSession.GymMechanism? completed-step claim of the active gym mechanism; absent sessions claim no mechanism step
@@ -122,6 +124,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field cancelPointerCapture fun(self: FieldSession.EasyChatHost)
 
 ---@class FieldSession
+---@field private _stepSounds FieldStepSounds the player's footstep toggle and terrain-sound policy
 ---@field versionId string
 ---@field currentMap RuntimeFieldMap
 ---@field player FieldPlayer
@@ -133,7 +136,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field input FieldInput
 ---@field interactions FieldSession.Interactions
 ---@field eventResolver table<string, unknown>
----@field eventState { getVar: fun(self: table<string, unknown>, id: integer): integer }
+---@field eventState FieldEventState
 ---@field scriptScheduler Scheduler
 ---@field scriptClient ScriptInteractionClient
 ---@field menuHost FieldMenuHost
@@ -158,7 +161,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 ---@field playerAvatar FieldPlayerAvatarState? surf-phase owner stepped once per fixed tick
 ---@field progression PlayerProgression? Running Shoes owner and badge reads; absent sessions never run or Surf
 ---@field partyKnowsMove (fun(move: string): boolean)? whether a party mon knows the mon catalog's move key (Surf's is SURF); absent sessions never resolve Surf
----@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string) }?
+---@field audio { updateField: fun(self: table<string, unknown>), play: fun(self: table<string, unknown>, idOrSymbol: string), playFootstep: fun(self: table<string, unknown>, sequence: string, fieldBank: boolean) }?
 ---@field initController table<string, unknown>|nil
 ---@field mapEntryStage FieldMapEntryStage? read-only view of mapEntryController state
 ---@field mapEntryMode FieldMapEntryMode? read-only mode of the most recent map entry, kept after it completes
@@ -202,6 +205,9 @@ FieldSession.__index = fieldSessionIndex
 FieldSession.FIXED_HZ = SourceTick.HZ
 FieldSession.FIXED_DT = SourceTick.DT
 FieldSession.MAX_CATCH_UP_TICKS = 5
+
+-- The first native flypoint flag; flypoint indices count from it.
+local FIRST_FLYPOINT_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_SYS_FLYPOINT_PALLET)
 
 local DIRECTION_DELTAS = {
   north = { x = 0, z = -1 },
@@ -426,7 +432,7 @@ function FieldSession.new(options)
     options.eventResolver and options.eventResolver.resolveCoordinate and options.eventResolver.resolvePassiveSign,
     "field event resolver required"
   )
-  assert(options.eventState and options.eventState.getVar, "field event state required")
+  assert(options.eventState and options.eventState.getVar and options.eventState.setFlag, "field event state required")
   if options.gymMechanism ~= nil then
     assert(
       type(options.gymMechanism.tryClaimCompletedStep) == "function",
@@ -560,6 +566,7 @@ function FieldSession.new(options)
     accumulator = 0,
     _boundaryMovementDirection = nil,
     _trainerSightClaim = options.trainerSightClaim,
+    _stepSounds = FieldStepSounds.new(),
   }, FieldSession)
   -- One lock predicate for the session lifetime: it consults the scheduler
   -- at invocation time and never caches a lock result.
@@ -598,14 +605,28 @@ function FieldSession:_announceEntryMap()
   end
 end
 
+-- Source FlypointFlagAction: entering a fly map marks its flypoint visited,
+-- which the region map's visited art and the Fly destinations read.
+---@param self FieldSession
+function FieldSession:_markEntryFlypoint()
+  local flypoint = self.currentMap.fieldData.entryFlypoint
+  if flypoint ~= nil then
+    self.eventState:setFlag(FIRST_FLYPOINT_FLAG + flypoint)
+  end
+end
+
 -- Source FieldSystem_ResetStateOnWarp and _OnMapConnection clear the
--- Strength enablement whenever a map is entered by warp or connection. A load
--- (a restored game opening the field on its saved map) is not a map-enter: it
--- runs the map's load and resume scripts without its transition scripts.
+-- Strength enablement and mark the entered fly map's flypoint whenever a map
+-- is entered by warp or connection. A load (a restored game opening the field
+-- on its saved map) is not a map-enter: it runs the map's load and resume
+-- scripts without its transition scripts and marks no flypoint.
 ---@param mode FieldMapEntryMode? defaults to a warp entry
 function FieldSession:beginMapEntry(mode)
   if self.fieldMoves ~= nil then
     self.fieldMoves:clearTransient()
+  end
+  if mode ~= "load" then
+    self:_markEntryFlypoint()
   end
   self:validateSurfSpawn()
   self:_announceEntryMap()
@@ -1035,6 +1056,22 @@ function FieldSession:_emitCommittedPlayerSteps()
   end
   for _, step in ipairs(steps) do
     self:_emitStepResponses(step, "player")
+  end
+end
+
+-- The terrain sounds of the ordinary input movement this tick started: the
+-- wall-bump thud, terrain splashes and rustles, and the footstep.
+function FieldSession:_playInputMovementSounds()
+  local start = self.player:takeInputMovementStart()
+  if start == nil or self.audio == nil then
+    return
+  end
+  for _, cue in ipairs(self._stepSounds:cues(self.currentMap, start)) do
+    if cue.footstep then
+      self.audio:playFootstep(cue.sequence, cue.fieldBank == true)
+    else
+      self.audio:play(cue.sequence)
+    end
   end
 end
 
@@ -1752,6 +1789,12 @@ function FieldSession:updateFixed(inputSnapshot)
   end
 
   self.actors:beginFixedStep()
+  -- Like the actors' step begin: a still player's render pair settles before
+  -- this tick can move it, so a scripted step keeps its arrival tick's pair
+  -- and a tick that moves nothing renders in place.
+  if self.player.motion == "idle" then
+    self.player:collapseRenderInterpolation()
+  end
   -- The pose clock treats a tick as locomoting when the player was locomoting
   -- at either end of it, so a scripted walk's gait phase carries across its
   -- commit tick instead of restarting on every arrival. Capture the state
@@ -1909,9 +1952,7 @@ function FieldSession:updateFixed(inputSnapshot)
     -- A held tick belongs to its higher-priority owner: an ambient ring
     -- quiets here while its pending trigger survives for a settled tick.
     offerPhoneOpportunity(self, true)
-    if self.player.motion == "idle" and type(self.player.collapseRenderInterpolation) == "function" then
-      self.player:collapseRenderInterpolation()
-    end
+    self.player:playOutWallBump()
     collapseCameraInterpolation(self.camera)
     if self.playerVisual then
       local suppressedPresentation = self.player:presentationStateInto(self._tickScratch.playerPresentation)
@@ -2001,6 +2042,10 @@ function FieldSession:updateFixed(inputSnapshot)
         and self.partyKnowsMove("SURF")
       interactionSnapshot.tick = self.tick + 1
       local intent = self.interactions:resolve(interactionSnapshot)
+      if intent and intent.kind == "object" then
+        -- FieldInput_Process: talking to an object stops the avatar first.
+        self.player:stopAndFace()
+      end
       if intent then
         -- The script client resolves the binding, starts the composed script,
         -- and runs it during this tick. There is no fallback client: the
@@ -2151,6 +2196,7 @@ function FieldSession:updateFixed(inputSnapshot)
   end
 
   local stepCompleted = self.player:updateFixed(movementInput, shouldRun(self, inputSnapshot)) == true
+  self:_playInputMovementSounds()
   if motionAtPlayerUpdateStart == "idle" and self.player.motion == "jumping" and self.audio then
     self.audio:play("SEQ_SE_DP_DANSA")
   end
@@ -2181,6 +2227,7 @@ function FieldSession:updateFixed(inputSnapshot)
         if self.fieldMoves ~= nil then
           self.fieldMoves:clearTransient()
         end
+        self:_markEntryFlypoint()
         -- The source connection entry records the arrival and the map the
         -- player left, then moves every active roamer along the route graph.
         if self.roamerTransitions ~= nil then

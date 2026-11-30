@@ -42,6 +42,11 @@ local function basePlayer(overrides)
     takeCommittedTerrainSteps = function()
       return nil
     end,
+    takeInputMovementStart = function()
+      return nil
+    end,
+    playOutWallBump = function() end,
+    stopAndFace = function() end,
     collisionCandidates = function(self)
       return { { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId } }
     end,
@@ -207,7 +212,7 @@ local function makeSession(opts)
         return nil
       end,
     },
-    eventState = opts.eventState or { getVar = function() end },
+    eventState = opts.eventState or { getVar = function() end, setFlag = function() end },
     playerVisual = opts.playerVisual,
   })
 end

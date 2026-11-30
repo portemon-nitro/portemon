@@ -41,6 +41,55 @@ BattleEncounterTransition.__index = BattleEncounterTransition
 ---@field audioOperations BattleEncounterTransition.AudioOperations typed battle audio operation sink
 ---@field effectFactory fun(route: table<string, unknown>, resources: table<string, unknown>, context: BattleEncounterSelector.Context): BattleEncounterTransition.Effect source family constructor
 
+-- Expands one staged transition message to printable glyph text: a staged
+-- entry prints as is, a message route substitutes its launch-context inputs
+-- in order (StringExpandPlaceholders over the route template).
+---@param messages table<string, unknown> manifest message sections
+---@param key string semantic message key the route names
+---@param context table<string, unknown> launch context carrying route inputs
+---@return string
+local function expandMessage(messages, key, context)
+  local entries = assert(messages.entries, "transition messages read staged entries")
+  local routes = assert(messages.routes, "transition messages read staged routes")
+  local substitutions = {}
+  local entry = entries[key]
+  if entry == nil then
+    local route = routes[key]
+    if type(route) ~= "table" then
+      Errors.raise("BATTLE_TRANSITION_MESSAGE_UNRESOLVED", "transition message is not staged", { message = key })
+    end
+    entry = entries[route.template]
+    for index, input in ipairs(route.inputs) do
+      local value = context[input]
+      if type(value) ~= "string" or value == "" then
+        Errors.raise("BATTLE_TRANSITION_CONTEXT_INVALID", "transition message input is missing", {
+          message = key,
+          input = input,
+        })
+      end
+      substitutions[index] = value
+    end
+  end
+  if type(entry) ~= "table" or type(entry.tokens) ~= "table" then
+    Errors.raise("BATTLE_TRANSITION_MESSAGE_UNRESOLVED", "transition message has no staged tokens", { message = key })
+  end
+  local out = {}
+  local substitution = 0
+  for _, token in ipairs(entry.tokens) do
+    if token.kind == "eos" then
+      break
+    elseif token.kind == "glyph" then
+      out[#out + 1] = token.text
+    elseif token.kind == "line_break" then
+      out[#out + 1] = "\n"
+    elseif token.kind == "substitution" then
+      substitution = substitution + 1
+      out[#out + 1] = assert(substitutions[substitution], "transition message substitutions follow its route inputs")
+    end
+  end
+  return table.concat(out)
+end
+
 ---@param options BattleEncounterTransition.Options
 ---@return BattleEncounterTransition
 function BattleEncounterTransition.new(options)
@@ -109,6 +158,13 @@ function BattleEncounterTransition:prepare(context)
         })
       end
       resources[resourceKey] = value
+    end
+    if selection.route.messages ~= nil then
+      local text = {}
+      for _, key in ipairs(selection.route.messages) do
+        text[key] = expandMessage(assert(manifest.messages, "manifest carries staged messages"), key, context)
+      end
+      selection.context.messageText = text
     end
     self._selection = selection
     self._resources = resources

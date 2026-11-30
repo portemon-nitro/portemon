@@ -601,13 +601,38 @@ end
 
 ---@param status table live companion status
 ---@return boolean whether a permitted flypoint is selected under the cursor
-local function flypointSelected(status)
+---@return table? the selected flypoint indicator
+local function selectedFlypoint(status)
   for _, indicator in ipairs(status.view.indicators or {}) do
     if indicator.state == "selected" then
-      return true
+      return indicator
     end
   end
-  return false
+  return nil
+end
+
+-- Drives the open Fly selector west to Cherrygrove. The selector starts on
+-- the player's own cell, and when that cell is a visited New Bark flypoint it
+-- opens already selected there, so the driver reads the live indicators and
+-- waits for a selected flypoint west of the opening one instead of assuming
+-- a layout.
+---@param game table
+---@param open table the selector status at open
+---@return boolean
+local function selectCherrygrove(game, open)
+  local home = selectedFlypoint(open)
+  local function reached()
+    local status = companionStatus(game)
+    local indicator = status ~= nil and selectedFlypoint(status) or nil
+    return indicator ~= nil and (home == nil or indicator.x < home.x)
+  end
+  for _ = 1, 12 do
+    if reached() then
+      return true
+    end
+    game:move("west")
+  end
+  return reached()
 end
 
 -- Presses the action button into the modal input lane without asking the
@@ -678,15 +703,7 @@ function T.tests.fly_field_move_reaches_the_source_fly_warp()
       return status ~= nil and status.view.indicators ~= nil and #status.view.indicators > 0
     end, 480)
     Assert.equal(open.mode, "fly", "the admitted field move opens the Fly selector")
-    for _ = 1, 12 do
-      local status = companionStatus(game)
-      if status ~= nil and flypointSelected(status) then
-        break
-      end
-      game:move("west")
-    end
-    local selected = assert(companionStatus(game), "the selector stays open while it is driven")
-    Assert.isTrue(flypointSelected(selected), "the selector offers the player's confirmed flypoint")
+    Assert.isTrue(selectCherrygrove(game, open), "the selector offers the player's confirmed flypoint")
 
     pressModalAction(game)
     advanceCompanion(game, "the Fly/Quit menu", function(status)
@@ -699,6 +716,63 @@ function T.tests.fly_field_move_reaches_the_source_fly_warp()
     game:waitForTransition()
     game:waitForFieldReady()
     Assert.equal(game:snapshot().mapSymbol, CHERRYGROVE, "the confirmed flypoint lands on its own map")
+    Assert.equal(game:renderAttempts(), 0, "the roamer acceptance stops before GPU rendering")
+  end, debug.traceback)
+  game:close()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- New Bark's source fly landing tile (sSpawnPoints fly columns).
+local NEW_BARK_FLY_X, NEW_BARK_FLY_Z = 695, 397
+
+-- Retail Fly offers every visited flypoint, including the town the player
+-- stands in: entering New Bark marks it visited, and confirming it flies the
+-- field back onto its own map.
+function T.tests.fly_to_the_town_the_player_stands_in_lands_there()
+  local versionId = AcceptanceHarness.defaultVersion()
+  local game = harness():boot({
+    versionId = versionId,
+    map = NEW_BARK,
+    save = "fresh",
+    fieldOptions = { audioOutput = FakeAudioOutput.new() },
+  })
+  local ok, err = xpcall(function()
+    game:waitForFieldEntry()
+    local mons = assert(game.runtime.monService, "the field owns its mon service")
+    Assert.isTrue(
+      mons:giveMon({ species = "PIDGEY", level = 20, form = 0, heldItem = "NONE" }),
+      "the prepared Fly user enters through the production gift operation"
+    )
+    mons:setMove(0, 0, FLY_KEY)
+    local profile = assert(game.runtime.playerData and game.runtime.playerData.profile, "the journey owns its profile")
+    PlayerProgression.new(profile):awardBadge(STORM_BADGE)
+    game:waitForFieldReady()
+    game.runtime:_admitFieldAction("pokemon.field_move", { move = "fly", slot = 0 })
+    local open = advanceCompanion(game, "the Fly destination selection", function(status)
+      return status ~= nil and status.view.indicators ~= nil and #status.view.indicators > 0
+    end, 480)
+    Assert.notNil(selectedFlypoint(open), "the selector opens on the visited town the player stands in")
+    pressModalAction(game)
+    advanceCompanion(game, "the Fly/Quit menu", function(status)
+      return status ~= nil and status.view.menu ~= nil
+    end, 240)
+    local start = game:snapshot()
+    Assert.isFalse(
+      start.player.fieldX == NEW_BARK_FLY_X and start.player.fieldZ == NEW_BARK_FLY_Z,
+      "the journey starts away from the fly landing tile"
+    )
+    pressModalAction(game)
+    -- The swap stays on the same map, so its completion is the landing on
+    -- the source fly tile with the transition idle again.
+    local landed = game:advanceUntil("the fly warp lands on the home flypoint", function(snapshot)
+      return snapshot.player.fieldX == NEW_BARK_FLY_X
+        and snapshot.player.fieldZ == NEW_BARK_FLY_Z
+        and snapshot.transition.phase == "idle"
+    end, 2400)
+    game:waitForFieldReady()
+    Assert.equal(landed.mapSymbol, NEW_BARK, "the confirmed home flypoint lands back in New Bark")
     Assert.equal(game:renderAttempts(), 0, "the roamer acceptance stops before GPU rendering")
   end, debug.traceback)
   game:close()
@@ -736,18 +810,7 @@ function T.tests.fly_warp_randomizes_every_active_roamer()
     end, 480)
     Assert.equal(open.mode, "fly", "the admitted field move opens the Fly selector")
 
-    -- The selector starts on the player's own cell; the confirmed flypoint lies
-    -- west of it, so the driver reads the live indicator state instead of
-    -- assuming a layout.
-    for _ = 1, 12 do
-      local status = companionStatus(game)
-      if status ~= nil and flypointSelected(status) then
-        break
-      end
-      game:move("west")
-    end
-    local selected = assert(companionStatus(game), "the selector stays open while it is driven")
-    Assert.isTrue(flypointSelected(selected), "the cursor reaches the one confirmed flypoint")
+    Assert.isTrue(selectCherrygrove(game, open), "the cursor reaches the confirmed Cherrygrove flypoint")
 
     pressModalAction(game)
     local menu = advanceCompanion(game, "the Fly/Quit menu", function(status)

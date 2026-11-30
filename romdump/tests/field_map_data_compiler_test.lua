@@ -160,7 +160,7 @@ function T.normalizes_hidden_item_source_rows_before_script_identity()
   end
 
   local bundle = assert(FieldMapDataCompiler.compile(romFs, 60))
-  Assert.equal(bundle.field.schema, "g4-field-map-v18")
+  Assert.equal(bundle.field.schema, "g4-field-map-v19")
   Assert.equal(arm9Reads, 1)
   Assert.deepEqual(bundle.field.events.background[1].hiddenItem, { itemId = 17, quantity = 1, flagId = 800 })
   Assert.equal(bundle.field.events.background[1].scriptId, "common.hiddenitem_t20_potion")
@@ -909,6 +909,34 @@ function T.publishes_the_map_region()
   end))
   Assert.equal(bundle.field.region, "JOHTO")
   Assert.isTrue(FieldMapDataCache.hasRegion(bundle.field.region))
+end
+
+-- The header's world-map cell and main-matrix membership ride the field
+-- record for the region-map player position, and a retail fly map names
+-- the flypoint flag entering it sets (sSpawnPoints isFlyPoint rows only).
+function T.publishes_the_world_map_position_and_entry_flypoint()
+  local romFs = FieldMapDataFixture.build()
+  local function compile(mapId)
+    return assert(FieldMapDataCompiler.compile(romFs, mapId, function()
+      return "hash"
+    end, function()
+      return "dependency"
+    end)).field
+  end
+  local newBark = compile(60)
+  Assert.deepEqual(newBark.worldMap, { mainMatrix = true, x = 0, y = 0 })
+  Assert.equal(newBark.entryFlypoint, 11)
+  local house = compile(63)
+  Assert.deepEqual(house.worldMap, { mainMatrix = false, x = 21, y = 12 })
+  Assert.isNil(house.entryFlypoint, "a map no spawn row flies to sets no flypoint")
+  -- The source row order differs from the flypoint names around Cianwood:
+  -- the Cianwood row carries flypoint fifteen.
+  Assert.equal(compile(75).entryFlypoint, 15)
+  -- The Union Cave spawn is a fly landing but not a fly point.
+  Assert.isNil(compile(36).entryFlypoint)
+  Assert.isTrue(FieldMapDataCache.hasWorldMap(house.worldMap))
+  Assert.isTrue(FieldMapDataCache.hasEntryFlypoint(newBark.entryFlypoint))
+  Assert.isTrue(FieldMapDataCache.hasEntryFlypoint(nil))
 end
 
 return { tests = T }

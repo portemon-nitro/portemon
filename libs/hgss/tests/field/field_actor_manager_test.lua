@@ -3788,6 +3788,32 @@ function T.destination_outside_the_retained_set_retires_every_other_entry()
   mgr:dispose()
 end
 
+-- A warp, Fly, or Teleport back onto the active map enters a fresh view of
+-- the same map whose actors share identities with the active entry. A failed
+-- replacement leaves the active actors and their autonomy untouched; a
+-- successful one retires the superseded entry so the replacement owns every
+-- actor exactly once.
+function T.reentering_a_fresh_view_of_the_active_map_replaces_its_entry()
+  local mgr, eventState, assets, current = manager({ object({}) })
+  local stale = assert(mgr:getById("map:61:object:0"))
+  local failing = runtimeMap({ object({}), object({ index = 1, objectEventId = 1, facingDirection = "northwest" }) }, 61)
+  throwsCode("ACTOR_FACING_INVALID", function()
+    mgr:enterMap(failing, eventState)
+  end)
+  Assert.isTrue(mgr:getById("map:61:object:0") == stale, "a failed replacement keeps the active actor")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "a failed replacement returns the active autonomy")
+  local fresh = runtimeMap({ object({}) }, 61)
+  mgr:enterMap(fresh, eventState)
+  Assert.equal(mgr.currentMapId, 61)
+  Assert.isTrue(mgr.maps[61].runtimeMap == fresh, "the fresh view owns the map entry")
+  Assert.isTrue(mgr.maps[61].runtimeMap ~= current, "the superseded view retired")
+  local actor = assert(mgr:getById("map:61:object:0"), "the fresh entry rebuilds the map's actors")
+  Assert.isTrue(actor ~= stale, "the replacement actor is newly built")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "retiring the superseded entry keeps the new autonomy")
+  Assert.equal(assets:total(), 1, "the superseded entry released its visual")
+  mgr:dispose()
+end
+
 function T.a_recomposed_view_of_a_held_neighbor_rebuilds_it_on_admission()
   local mgr, assets, current, neighbor = retainedPair()
   mgr:retainMaps({ current, neighbor })

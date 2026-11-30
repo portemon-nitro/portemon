@@ -2387,6 +2387,9 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/prompt/tutorial-throw/male-author"] = { bank = "scriptController", messageId = 1226 },
   ["battle/prompt/tutorial-throw/female-author"] = { bank = "scriptController", messageId = 1227 },
   ["battle/narration/trainer-victory"] = { bank = "scriptController", messageId = 839 },
+  -- subscript_0004_BattleWin _MULTI_BATTLE_WIN: "Player beat {0} {1} and
+  -- {2} {3}!" against two opposing trainers.
+  ["battle/narration/trainer-pair-victory"] = { bank = "scriptController", messageId = 953 },
   ["battle/narration/won-money"] = { bank = "scriptController", messageId = 33 },
   ["battle/narration/defeated-last-mon"] = { bank = "scriptController", messageId = 36 },
   ["battle/narration/wild-lost-money"] = { bank = "scriptController", messageId = 34 },
@@ -3571,6 +3574,8 @@ local gymLeaderBackgrounds = {
   { 42, 41, 43 },
   { 45, 44, 46 },
 }
+-- GymLeaderIntroParams.trainerId: the trainer whose name the band prints.
+local gymLeaderTrainerIds = { 20, 21, 30, 31, 33, 34, 32, 35, 253, 254, 255, 256, 257, 258, 259, 261 }
 for selector = 12, 27 do
   local member = standardTrainerRecordIds[selector - 11]
   local trainerKeys = {
@@ -3603,7 +3608,8 @@ for selector = 12, 27 do
       map = gymLeaderBackgrounds[selector - 11][3],
     },
     task = { kind = "overlay115-gym-rival-intro", parameters = { endXFx32 = 876544 } },
-    sharedPalette = 0x10,
+    trainerId = gymLeaderTrainerIds[selector - 11],
+    nameWindow = { palette = 0x10 },
   })
 end
 addTransitionRoute(28, {
@@ -3613,7 +3619,7 @@ addTransitionRoute(28, {
   fixedSprite = { palette = 0x3b, character = 0x3c, cell = 0x3d, animation = 0x3e },
   background = { palette = 0x2d, character = 0x2c, map = 0x2e },
   task = { kind = "overlay115-gym-rival-intro", parameters = { endXFx32 = 876544 } },
-  sharedPalette = 0x10,
+  nameWindow = { palette = 0x10 },
   messageRoute = "transition/rival-name",
   message = { archive = "NARC_msgdata_msg", member = 189, stringId = 0, name = "rival" },
 })
@@ -3653,6 +3659,8 @@ for selector = 29, 33 do
     particles = { intro = 0x97, followup = 0x98 },
     particleMembers = { 0x97, 0x98 },
     task = { kind = "overlay115-elite-intro", parameters = { shakeTicks = source.shakeTicks } },
+    trainerId = source.trainerId,
+    nameWindow = { palette = 0x10 },
     message = { archive = "NARC_msgdata_msg", member = 189, name = "trainer" },
   })
 end
@@ -3815,7 +3823,11 @@ addTransitionResource(4, "texture", { 6, 8, 10, 11 })
 addTransitionResource(6, "cell", { 6, 8, 10, 11 })
 addTransitionResource(5, "animation", { 6, 8, 10, 11 })
 
-addTransitionResource(0x10, "palette", { 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28 })
+addTransitionResource(
+  0x10,
+  "palette",
+  { 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33 }
+)
 addTransitionQuartet(
   0x3b,
   0x3c,

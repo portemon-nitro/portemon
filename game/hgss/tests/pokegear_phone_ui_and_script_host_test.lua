@@ -2042,6 +2042,16 @@ function T.tests.direct_host_player_cancel_stages_the_hangup_and_releases_once()
     local view = (active.controller --[[@as table]]):status().view
     return assert(view.call, "the staged hangup keeps its conversation projection")
   end
+  local function countSelects()
+    local count = 0
+    for _, sequence in ipairs(played) do
+      if sequence == "SEQ_SE_DP_SELECT" then
+        count = count + 1
+      end
+    end
+    return count
+  end
+  local selectsBeforeLastPress = 0
   for _ = 1, 40 do
     local call = activeCall()
     if
@@ -2053,6 +2063,7 @@ function T.tests.direct_host_player_cancel_stages_the_hangup_and_releases_once()
       (call --[[@as table<string, unknown>]]).stage ~= "choice",
       "a static mother call never owes its savings choice"
     )
+    selectsBeforeLastPress = countSelects()
     host:step(handle, { { type = "advance" } })
   end
   Assert.equal(
@@ -2120,17 +2131,13 @@ function T.tests.direct_host_player_cancel_stages_the_hangup_and_releases_once()
     )
   end
   local debug = 0
-  local selects = 0
   for _, sequence in ipairs(played) do
     if sequence == "SEQ_SE_DP_BOX03" then
       debug = debug + 1
     end
-    if sequence == "SEQ_SE_DP_SELECT" then
-      selects = selects + 1
-    end
   end
   Assert.equal(debug, 0, "the staged hangup plays no debug click tone")
-  Assert.equal(selects, 1, "the pre-hangup wait plays the source button tone once")
+  Assert.equal(countSelects(), selectsBeforeLastPress + 1, "the pre-hangup wait plays the source button tone once")
   Assert.equal(hangups, 1, "the settled hangup played its tone exactly once")
   Assert.equal(writes, 0, "the settled hangup repeats no committed effect")
   Assert.deepEqual(host:result(handle), terminal, "the terminal result reads back identically until close")

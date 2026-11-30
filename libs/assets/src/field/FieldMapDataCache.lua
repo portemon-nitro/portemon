@@ -8,6 +8,8 @@ local FieldMapDataCache = {}
 ---@field mapId integer
 ---@field events table<string, unknown>
 ---@field transitionEnvironment string
+---@field worldMap { mainMatrix: boolean, x: integer, y: integer }
+---@field entryFlypoint integer?
 
 local Validate = require("libs.assets.src.Validate")
 local Contract = require("libs.assets.src.DerivedAssetContract")
@@ -35,6 +37,8 @@ local APRICORN_KEYS = {
 -- The native regions a map header reports, in the source's own zero-based
 -- order; the field's encounter-music policy selects the matching variant.
 local REGIONS = { JOHTO = 0, KANTO = 1 }
+-- The native flypoint flag count (FLAG_SYS_FLYPOINT_PALLET onward).
+FieldMapDataCache.FLYPOINT_COUNT = 38
 -- A produced trainer object carries the closed subject record the runtime
 -- engagement owner reads: its native trainer identity, which engagement slot
 -- of a double pair it fills, its authored sight, and the shared approach scene
@@ -104,6 +108,25 @@ end
 ---@return boolean
 function FieldMapDataCache.hasRegion(region)
   return type(region) == "string" and REGIONS[region] ~= nil
+end
+
+-- The map header's region-map placement: main-matrix membership and the
+-- header world-map cell (zero on maps placed by other evidence).
+---@param worldMap unknown
+---@return boolean
+function FieldMapDataCache.hasWorldMap(worldMap)
+  return type(worldMap) == "table"
+    and type(worldMap.mainMatrix) == "boolean"
+    and Validate.isNonNegativeInteger(worldMap.x)
+    and Validate.isNonNegativeInteger(worldMap.y)
+end
+
+-- The flypoint flag index a fly map sets on entry; nil on every other map.
+---@param entryFlypoint unknown
+---@return boolean
+function FieldMapDataCache.hasEntryFlypoint(entryFlypoint)
+  return entryFlypoint == nil
+    or (Validate.isNonNegativeInteger(entryFlypoint) and entryFlypoint < FieldMapDataCache.FLYPOINT_COUNT)
 end
 
 local function hasInitScripts(field)
@@ -873,6 +896,8 @@ function FieldMapDataCache.isReady(cacheFs, mapId, expectedMarker)
     or not FieldMapDataCache.hasBattleBackground(field.battleBackground)
     or not FieldMapDataCache.hasEncounterMember(field.wildEncounterMemberId)
     or not FieldMapDataCache.hasRegion(field.region)
+    or not FieldMapDataCache.hasWorldMap(field.worldMap)
+    or not FieldMapDataCache.hasEntryFlypoint(field.entryFlypoint)
     or not FieldMapDataCache.hasRockSmash(field.rockSmash)
     or not FieldMapDataCache.hasHeadbutt(field.headbutt)
   then

@@ -2742,7 +2742,8 @@ local function drawTrainerPictures(graphics, assets, view)
         slide.phase == "intro-delay"
           or slide.phase == "intro-slide"
           or slide.phase == "intro-settle"
-          or slide.phase == "exit-slide",
+          or slide.phase == "exit-slide"
+          or slide.phase == "interject-slide",
         "trainer slide cues name their source phase"
       )
       assert(type(slide.visible) == "boolean", "trainer slide cues state their visibility")
@@ -2756,7 +2757,13 @@ local function drawTrainerPictures(graphics, assets, view)
             or (type(slide.drawableKey) == "string" and slide.drawableKey),
           "trainer slides resolve their selected source frame"
         )
-        local image = assets:drawable(key)
+        local image, failure = assets:drawable(key)
+        -- A recreated mid-battle trainer sprite only moves once its frames
+        -- resolved, so a missing frame there is a broken contract.
+        assert(
+          image ~= nil or slide.drawRequired ~= true,
+          "slid trainer frame " .. key .. " is drawable: " .. tostring(failure)
+        )
         if image ~= nil then
           drawArtwork(graphics, image, nil, x, y)
         end
@@ -2931,6 +2938,19 @@ local function drawThrownBall(graphics, assets, view)
   local ball = opening.ballThrow
   if type(ball) == "table" then
     drawOneBall(graphics, assets, ball)
+  end
+  -- Concurrent mode-5 recalls each open their own ball actor, submitted
+  -- in battler order.
+  local recallBalls = opening.recallBalls --[[@as table<integer, table<string, unknown>>?]]
+  if recallBalls ~= nil then
+    local recalled = {} ---@type integer[]
+    for combatant in pairs(recallBalls) do
+      recalled[#recalled + 1] = combatant
+    end
+    table.sort(recalled)
+    for _, combatant in ipairs(recalled) do
+      drawOneBall(graphics, assets, recallBalls[combatant])
+    end
   end
 end
 
@@ -4903,14 +4923,15 @@ local function drawCompactScene(resources, view, content, compactUI)
   -- the native sprite coordinates land on the fitted battlers.
   local objects = {}
   local opening = type(view.openingPresentation) == "table" and view.openingPresentation or nil
-  if type(opening) == "table" and type(opening.ballThrow) == "table" then
+  if type(opening) == "table" and (type(opening.ballThrow) == "table" or opening.recallBalls ~= nil) then
     local graphics = assert(resources.graphics, "the compact scene borrows its host graphics")
     local assets = assert(resources.assets, "the compact scene borrows its asset holder")
     local function drawCompactBall()
       drawThrownBall(graphics, assets, view)
     end
-    local ballThrow = opening.ballThrow --[[@as table<string, unknown>]]
-    local ballMode = type(ballThrow.oamMode) == "string" and ballThrow.oamMode or "normal"
+    local ballThrow = opening.ballThrow --[[@as table<string, unknown>?]]
+    local ballMode = type(ballThrow) == "table" and type(ballThrow.oamMode) == "string" and ballThrow.oamMode
+      or "normal"
     if ballMode ~= "normal" and ballMode ~= "translucent" and ballMode ~= "semitransparent" then
       ballMode = "normal"
     end

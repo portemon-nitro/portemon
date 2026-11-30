@@ -142,12 +142,9 @@ local function checkFlySelection(selection)
   local context = mapContext --[[@as table<string, unknown>]]
   if
     type(context.fieldMap) ~= "string"
-    or type(context.location) ~= "string"
-    or type(context.matrixX) ~= "number"
-    or type(context.matrixY) ~= "number"
-    or type(context.region) ~= "string"
+    or type(context.cellX) ~= "number"
+    or type(context.cellY) ~= "number"
     or type(context.unlockLevel) ~= "number"
-    or (context.specialMode ~= nil and type(context.specialMode) ~= "string")
     or type(context.playerGender) ~= "string"
   then
     Errors.raise(ScriptErrors.SCRIPT_INVALID_REFERENCE, "companion fly selection carries its map context", {})
@@ -171,12 +168,9 @@ local function checkFlySelection(selection)
     partyRevision = partyRevision,
     mapContext = {
       fieldMap = context.fieldMap,
-      location = context.location,
-      matrixX = context.matrixX,
-      matrixY = context.matrixY,
-      region = context.region,
+      cellX = context.cellX,
+      cellY = context.cellY,
       unlockLevel = context.unlockLevel,
-      specialMode = context.specialMode,
       playerGender = context.playerGender,
     },
     destinations = keys,

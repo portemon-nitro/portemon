@@ -1125,6 +1125,15 @@ function T.effect_play_at_silence_then_ramps_ten_frames_to_thirty()
   end
 end
 
+-- Retail PlaySEWithFieldBank followed by GF_SetVolumeBySeqNo (the footstep
+-- path): a donor-bank start can open at a source initial volume.
+function T.donor_bank_effect_starts_at_its_initial_volume()
+  local sound, _, spy = newGameSound()
+  sound:playWithBankOverride("SEQ_TEST_EFFECT", 12, 42)
+  Assert.isTrue(sound:isEffectPlaying("SEQ_TEST_EFFECT"), "the donor-bank effect starts")
+  Assert.equal(spy.faderWrites[#spy.faderWrites].level, 42, "the donor-bank start applies its initial volume")
+end
+
 -- An initial volume outside the source-backed domain is a
 -- programming-contract violation and fails before any state is mutated.
 function T.effect_play_rejects_an_initial_volume_outside_the_source_domain()

@@ -19,14 +19,14 @@ local MOVEMENTS =
 local function catalog(overrides)
   local template = {
     trainerClass = 82,
-    nameReference = { trainerIndex = 46 },
+    nameReference = { name = "TRAINER46" },
     party = { { species = "GASTLY", level = 10 } },
     aiPasses = {},
     doubleBattle = false,
     items = {},
     prizeMoney = { trainerClass = 82, classRate = 10 },
     messageSelectors = { intro = 0, lose = 1, after = 2 },
-    loseSpeechSelector = "trainer-speech:" .. string.rep("a", 40),
+    speechSelector = "trainer-speech:" .. string.rep("a", 40),
     encounterMusic = { johto = "SEQ_GS_EYE_BOUZU", kanto = "SEQ_GS_EYE_J_MADAME" },
     fieldMessages = { [0] = 12, [2] = 40 },
   }

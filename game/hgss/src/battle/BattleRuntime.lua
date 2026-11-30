@@ -44,6 +44,7 @@ local Battle = require("gen4.battle")
 local BagSave = require("libs.hgss.src.save.BagSave")
 local EvolutionFlow = require("libs.hgss.src.mons.EvolutionFlow")
 local BattlePresentationModel = require("game.hgss.src.battle.BattlePresentationModel")
+local BattleTrainerMessages = require("game.hgss.src.battle.BattleTrainerMessages")
 local CaptureContext = require("libs.battle.src.gen4.CaptureContext")
 local HgssBattleContent = require("game.hgss.src.battle.HgssBattleContent")
 local Executor = require("libs.battle.src.gen4.HgssSessionExecutor")
@@ -117,6 +118,8 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 ---@field _openRequest table<string, unknown>?
 ---@field _publishedRequest string?
 ---@field _activeMoveSignature string? signature of the last active-move preparation fact published
+---@field _trainerMessages BattleTrainerMessages? opposing trainer's mid-battle message state, single trainer battles only
+---@field _trainerMessageRound integer? battle round of the last trainer message check
 ---@field _packetId integer
 ---@field _lastView table<string, unknown>?
 ---@field _terminalSent boolean
@@ -507,6 +510,8 @@ function BattleRuntime.new(args)
     _openRequest = nil,
     _publishedRequest = nil,
     _activeMoveSignature = nil,
+    _trainerMessages = nil,
+    _trainerMessageRound = nil,
     _packetId = 0,
     _lastView = nil,
     _terminalSent = false,
@@ -646,6 +651,48 @@ local function playerInventoryOf(snapshot)
   return nil
 end
 
+-- True when every actor of the request chooses an ordinary turn action:
+-- the command input that follows BattleControllerPlayer_TurnEnd.
+---@param options table<string, unknown>? decision options of a fresh request
+---@return boolean
+local function isActionRequest(options)
+  local actors = type(options) == "table" and options.actors or nil
+  if type(actors) ~= "table" or #actors == 0 then
+    return false
+  end
+  for _, actor in
+    ipairs(actors --[[@as table<integer, table<string, unknown>>]])
+  do
+    if actor.kind ~= "action" then
+      return false
+    end
+  end
+  return true
+end
+
+-- The trainer battle type the end-of-battle scripts branch on
+-- (src/encounter.c SetupAndStartTrainerBattle): one trainer alone, one
+-- trainer on both enemy slots, two trainers against the player alone
+-- (BATTLE_TYPE_TAG), or two trainers against the player and a partner
+-- (BATTLE_TYPE_MULTI).
+---@param scenario table<string, unknown> trainer battle scenario
+---@return "single"|"double"|"tag"|"multi"
+local function trainerFormatOf(scenario)
+  local trainers = scenario.trainer --[[@as table<integer, unknown>]]
+  if #trainers == 2 then
+    local own = 0
+    for _, participant in
+      ipairs(scenario.participants --[[@as table<integer, table<string, unknown>>]])
+    do
+      if participant.side == 1 then
+        own = own + 1
+      end
+    end
+    return own > 1 and "multi" or "tag"
+  end
+  return scenario.format == "single" and "single" or "double"
+end
+
 ---@param exposed table<string, unknown>? newly exposed external request
 ---@return string? stable identity of the exposed request, nil when absent
 local function exposedKey(exposed)
@@ -720,6 +767,10 @@ function BattleRuntime:_publishFrame(frame, exposed)
   local key = exposedKey(exposed)
   local freshRequest = key ~= nil and key ~= self._publishedRequest
   local terminal = frame.status == "ended" and not self._terminalSent
+  local trainerMessages = self._trainerMessages
+  if trainerMessages ~= nil then
+    trainerMessages:observe(events)
+  end
   if self._dex ~= nil and self._session ~= nil then
     local okProject, projectErr = pcall(BattleRuntime._projectDexFacts, self, frame)
     if not okProject then
@@ -775,6 +826,25 @@ function BattleRuntime:_publishFrame(frame, exposed)
     end
     self._publishedRequest = key
   end
+  -- BattleControllerPlayer_TrainerMessage checks once after the opening
+  -- send-out and once per turn end before the next command input.
+  if trainerMessages ~= nil and frame.status == "waiting" then
+    local opening = self._trainerMessageRound == nil
+    if
+      opening
+      or (
+        freshRequest
+        and isActionRequest((context.request --[[@as table<string, unknown>]]).options --[[@as table<string, unknown>?]])
+        and snapshot.round ~= self._trainerMessageRound
+      )
+    then
+      self._trainerMessageRound = snapshot.round --[[@as integer]]
+      local kind = trainerMessages:check(snapshot)
+      if kind ~= nil then
+        context.trainerMessage = { kind = kind }
+      end
+    end
+  end
   if terminal then
     local word = self:_mapOutcome()
     self._terminalRewards = self:_commitRewards(word)
@@ -797,6 +867,9 @@ function BattleRuntime:_publishFrame(frame, exposed)
         prize = prize + amount
       end
       context.result.moneyGained = prize
+    end
+    if self._request.kind == "trainer" then
+      context.result.trainerFormat = trainerFormatOf(assert(self._scenario, "trainer results read their scenario"))
     end
     if self._dexRegistration ~= nil then
       context.result.registration = copyValue(self._dexRegistration)
@@ -1350,6 +1423,18 @@ function BattleRuntime:_buildSession()
   assert(type(self._session.openingSnapshot) == "function", "native sessions publish their pre-entry view")
   self._lastView =
     BattlePresentationModel.view(self._session:openingSnapshot(), self._scenario, { catalog = self:_factCatalog() })
+  -- CheckTrainerMessage speaks only for the opposing trainer of a single
+  -- trainer battle, never in doubles.
+  local trainers = self._scenario.trainer --[[@as table<integer, table<string, unknown>>?]]
+  local trainer = type(trainers) == "table" and trainers[1] or nil
+  if
+    self._request.kind == "trainer"
+    and self._scenario.format == "single"
+    and type(trainer) == "table"
+    and trainer.speechKinds ~= nil
+  then
+    self._trainerMessages = BattleTrainerMessages.new(trainer.speechKinds --[[@as integer[] ]])
+  end
 end
 
 function BattleRuntime:_updatePreparing()

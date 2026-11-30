@@ -86,7 +86,10 @@ end
 ---@field private _bikeMoving boolean whether the last bike decision rode or coasted (retail moving state)
 ---@field private _bikeLocked boolean the scripted Cycling Road lock (retail AVATAR_FLAG_LOCK_BIKE_STATE); a new player per map entry starts unlocked, as the source avatar does
 ---@field private _bikeStepSpeed string? the semantic speed of the bike step in flight
----@field private _ordinaryPoseDelta integer? pose ticks the last bike step tick advanced
+---@field private _ordinaryPoseDelta integer? pose ticks the last bike step or wall-bump tick advanced
+---@field private _bumpTicks integer? updates into the wall bump; the player stays idle (past WALL_BUMP_TICKS once it finished under a hold)
+---@field private _settled boolean? a walk, jump, or turn completed on the previous update; read once by the next idle update
+---@field private _inputMovementStart FieldPlayer.InputMovementStart? the input movement start of this update
 local FieldPlayer = {}
 FieldPlayer.__index = FieldPlayer
 
@@ -95,9 +98,21 @@ FieldPlayer.__index = FieldPlayer
 FieldPlayer.WALK_STEP_TICKS = 8
 FieldPlayer.TURN_TICKS = 3
 FieldPlayer.LEDGE_JUMP_TICKS = 16
+-- Retail movement 0x1C (slow walk in place) that a blocked input step plays.
+FieldPlayer.WALL_BUMP_TICKS = 16
+
+---@class FieldPlayer.InputMovementStart
+---@field kind "step"|"jump"|"bump"|"turn"
+---@field direction FieldDirection
+---@field fieldX integer the tile the movement starts from
+---@field fieldZ integer
+---@field continuing boolean a walk, jump, or turn completed on the previous update
+---@field running boolean
+---@field traversal "walking"|"cycling"|"surfing"
 
 -- Retail PlayerAvatar_GetBikeMovement: the bike speed level picks the step,
 -- from the six-tick slightly-fast walk up to the two-tick faster step.
+local WALL_BUMP_CADENCE = { action = "walk_in_place", speed = "slow" }
 local BIKE_STEP_SPEEDS = { [0] = "slightly_fast", [1] = "run", [2] = "slightly_faster", [3] = "faster" }
 local BIKE_TOP_SPEED = 3
 
@@ -602,11 +617,13 @@ function FieldPlayer:isBikeLocked()
 end
 
 -- One bike step at the current speed level: ledges jump, blocked or
--- field-action destinations stop the bike (retail clears its speed), and an
--- open destination rides at the level's step.
+-- field-action destinations stop the bike (retail clears its speed) and,
+-- unless a forced roll is blocked, bump in place, and an open destination
+-- rides at the level's step.
 ---@param direction FieldDirection
 ---@param accelerate boolean ridden steps raise the speed after picking the step; coasting does not
-function FieldPlayer:_bikeStep(direction, accelerate)
+---@param continuing boolean? the input start follows a completed move; nil for a forced roll
+function FieldPlayer:_bikeStep(direction, accelerate, continuing)
   self.facing = direction
   local decision = self:_stepDecision(direction)
   if decision.kind == "ledge_jump" then
@@ -618,6 +635,9 @@ function FieldPlayer:_bikeStep(direction, accelerate)
       self._bikeMoving = true
       self._bikedSteps = self._bikedSteps + 1
       self:_beginJump(direction, landing)
+      if continuing ~= nil then
+        self:_recordInputMovementStart("jump", direction, continuing, false)
+      end
       self:_advanceJump()
       return
     end
@@ -628,7 +648,11 @@ function FieldPlayer:_bikeStep(direction, accelerate)
   end
   if destination == nil then
     self._bikeSpeed = 0
-    self._bikeMoving = false
+    -- An input bump leaves the avatar moving; the blocked roll stops it.
+    self._bikeMoving = continuing ~= nil
+    if continuing ~= nil then
+      self:_beginBump(direction, continuing)
+    end
     return
   end
   local speed = BIKE_STEP_SPEEDS[self._bikeSpeed]
@@ -639,6 +663,9 @@ function FieldPlayer:_bikeStep(direction, accelerate)
   self._bikedSteps = self._bikedSteps + 1
   self:_beginStep(direction, destination, speed)
   self._bikeStepSpeed = speed
+  if continuing ~= nil then
+    self:_recordInputMovementStart("step", direction, continuing, false)
+  end
   self:_advanceStep()
 end
 
@@ -647,7 +674,8 @@ end
 -- slow bike in place, coasts a fast one, and is ridden at once by a bike
 -- already moving; the held direction rides.
 ---@param input table<string, unknown>
-function FieldPlayer:_updateBike(input)
+---@param continuing boolean a walk, jump, or turn completed on the previous update
+function FieldPlayer:_updateBike(input, continuing)
   local direction = input.heldDirection or input.pressedDirection
   -- ForcedMovement_CyclingRoadSlope: a locked rider idle on the bridge deck
   -- rolls south at the top speed, or faces south and stops when blocked.
@@ -671,10 +699,10 @@ function FieldPlayer:_updateBike(input)
     end
     -- Coasting decelerates first and rolls on at the slower level.
     self._bikeSpeed = self._bikeSpeed - 1
-    self:_bikeStep(self.facing, false)
+    self:_bikeStep(self.facing, false, continuing)
     return
   end
-  self:_bikeStep(direction, true)
+  self:_bikeStep(direction, true, continuing)
 end
 
 -- Shared step classification: resolves the destination collision cell (via
@@ -1068,10 +1096,12 @@ function FieldPlayer:updateFixed(input, run)
     -- A carried player belongs to one transport lease: ordinary walking,
     -- turning, and buffered prompts stay out of it until the mechanism
     -- commits the arrival stop or restores its anchor.
+    self._bumpTicks, self._settled = nil, nil
     return false
   end
   local scripted = self._scriptedMotion
   if scripted ~= nil and scripted.advancement ~= "tick" then
+    self._bumpTicks, self._settled = nil, nil
     -- A caller-advanced scripted action belongs to the owner that began it
     -- (the script movement task or the field-move plan): that owner advances
     -- its progress, interpolation pair, and pose cadence through
@@ -1082,25 +1112,23 @@ function FieldPlayer:updateFixed(input, run)
   end
   self.previousWorldX, self.previousWorldY, self.previousWorldZ = self.worldX, self.worldY, self.worldZ
 
-  if self.motion == "walking" then
+  if self.motion == "walking" or self.motion == "turning" or self.motion == "jumping" then
+    self._bumpTicks = nil
     if input.pressedDirection then
       self.bufferedDirection = input.pressedDirection
     end
-    return self:_advanceStep()
-  end
-
-  if self.motion == "turning" then
-    if input.pressedDirection then
-      self.bufferedDirection = input.pressedDirection
+    local stepCompleted
+    if self.motion == "walking" then
+      stepCompleted = self:_advanceStep()
+    elseif self.motion == "turning" then
+      stepCompleted = self:_advanceTurn()
+    else
+      stepCompleted = self:_advanceJump()
     end
-    return self:_advanceTurn()
-  end
-
-  if self.motion == "jumping" then
-    if input.pressedDirection then
-      self.bufferedDirection = input.pressedDirection
+    if self.motion == "idle" and self._scriptedMotion == nil then
+      self._settled = true
     end
-    return self:_advanceJump()
+    return stepCompleted
   end
 
   if self.motion == "transition" then
@@ -1122,6 +1150,13 @@ function FieldPlayer:updateFixed(input, run)
     return true
   end
 
+  if self.motion ~= "idle" then
+    self._bumpTicks, self._settled = nil, nil
+    return false
+  end
+
+  local continuing = self._settled == true
+  self._settled = nil
   local direction
   local isWalkingContinuation = false
   if self.bufferedDirection and self.bufferedDirection == input.heldDirection then
@@ -1131,9 +1166,29 @@ function FieldPlayer:updateFixed(input, run)
     self.bufferedDirection = nil
     direction = input.pressedDirection or input.heldDirection
   end
+
+  if self._bumpTicks ~= nil then
+    -- PlayerAvatar_IsReadyToMove: a bump runs to its end unless a direction
+    -- whose step is clear interrupts it. Either way the avatar is still in
+    -- its moving state, so the next direction walks (or bumps) without
+    -- turning first.
+    local finished = self._bumpTicks >= FieldPlayer.WALL_BUMP_TICKS
+    if
+      not finished
+      and (direction == nil or self:_stepDecision(direction).kind ~= "step" or self:_resolveStep(direction) == nil)
+    then
+      self._bumpTicks = self._bumpTicks + 1
+      self:_advanceBumpPose()
+      return false
+    end
+    self._bumpTicks = nil
+    self._ordinaryPoseDelta = nil
+    isWalkingContinuation = direction ~= nil
+  end
+
   if self._cycling then
     self.bufferedDirection = nil
-    self:_updateBike(input)
+    self:_updateBike(input, continuing)
     return false
   end
   if not direction then
@@ -1142,16 +1197,95 @@ function FieldPlayer:updateFixed(input, run)
   self.bufferedDirection = nil
   if not isWalkingContinuation and direction ~= self.facing then
     self:_beginTurn(direction)
+    self:_recordInputMovementStart("turn", direction, continuing, false)
     return false
   end
   if self:tryStep(direction, run) then
+    local kind = self.motion == "jumping" and "jump" or "step"
+    self:_recordInputMovementStart(kind, direction, continuing, run == true and kind == "step")
     if self.motion == "jumping" then
       self:_advanceJump()
     else
       self:_advanceStep()
     end
+  else
+    self:_beginBump(direction, continuing)
   end
   return false
+end
+
+-- Retail PlayerAvatar_FootStep for a blocked destination: face the wall and
+-- walk in place slowly without leaving the tile. The player stays logically
+-- idle, so interactions and warps remain available during the bump.
+---@param direction FieldDirection
+---@param continuing boolean
+function FieldPlayer:_beginBump(direction, continuing)
+  self._scriptedPoseDelta = nil
+  self.facing = direction
+  self._bumpTicks = 1
+  self:_advanceBumpPose()
+  self:_recordInputMovementStart("bump", direction, continuing, false)
+end
+
+function FieldPlayer:_advanceBumpPose()
+  local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
+  local ticks = assert(self._bumpTicks, "wall bump required")
+  self._ordinaryPoseDelta = MovementCalibration.poseProgressTicks(WALL_BUMP_CADENCE, ticks)
+    - MovementCalibration.poseProgressTicks(WALL_BUMP_CADENCE, ticks - 1)
+end
+
+-- One update of a wall bump while another owner holds player input: the
+-- avatar's movement keeps running, so the bump plays to its end and leaves
+-- the avatar moving for the next ordinary update.
+function FieldPlayer:playOutWallBump()
+  local ticks = self._bumpTicks
+  if ticks == nil or ticks > FieldPlayer.WALL_BUMP_TICKS then
+    return
+  end
+  if ticks == FieldPlayer.WALL_BUMP_TICKS then
+    self._bumpTicks = ticks + 1
+    self._ordinaryPoseDelta = nil
+    return
+  end
+  self._bumpTicks = ticks + 1
+  self:_advanceBumpPose()
+end
+
+-- Retail PlayerAvatar_StopAndFace (talking to an object): ends any wall
+-- bump at once and stops the avatar, so its next new direction turns first.
+function FieldPlayer:stopAndFace()
+  if self._bumpTicks ~= nil then
+    self._bumpTicks = nil
+    self._ordinaryPoseDelta = nil
+  end
+  self._settled = nil
+  self._bikeMoving = false
+end
+
+---@param kind "step"|"jump"|"bump"|"turn"
+---@param direction FieldDirection
+---@param continuing boolean
+---@param running boolean
+function FieldPlayer:_recordInputMovementStart(kind, direction, continuing, running)
+  self._inputMovementStart = {
+    kind = kind,
+    direction = direction,
+    fieldX = self.fieldX,
+    fieldZ = self.fieldZ,
+    continuing = continuing,
+    running = running,
+    traversal = self._cycling and "cycling" or self._traversalMode,
+  }
+end
+
+-- Takes the ordinary input movement that started on the latest update -- a
+-- step, ledge jump, wall bump, or turn -- once; nil when none started.
+-- Scripted and planned motion never publish one.
+---@return FieldPlayer.InputMovementStart?
+function FieldPlayer:takeInputMovementStart()
+  local start = self._inputMovementStart
+  self._inputMovementStart = nil
+  return start
 end
 
 -- One revision per committed tile: ordinary steps and jumps bump on their
@@ -1651,7 +1785,6 @@ function FieldPlayer:commitScriptedAction()
   self.progressTicks = 0
   self.from, self.to = nil, nil
   self._scriptedMotion = nil
-  self.previousWorldX, self.previousWorldY, self.previousWorldZ = self.worldX, self.worldY, self.worldZ
 end
 
 function FieldPlayer:cancelScriptedMovement()
@@ -1688,7 +1821,9 @@ function FieldPlayer:presentationStateInto(out)
     local action = scripted.action
     locomotionActive = action == "walk" or action == "walk_in_place" or action == "jump" or action == "traverse"
   else
-    locomotionActive = self.motion == "walking" or self.motion == "jumping"
+    locomotionActive = self.motion == "walking"
+      or self.motion == "jumping"
+      or (self._bumpTicks ~= nil and self._bumpTicks <= FieldPlayer.WALL_BUMP_TICKS)
   end
   local ordinaryStepSpeed
   if self.motion == "walking" and scripted == nil and self._bikeStepSpeed == nil then

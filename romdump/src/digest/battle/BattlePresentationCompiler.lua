@@ -21,6 +21,8 @@ local TransitionCellNormalizer = require("romdump.src.digest.battle.TransitionCe
 local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local UiMessageBank = require("romdump.src.digest.ui.UiMessageBank")
+local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
+local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokenizer")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 local BattlePresentationSources = require("romdump.src.config.BattlePresentationSources")
 local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentationCache")
@@ -2157,6 +2159,7 @@ local TRANSITION_ROUTE_GROUPS = {
   "nameplate",
   "spriteVariants",
   "background",
+  "nameWindow",
   "sceneAssets",
   "wildCellOrders",
 }
@@ -2186,7 +2189,7 @@ local function transitionRouteContext(sourceRoute)
   if sourceRoute.trainer ~= nil then
     context.transitionTrainer = true
   end
-  if sourceRoute.messageRoute ~= nil then
+  if sourceRoute.messageRoute ~= nil and sourceRoute.trainerId == nil then
     context[sourceRoute.messageRoute == "transition/rival-name" and "rivalName" or "trainerName"] = true
   end
   return context
@@ -2249,7 +2252,9 @@ local function normalizeTransitionRoute(sourceRoute, selector, sourceResources)
     assetGroups = groups,
     trainer = sourceRoute.trainer ~= nil and { key = sourceRoute.trainer.key } or nil,
     task = sourceRoute.task,
-    messages = sourceRoute.messageRoute ~= nil and { sourceRoute.messageRoute } or nil,
+    messages = sourceRoute.trainerId ~= nil and { sourceRoute.messageRoute .. "/" .. sourceRoute.trainerId }
+      or sourceRoute.messageRoute ~= nil and { sourceRoute.messageRoute }
+      or nil,
   }
   return route, resourceSet, contextSet
 end
@@ -2945,32 +2950,51 @@ local function compileBattleMessages(romFs, staging)
   local trainerTables = Sources.TRAINER_MESSAGE_TABLES
   local trainerTableProvenance, _, trainerPairs = stageTrainerMessageTables(romFs, staging)
   local messageEntries, messageProvenance, evolutionMessageProvenance = tokenizeMessageEntries(decodedMessageBanks)
-  local trainerPairRecords = {}
+  -- The trainer speeches a battle prints: the single and double lose
+  -- speeches (subscript_0004_BattleWin), the four CheckTrainerMessage
+  -- kinds (subscript_0041_TrainerMessage), and the win speech
+  -- (subscript_0005_BattleLose), each keyed by its TRMSG kind under the
+  -- trainer's speech selector.
+  local battleSpeechKinds = {
+    [1] = true,
+    [4] = true,
+    [8] = true,
+    [13] = true,
+    [14] = true,
+    [15] = true,
+    [16] = true,
+    [20] = true,
+  }
   for pairIndex, pair in ipairs(trainerPairs) do
-    if pair.messageKind == 1 and trainerPairRecords[pair.trainerIndex] == nil then
-      trainerPairRecords[pair.trainerIndex] = pairIndex - 1
+    local key = nil ---@type string?
+    if battleSpeechKinds[pair.messageKind] then
+      key = "battle/trainer-speech/"
+        .. TrainerCatalogCompiler.speechSelector(pair.trainerIndex)
+        .. "/"
+        .. tostring(pair.messageKind)
     end
-  end
-  for trainerIndex, messageId in pairs(trainerPairRecords) do
-    local key = "battle/trainer-speech/" .. TrainerCatalogCompiler.loseSpeechSelector(trainerIndex)
-    local tokens, tokenFailure = UiMessageBank.tokens(
-      decodedMessageBanks.trainerPairLookup,
-      Sources.MESSAGE_BANKS.trainerPairLookup,
-      messageId,
-      charmap
-    )
-    if tokens == nil then
-      error(
-        Errors.new("BATTLE_MENU_MESSAGE_INVALID", "trainer lose speech record is absent or malformed", {
-          trainerIndex = trainerIndex,
-          messageId = messageId,
-          cause = tokenFailure and tokenFailure.message or "unknown tokenizer failure",
-        }),
-        0
+    if key ~= nil and messageEntries[key] == nil then
+      local messageId = pairIndex - 1
+      local tokens, tokenFailure = UiMessageBank.tokens(
+        decodedMessageBanks.trainerPairLookup,
+        Sources.MESSAGE_BANKS.trainerPairLookup,
+        messageId,
+        charmap
       )
+      if tokens == nil then
+        error(
+          Errors.new("BATTLE_MENU_MESSAGE_INVALID", "trainer battle speech record is absent or malformed", {
+            trainerIndex = pair.trainerIndex,
+            messageKind = pair.messageKind,
+            messageId = messageId,
+            cause = tokenFailure and tokenFailure.message or "unknown tokenizer failure",
+          }),
+          0
+        )
+      end
+      messageEntries[key] = { tokens = tokens }
+      messageProvenance[key] = { bankRole = "trainerPairLookup", messageId = messageId }
     end
-    messageEntries[key] = { tokens = tokens }
-    messageProvenance[key] = { bankRole = "trainerPairLookup", messageId = messageId }
   end
 
   local messageRoutes = {}
@@ -3069,6 +3093,64 @@ local function compileBattleMessages(romFs, staging)
     )
   end
   messageEntries[transitionNameKey] = { tokens = transitionNameTokens }
+  -- LeadersEffect_GetTrainerNameString: routes with a fixed trainer print
+  -- the template with that trainer's name buffered, so the expansion is
+  -- staged whole.
+  for _, sourceRoute in pairs(Sources.TRANSITION_SELECTOR_ROUTES) do
+    local trainerId = sourceRoute.trainerId
+    if trainerId ~= nil then
+      local nameTokens, nameFailure = UiMessageBank.tokens(
+        decodedMessageBanks.trainerNamePlaceholder,
+        Sources.MESSAGE_BANKS.trainerNamePlaceholder,
+        trainerId,
+        charmap
+      )
+      if nameTokens == nil then
+        error(
+          Errors.new("BATTLE_TRANSITION_MESSAGE_INVALID", "transition trainer name is absent or malformed", {
+            trainerId = trainerId,
+            cause = nameFailure and nameFailure.message or "unknown tokenizer failure",
+          }),
+          0
+        )
+      end
+      -- Trainer names are stored packed (one TRNAME substitution).
+      local nameGlyphs = {}
+      for _, nameToken in ipairs(nameTokens) do
+        if nameToken.kind == "eos" then
+          break
+        end
+        local glyphs = { nameToken }
+        if nameToken.kind == "substitution" and nameToken.control == FieldMessageText.TRNAME then
+          local unpacked, unpackFailure = FieldMessageTokenizer.trainerNameGlyphs(nameToken, charmap)
+          if unpacked == nil then
+            error(
+              Errors.new("BATTLE_TRANSITION_MESSAGE_INVALID", "transition trainer name does not unpack", {
+                trainerId = trainerId,
+                cause = unpackFailure and unpackFailure.message or "unknown unpack failure",
+              }),
+              0
+            )
+          end
+          glyphs = unpacked
+        end
+        for _, glyph in ipairs(glyphs) do
+          nameGlyphs[#nameGlyphs + 1] = glyph
+        end
+      end
+      local expanded = {}
+      for _, token in ipairs(transitionNameTokens) do
+        if token.kind == "substitution" then
+          for _, glyph in ipairs(nameGlyphs) do
+            expanded[#expanded + 1] = glyph
+          end
+        else
+          expanded[#expanded + 1] = token
+        end
+      end
+      messageEntries[transitionNameKey .. "/" .. trainerId] = { tokens = expanded }
+    end
+  end
   messageRoutes[transitionNameKey] = { template = transitionNameKey, inputs = { "trainerName" } }
   messageRoutes["transition/rival-name"] = { template = transitionNameKey, inputs = { "rivalName" } }
   return {

@@ -236,7 +236,7 @@ function T.native_trainer_generation_maps_difficulty_applies_overrides_and_names
       falkner = {
         key = "falkner",
         trainerClass = "YOUNGSTER",
-        nameReference = { trainerIndex = 8 },
+        nameReference = { name = "TRAINER8" },
         party = { plainMember(), plainMember({ species = "PIDGEY", level = 6 }) },
         aiPasses = {},
         doubleBattle = false,
@@ -245,7 +245,7 @@ function T.native_trainer_generation_maps_difficulty_applies_overrides_and_names
       overridden = {
         key = "overridden",
         trainerClass = "YOUNGSTER",
-        nameReference = { trainerIndex = 8 },
+        nameReference = { name = "TRAINER8" },
         party = {
           plainMember({
             species = "EEVEE",

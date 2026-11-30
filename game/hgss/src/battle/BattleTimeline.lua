@@ -67,7 +67,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _battleItemUse (fun(item: string): table<string, unknown>?)? borrowed generated battle-use facts
 ---@field _breakoutGrowth table<integer, { tick: integer, rowHeight: integer?, animStarted: boolean?, fadeDelay: integer? }>? breakout-open growth progress by combatant for the queued reveal
 ---@field _captureBurstPending { ballKey: string, opening: table<string, unknown>? }? deferred capture-open burst close while the target already shrinks
----@field _recallOpen { combatant: integer, ballKey: string, opening: table<string, unknown>?, x: integer, y: integer, tick: integer, burstStarted: boolean, animDone: boolean }? mode-5 recall ball occurrence overlapping its withdraw and burst join
+---@field _recallOpens table<integer, { combatant: integer, ballKey: string, opening: table<string, unknown>?, x: integer, y: integer, tick: integer, burstStarted: boolean, animDone: boolean }> mode-5 recall ball occurrences by recalled battler, each overlapping its withdraw and burst join
 ---@field _ballFadeColor (fun(ballKey: string): integer)? Pokepic palette-fade target of a ball (sBallColors)
 ---@field _ballOpening (fun(ballKey: string): { frames: { drawableKey: string, durationTicks: integer }[] }?)? staged opening animation of a ball
 ---@field _ballThrow (fun(ballKey: string): { frames: { drawableKey: string, durationTicks: integer }[] }?)? staged throw animation of a ball
@@ -349,6 +349,7 @@ function BattleTimeline.new(opts)
     _latest = nil,
     _openingPresentation = nil,
     _trainerSlideTracks = {},
+    _recallOpens = {},
     _trainerPictures = opts.trainerPictures or {},
     _terrainSlideTracks = {},
     _wildIntroTracks = {},
@@ -624,7 +625,7 @@ function BattleTimeline:reset(view)
   self._captureBall = nil
   self._captureBurstPending = nil
   self._breakoutGrowth = nil
-  self._recallOpen = nil
+  self._recallOpens = {}
   -- A fresh opening starts a new launch: the request ledger, its
   -- launch identity, and the known source bindings never leak from
   -- the previous launch into the next one.
@@ -657,7 +658,7 @@ function BattleTimeline:dispose()
   self._encounterWild = nil
   self._captureBurstPending = nil
   self._breakoutGrowth = nil
-  self._recallOpen = nil
+  self._recallOpens = {}
 end
 
 ---@param cue table<string, unknown>
@@ -1529,7 +1530,7 @@ local function snapshotSourceBindings(self, packet)
   for _, binding in pairs(self._sourceBindings) do
     snapshot[#snapshot + 1] = copyValue(binding)
   end
-  table.sort(snapshot, function(left, right)
+  local function bySideThenPosition(left, right)
     local leftSide = left.side --[[@as integer]]
     local rightSide = right.side --[[@as integer]]
     if leftSide ~= rightSide then
@@ -1538,7 +1539,8 @@ local function snapshotSourceBindings(self, packet)
     local leftPosition = left.position --[[@as integer]]
     local rightPosition = right.position --[[@as integer]]
     return leftPosition < rightPosition
-  end)
+  end
+  table.sort(snapshot, bySideThenPosition)
   return snapshot
 end
 
@@ -3480,6 +3482,70 @@ local function translateTransformed(self, event, packet, fresh)
   end
 end
 
+-- Task_RecallPokemon: the ball sound, the mode-5 in-place ball opening
+-- with its generic burst, and the battler's fade and shrink back into it.
+---@param self BattleTimeline
+---@param departed integer recalled battler
+local function enqueueRecall(self, departed)
+  enqueueBallSound(self, departed)
+  -- Task_RecallPokemon mode-5 opens the ball in place with the shared
+  -- generic burst while the mon fades and shrinks: the ball actor is
+  -- staged here, the particle effect starts with it, the withdraw
+  -- runs the fade/shrink, and the idle join plus the actor retirement
+  -- gate the HUD/send-out continuation on both. Follower recalls run
+  -- Task_RecallFollowMon with no ball at all, so they stage neither
+  -- the burst nor the actor even when the departed carries a ball.
+  local followerRecall = isFollowSendOut(self, departed)
+  local recallBall = ballKeyOf(self, departed)
+  local recallStaged = false
+  if followerRecall ~= true and type(recallBall) == "string" then
+    local recallType = battlerTypeOf(self, departed)
+    local spot = FOE_BALL_START_BY_BATTLER_TYPE[recallType]
+    if spot == nil then
+      spot = BattleTimeline.PLAYER_ARC_TARGETS[recallType]
+    end
+    if spot ~= nil then
+      recallStaged = true
+      -- Mode-5 opens the ball in place: the staged opening frames
+      -- run 0, 2, then 2/1/0 in six-frame holds while the generic
+      -- burst starts on the frame-2 edge. The opening rides the cue
+      -- so the shared recall occurrence can advance real cells
+      -- instead of holding a static closed ball; headless fixtures
+      -- without staged art keep the throw-cell fallback.
+      local recallOpening = self._ballOpening ~= nil and self._ballOpening(recallBall) or nil
+      enqueue(self, {
+        kind = "ball-particles",
+        effect = "generic-burst",
+        ballKey = recallBall,
+        battlerType = recallType,
+        x = spot.x,
+        y = spot.y,
+        combatant = departed,
+        recall = true,
+        opening = recallOpening,
+      })
+    end
+  end
+  local fadeColor = ballFadeColorOf(self, departed)
+  enqueue(self, {
+    kind = "withdraw",
+    combatant = departed,
+    fadeColor = fadeColor,
+    duration = fadeColor ~= nil and BattleTimeline.BALL_FADE_TICKS + BattleTimeline.BALL_SCALE_TICKS
+      or BattleTimeline.VANISH_TICKS,
+    requiresImage = self:_imageKeyFor(departed),
+    keepHud = true,
+  })
+  if recallStaged then
+    -- The mode-5 ball task overlaps the shrink and retires with its
+    -- burst: join the generic effect and the ball sequence before
+    -- hiding the actor, so a long or delayed burst cannot leak into
+    -- the incoming scene.
+    enqueue(self, { kind = "particles-idle", minHold = JOIN_GUARD_TICKS, combatant = departed })
+    enqueue(self, { kind = "ball-recall-end", combatant = departed })
+  end
+end
+
 -- Replacements name their departure and arrival combatants; older shapes
 -- named a withdrawing battler plus its incoming record.
 ---@param self BattleTimeline
@@ -3494,63 +3560,7 @@ local function translateSwitch(self, event)
   end
   if type(departed) == "number" and not replacesFaint then
     enqueueMessage(self, recallText(self, departed --[[@as integer]], event), false, 0)
-    enqueueBallSound(self, departed --[[@as integer]])
-    -- Task_RecallPokemon mode-5 opens the ball in place with the shared
-    -- generic burst while the mon fades and shrinks: the ball actor is
-    -- staged here, the particle effect starts with it, the withdraw
-    -- runs the fade/shrink, and the idle join plus the actor retirement
-    -- gate the HUD/send-out continuation on both. Follower recalls run
-    -- Task_RecallFollowMon with no ball at all, so they stage neither
-    -- the burst nor the actor even when the departed carries a ball.
-    local followerRecall = isFollowSendOut(self, departed --[[@as integer]])
-    local recallBall = ballKeyOf(self, departed --[[@as integer]])
-    local recallStaged = false
-    if followerRecall ~= true and type(recallBall) == "string" then
-      local recallType = battlerTypeOf(self, departed --[[@as integer]])
-      local spot = FOE_BALL_START_BY_BATTLER_TYPE[recallType]
-      if spot == nil then
-        spot = BattleTimeline.PLAYER_ARC_TARGETS[recallType]
-      end
-      if spot ~= nil then
-        recallStaged = true
-        -- Mode-5 opens the ball in place: the staged opening frames
-        -- run 0, 2, then 2/1/0 in six-frame holds while the generic
-        -- burst starts on the frame-2 edge. The opening rides the cue
-        -- so the shared recall occurrence can advance real cells
-        -- instead of holding a static closed ball; headless fixtures
-        -- without staged art keep the throw-cell fallback.
-        local recallOpening = self._ballOpening ~= nil and self._ballOpening(recallBall) or nil
-        enqueue(self, {
-          kind = "ball-particles",
-          effect = "generic-burst",
-          ballKey = recallBall,
-          battlerType = recallType,
-          x = spot.x,
-          y = spot.y,
-          combatant = departed,
-          recall = true,
-          opening = recallOpening,
-        })
-      end
-    end
-    local fadeColor = ballFadeColorOf(self, departed --[[@as integer]])
-    enqueue(self, {
-      kind = "withdraw",
-      combatant = departed,
-      fadeColor = fadeColor,
-      duration = fadeColor ~= nil and BattleTimeline.BALL_FADE_TICKS + BattleTimeline.BALL_SCALE_TICKS
-        or BattleTimeline.VANISH_TICKS,
-      requiresImage = self:_imageKeyFor(departed),
-      keepHud = true,
-    })
-    if recallStaged then
-      -- The mode-5 ball task overlaps the shrink and retires with its
-      -- burst: join the generic effect and the ball sequence before
-      -- hiding the actor, so a long or delayed burst cannot leak into
-      -- the incoming scene.
-      enqueue(self, { kind = "particles-idle", minHold = JOIN_GUARD_TICKS })
-      enqueue(self, { kind = "ball-recall-end", combatant = departed })
-    end
+    enqueueRecall(self, departed --[[@as integer]])
     enqueue(self, { kind = "hud-slide", combatant = departed, direction = "out" })
   end
   local incoming = payload.to
@@ -5261,7 +5271,63 @@ local function cueReady(cue, isAvailable)
   if type(key) == "string" and isAvailable ~= nil and not isAvailable(key) then
     return false
   end
+  local keys = cue.requiresImages --[[@as string[]?]]
+  if keys ~= nil and isAvailable ~= nil then
+    for _, required in ipairs(keys) do
+      if not isAvailable(required) then
+        return false
+      end
+    end
+  end
   return true
+end
+
+-- Task_TrainerSlideIn: five pixels per tick toward the target, clamped
+-- onto it on the arriving tick.
+---@param slide table<string, unknown> public trainer slide under advancement
+---@param track table<string, unknown> its source slide track
+local function stepInterjectSlide(slide, track)
+  local x = assert(type(slide.x) == "number" and slide.x, "trainer slide-ins carry a source x position")
+  local nextX = x - 5
+  if nextX <= track.exitTargetX then
+    nextX = track.exitTargetX
+    slide.phase = "intro-settle"
+  end
+  slide.x = nextX
+end
+
+-- One trainer exit step: five pixels per tick until the offscreen
+-- target hides the sprite.
+---@param presentation table<string, unknown> installed opening presentation
+---@param slide table<string, unknown> public trainer slide under advancement
+---@param track table<string, unknown> its source slide track
+local function stepExitSlide(presentation, slide, track)
+  local slides = presentation.trainerSlides --[[@as table<integer, table<string, unknown>>]]
+  local x = assert(type(slide.x) == "number" and slide.x, "trainer exits carry a source x position")
+  local nextX = x + track.exitDirection * 5
+  if
+    (track.exitDirection < 0 and nextX <= track.exitTargetX)
+    or (track.exitDirection > 0 and nextX >= track.exitTargetX)
+  then
+    slide.x = track.exitTargetX
+    slide.visible = false
+    slide.phase = "intro-settle"
+    -- The stage flag tracks its sprite: once no same-role sprite
+    -- remains, the role reads hidden even while the closing
+    -- opening-presentation cue (and its send-out reveal) still
+    -- runs. The reveal always follows the exit by the poof tail,
+    -- so readers that need post-reveal settling must wait for the
+    -- reveal first instead of breaking on this earlier hide.
+    local stillVisible = false
+    for _, other in ipairs(slides) do
+      stillVisible = stillVisible or (other.role == slide.role and other.visible == true)
+    end
+    if not stillVisible then
+      presentation[slide.role == "player" and "playerTrainerVisible" or "foeTrainerVisible"] = false
+    end
+  else
+    slide.x = nextX
+  end
 end
 
 ---@param self BattleTimeline
@@ -5383,32 +5449,10 @@ local function tickTrainerSlides(self)
           end
         end
       end
-      if slide.phase == "exit-slide" then
-        local x = assert(type(slide.x) == "number" and slide.x, "trainer exits carry a source x position")
-        local nextX = x + track.exitDirection * 5
-        if
-          (track.exitDirection < 0 and nextX <= track.exitTargetX)
-          or (track.exitDirection > 0 and nextX >= track.exitTargetX)
-        then
-          slide.x = track.exitTargetX
-          slide.visible = false
-          slide.phase = "intro-settle"
-          -- The stage flag tracks its sprite: once no same-role sprite
-          -- remains, the role reads hidden even while the closing
-          -- opening-presentation cue (and its send-out reveal) still
-          -- runs. The reveal always follows the exit by the poof tail,
-          -- so readers that need post-reveal settling must wait for the
-          -- reveal first instead of breaking on this earlier hide.
-          local stillVisible = false
-          for _, other in ipairs(slides) do
-            stillVisible = stillVisible or (other.role == slide.role and other.visible == true)
-          end
-          if not stillVisible then
-            presentation[slide.role == "player" and "playerTrainerVisible" or "foeTrainerVisible"] = false
-          end
-        else
-          slide.x = nextX
-        end
+      if slide.phase == "interject-slide" then
+        stepInterjectSlide(slide, track)
+      elseif slide.phase == "exit-slide" then
+        stepExitSlide(presentation, slide, track)
       elseif slide.phase ~= "intro-settle" then
         if track.elapsed < track.delay then
           track.elapsed = track.elapsed + 1
@@ -5962,6 +6006,32 @@ local function startCue(self, cue)
     cue.openingStyle = "forced"
     cue.openEventTick = BattleTimeline.BALL_OPEN_SETUP_TICKS + BattleTimeline.BALL_OPEN_FLASH_TICKS
     cue.openEndTick = BattleTimeline.BALL_IN_PLACE_ARC_TICKS + BattleTimeline.THROW_OPEN_TICKS
+  elseif cue.kind == "trainer-slide" then
+    local state = assert(self._openingPresentation, "trainer slides follow an installed opening")
+    local slide = assert(state.trainerSlides[cue.slideIndex], "trainer slides move an opening trainer")
+    local track = assert(self._trainerSlideTracks[cue.slideIndex], "trainer slides retain their source tracks")
+    if cue.direction == "in" then
+      -- OpponentData_TrainerSlideIn creates the trainer pic sprite at
+      -- gBattlerPokepicPositions[1][enemy] animating its first sequence;
+      -- Task_TrainerSlideIn moves it on the creating frame toward
+      -- gBattlerSlideInTargetX[enemy][SOLO_ENEMY].
+      selectTrainerSequence(self, slide, track, 0)
+      track.encounterWaiting = false
+      slide.x = 336
+      slide.y = 50
+      slide.visible = true
+      slide.drawRequired = true
+      slide.phase = "interject-slide"
+      track.exitTargetX = 224
+      state.foeTrainerVisible = true
+      stepInterjectSlide(slide, track)
+    else
+      -- Task_TrainerSlideOut walks the enemy trainer off to the right.
+      track.exitDirection = 1
+      track.exitTargetX = 296
+      slide.phase = "exit-slide"
+      stepExitSlide(state, slide, track)
+    end
   elseif cue.kind == "ball-flight" then
     local state = self._openingPresentation
     if state ~= nil then
@@ -6022,7 +6092,7 @@ local function startCue(self, cue)
         if type(recallOpening) == "table" then
           cell = CaptureActor.cellForFrameIndex({ opening = recallOpening }, key, 0)
         end
-        stage.ballThrow = {
+        local ball = {
           selector = "ball:" .. key,
           x = cue.x,
           y = cue.y,
@@ -6030,9 +6100,17 @@ local function startCue(self, cue)
           rotation = 0,
           visible = true,
         }
+        if isRecall then
+          -- Each recalled battler opens its own ball actor, so enemy
+          -- recalls issued together run side by side.
+          stage.recallBalls = stage.recallBalls or {}
+          stage.recallBalls[cue.combatant] = ball
+        else
+          stage.ballThrow = ball
+        end
       end
       if isRecall and type(cue.combatant) == "number" then
-        self._recallOpen = {
+        self._recallOpens[cue.combatant] = {
           combatant = cue.combatant,
           ballKey = cue.ballKey,
           opening = cue.opening,
@@ -6842,9 +6920,10 @@ end
 -- one-based occurrence tick after advancement, or nil with no live
 -- recall.
 ---@param self BattleTimeline
+---@param combatant integer recalled battler
 ---@return integer? recall tick after advancement
-function CaptureActor.tickRecallOpen(self)
-  local recall = self._recallOpen
+function CaptureActor.tickRecallOpen(self, combatant)
+  local recall = self._recallOpens[combatant]
   if type(recall) ~= "table" then
     return nil
   end
@@ -6860,7 +6939,8 @@ function CaptureActor.tickRecallOpen(self)
     }
   end
   local stage = self._openingPresentation
-  local ball = stage ~= nil and stage.ballThrow or nil
+  local balls = stage ~= nil and stage.recallBalls or nil
+  local ball = balls ~= nil and balls[combatant] or nil
   if ball ~= nil then
     local frame = CaptureActor.recallFrameIndex(tick)
     ball.drawableKey =
@@ -7346,9 +7426,9 @@ function CaptureActor.tickParticlesIdleCue(self, cue)
   -- forced cells while the burst retires, so the join gates both the
   -- particle retirement and the ball sequence before the incoming
   -- send-out.
-  local recall = self._recallOpen
+  local recall = cue.combatant ~= nil and self._recallOpens[cue.combatant] or nil
   if type(recall) == "table" then
-    CaptureActor.tickRecallOpen(self)
+    CaptureActor.tickRecallOpen(self, cue.combatant)
     if recall.animDone ~= true then
       return false
     end
@@ -7513,10 +7593,7 @@ local function tickWithdrawCue(self, cue)
   -- its forced 0/2/1/0 cells while the mon fades, with the generic
   -- burst starting on the frame-2 edge, so the actor and the shrink
   -- share one wall clock instead of a static placeholder.
-  local recall = self._recallOpen
-  if type(recall) == "table" and recall.combatant == cue.combatant then
-    CaptureActor.tickRecallOpen(self)
-  end
+  CaptureActor.tickRecallOpen(self, cue.combatant --[[@as integer]])
   local shown = self:_shown(cue.combatant --[[@as integer]])
   if shown ~= nil and cue.captureAbsorb == true then
     -- A long opening burst still retires while the target already
@@ -7761,18 +7838,54 @@ end
 ---@param cue table<string, unknown> recall retirement cue under advancement
 ---@return boolean finished
 local function tickBallRecallEndCue(self, cue)
-  local recall = self._recallOpen
-  if type(recall) == "table" and recall.combatant == cue.combatant then
-    self._recallOpen = nil
-  end
+  local combatant = cue.combatant --[[@as integer]]
+  self._recallOpens[combatant] = nil
   local stage = self._openingPresentation
-  if stage ~= nil then
-    local ball = stage.ballThrow
-    if type(ball) == "table" then
-      ball.visible = false
-    end
+  local balls = stage ~= nil and stage.recallBalls or nil
+  if balls ~= nil then
+    balls[combatant] = nil
   end
   return true
+end
+
+---@param self BattleTimeline
+---@param cue table<string, unknown> enemy trainer slide under advancement
+---@return boolean finished
+local function tickTrainerSlideCue(self, cue)
+  local slide = assert(self._openingPresentation, "trainer slides follow an installed opening").trainerSlides[
+    cue.slideIndex --[[@as integer]]
+  ]
+  -- Task_TrainerSlideIn/Out advance their state on the arriving frame and
+  -- report BattleController_EmitCommandComplete from the END state one
+  -- frame later; the script's Wait releases on that report.
+  local arrived = slide.visible ~= true
+  if cue.direction == "in" then
+    arrived = slide.phase == "intro-settle"
+  end
+  if not arrived then
+    return false
+  end
+  if cue.arrived ~= true then
+    cue.arrived = true
+    return false
+  end
+  return true
+end
+
+---@param self BattleTimeline
+---@param cue table<string, unknown> concurrent health-box slide-out under advancement
+---@return boolean finished
+local function tickHudSlideGroupCue(self, cue)
+  local finished = true
+  for _, id in
+    ipairs(cue.combatants --[[@as integer[] ]])
+  do
+    local shown = self:_shown(id)
+    if shown ~= nil and shown.hudVisible ~= false then
+      finished = tickHudSlideCue(self, { combatant = id, direction = "out" }) and finished
+    end
+  end
+  return finished
 end
 
 local TICK_CUE_HANDLERS = {
@@ -7791,6 +7904,7 @@ local TICK_CUE_HANDLERS = {
   ["stats-window"] = tickStatsWindowCue,
   ["opening-presentation"] = tickImmediateCue,
   ["trainer-exit"] = tickTrainerExitCue,
+  ["trainer-slide"] = tickTrainerSlideCue,
   ["ball-throw"] = tickBallThrowCue,
   ["ball-flight"] = tickBallFlightCue,
   ["wait"] = tickWaitCue,
@@ -7800,6 +7914,7 @@ local TICK_CUE_HANDLERS = {
   ["hit"] = tickHitCue,
   ["faint"] = tickFaintCue,
   ["hud-slide"] = tickHudSlideCue,
+  ["hud-slide-group"] = tickHudSlideGroupCue,
   ["withdraw"] = tickWithdrawCue,
   ["reveal"] = tickRevealCue,
   ["exp"] = tickExpCue,
@@ -7815,6 +7930,46 @@ local function tickCue(self, cue, soundComplete, printerCallback)
   end
   return true
 end
+
+-- Runs concurrently issued controller commands side by side: each lane
+-- advances its own cue sequence on the shared tick exactly as the serial
+-- player would (sounds start without consuming the tick), and the group
+-- finishes once every lane drained.
+---@param self BattleTimeline
+---@param cue table<string, unknown> parallel group under advancement
+---@param ctx table<string, unknown> tick collaborators
+---@return boolean finished
+local function tickParallelCue(self, cue, ctx)
+  local finished = true
+  for _, lane in
+    ipairs(cue.lanes --[[@as { cues: table<integer, table<string, unknown>>, active: table<string, unknown>? }[] ]])
+  do
+    while true do
+      local active = lane.active
+      if active == nil then
+        active = table.remove(lane.cues, 1)
+        if active == nil then
+          break
+        end
+        startCue(self, active)
+        if active.kind ~= "sound" then
+          lane.active = active
+        end
+      end
+      if active.kind ~= "sound" then
+        active.elapsed = (active.elapsed or 0) + 1
+        if tickCue(self, active, ctx.soundComplete, ctx.printerCallback) then
+          lane.active = nil
+        end
+        finished = finished and lane.active == nil and #lane.cues == 0
+        break
+      end
+    end
+  end
+  return finished
+end
+
+TICK_CUE_HANDLERS["parallel"] = tickParallelCue
 
 -- Advances the player by accepted presentation seconds. Only whole
 -- source ticks run cues, one cue at a time; a cue needing an
@@ -8249,6 +8404,126 @@ function BattleTimeline:announce(text, ackable, holdTicks, printerControls)
     printerControls = printerControls and copyValue(printerControls) or nil,
   })
   return id
+end
+
+-- Queues one BtlCmd_TrainerSlideIn/TrainerSlideOut of an opposing
+-- trainer. A slide-in holds until every frame of the recreated sprite's
+-- first sequence resolves, so the moving trainer is always drawable.
+---@param self BattleTimeline
+---@param direction "in"|"out"
+---@param trainer integer one-based opposing trainer in opening order
+local function enqueueTrainerSlide(self, direction, trainer)
+  local state = assert(self._openingPresentation, "trainer slides follow an installed opening")
+  local slideIndex, seen = nil, 0
+  for index, slide in
+    ipairs(state.trainerSlides --[[@as table<integer, table<string, unknown>>]])
+  do
+    if slide.role == "foe" then
+      seen = seen + 1
+      if seen == trainer then
+        slideIndex = index
+      end
+    end
+  end
+  assert(slideIndex ~= nil, "trainer slides move an opening enemy trainer")
+  local cue = { kind = "trainer-slide", direction = direction, slideIndex = slideIndex }
+  if direction == "in" then
+    local selector = state.trainerSlides[slideIndex].selector --[[@as string]]
+    local entry = assert(self._trainerPictures[selector], "slid trainers use staged source frame metadata")
+    local animation = assert(entry.animation, "trainer metadata carries its first source sequence")
+    local keys = {} ---@type string[]
+    for _, frame in
+      ipairs(animation.frames --[[@as table<integer, table<string, unknown>>]])
+    do
+      keys[#keys + 1] = assert(frame.drawableKey, "trainer frames name their drawable") --[[@as string]]
+    end
+    cue.requiresImages = keys
+  end
+  enqueue(self, cue)
+end
+
+-- subscript_0041_TrainerMessage: the opposing trainer slides in, prints
+-- its message, holds it through WaitButtonABTime 60 (acknowledgement
+-- ends the hold early), and slides back out.
+---@param text string trainer message wording
+function BattleTimeline:interjectTrainer(text)
+  assert(type(text) == "string" and text ~= "", "trainer interjections carry their wording")
+  enqueueTrainerSlide(self, "in", 1)
+  enqueueMessage(self, text, false, 60, true)
+  enqueueTrainerSlide(self, "out", 1)
+end
+
+-- subscript_0004_BattleWin: the defeated opposing trainer slides back in
+-- ahead of its lose speech and stays on screen through the payout.
+---@param trainer integer one-based opposing trainer in opening order
+function BattleTimeline:slideTrainerIn(trainer)
+  enqueueTrainerSlide(self, "in", trainer)
+end
+
+-- BtlCmd_TrainerSlideOut of one opposing trainer.
+---@param trainer integer one-based opposing trainer in opening order
+function BattleTimeline:slideTrainerOut(trainer)
+  enqueueTrainerSlide(self, "out", trainer)
+end
+
+-- subscript_0005_BattleLose ahead of a trainer's win speech: RecallPokemon
+-- for each enemy battler still holding health, then HealthbarSlideOut
+-- BATTLER_CATEGORY_ENEMY.
+function BattleTimeline:recallEnemies()
+  local enemies = {} ---@type integer[]
+  local recalled = {} ---@type integer[]
+  for _, id in ipairs(self._order) do
+    local shown = self._battlers[id]
+    if shown ~= nil and self._addressing[id] ~= "own" then
+      enemies[#enemies + 1] = id
+      local hp = shown.hp --[[@as integer]]
+      if shown.visible == true and hp > 0 then
+        recalled[#recalled + 1] = id
+      end
+    end
+  end
+  if #recalled == 1 then
+    enqueueRecall(self, recalled[1])
+  elseif #recalled > 1 then
+    -- Both RecallPokemon commands run before one Wait: each recall plays
+    -- in its own lane and the group finishes with the slower one.
+    local queue = self._queue
+    local lanes = {} ---@type { cues: table<integer, table<string, unknown>>, active: table<string, unknown>? }[]
+    local images = {} ---@type string[]
+    for _, id in ipairs(recalled) do
+      self._queue = {}
+      enqueueRecall(self, id)
+      lanes[#lanes + 1] = { cues = self._queue, active = nil }
+      -- The group holds on each recalled picture, as each withdraw would.
+      local image = self:_imageKeyFor(id)
+      if type(image) == "string" then
+        images[#images + 1] = image
+      end
+    end
+    self._queue = queue
+    enqueue(self, { kind = "parallel", lanes = lanes, requiresImages = images })
+  end
+  -- One HealthbarSlideOut command slides every enemy box at once.
+  local boxes = {} ---@type integer[]
+  for _, id in ipairs(enemies) do
+    if self._battlers[id].hudVisible ~= false then
+      boxes[#boxes + 1] = id
+    end
+  end
+  if #boxes > 0 then
+    enqueue(self, { kind = "hud-slide-group", combatants = boxes })
+  end
+end
+
+-- One printed terminal page and its source hold, possibly empty: a
+-- trainer speech whose pair is missing prints the emptied buffer
+-- (GetTrainerMessageByIdPair String_SetEmpty) and still waits.
+---@param text string printed wording, empty for an emptied buffer
+---@param holdTicks integer source hold after the print
+function BattleTimeline:announcePrinted(text, holdTicks)
+  assert(type(text) == "string", "printed pages carry their wording")
+  assert(type(holdTicks) == "number" and holdTicks % 1 == 0 and holdTicks >= 0, "printed pages carry a source hold")
+  enqueueMessage(self, text, false, holdTicks)
 end
 
 -- Drains the queued one-shot sound cues in order. Playback

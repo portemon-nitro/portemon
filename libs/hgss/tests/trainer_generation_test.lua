@@ -91,7 +91,7 @@ local function trainerRecord(key, party, extra)
   local record = {
     key = key,
     trainerClass = 2,
-    nameReference = { trainerIndex = 8 },
+    nameReference = { name = "TRAINER8" },
     party = party,
     aiPasses = {},
     doubleBattle = false,
@@ -248,7 +248,9 @@ end
 
 -- Built bundles carry the compiled prize record alongside the ordered
 -- party facts, so reward planning reads the class rate from materialized
--- trainer metadata instead of looking the class up again.
+-- trainer metadata instead of looking the class up again. The battle
+-- speech selector rides beside the TRMSG kinds the trainer's message
+-- table carries; a trainer without message pairs carries none.
 function T.built_parties_carry_the_compiled_prize_record()
   local Catalog = requirePresent(CATALOG_MODULE, "immutable trainer templates resolve runtime content keys")
   requirePresent(FACTORY_MODULE, "source trainer generation builds native parties")
@@ -256,10 +258,18 @@ function T.built_parties_carry_the_compiled_prize_record()
   local catalog = Catalog.new(compiledInput({
     [8] = trainerRecord("youngster", { plainMember() }, {
       prizeMoney = { trainerClass = 2, classRate = 4 },
+      speechSelector = "trainer-speech:" .. string.rep("c", 40),
+      fieldMessages = { [15] = 41, [0] = 12, [1] = 13, [13] = 40 },
     }),
+    [9] = trainerRecord("silent", { plainMember() }, { nameReference = { name = "TRAINER9" } }),
   }))
   local factory = vectorFactory(catalog, monCatalog)
   local bundle = factory:build(buildContext(catalog, 8, spyStream(FIXED_SEED)))
+  Assert.equal(bundle.name, "TRAINER8", "an ordinary trainer displays its compiled source name")
+  Assert.equal(bundle.speechSelector, "trainer-speech:" .. string.rep("c", 40), "the speech selector rides along")
+  Assert.deepEqual(bundle.speechKinds, { 0, 1, 13, 15 }, "the carried message kinds ride in kind order")
+  local silent = factory:build(buildContext(catalog, 9, spyStream(FIXED_SEED)))
+  Assert.deepEqual(silent.speechKinds, {}, "a trainer without message pairs carries no speech kinds")
   local prize = assert(bundle.prizeMoney, "built bundles carry their compiled prize record")
   Assert.equal(prize.trainerClass, 2, "the prize record keeps its class")
   Assert.equal(prize.classRate, 4, "the prize record keeps its pinned class rate")
@@ -290,7 +300,7 @@ function T.custom_moves_and_held_items_survive_all_party_shapes()
         friendship = 0,
         moves = { "SCRATCH", "LEER", "WATER_GUN", "TACKLE" },
       }),
-    }, { nameReference = { trainerIndex = 9 } }),
+    }, { nameReference = { name = "TRAINER9" } }),
   }))
   local factory = vectorFactory(catalog, monCatalog)
   local party = factory:build(buildContext(catalog, 9, spyStream(FIXED_SEED)))
@@ -344,7 +354,7 @@ function T.gender_ability_form_and_capsule_overrides_apply()
         form = 0,
       }),
       plainMember({ species = "EEVEE", form = 1 }),
-    }, { nameReference = { trainerIndex = 10 } }),
+    }, { nameReference = { name = "TRAINER10" } }),
   }))
   local factory = vectorFactory(catalog, monCatalog)
   local party = factory:build(buildContext(catalog, 10, spyStream(FIXED_SEED)))
@@ -475,7 +485,7 @@ end
 local function numericTrainerRecord(party, extra)
   local record = {
     trainerClass = 2,
-    nameReference = { trainerIndex = 8 },
+    nameReference = { name = "TRAINER8" },
     party = party,
     aiPasses = {},
     doubleBattle = false,
@@ -789,7 +799,7 @@ function T.native_generation_follows_the_source_seed_and_identity_formula()
           moves = { "FRUSTRATION", "TACKLE" },
           identityParams = { genderOverride = 2, abilityOverride = 2, capsule = 0 },
         }),
-      }, { trainerClass = 1, nameReference = { trainerIndex = 9 } }),
+      }, { trainerClass = 1, nameReference = { name = "TRAINER9" } }),
     },
     programs = {},
     nativeMovementByType = { stationary = 0 },

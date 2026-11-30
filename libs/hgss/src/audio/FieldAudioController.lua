@@ -879,6 +879,24 @@ function FieldAudioController:updateSoundFrame()
   end
 end
 
+-- The source footstep volume (Sound_ApplyFootstepVariation; the variation
+-- state is never advanced, so its first row always applies).
+local FOOTSTEP_VOLUME = 42
+
+-- A player footstep (PlayerAvatar_PlayFootstepSound): PlaySEWithFieldBank
+-- borrows the current field music's bank, PlaySE uses the sequence's own.
+---@param sequence string
+---@param fieldBank boolean
+function FieldAudioController:playFootstep(sequence, fieldBank)
+  if fieldBank then
+    assert(self._fieldMusic ~= nil, "a field-bank footstep requires base field music")
+    local fieldBgm = self._provider:sequence(self._fieldMusic)
+    self._sound:playWithBankOverride(sequence, fieldBgm.bankId, FOOTSTEP_VOLUME)
+  else
+    self._sound:play(sequence, FOOTSTEP_VOLUME)
+  end
+end
+
 -- Script facade delegation to GameSound
 
 ---@param idOrSymbol integer|string effect sequence reference under staging

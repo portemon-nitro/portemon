@@ -215,21 +215,11 @@ function PokegearMapFixture.manifest()
       locations = {
         {
           key = "test.place.a",
-          fieldMap = "MAP_A",
           mapRef = 10,
-          matrix = { x = 12 * 32 + 8, y = 8 * 32 + 8 },
-          location = "test.location.a",
-          section = "test.section.a",
-          region = "johto",
         },
         {
           key = "test.place.far",
-          fieldMap = "MAP_FAR",
           mapRef = 99,
-          matrix = { x = 3 * 32, y = 3 * 32 },
-          location = "test.location.far",
-          section = "test.section.far",
-          region = "johto",
         },
       },
       flypoints = {},
@@ -283,16 +273,13 @@ function PokegearMapFixture.facts(visited)
   }
 end
 
----@return table the source-normalized context standing on location A
+---@return table the region-map context standing on location A
 function PokegearMapFixture.context()
   return {
     fieldMap = "MAP_A",
-    location = "test.location.a",
-    matrixX = 12 * 32 + 8,
-    matrixY = 8 * 32 + 8,
-    region = "johto",
+    cellX = 12,
+    cellY = 8,
     unlockLevel = 2,
-    specialMode = nil,
     playerGender = "male",
   }
 end

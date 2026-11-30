@@ -51,6 +51,7 @@ function T.battle_narration_records_keep_semantic_keys_and_source_bank_ids()
     ["battle/prompt/tutorial-throw/male-author"] = 1226,
     ["battle/prompt/tutorial-throw/female-author"] = 1227,
     ["battle/narration/trainer-victory"] = 839,
+    ["battle/narration/trainer-pair-victory"] = 953,
     ["battle/narration/defeated-last-mon"] = 36,
     ["battle/narration/wild-lost-money"] = 34,
     ["battle/narration/trainer-lost-money"] = 35,
@@ -1199,6 +1200,8 @@ function T.transition_routes_preserve_verified_selector_context_and_resource_rol
     particles = { intro = 0x97, followup = 0x98 },
     particleMembers = { 0x97, 0x98 },
     task = { kind = "overlay115-elite-intro", parameters = { shakeTicks = 32 } },
+    trainerId = 0xf5,
+    nameWindow = { palette = 0x10 },
     message = { archive = "NARC_msgdata_msg", member = 189, name = "trainer" },
   }, "late overlay 115 records preserve the source gender and name branches")
   Assert.deepEqual(routes[33].trainer, { key = "lance" })

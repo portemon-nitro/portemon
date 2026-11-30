@@ -143,6 +143,17 @@ function T.trainer_slide_renderer_uses_the_staged_picture_and_source_position()
     local handle = type(entry.image) == "table" and entry.image.handle or nil
     Assert.isFalse(handle == "trainer-frame-0" or handle == "trainer-frame-1", "a hidden trainer slide draws no sprite")
   end
+  -- A trainer slid back in mid-battle must draw: its missing frame fails
+  -- loudly instead of leaving an invisible trainer on screen.
+  view.openingPresentation.trainerSlides[2].visible = true
+  view.openingPresentation.trainerSlides[2].drawRequired = true
+  view.openingPresentation.trainerSlides[2].drawableKey = "trainer:front:YOUNGSTER:frame:3"
+  local ok, err = pcall(BattleRenderer.drawPane, resources, view, "detail", {}, {})
+  Assert.isFalse(ok, "a required trainer frame that does not resolve fails the draw")
+  Assert.isTrue(
+    tostring(err):find("trainer:front:YOUNGSTER:frame:3", 1, true) ~= nil,
+    "the failure names the missing trainer frame"
+  )
 end
 
 function T.opening_terrain_sprites_draw_over_the_unbaked_intro_scene()
@@ -304,6 +315,37 @@ function T.ball_throw_renderer_uses_the_staged_frame_and_source_position()
   for _, entry in ipairs(graphics.draws) do
     Assert.isFalse(entry.image == image or entry.image == burst, "a hidden ball draws no sprite")
   end
+  -- Concurrent mode-5 recalls each draw their own ball actor in battler
+  -- order beside the thrown ball.
+  view.openingPresentation.recallBalls = {
+    [4] = {
+      selector = "ball:ULTRA_BALL",
+      x = 200,
+      y = 40,
+      drawableKey = "battle-ball:ULTRA_BALL:3",
+      rotation = 0,
+      visible = true,
+    },
+    [3] = {
+      selector = "ball:ULTRA_BALL",
+      x = 160,
+      y = 50,
+      drawableKey = "battle-ball:ULTRA_BALL:3",
+      rotation = 0,
+      visible = true,
+    },
+  }
+  for index = #graphics.draws, 1, -1 do
+    table.remove(graphics.draws, index)
+  end
+  BattleRenderer.drawPane(resources, view, "detail", {}, {})
+  local recallDraws = {}
+  for _, entry in ipairs(graphics.draws) do
+    if entry.image == image then
+      recallDraws[#recallDraws + 1] = { entry.x, entry.y }
+    end
+  end
+  Assert.deepEqual(recallDraws, { { 160, 50 }, { 200, 40 } }, "each recall ball draws once in battler order")
 end
 
 -- The source send-out ball blends its palette toward white while the

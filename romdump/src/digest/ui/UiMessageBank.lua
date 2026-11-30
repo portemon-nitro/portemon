@@ -31,16 +31,9 @@ local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokeniz
 ---@field message string?
 ---@field code string?
 
--- Token record shape follows FieldMessageText.Token, the authoritative token
--- vocabulary produced by FieldMessageTokenizer.
----@class UiMessageBank.Token
----@field kind string
----@field text string?
----@field code integer?
----@field control integer?
----@field name string?
----@field args number[]?
----@field raw number[]?
+-- Tokens are FieldMessageText.Token, the authoritative token vocabulary
+-- produced by FieldMessageTokenizer.
+---@alias UiMessageBank.Token FieldMessageText.Token
 
 ---@class UiMessageBank
 local UiMessageBank = {}

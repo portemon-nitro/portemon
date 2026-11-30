@@ -4778,6 +4778,7 @@ function BattleScreenState:_portPresent(packet)
     end
     self._assets:setPredictedEffects(predicted)
   end
+  local openingDelivery = false
   if not self._introBuilt then
     -- The first delivery installs the opening facts and queues the
     -- introduction before its events translate, so the accepted event
@@ -4790,9 +4791,23 @@ function BattleScreenState:_portPresent(packet)
       self._timeline:reset(opening)
       self._timeline:intro(opening, self._kind ~= "trainer")
       self._introBuilt = true
+      openingDelivery = true
       if self._mode == "preparing" then
         self._mode = "intro"
       end
+    end
+  end
+  -- The opposing trainer's interjection: the opening check runs right
+  -- after the send-out, ahead of the delivery's entry effects; a turn-end
+  -- check follows the turn's events.
+  local interjection = nil ---@type string?
+  local trainerMessage = packet.trainerMessage --[[@as table<string, unknown>?]]
+  if trainerMessage ~= nil then
+    local trainers = (packet.after --[[@as table<string, unknown>]]).foeTrainers --[[@as table<integer, table<string, unknown>>]]
+    local speechKey = assert(trainers[1].speechKey, "trainer messages read the opposing trainer's speeches")
+    interjection = resolveBattleText(self, speechKey .. "/" .. tostring(trainerMessage.kind), {})
+    if openingDelivery then
+      self._timeline:interjectTrainer(interjection)
     end
   end
   if not self._nativeRouting and type(packet.events) == "table" then
@@ -4879,6 +4894,9 @@ function BattleScreenState:_portPresent(packet)
   end
   if not self._timeline:present(packet, sourceMessages) then
     return
+  end
+  if interjection ~= nil and not openingDelivery then
+    self._timeline:interjectTrainer(interjection)
   end
   if next(sourceMessages) ~= nil then
     self._showTimelineMessage = true
@@ -7540,6 +7558,48 @@ function BattleScreenState:_modeForOptions(options)
   return "command"
 end
 
+---@return table<integer, table<string, unknown>> opposing trainer facts of the settled battle
+function BattleScreenState:_outcomeTrainers()
+  local latest = self._pendingFinal or self._latestView
+  local trainers = type(latest) == "table" and latest.foeTrainers or nil
+  assert(type(trainers) == "table" and #trainers > 0, "trainer outcomes read their trainer facts")
+  return trainers --[[@as table<integer, table<string, unknown>>]]
+end
+
+---@param trainer table<string, unknown> opposing trainer facts
+---@return string staged trainer class name
+function BattleScreenState:_trainerClassName(trainer)
+  local classKey = trainer.classKey
+  assert(type(classKey) == "string", "trainer narration carries the class key")
+  assert(type(trainer.name) == "string", "trainer narration carries the trainer name")
+  return stagedBattleText(self._manifest, "battle/trainer-class/" .. classKey, {})
+end
+
+-- The staged key of one trainer speech, or nil when the trainer's message
+-- table has no pair for the kind (TrainerMessageWithIdPairExists).
+---@param trainer table<string, unknown> opposing trainer facts
+---@param kind integer source TRMSG kind
+---@return string?
+function BattleScreenState:_trainerSpeechKey(trainer, kind)
+  local speechKey = trainer.speechKey
+  if type(speechKey) ~= "string" then
+    return nil
+  end
+  local key = speechKey .. "/" .. tostring(kind)
+  local entries = self._manifest.messages.entries --[[@as table<string, unknown>]]
+  return type(entries[key]) == "table" and key or nil
+end
+
+-- The text PrintTrainerMessage prints: GetTrainerMessageByIdPair empties
+-- the buffer when the trainer has no pair for the kind.
+---@param trainer table<string, unknown> opposing trainer facts
+---@param kind integer source TRMSG kind
+---@return string
+function BattleScreenState:_trainerSpeech(trainer, kind)
+  local key = self:_trainerSpeechKey(trainer, kind)
+  return key ~= nil and resolveBattleText(self, key, {}) or ""
+end
+
 ---@return table<integer, table<string, unknown>> source-selected terminal messages and holds
 function BattleScreenState:_outcomeTexts()
   local result = assert(self._pendingResult, "terminal text reads its retained result")
@@ -7574,28 +7634,44 @@ function BattleScreenState:_outcomeTexts()
     }
   end
   if result.word == "win" and self._kind == "trainer" then
-    local latest = self._pendingFinal or self._latestView
-    local trainers = type(latest) == "table" and latest.foeTrainers or nil
-    local trainer = type(trainers) == "table" and trainers[1] or nil
-    assert(type(trainer) == "table", "trainer victory narration reads its trainer facts")
-    local classKey = trainer.classKey
-    local trainerName = trainer.name
-    assert(type(classKey) == "string", "trainer victory carries the class key")
-    assert(type(trainerName) == "string", "trainer victory carries the trainer name")
-    local className = stagedBattleText(self._manifest, "battle/trainer-class/" .. classKey, {})
-    local messages = {
-      {
-        text = stagedBattleText(self._manifest, "battle/narration/trainer-victory", { className, trainerName }),
+    local trainers = self:_outcomeTrainers()
+    local format = result.trainerFormat
+    local messages = {} ---@type table<integer, table<string, unknown>>
+    -- subscript_0004_BattleWin: the defeat line holds WaitButtonABTime
+    -- 15, then each defeated trainer slides back in for its lose speech.
+    if format == "tag" or format == "multi" then
+      -- _MULTI_BATTLE_WIN: the first trainer speaks over a 30-tick hold
+      -- and slides out before the second speaks over a 60-tick hold.
+      assert(#trainers == 2, "paired trainer victories name both trainers")
+      local first, second = trainers[1], trainers[2]
+      messages[1] = {
+        text = stagedBattleText(self._manifest, "battle/narration/trainer-pair-victory", {
+          self:_trainerClassName(first),
+          first.name --[[@as string]],
+          self:_trainerClassName(second),
+          second.name --[[@as string]],
+        }),
         holdTicks = 15,
-      },
-    }
-    local loseSpeechKey = trainer.loseSpeechKey
-    local messageEntries = self._manifest.messages.entries --[[@as table<string, unknown>]]
-    if type(loseSpeechKey) == "string" and type(messageEntries[loseSpeechKey]) == "table" then
-      messages[#messages + 1] = {
-        text = resolveBattleText(self, loseSpeechKey, {}),
-        holdTicks = 60,
       }
+      messages[2] = { slides = { { "in", 1 } }, text = self:_trainerSpeech(first, 1), holdTicks = 30 }
+      messages[3] = { slides = { { "out", 1 }, { "in", 2 } }, text = self:_trainerSpeech(second, 1), holdTicks = 60 }
+    else
+      assert(format == "single" or format == "double", "lone trainer victories name their battle format")
+      local trainer = assert(trainers[1], "trainer victory narration reads its trainer facts")
+      messages[1] = {
+        text = stagedBattleText(self._manifest, "battle/narration/trainer-victory", {
+          self:_trainerClassName(trainer),
+          trainer.name --[[@as string]],
+        }),
+        holdTicks = 15,
+      }
+      -- TRMSG_LOSE alone, or TRMSG_DBL_LOSE_1 then TRMSG_DBL_LOSE_2.
+      if format == "single" then
+        messages[2] = { slides = { { "in", 1 } }, text = self:_trainerSpeech(trainer, 1), holdTicks = 60 }
+      else
+        messages[2] = { slides = { { "in", 1 } }, text = self:_trainerSpeech(trainer, 4), holdTicks = 60 }
+        messages[3] = { text = self:_trainerSpeech(trainer, 8), holdTicks = 60 }
+      end
     end
     local moneyGained = result.moneyGained
     assert(
@@ -7618,6 +7694,30 @@ function BattleScreenState:_outcomeTexts()
   local messages = {
     { text = stagedBattleText(self._manifest, "battle/narration/defeated-last-mon", { playerName }), holdTicks = 30 },
   }
+  if self._kind == "trainer" then
+    -- subscript_0005_BattleLose: a trainer carrying TRMSG_WIN (COMMAND_DE
+    -- 10/12, 20) recalls the conscious enemy battlers, slides the enemy
+    -- health bars out, then slides in to speak; with a partner (MULTI)
+    -- the second trainer follows, after the first slides out.
+    local trainers = self:_outcomeTrainers()
+    local format = result.trainerFormat
+    local first = assert(trainers[1], "trainer losses read their trainer facts")
+    local firstSpeech = self:_trainerSpeechKey(first, 20) ~= nil and self:_trainerSpeech(first, 20) or nil
+    local secondSpeech = nil ---@type string?
+    if format == "multi" and self:_trainerSpeechKey(trainers[2], 20) ~= nil then
+      secondSpeech = self:_trainerSpeech(trainers[2], 20)
+    end
+    if firstSpeech ~= nil or secondSpeech ~= nil then
+      messages[#messages + 1] = { recallEnemies = true }
+      if firstSpeech ~= nil then
+        messages[#messages + 1] = { slides = { { "in", 1 } }, text = firstSpeech, holdTicks = 30 }
+      end
+      if secondSpeech ~= nil then
+        local slides = firstSpeech ~= nil and { { "out", 1 }, { "in", 2 } } or { { "in", 2 } }
+        messages[#messages + 1] = { slides = slides, text = secondSpeech, holdTicks = 60 }
+      end
+    end
+  end
   local moneyLost = assert(result.moneyLost, "loss narration carries its planned prize penalty")
   assert(type(moneyLost) == "number" and moneyLost % 1 == 0 and moneyLost >= 0, "loss money stays nonnegative")
   if moneyLost > 0 then
@@ -7813,9 +7913,20 @@ function BattleScreenState:_drain(settledTick)
     local nextMessage = table.remove(self._outcomeMessages, 1)
     if nextMessage ~= nil then
       local record = nextMessage --[[@as table<string, unknown>]]
-      local text = assert(record.text, "terminal entries carry staged wording")
-      local holdTicks = assert(record.holdTicks, "terminal entries carry source holds")
-      self._timeline:announce(text --[[@as string]], false, holdTicks --[[@as integer]])
+      if record.recallEnemies == true then
+        self._timeline:recallEnemies()
+      end
+      for _, slide in ipairs(record.slides or {}) do
+        if slide[1] == "in" then
+          self._timeline:slideTrainerIn(slide[2])
+        else
+          self._timeline:slideTrainerOut(slide[2])
+        end
+      end
+      if record.text ~= nil then
+        local holdTicks = assert(record.holdTicks, "terminal entries carry source holds")
+        self._timeline:announcePrinted(record.text --[[@as string]], holdTicks --[[@as integer]])
+      end
       self._mode = "outcome"
       return
     end

@@ -1160,6 +1160,11 @@ function T.ambient_clip_advances_once_per_session_tick_and_through_dialogue()
     takeCommittedTerrainSteps = function()
       return nil
     end,
+    takeInputMovementStart = function()
+      return nil
+    end,
+    playOutWallBump = function() end,
+    stopAndFace = function() end,
     collapseRenderInterpolation = function() end,
     collisionCandidates = function(self)
       return { { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId } }

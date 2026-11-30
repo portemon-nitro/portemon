@@ -5559,7 +5559,7 @@ function FieldBattlePresentation:drawTransition(destination)
   end
   local ok, err = pcall(function()
     assert(self._transitionCapture ~= nil, "a running field transition owns its native source planes")
-    self._fieldRenderer:drawTransition(self._transitionCapture, transition:frame(), destination)
+    self._fieldRenderer:drawTransition(self._transitionCapture, transition:frame(), destination, self._text)
   end)
   if not ok then
     self:_reportTransitionFailure("draw", err)

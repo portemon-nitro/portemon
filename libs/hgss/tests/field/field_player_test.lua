@@ -282,12 +282,83 @@ function T.cycling_turns_when_stopped_and_stops_on_a_wall()
   p:updateFixed({ heldDirection = "east" })
   Assert.equal(p.motion, "idle")
   Assert.equal(p.fieldX, 5)
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS + 1 do
+    p:updateFixed({})
+  end
   p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
   Assert.equal(p.motion, "turning", "the stopped bike turns again in place")
   while p.motion ~= "idle" do
     p:updateFixed({ heldDirection = "north" })
   end
   Assert.equal(rideStep(p, "north"), "slightly_fast", "the bump dropped the bike to its slowest step")
+end
+
+-- Retail PlayerAvatar_BikeRide: a bike bump leaves the avatar moving, so a
+-- clear direction rides out of it at once and a blocked one bumps again,
+-- neither turning first; a bump that settles with nothing held stops the
+-- bike, which then turns.
+function T.a_bike_bump_rides_or_bumps_into_a_new_direction_without_turning()
+  local map = runtimeMap({ ["5:4"] = true, ["4:5"] = true })
+  local p = player(map, 4, 4, 2, "east")
+  p:setCycling(true)
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  Assert.equal(p:takeInputMovementStart().kind, "bump")
+  p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(p.motion, "walking", "a clear direction rides out of the bump")
+  Assert.equal(p.facing, "north")
+
+  local blocked = player(map, 4, 4, 2, "east")
+  blocked:setCycling(true)
+  blocked:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  blocked:takeInputMovementStart()
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS do
+    blocked:updateFixed({ heldDirection = "south" })
+  end
+  blocked:updateFixed({ heldDirection = "south" })
+  Assert.equal(blocked.motion, "idle")
+  Assert.equal(blocked.facing, "south")
+  Assert.equal(blocked:takeInputMovementStart().kind, "bump", "a blocked direction bumps without turning")
+
+  local settled = player(map, 4, 4, 2, "east")
+  settled:setCycling(true)
+  settled:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS + 1 do
+    settled:updateFixed({})
+  end
+  settled:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(settled.motion, "turning", "a settled bump stops the bike")
+end
+
+-- While another owner holds player input the bump still plays to its end
+-- and keeps the avatar moving; PlayerAvatar_StopAndFace ends it at once and
+-- stops the avatar, so the next new direction turns first.
+function T.a_held_bump_plays_out_and_stop_and_face_ends_it()
+  local map = runtimeMap({ ["1:4"] = true })
+  local p = player(map, 0, 4, 0, "east")
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS do
+    p:playOutWallBump()
+    Assert.isTrue(p:presentationState().locomotionActive, "a held bump keeps walking in place")
+    Assert.isTrue(p:presentationState().ordinaryPoseDelta ~= nil, "a held bump keeps its cadence")
+  end
+  p:playOutWallBump()
+  Assert.isFalse(p:presentationState().locomotionActive, "a held bump ends after sixteen updates")
+  p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(p.motion, "walking", "a bump finished under a hold still walks without turning")
+
+  local stopped = player(map, 0, 4, 0, "east")
+  stopped:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  stopped:stopAndFace()
+  Assert.isFalse(stopped:presentationState().locomotionActive, "stopping ends the bump at once")
+  stopped:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(stopped.motion, "turning", "a stopped avatar turns before it walks")
+
+  local bike = player(runtimeMap({ ["5:4"] = true }), 4, 4, 2, "east")
+  bike:setCycling(true)
+  bike:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  bike:stopAndFace()
+  bike:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(bike.motion, "turning", "a stopped bike turns before it rides")
 end
 
 -- ForcedMovement_CyclingRoadSlope: only a locked rider idle on the bridge
@@ -1861,6 +1932,113 @@ function T.traverse_cancellation_restores_the_committed_tile()
   Assert.equal(p.fieldX, 2)
   Assert.equal(p.fieldZ, 3)
   Assert.equal(p.surfaceId, 0)
+end
+
+-- Retail PlayerAvatar_FootStep: a blocked step plays a sixteen-update slow
+-- walk in place (movement 0x1C). The player never leaves its tile and stays
+-- logically idle (field input remains stationary), the held direction bumps
+-- again once the bump ends, and each bump publishes one input movement start.
+function T.blocked_input_bumps_in_place_for_sixteen_updates_and_repeats_while_held()
+  local map = runtimeMap({ ["1:4"] = true })
+  local p = player(map, 0, 4, 0, "east")
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  Assert.equal(p.motion, "idle", "a bump keeps the player logically idle")
+  Assert.equal(p.fieldX, 0)
+  Assert.isTrue(p:presentationState().locomotionActive, "the bump walks in place")
+  local first = p:takeInputMovementStart()
+  Assert.equal(first and first.kind, "bump")
+  Assert.equal(first.direction, "east")
+  Assert.equal(first.fieldX, 0)
+  Assert.isNil(p:takeInputMovementStart(), "a start is drained once")
+
+  local poseTicks = 0
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS do
+    p:updateFixed({ heldDirection = "east" })
+    Assert.isNil(p:takeInputMovementStart(), "the bump does not restart before it ends")
+    poseTicks = poseTicks + p:presentationState().ordinaryPoseDelta
+  end
+  Assert.equal(
+    poseTicks,
+    MovementCalibration.poseProgressTicks({ action = "walk_in_place", speed = "slow" }, FieldPlayer.WALL_BUMP_TICKS)
+      - MovementCalibration.poseProgressTicks({ action = "walk_in_place", speed = "slow" }, 1),
+    "the bump animates at the slow walk-in-place cadence"
+  )
+
+  p:updateFixed({ heldDirection = "east" })
+  Assert.equal(p:takeInputMovementStart().kind, "bump", "after sixteen updates a held blocked direction bumps again")
+  Assert.equal(p.fieldX, 0)
+
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS do
+    p:updateFixed({})
+  end
+  p:updateFixed({})
+  Assert.isFalse(p:presentationState().locomotionActive, "a released bump ends after sixteen updates")
+  Assert.isNil(p:takeInputMovementStart())
+end
+
+function T.a_clear_direction_interrupts_a_bump_without_turning_and_release_lets_it_finish()
+  local map = runtimeMap({ ["1:4"] = true, ["0:3"] = true })
+  local p = player(map, 0, 4, 0, "east")
+  p:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  p:takeInputMovementStart()
+  p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(p.facing, "east", "a blocked direction waits for the bump to end")
+  Assert.isNil(p:takeInputMovementStart())
+  p:updateFixed({ heldDirection = "south", pressedDirection = "south" })
+  Assert.equal(p.motion, "walking", "a clear direction steps at once")
+  Assert.equal(p.facing, "south")
+  local step = p:takeInputMovementStart()
+  Assert.equal(step.kind, "step")
+  Assert.isFalse(step.continuing, "a step out of a bump starts the footstep alternation over")
+
+  local released = player(map, 0, 4, 0, "east")
+  released:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS do
+    released:updateFixed({})
+    Assert.isTrue(released:presentationState().locomotionActive, "a released bump plays out")
+  end
+  released:updateFixed({ heldDirection = "west", pressedDirection = "west" })
+  Assert.equal(released:takeInputMovementStart().kind, "bump", "a direction held as the bump ends bumps without turning")
+  Assert.equal(released.facing, "west")
+
+  local idle = player(map, 0, 4, 0, "east")
+  idle:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  for _ = 2, FieldPlayer.WALL_BUMP_TICKS + 1 do
+    idle:updateFixed({})
+  end
+  Assert.isFalse(idle:presentationState().locomotionActive)
+  idle:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.equal(idle.motion, "turning", "a new direction after a settled bump turns first")
+end
+
+function T.consecutive_input_steps_report_continuity_and_turns_report_themselves()
+  local map = runtimeMap(nil, {
+    { id = 0, minX = 0, minZ = 0, maxX = 32, maxZ = 32, normal = { x = 0, y = 1, z = 0 }, distance = 0, slopeClass = "flat" },
+  })
+  local p = player(map, 4, 4, 0, "east")
+  p:updateFixed({ heldDirection = "south", pressedDirection = "south" })
+  Assert.equal(p:takeInputMovementStart().kind, "turn")
+  local first
+  for _ = 1, 20 do
+    p:updateFixed({ heldDirection = "south" })
+    first = first or p:takeInputMovementStart()
+    if first then
+      break
+    end
+  end
+  Assert.equal(first.kind, "step")
+  Assert.isTrue(first.continuing, "a step straight out of a turn continues the alternation")
+  Assert.equal(first.traversal, "walking")
+  Assert.isFalse(first.running)
+  local second
+  for _ = 1, FieldPlayer.WALK_STEP_TICKS do
+    p:updateFixed({ heldDirection = "south" }, true)
+    second = second or p:takeInputMovementStart()
+  end
+  Assert.equal(second and second.kind, "step")
+  Assert.isTrue(second.continuing)
+  Assert.isTrue(second.running)
+  Assert.equal(second.fieldZ, 5, "the start names the tile it leaves")
 end
 
 return { tests = T }

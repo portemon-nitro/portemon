@@ -181,6 +181,42 @@ FieldMoveSources.SPAWN_DESTINATIONS = {
   SPAWN_ROCK_TUNNEL = { map = "MAP_ROUTE_10", fieldX = 1426, fieldZ = 164 },
 }
 
+-- Flypoint flags set on entering a fly map (retail FlypointFlagAction,
+-- called from FieldSystem_ResetStateOnWarp and _OnMapConnection):
+-- fly map symbol -> zero-based flypoint flag index, for the sSpawnMaps rows
+-- whose isFlyPoint column is set. Rows 5-8 pair their maps with the
+-- numeric flypoints shown here (Cianwood sets 15, Goldenrod 16, Olivine 17,
+-- Ecruteak 18), matching the region map's own flypoint table. The
+-- Pokeathlon, Victory Road, Union Cave, Mt. Moon, and Rock Tunnel rows are
+-- not fly points and set nothing.
+FieldMoveSources.ENTRY_FLYPOINTS = {
+  MAP_NEW_BARK = 11,
+  MAP_CHERRYGROVE = 12,
+  MAP_VIOLET = 13,
+  MAP_AZALEA = 14,
+  MAP_CIANWOOD = 15,
+  MAP_GOLDENROD = 16,
+  MAP_OLIVINE = 17,
+  MAP_ECRUTEAK = 18,
+  MAP_MAHOGANY = 19,
+  MAP_LAKE_OF_RAGE = 20,
+  MAP_BLACKTHORN = 21,
+  MAP_MOUNT_SILVER = 22,
+  MAP_PALLET = 0,
+  MAP_VIRIDIAN = 1,
+  MAP_PEWTER = 2,
+  MAP_CERULEAN = 3,
+  MAP_LAVENDER = 4,
+  MAP_VERMILION = 5,
+  MAP_CELADON = 6,
+  MAP_FUCHSIA = 7,
+  MAP_CINNABAR_ISLAND = 8,
+  MAP_INDIGO_PLATEAU = 9,
+  MAP_SAFFRON = 10,
+  MAP_SAFARI_ZONE_GATE = 30,
+  MAP_BATTLE_FRONTIER_FRONTIER_ACCESS = 31,
+}
+
 -- Retail sSpawnMaps death-refresh eligibility, transcribed from the
 -- isBlackoutSpawn column (MapHeader_GetSpawnIdForDeathWarp only refreshes
 -- the heal spawn when the entered map's death row carries the flag).
