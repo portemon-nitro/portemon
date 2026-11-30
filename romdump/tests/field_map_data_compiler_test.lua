@@ -139,7 +139,7 @@ function T.compiles_catalog_identity_source_and_events()
   -- The audio policy resolves through the map matrix: the matrix cell of map
   -- 60 names land member 244, whose BGS payload feeds the soundplates array.
   Assert.equal(bundle.dependencies.landDataMemberId, 244)
-  Assert.equal(bundle.marker, "g4-field-map-cache-v1:rom-sha:60:dependency-sha")
+  Assert.equal(bundle.marker, "g4-field-map-cache-v2:rom-sha:60:dependency-sha")
 
   local again = assert(FieldMapDataCompiler.compile(romFs, "MAP_NEW_BARK", sha1, hashLua))
   Assert.equal(LuaWriter.encode(bundle.field), LuaWriter.encode(again.field))

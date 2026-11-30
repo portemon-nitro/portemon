@@ -7,6 +7,20 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- battlePresentation schema 18/cache v10: fixed trainer speeches resolve
+-- through speechSelector-and-kind suffixed entries, leader intros print
+-- pre-expanded per-trainer transition names through their name window,
+-- and task-less transition routes (Rocket executives) carry no launch
+-- name demand. Stale v17 manifests without the suffixed speech entries,
+-- the expanded transition names, or the narrowed rocket routes must fail
+-- readiness; only the identities change.
+--
+-- pokegear cache v3/schema v5: the map catalog drops the removed
+-- map-projection placement fields (region-map cells and radio regions now
+-- resolve from each field map's own header facts, never from this table).
+-- Stale v4 manifests with the removed catalog fields must fail readiness;
+-- only the identities change.
+--
 -- revision 22: combine revision 20 (upload-ready geometry and G4IM rasters)
 -- and revision 21 / battle data v5 (source flinch eligibility); the scalar
 -- moves because release generation identity mixes it and neither lineage
@@ -332,7 +346,7 @@ DerivedAssetContract.fieldCamera = {
 }
 
 DerivedAssetContract.fieldMapData = {
-  cacheFormat = "g4-field-map-cache-v1",
+  cacheFormat = "g4-field-map-cache-v2",
   -- The generated field record carries the day/night map-header music block
   -- as canonical audio sequence references (never bare source suffixes), so
   -- the runtime field-music policy reads it directly and never decorates
@@ -370,7 +384,9 @@ DerivedAssetContract.fieldMapData = {
   -- and the shared approach scene identity) with the shared trainer talk body
   -- as the object's peer interaction script.
   -- v19 carries the header's region-map placement (main-matrix membership
-  -- and world-map cell) and the flypoint flag a fly map sets on entry.
+  -- and world-map cell) and the flypoint flag a fly map sets on entry, so
+  -- a stale v1 marker or v18 record must fail readiness; only the
+  -- identities change.
   fieldSchema = "g4-field-map-v19",
   -- The teleport landing index is a separate family-level record carrying
   -- cited spawn-keyed outdoor arrival destinations (never source numeric
@@ -628,8 +644,8 @@ DerivedAssetContract.trainerCatalog = {
 -- voices name shared audio sequence symbols instead of staging private
 -- sound payloads).
 DerivedAssetContract.battlePresentation = {
-  cacheFormat = "battle-presentation-cache-v9",
-  schema = "g4-battle-presentation-v17",
+  cacheFormat = "battle-presentation-cache-v10",
+  schema = "g4-battle-presentation-v18",
   trainerPictureSchema = "g4-battle-trainer-picture-v1",
   ballSchema = "g4-battle-ball-v5",
   evolutionSchema = "g4-battle-evolution-v2",
@@ -800,8 +816,8 @@ DerivedAssetContract.pc = {
 -- phone invitation resolves through, so a stale family whose rematch
 -- catalog was always empty must not pass readiness.
 DerivedAssetContract.pokegear = {
-  cacheFormat = "pokegear-cache-v2",
-  schema = "g4-pokegear-assets-v4",
+  cacheFormat = "pokegear-cache-v3",
+  schema = "g4-pokegear-assets-v5",
 }
 
 -- The Pokedex family carries the semantic data catalog (species orders,

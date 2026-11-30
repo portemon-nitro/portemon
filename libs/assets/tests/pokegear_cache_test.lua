@@ -56,7 +56,7 @@ end
 
 local function fixtureManifest()
   return {
-    schema = "g4-pokegear-assets-v4",
+    schema = "g4-pokegear-assets-v5",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -103,7 +103,7 @@ function T.complete_publication_reads_ready_and_loads_its_manifest()
   local cache = stagedCache(nil, marker)
   Assert.isTrue(PokegearCache.isReady(cache, marker), "a complete publication must read ready")
   local manifest = PokegearCache.loadManifest(cache)
-  Assert.equal(manifest.schema, "g4-pokegear-assets-v4", "the loaded manifest keeps its schema identity")
+  Assert.equal(manifest.schema, "g4-pokegear-assets-v5", "the loaded manifest keeps its schema identity")
 end
 
 function T.stale_markers_and_missing_assets_refuse_without_raising()
@@ -143,6 +143,18 @@ function T.referenced_paths_cover_every_published_visual_once()
     seen[path] = true
     Assert.equal(path:sub(1, #"assets/generated/pokegear/"), "assets/generated/pokegear/", "assets stay in the family")
   end
+end
+
+function T.predecessor_schema_manifests_never_read_ready()
+  local PokegearCache = require("libs.assets.src.PokegearCache")
+  local marker = PokegearCache.marker("rom-sha", "deps-sha")
+  local manifest = fixtureManifest()
+  manifest.schema = "g4-pokegear-assets-v4"
+  local cache = stagedCache(manifest, marker, fixtureManifest())
+  local ok, ready = pcall(PokegearCache.isReady, cache, marker)
+  Assert.isTrue(ok, "a predecessor manifest is a readiness refusal, not an exception")
+  Assert.isFalse(ready, "a v4 pokegear manifest must not read ready under the v5 contract")
+  Assert.isFalse(pcall(PokegearCache.loadManifest, cache), "a v4 pokegear manifest must not load under the v5 contract")
 end
 
 function T.marker_binds_format_and_source_identities()

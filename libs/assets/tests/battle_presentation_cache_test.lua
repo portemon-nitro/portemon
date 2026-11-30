@@ -1496,4 +1496,15 @@ function T.edited_readable_records_load_while_strict_audits_reject_them()
   Assert.isFalse(BattlePresentationCache.isSceneReady(cache, sceneKey, "marker"), "a removed scene never audits ready")
 end
 
+function T.predecessor_global_manifest_never_reads_ready()
+  local manifest = ManifestFixture.manifest()
+  manifest.schema = "g4-battle-presentation-v17"
+  local cache = staging()
+  stageBattle(cache, manifest, "general/grass/day")
+  Assert.isFalse(
+    BattlePresentationCache.isGlobalReady(cache, "marker"),
+    "a v17 global manifest must not read ready under the v18 contract"
+  )
+end
+
 return { tests = T }
