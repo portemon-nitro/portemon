@@ -107,6 +107,9 @@ function T.forwards_original_queue_and_sprite_records_to_the_gx_backend()
     draw = function(_, frame)
       captured = frame
     end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
     release = function() end,
   }
   local fixture = fixtureDraw(fakeRenderer)
@@ -134,6 +137,9 @@ function T.no_sprite_draw_forwards_camera_zoom_without_a_presentation_scale()
     draw = function(_, frame)
       frames[#frames + 1] = frame
     end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
     release = function() end,
   }
   local fixture = fixtureDraw(fakeRenderer, false)
@@ -150,6 +156,9 @@ function T.repeated_draws_reuse_the_same_queue_pass_array_identities()
     stats = {},
     draw = function(_, frame)
       frames[#frames + 1] = frame
+    end,
+    presentedSpriteFacts = function()
+      return {}
     end,
     release = function() end,
   }
@@ -177,6 +186,9 @@ function T.blended_entries_stay_the_render_queues_own_wrapper_around_the_origina
     stats = {},
     draw = function(_, frame)
       captured = frame
+    end,
+    presentedSpriteFacts = function()
+      return {}
     end,
     release = function() end,
   }
@@ -229,6 +241,9 @@ function T.stats_borrow_the_backend_diagnostics_table_by_identity()
   local backend = {
     stats = stats,
     draw = function() end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
     release = function() end,
   }
   local renderer = FieldRenderer.new({ gxRenderer = backend })
@@ -246,6 +261,9 @@ function T.frame_clear_color_is_wrapper_local_when_sharing_one_backend()
     stats = {},
     draw = function(_, frame)
       frames[#frames + 1] = frame
+    end,
+    presentedSpriteFacts = function()
+      return {}
     end,
     release = function() end,
   }
@@ -295,6 +313,9 @@ function T.borrowed_wrapper_release_never_releases_the_shared_backend()
   local sharedBackend = {
     stats = {},
     draw = function() end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
     release = function()
       releaseCalls = releaseCalls + 1
     end,
@@ -395,6 +416,9 @@ function T.repeated_draws_reuse_the_gx_frame_record()
     draw = function(_, frame)
       frames[#frames + 1] = frame
     end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
     release = function() end,
   }
   local fixture = fixtureDraw(fakeRenderer)
@@ -428,6 +452,9 @@ function T.lighting_selection_rescans_only_on_effective_time_or_profile_change()
       stats = {},
       draw = function(_, frame)
         frames[#frames + 1] = frame
+      end,
+      presentedSpriteFacts = function()
+        return {}
       end,
       release = function() end,
     }

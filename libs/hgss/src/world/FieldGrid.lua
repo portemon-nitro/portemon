@@ -20,4 +20,16 @@ function FieldGrid.tileCenterToWorld(localX, localZ)
   return localX + 0.5 - HALF, localZ + 0.5 - HALF
 end
 
+-- Continuous inverse of the placement convention: world XZ back to the
+-- cell-continuous local frame where tile index i spans [i, i + 1), so a tile
+-- centre lands on index + 0.5. Callers floor only after their geometric
+-- intersection; the helper itself stays continuous and never clamps.
+---@param worldX number
+---@param worldZ number
+---@return number, number
+function FieldGrid.worldToLocal(worldX, worldZ)
+  local half = FieldGrid.CELL_TILES / 2
+  return worldX + half, worldZ + half
+end
+
 return FieldGrid

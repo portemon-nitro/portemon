@@ -1,6 +1,10 @@
 -- Interactive presentation over the non-rendering field runtime.
 
 local SourceTick = require("libs.hgss.src.field.SourceTick")
+local FieldPicker = require("libs.hgss.src.field.FieldPicker")
+local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
+local FieldActorPlacement = require("libs.hgss.src.actors.FieldActorPlacement")
+local FieldInput = require("libs.hgss.src.field.FieldInput")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
 local FieldBattlePresentation = require("game.hgss.src.field.FieldBattlePresentation")
 local DisplayContext = require("libs.ui.src.DisplayContext")
@@ -189,6 +193,12 @@ function FieldState.new(game, options)
     _menuPresses = {},
     _suppressedHudPointers = {},
     _closedHudRevision = 0,
+    -- Presented-frame tap navigation: the last successfully presented
+    -- ordinary world frame (renderer-owned facts plus map/origin/
+    -- closed-HUD revision) and at most one in-flight primary world gesture. Mouse
+    -- and touch share this lane; the session owns the resulting route.
+    _pickFrame = nil,
+    _worldCapture = nil,
     _starterUiSuspended = false,
     _developmentOverlayVisible = false,
     _fpsElapsed = 0,
@@ -2451,6 +2461,10 @@ function FieldState:draw()
         alpha,
         self.runtime.fieldPixelScale:resolvedScale()
       )
+      -- Only the actually presented ordinary world becomes selectable:
+      -- transition captures, poison planes, and suppressed draws never
+      -- replace the pick facts.
+      self:_recordPresentedFrame()
     end
     local hoOhStatus = hoOhScene and hoOhScene:status() or nil
     if hoOhStatus and hoOhStatus["leavesActive"] == true then
@@ -2489,6 +2503,7 @@ function FieldState:draw()
         end
         self._presentedRuntimeMap = self.runtime.runtimeMap
         self.runtime:acknowledgeDestinationPresentation()
+        self:_drawNavigationMarker(lg)
       end
     end
   elseif legendCinematic then
@@ -3761,6 +3776,10 @@ function FieldState:_cancelHudCaptures()
   if session ~= nil and type(session.cancelPendingMenu) == "function" then
     session:cancelPendingMenu()
   end
+  -- A geometry/ownership invalidation also voids the presented frame and
+  -- any in-flight world gesture; the session route dies with the same
+  -- seam above.
+  self:_clearWorldPointer()
 end
 
 -- Whether a non-HUD pointer may become world input: false under any overlay, modal, script, transition, battle,
@@ -3840,6 +3859,242 @@ function FieldState:_acceptsWorldPointer(forTouch)
   return true
 end
 
+-- Copies the just-presented ordinary frame's pick facts out of the renderer
+-- with the map, origin, and closed-HUD revision they were presented under. The
+-- facts table itself is renderer-owned and replaced (never mutated) per
+-- normal draw, so holding the reference keeps a stable snapshot across
+-- later camera overwrites without retaining any mutable camera buffer.
+function FieldState:_recordPresentedFrame()
+  local resources = self.presentationResources
+  local renderer = resources ~= nil and resources.renderer or nil
+  if renderer == nil or type(renderer.presentedFrameFacts) ~= "function" then
+    return
+  end
+  local facts = renderer:presentedFrameFacts()
+  if facts == nil then
+    return
+  end
+  local runtime = self.runtime
+  local runtimeMap = runtime ~= nil and runtime.runtimeMap or nil
+  if runtimeMap == nil then
+    self._pickFrame = nil
+    return
+  end
+  local origin = runtimeMap.coordinateOrigin
+  self._pickFrame = {
+    facts = facts,
+    map = runtimeMap,
+    mapId = runtimeMap.mapId,
+    originX = origin ~= nil and origin.x or nil,
+    originZ = origin ~= nil and origin.z or nil,
+    hudRevision = self._closedHudRevision or 0,
+  }
+end
+
+-- Draws the subtle neutral destination marker while a navigation request is
+-- active: the pick-time marker triple reprojected onto the eligible frame.
+-- Hidden whenever the point no longer presents (behind the camera,
+-- clipped, outside the viewport, or on a replaced map).
+---@param lg love.graphics host graphics namespace
+function FieldState:_drawNavigationMarker(lg)
+  local runtime = self.runtime
+  if runtime == nil then
+    return
+  end
+  local session = runtime.session
+  if session == nil or type(session.navigationMarker) ~= "function" then
+    return
+  end
+  local marker = session:navigationMarker()
+  if marker == nil then
+    return
+  end
+  local frame = self._pickFrame
+  if frame == nil then
+    return
+  end
+  local runtimeMap = runtime.runtimeMap
+  if runtimeMap == nil or frame.map ~= runtimeMap then
+    return
+  end
+  local x, y = FieldPicker.reproject(marker, frame.facts)
+  if x == nil or y == nil then
+    return
+  end
+  local red, green, blue, alpha = lg.getColor()
+  local lineWidth = lg.getLineWidth()
+  lg.setLineWidth(1)
+  lg.setColor(0, 0, 0, 0.75)
+  lg.polygon("line", x - 6, y, x, y - 6, x + 6, y, x, y + 6)
+  lg.setColor(1, 1, 1, 0.9)
+  lg.polygon("line", x - 4, y, x, y - 4, x + 4, y, x, y + 4)
+  lg.setColor(red, green, blue, alpha)
+  lg.setLineWidth(lineWidth)
+end
+
+-- Forgets the presented frame and any in-flight world gesture without
+-- touching the session route (the session owns that lifetime): resize,
+-- focus loss, and HUD invalidation share this seam.
+function FieldState:_clearWorldPointer()
+  self._pickFrame = nil
+  self._worldCapture = nil
+end
+
+-- The picker's resident read queries over the live runtime map: terrain
+-- and coverage conversions through FieldCoordinates (never duplicated
+-- origin literals), the resident-uncovered test, the player's committed
+-- height for the flat fallback, and live actor tiles with the player's
+-- own sprite excluded from interaction targets.
+---@return FieldPickerWorld resident read queries for the picker
+function FieldState:_pickWorld()
+  local runtime = assert(self.runtime, "world picking requires its runtime")
+  local runtimeMap = assert(runtime.runtimeMap, "world picking requires its runtime map")
+  local player = assert(runtime.player, "world picking requires its player")
+  local function pickToField(localX, localZ)
+    return FieldCoordinates.localToField(runtimeMap, localX, localZ)
+  end
+  local function pickToLocal(globalX, globalZ)
+    return FieldCoordinates.fieldToLocal(runtimeMap, globalX, globalZ)
+  end
+  local function pickIsUncovered(globalX, globalZ)
+    return FieldActorPlacement.isUncovered(runtimeMap, globalX, globalZ)
+  end
+  local function pickActorTile(actorId)
+    local actors = runtime.actors
+    if actors == nil or type(actors.getById) ~= "function" then
+      return nil
+    end
+    local actor = actors:getById(actorId)
+    if actor == nil then
+      return nil
+    end
+    if type(actor.numericState) == "function" then
+      local state = actor:numericState()
+      if type(state) == "table" and type(state.fieldX) == "number" and type(state.fieldZ) == "number" then
+        return { fieldX = state.fieldX, fieldZ = state.fieldZ, worldY = state.worldY }
+      end
+      return nil
+    end
+    local placed = actor --[[@as { fieldX: number?, fieldZ: number?, worldY: number? }]]
+    if type(placed.fieldX) == "number" and type(placed.fieldZ) == "number" then
+      return { fieldX = placed.fieldX, fieldZ = placed.fieldZ, worldY = placed.worldY }
+    end
+    return nil
+  end
+  return {
+    terrain = runtimeMap.terrain,
+    toField = pickToField,
+    toLocal = pickToLocal,
+    isUncovered = pickIsUncovered,
+    committedWorldY = player.worldY,
+    actorTile = pickActorTile,
+    ownActorId = FieldPlayerVisual.ACTOR_ID,
+  }
+end
+
+-- Captures a primary world press from the last presented ordinary frame.
+-- Exactly one world gesture owns the lane: mouse and touch share it, and
+-- a second concurrent pointer never becomes a second route.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@param forTouch boolean? true when the asking pointer is a real touch
+---@return boolean consumed
+function FieldState:_pressWorldPointer(source, x, y, forTouch)
+  if self._worldCapture ~= nil then
+    return false
+  end
+  if not self:_acceptsWorldPointer(forTouch) then
+    return false
+  end
+  local frame = self._pickFrame
+  if frame == nil then
+    return false
+  end
+  if frame.hudRevision ~= (self._closedHudRevision or 0) then
+    return false
+  end
+  local runtimeMap = self.runtime ~= nil and self.runtime.runtimeMap or nil
+  if runtimeMap == nil or frame.map ~= runtimeMap then
+    return false
+  end
+  self._worldCapture = { source = source, x = x, y = y, forTouch = forTouch, frame = frame }
+  return true
+end
+
+-- Tracks a captured world press for the drag threshold: motion between
+-- press and release never changes the picked tile (the press frame and
+-- press point decide), a drag only cancels the route at release.
+---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
+---@return boolean consumed
+function FieldState:_moveWorldPointer(source, x, y)
+  local capture = self._worldCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  local threshold = FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS
+  local dx, dy = x - capture.x, y - capture.y
+  if dx * dx + dy * dy > threshold * threshold then
+    capture.dragged = true
+  end
+  return true
+end
+
+-- Releases a captured world press: a deliberate non-drag release with the
+-- same closed-HUD revision, owner, map, and geometry submits exactly one stable
+-- target to the session; every stale, dragged, or invalid tail is
+-- consumed without a route and never reenters another owner.
+---@param source string the pointer identity
+---@return boolean consumed
+function FieldState:_releaseWorldPointer(source)
+  local capture = self._worldCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  self._worldCapture = nil
+  if capture.dragged then
+    return true
+  end
+  if capture.frame.hudRevision ~= (self._closedHudRevision or 0) then
+    return true
+  end
+  if not self:_acceptsWorldPointer(capture.forTouch) then
+    return true
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return true
+  end
+  local runtimeMap = runtime.runtimeMap
+  if runtimeMap == nil or capture.frame.map ~= runtimeMap then
+    return true
+  end
+  local viewport = runtime.viewport ~= nil and runtime.viewport.worldViewport or nil
+  local filmed = capture.frame.facts.worldViewport
+  if viewport == nil or filmed == nil then
+    return true
+  end
+  if
+    viewport.x ~= filmed.x
+    or viewport.y ~= filmed.y
+    or viewport.width ~= filmed.width
+    or viewport.height ~= filmed.height
+  then
+    return true
+  end
+  local target = FieldPicker.pick(capture.frame.facts, capture.x, capture.y, self:_pickWorld())
+  if target == nil then
+    return true
+  end
+  local session = runtime.session
+  if session ~= nil and type(session.requestNavigation) == "function" then
+    session:requestNavigation(target)
+  end
+  return true
+end
+
 -- Lifts whatever shortcut a pointer pressed: a held registered slot releases,
 -- and the shoes toggle already happened on the press.
 ---@param source string the pointer identity
@@ -3877,6 +4132,9 @@ function FieldState:mousepressed(x, y, button, _, _)
     if self:_pressClosedHud("mouse:1", x, y) then
       return
     end
+    if self:_pressWorldPointer("mouse:1", x, y, false) then
+      return
+    end
     self.runtime.input:pointerDown("mouse:1", x, y)
   end
 end
@@ -3898,6 +4156,9 @@ function FieldState:mousemoved(x, y, _, _, istouch)
     if self:_moveClosedHud("mouse:1") then
       return
     end
+    if self:_moveWorldPointer("mouse:1", x, y) then
+      return
+    end
     self.runtime.input:pointerMove("mouse:1", x, y)
   end
 end
@@ -3911,6 +4172,9 @@ function FieldState:mousereleased(x, y, button, _, _)
       return
     end
     if self:_releaseClosedHud("mouse:1") then
+      return
+    end
+    if self:_releaseWorldPointer("mouse:1") then
       return
     end
     self.runtime.input:pointerUp("mouse:1", x, y)
@@ -3949,6 +4213,9 @@ function FieldState:touchpressed(id, x, y)
   if self:_pressClosedHud("touch:" .. tostring(id), x, y) then
     return
   end
+  if self:_pressWorldPointer("touch:" .. tostring(id), x, y, true) then
+    return
+  end
   self.runtime.input:pointerDown("touch:" .. tostring(id), x, y)
 end
 
@@ -3968,6 +4235,9 @@ function FieldState:touchmoved(id, x, y)
   if self:_moveClosedHud("touch:" .. tostring(id)) then
     return
   end
+  if self:_moveWorldPointer("touch:" .. tostring(id), x, y) then
+    return
+  end
   self.runtime.input:pointerMove("touch:" .. tostring(id), x, y)
 end
 
@@ -3979,6 +4249,9 @@ function FieldState:touchreleased(id, x, y)
     return
   end
   if self:_releaseClosedHud("touch:" .. tostring(id)) then
+    return
+  end
+  if self:_releaseWorldPointer("touch:" .. tostring(id)) then
     return
   end
   self.runtime.input:pointerUp("touch:" .. tostring(id), x, y)
@@ -4062,6 +4335,7 @@ function FieldState:dispose()
   end
   self.worldActorItems = nil
   self.spriteItems = nil
+  self:_clearWorldPointer()
   if self.actorPresentation then
     self.actorPresentation:dispose()
     self.actorPresentation = nil

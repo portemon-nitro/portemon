@@ -123,6 +123,11 @@ function FieldRenderer.new(opts)
     _lightingProfile = nil,
     _lightingBucket = nil,
     _lightingRecord = nil,
+    -- Last successful normal world draw's pick facts: copied matrices and
+    -- viewport plus host-space actor rects, replaced (never mutated) per
+    -- frame. Capture/transition draws never replace these facts.
+    _presentedFrameId = 0,
+    _presentedFacts = nil,
   }, FieldRenderer)
 end
 
@@ -251,6 +256,9 @@ function FieldRenderer:draw(
       end
       error(drawError, 0)
     end
+    if captureLayers ~= true then
+      self:_publishPresentedFacts(viewMatrix, worldProjection, viewport)
+    end
   end
   return capture
 end
@@ -291,7 +299,70 @@ function FieldRenderer:captureTransitionLayers(
   )
 end
 
--- Draws a source task's particle layer under the retail particle camera,
+-- Borrowed read of the last successfully presented normal world frame's
+-- pick facts, or nil when no normal frame has presented yet. The returned
+-- record is renderer-owned and replaced (never mutated) by the next normal
+-- draw: consumers needing stability across frames must hold the record
+-- itself, which no later draw mutates. View/projection are copied values in
+-- column-major order; the viewport is a host-logical copy; actors carry
+-- stable actor identity with host-space exact rects and depth.
+---@return table<string, unknown>?
+function FieldRenderer:presentedFrameFacts()
+  return self._presentedFacts
+end
+
+-- Copies the just-drawn normal frame's matrices, viewport, and actor rects
+-- out of every mutable owner buffer before the next calculation overwrites
+-- them. Runs only on the successful normal path; capture/transition draws
+-- and failed draws never reach it.
+---@param viewMatrix number[] camera-owned live view array
+---@param worldProjection number[] camera-owned persistent projection array
+---@param viewport table<string, unknown> live field viewport
+function FieldRenderer:_publishPresentedFacts(viewMatrix, worldProjection, viewport)
+  local rectangle = viewport.worldViewport or viewport
+  assert(
+    type(rectangle.x) == "number"
+      and type(rectangle.y) == "number"
+      and type(rectangle.width) == "number"
+      and type(rectangle.height) == "number",
+    "presented frame facts need a host-logical world viewport"
+  )
+  local view = {}
+  for index = 1, 16 do
+    view[index] = viewMatrix[index]
+  end
+  local projection = {}
+  for index = 1, 16 do
+    projection[index] = worldProjection[index]
+  end
+  local actors = {}
+  for _, fact in ipairs(self.gxRenderer:presentedSpriteFacts()) do
+    if fact.actorId ~= nil then
+      actors[#actors + 1] = {
+        actorId = fact.actorId,
+        x0 = fact.x0,
+        y0 = fact.y0,
+        x1 = fact.x1,
+        y1 = fact.y1,
+        ndcZ = fact.ndcZ,
+        viewDepth = fact.viewDepth,
+      }
+    end
+  end
+  self._presentedFrameId = self._presentedFrameId + 1
+  self._presentedFacts = {
+    frameId = self._presentedFrameId,
+    view = view,
+    projection = projection,
+    worldViewport = {
+      x = rectangle.x,
+      y = rectangle.y,
+      width = rectangle.width,
+      height = rectangle.height,
+    },
+    actors = actors,
+  }
+end
 -- scaled from the native 256x192 screen to the destination viewport.
 ---@param graphics table<string, function> host graphics namespace
 ---@param particles FieldRenderer.TransitionParticles
@@ -844,6 +915,7 @@ function FieldRenderer._disposeCapture(capture)
 end
 
 function FieldRenderer:release()
+  self._presentedFacts = nil
   if self._ownsRenderer then
     self.gxRenderer:release()
     self._ownsRenderer = false

@@ -130,6 +130,8 @@ local MAX_STRADDLE_VERTICES = 3
 ---@field _sourceTargets GxRenderer.TargetDescriptor?
 ---@field _spriteTargets GxRenderer.TargetDescriptor?
 ---@field _spriteWorkItems table[]
+---@field _spriteFactSink { item: table<string, unknown>, minX: number, minY: number, maxX: number, maxY: number, ndcZ: number, viewDepth: number }[] scratch exact projected sprite rects for one draw
+---@field _presentedSpriteFacts { actorId: string?, x0: number, y0: number, x1: number, y1: number, ndcZ: number, viewDepth: number }[] last successful normal frame's host-space pick facts
 ---@field _stencilItem table<string, unknown>?
 ---@field _stencilProjection number[]?
 ---@field _stencilPass integer?
@@ -249,16 +251,24 @@ local function isFinite(value)
 end
 
 -- Mirror map.glsl's billboard projection while preserving clip W so perspective
--- bounds never become optimistic around the projection plane.
+-- bounds never become optimistic around the projection plane. The Y row is
+-- negated for the host canvas exactly like the vertex shader; Z passes
+-- through raw so callers can compare a sprite's clip depth against a
+-- terrain ray hit from the same frame.
 local function projectViewPoint(projection, viewX, viewY, viewZ, x, y, z)
   local positionX, positionY, positionZ = viewX + x, viewY + y, viewZ + z
   local clipX = projection[1] * positionX + projection[5] * positionY + projection[9] * positionZ + projection[13]
   local clipY = -(projection[2] * positionX + projection[6] * positionY + projection[10] * positionZ + projection[14])
+  local clipZ = projection[3] * positionX + projection[7] * positionY + projection[11] * positionZ + projection[15]
   local clipW = projection[4] * positionX + projection[8] * positionY + projection[12] * positionZ + projection[16]
-  return clipX, clipY, clipW
+  return clipX, clipY, clipZ, clipW
 end
 
--- Return nil for unsafe projection, otherwise the target-local projected bounds.
+-- Return nil for unsafe projection, otherwise the target-local projected bounds
+-- plus the billboard center's clip-space z (NDC depth through the same
+-- billboard projection) and its camera-forward view distance. Depth values
+-- exist only to compare a presented sprite against a terrain ray hit from
+-- the same frame; they never promise pixel-perfect occlusion.
 local function projectSpriteBounds(item, viewMatrix, projection, stateW, stateH, spriteW, spriteH, scale, offset)
   local billboardCenter = item.billboardCenter
   if billboardCenter == nil then
@@ -284,8 +294,14 @@ local function projectSpriteBounds(item, viewMatrix, projection, stateW, stateH,
     + viewMatrix[7] * billboardCenter[2]
     + viewMatrix[11] * billboardCenter[3]
     + viewMatrix[15]
-  local centerClipX, centerClipY, centerClipW = projectViewPoint(projection, viewX, viewY, viewZ, 0, 0, 0)
-  if not isFinite(centerClipX) or not isFinite(centerClipY) or not isFinite(centerClipW) or centerClipW <= 0 then
+  local centerClipX, centerClipY, centerClipZ, centerClipW = projectViewPoint(projection, viewX, viewY, viewZ, 0, 0, 0)
+  if
+    not isFinite(centerClipX)
+    or not isFinite(centerClipY)
+    or not isFinite(centerClipZ)
+    or not isFinite(centerClipW)
+    or centerClipW <= 0
+  then
     return nil
   end
 
@@ -307,7 +323,7 @@ local function projectSpriteBounds(item, viewMatrix, projection, stateW, stateH,
     local localX = center[1] + (corner % 2 == 0 and -halfWidth or halfWidth)
     local localY = center[2] + (math.floor(corner / 2) % 2 == 0 and -halfHeight or halfHeight)
     local localZ = center[3] + (corner < 4 and -halfDepth or halfDepth)
-    local clipX, clipY, clipW = projectViewPoint(
+    local clipX, clipY, _, clipW = projectViewPoint(
       projection,
       viewX,
       viewY,
@@ -329,7 +345,7 @@ local function projectSpriteBounds(item, viewMatrix, projection, stateW, stateH,
     minX, maxX = math.min(minX, x), math.max(maxX, x)
     minY, maxY = math.min(minY, y), math.max(maxY, y)
   end
-  return minX, minY, maxX, maxY
+  return minX, minY, maxX, maxY, centerClipZ / centerClipW, -viewZ
 end
 
 local function collectSpriteWork(
@@ -342,15 +358,21 @@ local function collectSpriteWork(
   spriteW,
   spriteH,
   scale,
-  offset
+  offset,
+  factSink
 )
   for i = #workItems, 1, -1 do
     workItems[i] = nil
   end
+  if factSink ~= nil then
+    for i = #factSink, 1, -1 do
+      factSink[i] = nil
+    end
+  end
   local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
   local hasUnsafeProjection = false
   for _, item in ipairs(items) do
-    local itemMinX, itemMinY, itemMaxX, itemMaxY =
+    local itemMinX, itemMinY, itemMaxX, itemMaxY, itemNdcZ, itemViewDepth =
       projectSpriteBounds(item, viewMatrix, projection, stateW, stateH, spriteW, spriteH, scale, offset)
     if itemMinX == nil then
       workItems[#workItems + 1] = item
@@ -367,6 +389,20 @@ local function collectSpriteWork(
         workItems[#workItems + 1] = item
         minX, minY = math.min(minX, x0), math.min(minY, y0)
         maxX, maxY = math.max(maxX, x1), math.max(maxY, y1)
+        -- Only actually drawn items with an exact projected rect publish a
+        -- pick fact: culled items never present, and fullscreen-fallback
+        -- items carry no valid rect to hit-test against.
+        if factSink ~= nil then
+          factSink[#factSink + 1] = {
+            item = item,
+            minX = itemMinX,
+            minY = safeMinY,
+            maxX = safeMaxX,
+            maxY = safeMaxY,
+            ndcZ = itemNdcZ,
+            viewDepth = itemViewDepth,
+          }
+        end
       end
     end
   end
@@ -471,6 +507,10 @@ function GxRenderer.new(opts)
     _presentationOffset = { 0, 0 },
     _stateSize = { 1, 1 },
     _spriteWorkItems = {},
+    -- Scratch sink for one draw's exact projected sprite rects (drained
+    -- into host-space pick facts on the successful normal path) and the
+    -- last successful normal frame's facts. Capture/transition draws never
+    -- touch the published facts.
     -- Transient stencil-stamp working state for the approximate translucent
     -- pass: the stamp callback below reuses these fields through one
     -- renderer-lifetime closure, so warmed frames allocate nothing per
@@ -479,6 +519,8 @@ function GxRenderer.new(opts)
     _stencilItem = nil,
     _stencilProjection = nil,
     _stencilPass = nil,
+    _spriteFactSink = {},
+    _presentedSpriteFacts = {},
   }, GxRenderer)
   -- Shader construction is transactional: a failure while creating a later
   -- shader (or reading its source) releases every one already created before
@@ -1173,6 +1215,39 @@ function GxRenderer:_drawSourceItem(item, projection, fragmentPass, viewMatrix, 
   self._activeShader = nil
 end
 
+-- Target-local projected sprite rects become host-logical pick facts: the
+-- composite blits the sprite canvas 1:1 at the viewport rectangle, so one
+-- target pixel is one host unit scaled by the ceil fringe. Only entries
+-- with an exact projected rect publish; the sink is drained here so a later
+-- capture draw (which passes no sink) can never republish through it.
+---@param sink table[] per-item exact projected rects from sprite collection
+---@param rectangle { x: number, y: number, width: number, height: number } host-logical world viewport
+---@param visibleW number
+---@param visibleH number
+---@param spriteW integer
+---@param spriteH integer
+---@return table[] host-space actor pick facts
+local function pendingHostFacts(sink, rectangle, visibleW, visibleH, spriteW, spriteH)
+  assert(spriteW > 0 and spriteH > 0, "presented sprite facts need a positive sprite target")
+  local scaleX, scaleY = visibleW / spriteW, visibleH / spriteH
+  local facts = {}
+  for _, entry in ipairs(sink) do
+    facts[#facts + 1] = {
+      actorId = entry.item.actorId,
+      x0 = rectangle.x + entry.minX * scaleX,
+      y0 = rectangle.y + entry.minY * scaleY,
+      x1 = rectangle.x + entry.maxX * scaleX,
+      y1 = rectangle.y + entry.maxY * scaleY,
+      ndcZ = entry.ndcZ,
+      viewDepth = entry.viewDepth,
+    }
+  end
+  for i = #sink, 1, -1 do
+    sink[i] = nil
+  end
+  return facts
+end
+
 -- The normalized queue contains ordered map geometry, building batches, the
 -- neighbour ring, and actors. Its traversal position is the deterministic
 -- tie-breaker already resolved by HGSS presentation. FieldViewport limits the
@@ -1202,6 +1277,10 @@ local function drawFrame(
   local lg = assert(self._graphics)
   lg.setScissor()
   local spriteItems = frame.spriteItems
+  -- Host-space pick facts for this draw only: capture/transition draws
+  -- keep the previous normal frame's facts, and a failed draw publishes
+  -- nothing (the assignment below runs only on the successful path).
+  local pendingFacts = nil
   local stats = self.stats
   if presentationCanvas ~= nil and type(presentationCanvas) == "table" and presentationCanvas[1] ~= nil then
     local presentationColorCanvas = presentationCanvas[1]
@@ -1487,8 +1566,12 @@ local function drawFrame(
       spriteW,
       spriteH,
       scale,
-      offset
+      offset,
+      frame.captureLayers == true and nil or self._spriteFactSink
     )
+    if frame.captureLayers ~= true then
+      pendingFacts = pendingHostFacts(self._spriteFactSink, rectangle, visibleW, visibleH, spriteW, spriteH)
+    end
     if dirtyX0 ~= nil then
       self._activeShader = self:_ensureSpriteShader()
       local spriteShader = assert(self._activeShader)
@@ -1568,6 +1651,9 @@ local function drawFrame(
       objectCoverage = self._spriteCoverage,
     }
   end
+  -- A successful normal frame replaces the facts; capture draws return
+  -- above and failed draws propagate before reaching this assignment.
+  self._presentedSpriteFacts = pendingFacts or {}
 end
 
 ---@param frame table<string, unknown> DS frame
@@ -1667,7 +1753,20 @@ function GxRenderer:draw(frame)
   return layers
 end
 
+-- Borrowed read of the last successful normal frame's presented sprite
+-- facts: host-space exact projected rects with actor identity and depth.
+-- The returned array is renderer-owned; consumers must copy what they keep.
+-- Capture/transition draws never replace these facts.
+---@return table[]
+function GxRenderer:presentedSpriteFacts()
+  return self._presentedSpriteFacts or {}
+end
+
 function GxRenderer:release()
+  self._presentedSpriteFacts = {}
+  for i = #self._spriteFactSink, 1, -1 do
+    self._spriteFactSink[i] = nil
+  end
   if self.shader then
     self.shader:release()
   end

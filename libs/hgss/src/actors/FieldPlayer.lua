@@ -140,9 +140,9 @@ local SLOPE_PROBE_DISTANCE = 0.25
 ---@field currentMap RuntimeFieldMap
 ---@field fieldX integer
 ---@field fieldZ integer
----@field surfaceId integer
+---@field surfaceId integer? nil only for a surfaceless standing, which requires initialWorldY
 ---@field facing FieldDirection?
----@field initialWorldY number?
+---@field initialWorldY number? committed height required when surfaceId is nil
 ---@field occupancy? fun(candidate: FieldOccupancyCandidate): string|nil
 
 ---@class FieldOccupancyCandidate
@@ -226,7 +226,15 @@ end
 function FieldPlayer.new(options)
   assert(type(options) == "table" and options.currentMap, "FieldPlayer map required")
   assert(isInteger(options.fieldX) and isInteger(options.fieldZ), "FieldPlayer integer field coordinates required")
-  assert(type(options.surfaceId) == "number", "FieldPlayer surface id required")
+  -- A surfaceless standing (no committed surface, as after an ordinary step
+  -- onto a plateless tile) constructs only with its committed height: there
+  -- is no plate to sample continuity from, and resolution falls back to
+  -- height continuity exactly like the live player in that state.
+  if options.surfaceId == nil then
+    assert(options.initialWorldY ~= nil, "FieldPlayer surfaceless standing requires its committed height")
+  else
+    assert(type(options.surfaceId) == "number", "FieldPlayer surface id required")
+  end
   assert(
     options.occupancy == nil or type(options.occupancy) == "function",
     "FieldPlayer occupancy predicate must be a function"
