@@ -8,6 +8,7 @@
 -- published HUD bounds, menu artwork with its labels, and narration ink; a second render of each
 -- view must be identical. PNG copies land beside the run for inspection.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local StubLease = require("tests.support.StubLease")
@@ -31,7 +32,7 @@ local ItemFixture = require("libs.items.tests.item_fixture")
 local ItemIconAssetProvider = require("libs.hgss.src.presentation.ItemIconAssetProvider")
 local MonCache = require("libs.assets.src.MonCache")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
-local PngWriter = require("libs.assets.src.PngWriter")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local RomImporter = require("romdump.src.source.RomImporter")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
@@ -136,7 +137,7 @@ end
 
 local function decodeData(scope, cacheFs, path, what)
   local bytes = assert(cacheFs:read(path), "the staged cache carries " .. what .. " at " .. path)
-  return scope:own(love.image.newImageData(love.filesystem.newFileData(bytes, path)))
+  return scope:own(ImageDerivative.imageDataFromBytes(bytes, path))
 end
 
 local function stagedImage(scope, cacheFs, path, what)
@@ -187,7 +188,7 @@ local function cropPortrait(scope, cacheFs, selector, pageId)
     cacheFs:read(MonCache.pageImagePath("portraits", pageId)),
     "the staged cache carries portrait page " .. tostring(pageId)
   )
-  local page = scope:own(love.image.newImageData(love.filesystem.newFileData(bytes, "portraits/" .. pageId)))
+  local page = scope:own(ImageDerivative.imageDataFromBytes(bytes, MonCache.pageImagePath("portraits", pageId)))
   local cropped = scope:own(love.image.newImageData(entry.width, entry.height))
   cropped:paste(page, 0, 0, entry.x, entry.y, entry.width, entry.height)
   local occupied = 0
@@ -213,7 +214,7 @@ local function cropIconFrames(scope, cacheFs, selector)
   local manifest = assert(cacheFs:loadLua(MonCache.iconManifestPath()), "the staged cache carries its icon manifest")
   local entry = assert(manifest.entries[selector], "the staged icon manifest plans " .. selector)
   local bytes = assert(cacheFs:read(MonCache.iconPagePath(entry.pageId)), "the staged cache carries the icon page")
-  local page = scope:own(love.image.newImageData(love.filesystem.newFileData(bytes, "icons/" .. entry.pageId)))
+  local page = scope:own(ImageDerivative.imageDataFromBytes(bytes, MonCache.iconPagePath(entry.pageId)))
   local frames, pixels = {}, {}
   for index, frame in ipairs(entry.frames) do
     local cropped = scope:own(love.image.newImageData(frame.width, frame.height))
@@ -579,7 +580,10 @@ local function captureServices(scope, cacheFs, versionId)
       local palette = assert(cacheFs:loadLua(layer.palette.path), versionId .. " stages the BG3 palette")
       local bytes =
         assert(cacheFs:read(BattlePresentationCache.sceneImagePath(sceneKey)), versionId .. " stages its scene image")
-      local imageWidth, imageHeight = PngWriter.completeDimensions(bytes)
+      local raster = assert(RasterImageFormat.read(bytes, function()
+        return ""
+      end))
+      local imageWidth, imageHeight = raster.width, raster.height
       Assert.equal(imageWidth, record.canvasWidth, versionId .. " stages the complete scene image width")
       Assert.equal(imageHeight, record.canvasHeight, versionId .. " stages the complete scene image height")
       local terrainSprites = {}

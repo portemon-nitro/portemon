@@ -3,7 +3,7 @@
 -- semantics the field-UI producer has always used, shared verbatim with the
 -- chooser info-background producer so a second tilemap raster implementation
 -- never appears. Decoded records come from G2dDecoder; this module owns no
--- ROM access, member selection, palette-slot policy, PNG encoding, file
+-- ROM access, member selection, palette-slot policy, G4IM encoding, file
 -- publication, or LÖVE objects. The typed failure family is shared with the
 -- field-UI producer so its existing diagnostics stay byte-identical.
 -- Source basis: GBATEK "Nitro Character Tiles / BG Maps Screens".

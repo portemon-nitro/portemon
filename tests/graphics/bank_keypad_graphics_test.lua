@@ -4,6 +4,7 @@
 -- tall display cases place the same surface.
 
 local Assert = require("tests.support.Assert")
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local BankAssetCompiler = require("romdump.src.digest.ui.BankAssetCompiler")
 local BankAssetSchema = require("libs.assets.src.BankAssetSchema")
 local BankInterface = require("game.hgss.src.bank.BankInterface")
@@ -44,8 +45,7 @@ local function imageProvider(bundle, cache)
     if bytes == nil then
       return nil
     end
-    local fileData = love.filesystem.newFileData(bytes, "bank.png")
-    local image = love.graphics.newImage(fileData)
+    local image = love.graphics.newImage(ImageDerivative.imageDataFromBytes(bytes, path))
     images[path] = image
     return image
   end

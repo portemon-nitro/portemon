@@ -121,7 +121,7 @@ function FieldActorCache.visualPath(spriteId)
 end
 
 function FieldActorCache.atlasPath(spriteId)
-  return string.format("%s/%04d.png", ASSET_DIR, spriteId)
+  return string.format("%s/%04d.g4im", ASSET_DIR, spriteId)
 end
 
 function FieldActorCache.marker(romSha1, depHash)

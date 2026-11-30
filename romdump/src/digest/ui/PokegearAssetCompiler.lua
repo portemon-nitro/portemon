@@ -9,7 +9,7 @@ local Hashing = require("romdump.src.digest.Hashing")
 local Lz10 = require("romdump.src.digest.Lz10")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local PokegearAssetSchema = require("libs.assets.src.PokegearAssetSchema")
 local PokegearCache = require("libs.assets.src.PokegearCache")
 local PokegearCatalogCompiler = require("romdump.src.digest.ui.PokegearCatalogCompiler")
@@ -79,8 +79,8 @@ local function openArchive(romFs, spec, entries)
 end
 
 local function stageVisual(assets, name, image)
-  local path = PokegearCache.assetDir() .. "/" .. name .. ".png"
-  assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+  local path = PokegearCache.assetDir() .. "/" .. name .. ".g4im"
+  assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
   return { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
 end
 
@@ -232,8 +232,8 @@ local function compileCursorSkinAnimations(archive, assets)
           .. animationId
           .. "-"
           .. frameIndex
-          .. ".png"
-        assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+          .. ".g4im"
+        assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
         frames[frameIndex] = {
           image = path,
           width = rendered.width,
@@ -275,8 +275,8 @@ local function compileCursorAnimation(archive, assets)
         frameIndex,
         { role = "shell.cursor." .. animationId, frame = frameIndex - 1 }
       )
-      local path = PokegearCache.assetDir() .. "/shell-cursor-" .. animationId .. "-" .. frameIndex .. ".png"
-      assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+      local path = PokegearCache.assetDir() .. "/shell-cursor-" .. animationId .. "-" .. frameIndex .. ".g4im"
+      assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
       frames[frameIndex] = {
         image = path,
         width = rendered.width,
@@ -350,8 +350,8 @@ local function compileSpriteSet(archive, assets, role, filePrefix, selection, pa
         override,
         mapping
       )
-      local path = PokegearCache.assetDir() .. "/" .. filePrefix .. "-" .. sequenceIndex .. "-" .. frameIndex .. ".png"
-      assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+      local path = PokegearCache.assetDir() .. "/" .. filePrefix .. "-" .. sequenceIndex .. "-" .. frameIndex .. ".g4im"
+      assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
       frames[frameIndex] = {
         image = path,
         width = rendered.width,

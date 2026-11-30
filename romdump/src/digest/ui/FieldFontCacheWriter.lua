@@ -3,12 +3,11 @@
 -- the three generated images (composited glyph atlas, semantic glyph mask
 -- atlas, and focus indicators) are written into a disposable staging root,
 -- readback-validated there, and only then is the completed stage published
--- with the marker last. A compiled image record defers its PNG encode and
--- write to the owning job's low-priority continuation in the same stage; a
--- direct write encodes it here. Staging and validation are one step;
--- publication happens outside that step's error handler, so a publish failure
--- never triggers writer-level stage cleanup that could delete the last
--- remaining copy of the previous artifact.
+-- with the marker last. The owning compiler worker encodes each image as a
+-- canonical G4IM raster in the same private artifact. Staging and validation
+-- are one step; publication happens outside that step's error handler, so a
+-- publish failure never triggers writer-level stage cleanup that could delete
+-- the last remaining copy of the previous artifact.
 
 local Errors = require("libs.errors.src.Errors")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
@@ -47,19 +46,19 @@ local function writeDefinitions(stage, bundle, present)
   stage:write(FieldFontCache.markerPath(), bundle.marker)
 end
 
--- The staged images are not written yet: their continuation owns those files,
--- so readback accepts the pending registration instead.
-local function deferImages(artifact, bundle)
+-- The owning compiler worker writes every image as a canonical G4IM raster
+-- before readback validates its presence.
+local function writeImages(artifact, bundle)
   for _, fontId in ipairs(FieldFontCache.REQUIRED_FONT_IDS) do
     local font = assert(bundle.fonts[fontId], "font bundle is missing required font " .. fontId)
-    artifact:deferImage(FieldFontCache.atlasPath(fontId), font.atlas.width, font.atlas.height, font.atlas.pixels)
-    artifact:deferImage(
+    artifact:writeImage(FieldFontCache.atlasPath(fontId), font.atlas.width, font.atlas.height, font.atlas.pixels)
+    artifact:writeImage(
       FieldFontCache.maskAtlasPath(fontId),
       font.maskAtlas.width,
       font.maskAtlas.height,
       font.maskAtlas.pixels
     )
-    artifact:deferImage(
+    artifact:writeImage(
       FieldFontCache.focusIndicatorsPath(fontId),
       font.focusIndicators.width,
       font.focusIndicators.height,
@@ -80,9 +79,9 @@ function FieldFontCacheWriter.stage(artifact, bundle)
   end
   artifact:addOwnedRoot(FieldFontCache.assetDir())
   artifact:addOwnedRoot(FieldFontCache.dir())
-  deferImages(artifact, bundle)
+  writeImages(artifact, bundle)
   writeDefinitions(artifact, bundle, function(path)
-    return artifact:hasDeferredImage(path) or artifact:exists(path, "file")
+    return artifact:exists(path) or artifact:exists(path, "file")
   end)
   return bundle.marker
 end

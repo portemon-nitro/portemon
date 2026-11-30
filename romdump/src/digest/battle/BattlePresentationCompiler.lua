@@ -18,7 +18,7 @@ local MonSources = require("romdump.src.config.MonSources")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local TransitionCellNormalizer = require("romdump.src.digest.battle.TransitionCellNormalizer")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local UiMessageBank = require("romdump.src.digest.ui.UiMessageBank")
 local charmap = require("romdump.src.catalog.hgss.charmap")
@@ -324,12 +324,12 @@ end
 ---@field layers BattlePresentationCache.SceneLayer[]
 ---@field layerPayloads BattlePresentationCompiler.ScenePayloads[]
 ---@field buildMetadata BattlePresentationCompiler.SceneBuildMetadata
----@field image string RGBA pixels for the static PNG optimization
+---@field image string RGBA pixels for the static raster optimization
 ---@field introImage string RGBA pixels for the unbaked BG3 intro layer
 ---@field terrainSpritePixels table<string, string> RGBA pixels keyed by player/foe
 ---@field terrainSpriteSourceIndexPixels table<string, string> RGBA8 source slots keyed by player/foe
 ---@field paletteSourcePayload table<string, unknown> staged scene palette inputs
----@field encounterParticleImages table<string, string> staged particle texture PNG bytes by cache path
+---@field encounterParticleImages table<string, string> staged particle texture raster bytes by cache path
 
 -- Compile the source-selected per-species height and facing animation data
 -- into semantic keys. Physical member identities remain in the source
@@ -1050,7 +1050,7 @@ end
 ---@param width integer image width in pixels
 ---@param height integer image height in pixels
 ---@param name string slice name for diagnostics
----@return string staged PNG bytes
+---@return string staged raster bytes
 local function encodeImage(pixels, width, height, name)
   if #pixels ~= width * height * 4 then
     error(
@@ -1065,7 +1065,7 @@ local function encodeImage(pixels, width, height, name)
       0
     )
   end
-  return PngWriter.encode(width, height, pixels)
+  return RasterEncoder.encode(width, height, pixels)
 end
 
 ---@param palette { colors: table[] }
@@ -3184,10 +3184,10 @@ function BattlePresentationCompiler.compileTrainerPictureForSelector(romFs, opts
             .. tostring(frame.sourceFrame)
         end
         imageByRaster[contentKey] = stagedImageName
-        imagePath = BattlePresentationCache.assetDir() .. "/" .. stagedImageName .. ".png"
+        imagePath = BattlePresentationCache.assetDir() .. "/" .. stagedImageName .. ".g4im"
         images[imagePath] = raster
       else
-        imagePath = BattlePresentationCache.assetDir() .. "/" .. stagedImageName .. ".png"
+        imagePath = BattlePresentationCache.assetDir() .. "/" .. stagedImageName .. ".g4im"
       end
       local frameDrawableKey
       if sequence.sourceSequence == 0 then
@@ -3364,15 +3364,15 @@ local function readBallFadeColors(romFs, source)
 end
 
 -- Compile one ball particle member into its emitter records and stage its
--- textures as PNGs keyed by cache path.
+-- textures as rasters keyed by cache path.
 ---@param archive Narc particle archive
 ---@param memberId integer SPL member
 ---@param emitterCount integer required retail emitter count
 ---@param itemKey string semantic ball key
 ---@param kind "seal"|"burst"|"genericBurst"
----@param pngs table<string, string> receives the staged texture PNG bytes by cache path
+---@param rasters table<string, string> receives the staged texture raster bytes by cache path
 ---@return BattlePresentationCache.BallParticleSet set
-local function compileBallParticleSet(archive, memberId, emitterCount, itemKey, kind, pngs)
+local function compileBallParticleSet(archive, memberId, emitterCount, itemKey, kind, rasters)
   local label = "ball " .. itemKey .. " " .. kind .. " particles"
   local bytes = decodeMember(archive, memberId, label)
   local function texturePath(textureId)
@@ -3403,8 +3403,8 @@ local function compileBallParticleSet(archive, memberId, emitterCount, itemKey, 
       alphaUsage = texture.alphaUsage,
     }
   end
-  for path, png in pairs(compiled.files) do
-    pngs[path] = png
+  for path, raster in pairs(compiled.files) do
+    rasters[path] = raster
   end
   return { emitters = compiled.particles.emitters, textures = textures }
 end
@@ -3416,7 +3416,7 @@ end
 ---@param romFs RomFs
 ---@param opts { versionId: string }? compiler options
 ---@param selector string `ball:ITEM` semantic ball selector
----@return { selector: string, entry: table<string, unknown>, images: table<string, { width: integer, height: integer, pixels: string }>, rawFiles: table<string, string>, pngImages: table<string, string>, provenance: table<string, unknown>, catalogIdentity: string }
+---@return { selector: string, entry: table<string, unknown>, images: table<string, { width: integer, height: integer, pixels: string }>, rawFiles: table<string, string>, rasterImages: table<string, string>, provenance: table<string, unknown>, catalogIdentity: string }
 function BattlePresentationCompiler.compileBallForSelector(romFs, opts, selector)
   opts = opts or {}
   local versionId = opts.versionId or romFs:version()
@@ -3482,7 +3482,7 @@ function BattlePresentationCompiler.compileBallForSelector(romFs, opts, selector
       label .. " source-index raster matches its color raster"
     )
     local frameIndex = sourceFrameIndex - 1
-    local imagePath = BattlePresentationCache.assetDir() .. "/balls/" .. itemKey .. "-" .. frameIndex .. ".png"
+    local imagePath = BattlePresentationCache.assetDir() .. "/balls/" .. itemKey .. "-" .. frameIndex .. ".g4im"
     local drawableKey = "battle-ball:" .. itemKey .. ":" .. frameIndex
     local variants = sourceIndexSlotVariants(
       "battle-ball-" .. itemKey .. "-" .. frameIndex,
@@ -3536,7 +3536,7 @@ function BattlePresentationCompiler.compileBallForSelector(romFs, opts, selector
       label .. " opening source-index raster matches its color raster"
     )
     local frameIndex = sourceFrameIndex - 1
-    local imagePath = BattlePresentationCache.assetDir() .. "/balls/" .. itemKey .. "-open-" .. frameIndex .. ".png"
+    local imagePath = BattlePresentationCache.assetDir() .. "/balls/" .. itemKey .. "-open-" .. frameIndex .. ".g4im"
     local variants = sourceIndexSlotVariants(
       "battle-ball-open-" .. itemKey .. "-" .. frameIndex,
       sourceIndexRaster.pixels,
@@ -3612,7 +3612,7 @@ function BattlePresentationCompiler.compileBallForSelector(romFs, opts, selector
     entry = entry,
     images = images,
     rawFiles = rawFiles,
-    pngImages = particlePngs,
+    rasterImages = particlePngs,
     provenance = {
       spriteMembers = {
         animation = resource.animationMember,
@@ -4358,7 +4358,7 @@ end
 -- schema-valid record, exactly its owned frame and particle images, and
 -- the completion marker. Returns the marker.
 ---@param artifact PreparedArtifact
----@param leaf { selector: string, entry: table<string, unknown>, images: table<string, { width: integer, height: integer, pixels: string }>, rawFiles: table<string, string>, pngImages: table<string, string>, catalogIdentity: string } compiled ball leaf
+---@param leaf { selector: string, entry: table<string, unknown>, images: table<string, { width: integer, height: integer, pixels: string }>, rawFiles: table<string, string>, rasterImages: table<string, string>, catalogIdentity: string } compiled ball leaf
 ---@param marker string completion marker
 ---@return string marker
 function BattlePresentationCompiler.stageBall(artifact, leaf, marker)
@@ -4387,14 +4387,14 @@ function BattlePresentationCompiler.stageBall(artifact, leaf, marker)
     artifact:addOwnedRoot(path)
     stage:write(path, bytes)
   end
-  local pngPaths = {}
-  for path in pairs(leaf.pngImages) do
-    pngPaths[#pngPaths + 1] = path
+  local rasterPaths = {}
+  for path in pairs(leaf.rasterImages) do
+    rasterPaths[#rasterPaths + 1] = path
   end
-  table.sort(pngPaths)
-  for _, path in ipairs(pngPaths) do
+  table.sort(rasterPaths)
+  for _, path in ipairs(rasterPaths) do
     artifact:addOwnedRoot(path)
-    stage:write(path, leaf.pngImages[path])
+    stage:write(path, leaf.rasterImages[path])
   end
   stage:write(BattlePresentationCache.ballMarkerPath(leaf.selector), marker)
   return marker
@@ -4402,16 +4402,16 @@ end
 
 -- The content identity behind one ball completion marker.
 ---@param romSha1 string
----@param leaf { selector: string, entry: table<string, unknown>, images: table<string, { width: integer, height: integer, pixels: string }>, rawFiles: table<string, string>, pngImages: table<string, string> } compiled ball leaf
+---@param leaf { selector: string, entry: table<string, unknown>, images: table<string, { width: integer, height: integer, pixels: string }>, rawFiles: table<string, string>, rasterImages: table<string, string> } compiled ball leaf
 ---@return string marker
 function BattlePresentationCompiler.ballMarker(romSha1, leaf)
   local imageHashes = {}
   for path, raster in pairs(leaf.images) do
     imageHashes[path] = Hashing.sha1hex(raster.pixels)
   end
-  local pngHashes = {}
-  for path, png in pairs(leaf.pngImages) do
-    pngHashes[path] = Hashing.sha1hex(png)
+  local rasterHashes = {}
+  for path, raster in pairs(leaf.rasterImages) do
+    rasterHashes[path] = Hashing.sha1hex(raster)
   end
   local sourceIndexHashes = {}
   for path, bytes in pairs(leaf.rawFiles) do
@@ -4423,18 +4423,18 @@ function BattlePresentationCompiler.ballMarker(romSha1, leaf)
       selector = leaf.selector,
       entry = leaf.entry,
       images = imageHashes,
-      pngImages = pngHashes,
+      rasterImages = rasterHashes,
       sourceIndices = sourceIndexHashes,
     })
   )
 end
 
 -- Compile the single EvolutionScene SPL resource and stage every texture
--- as a PNG. The persisted payload contains normalized emitter records;
+-- as a raster. The persisted payload contains normalized emitter records;
 -- archive/member identity and source hash remain producer provenance.
 ---@param romFs RomFs
 ---@return BattlePresentationCache.EvolutionParticleSet particles
----@return table<string, string> texture PNG bytes by cache path
+---@return table<string, string> texture raster bytes by cache path
 ---@return { archiveSymbol: string, memberId: integer, particleMemberHash: string } provenance
 function BattlePresentationCompiler.compileEvolutionParticles(romFs)
   local source = Sources.EVOLUTION_PARTICLES
@@ -4664,7 +4664,7 @@ end
 -- battle preparation.
 ---@param romFs RomFs
 ---@param opts { versionId: string }? compiler options
----@return { kind: string, particles: BattlePresentationCache.EvolutionParticleSet, graphics: BattlePresentationCache.EvolutionGraphics, images: table<string, { width: integer, height: integer, pixels: string }>, pngImages: table<string, string>, provenance: table<string, unknown>, catalogIdentity: string }
+---@return { kind: string, particles: BattlePresentationCache.EvolutionParticleSet, graphics: BattlePresentationCache.EvolutionGraphics, images: table<string, { width: integer, height: integer, pixels: string }>, rasterImages: table<string, string>, provenance: table<string, unknown>, catalogIdentity: string }
 function BattlePresentationCompiler.compileEvolution(romFs, opts)
   opts = opts or {}
   local versionId = opts.versionId or romFs:version()
@@ -4689,7 +4689,7 @@ function BattlePresentationCompiler.compileEvolution(romFs, opts)
     particles = particles,
     graphics = graphics,
     images = images,
-    pngImages = particlePngs,
+    rasterImages = particlePngs,
     provenance = { particles = particleProvenance, graphics = compiled.provenance },
     catalogIdentity = versionId .. ":" .. metadata.sha1,
   }
@@ -4699,7 +4699,7 @@ end
 -- schema-valid record, exactly its owned screens, cursor frames, and
 -- particle textures, and the completion marker. Returns the marker.
 ---@param artifact PreparedArtifact
----@param evolution { kind: string, particles: BattlePresentationCache.EvolutionParticleSet, graphics: BattlePresentationCache.EvolutionGraphics, images: table<string, { width: integer, height: integer, pixels: string }>, pngImages: table<string, string>, catalogIdentity: string } compiled evolution bundle
+---@param evolution { kind: string, particles: BattlePresentationCache.EvolutionParticleSet, graphics: BattlePresentationCache.EvolutionGraphics, images: table<string, { width: integer, height: integer, pixels: string }>, rasterImages: table<string, string>, catalogIdentity: string } compiled evolution bundle
 ---@param marker string completion marker
 ---@return string marker
 function BattlePresentationCompiler.stageEvolution(artifact, evolution, marker)
@@ -4725,14 +4725,14 @@ function BattlePresentationCompiler.stageEvolution(artifact, evolution, marker)
     artifact:addOwnedRoot(path)
     stage:write(path, encodeImage(raster.pixels, raster.width, raster.height, path))
   end
-  local pngPaths = {}
-  for path in pairs(evolution.pngImages) do
-    pngPaths[#pngPaths + 1] = path
+  local rasterPaths = {}
+  for path in pairs(evolution.rasterImages) do
+    rasterPaths[#rasterPaths + 1] = path
   end
-  table.sort(pngPaths)
-  for _, path in ipairs(pngPaths) do
+  table.sort(rasterPaths)
+  for _, path in ipairs(rasterPaths) do
     artifact:addOwnedRoot(path)
-    stage:write(path, evolution.pngImages[path])
+    stage:write(path, evolution.rasterImages[path])
   end
   stage:write(BattlePresentationCache.evolutionMarkerPath(), marker)
   return marker
@@ -4740,16 +4740,16 @@ end
 
 -- The content identity behind the evolution completion marker.
 ---@param romSha1 string
----@param evolution { particles: BattlePresentationCache.EvolutionParticleSet, graphics: BattlePresentationCache.EvolutionGraphics, images: table<string, { width: integer, height: integer, pixels: string }>, pngImages: table<string, string> } compiled evolution bundle
+---@param evolution { particles: BattlePresentationCache.EvolutionParticleSet, graphics: BattlePresentationCache.EvolutionGraphics, images: table<string, { width: integer, height: integer, pixels: string }>, rasterImages: table<string, string> } compiled evolution bundle
 ---@return string marker
 function BattlePresentationCompiler.evolutionMarker(romSha1, evolution)
   local imageHashes = {}
   for path, raster in pairs(evolution.images) do
     imageHashes[path] = Hashing.sha1hex(raster.pixels)
   end
-  local pngHashes = {}
-  for path, png in pairs(evolution.pngImages) do
-    pngHashes[path] = Hashing.sha1hex(png)
+  local rasterHashes = {}
+  for path, raster in pairs(evolution.rasterImages) do
+    rasterHashes[path] = Hashing.sha1hex(raster)
   end
   return BattlePresentationCache.marker(
     romSha1,
@@ -4758,7 +4758,7 @@ function BattlePresentationCompiler.evolutionMarker(romSha1, evolution)
       particles = evolution.particles,
       graphics = evolution.graphics,
       images = imageHashes,
-      pngImages = pngHashes,
+      rasterImages = rasterHashes,
     })
   )
 end
@@ -5723,7 +5723,7 @@ function BattlePresentationCompiler.compileGlobal(romFs, opts)
       manifest = partialManifest,
       images = images,
       rawFiles = rawFiles,
-      pngImages = {},
+      rasterImages = {},
       resourcePayloads = resourcePayloads,
       provenance = provenance,
       blockers = blockers,
@@ -5836,13 +5836,13 @@ end
 
 -- Compile the two terrain particle sets the retail encounter animation
 -- plays for one scene terrain: the emitter records, plus every texture as a
--- staged PNG keyed by its cache path. The member emitter counts are the
+-- staged raster keyed by its cache path. The member emitter counts are the
 -- retail per-member counts the encounter task creates.
 ---@param romFs RomFs
 ---@param sceneKey string semantic scene key
 ---@param terrain string scene terrain key
 ---@return BattlePresentationCache.EncounterParticleSet[] sets
----@return table<string, string> images PNG bytes by cache path
+---@return table<string, string> images raster bytes by cache path
 ---@return { archiveSymbol: string, sets: { member: integer, particleMemberHash: string }[] } provenance
 local function compileEncounterParticles(romFs, sceneKey, terrain)
   local archiveSymbol = Sources.ENCOUNTER_PARTICLES.archiveSymbol
@@ -5884,8 +5884,8 @@ local function compileEncounterParticles(romFs, sceneKey, terrain)
       emitters = compiled.particles.emitters,
       textures = textures,
     }
-    for path, png in pairs(compiled.files) do
-      images[path] = png
+    for path, raster in pairs(compiled.files) do
+      images[path] = raster
     end
     provenanceSets[setIndex] = {
       member = source.member,
@@ -5898,7 +5898,7 @@ end
 -- Compile the exact requested persistent scene: the background base with
 -- its time-variant palette, the terrain bake, and the common screen
 -- rasterized over the result. Returns the source-canvas record with its
--- composed RGBA image; callers stage the record with its PNG.
+-- composed RGBA image; callers stage the record with its raster.
 ---@param romFs RomFs
 ---@param opts? { versionId?: string }
 ---@param sceneKey string semantic scene key
@@ -6248,10 +6248,10 @@ function BattlePresentationCompiler.compileScene(romFs, opts, sceneKey)
 end
 
 -- Stage one compiled global bundle through a worker artifact: the verified
--- manifest, the producer provenance, every staged slice PNG, and the
+-- manifest, the producer provenance, every staged slice raster, and the
 -- completion marker. Returns the marker.
 ---@param artifact PreparedArtifact
----@param bundle { manifest: table<string, unknown>, images: table<string, { width: integer, height: integer, pixels: string }>, rawFiles: table<string, string>, pngImages: table<string, string>, resourcePayloads: table<string, table<string, unknown>>, provenance: table<string, unknown> } compileGlobal bundle
+---@param bundle { manifest: table<string, unknown>, images: table<string, { width: integer, height: integer, pixels: string }>, rawFiles: table<string, string>, rasterImages: table<string, string>, resourcePayloads: table<string, table<string, unknown>>, provenance: table<string, unknown> } compileGlobal bundle
 ---@param marker string completion marker
 ---@return string marker
 function BattlePresentationCompiler.stageGlobal(artifact, bundle, marker)
@@ -6273,14 +6273,14 @@ function BattlePresentationCompiler.stageGlobal(artifact, bundle, marker)
     artifact:addOwnedRoot(path)
     stage:write(path, encodeImage(image.pixels, image.width, image.height, name))
   end
-  local pngPaths = {}
-  for path in pairs(bundle.pngImages) do
-    pngPaths[#pngPaths + 1] = path
+  local rasterPaths = {}
+  for path in pairs(bundle.rasterImages) do
+    rasterPaths[#rasterPaths + 1] = path
   end
-  table.sort(pngPaths)
-  for _, path in ipairs(pngPaths) do
+  table.sort(rasterPaths)
+  for _, path in ipairs(rasterPaths) do
     artifact:addOwnedRoot(path)
-    stage:write(path, bundle.pngImages[path])
+    stage:write(path, bundle.rasterImages[path])
   end
   local rawPaths = {}
   for path in pairs(bundle.rawFiles) do
@@ -6307,16 +6307,16 @@ end
 -- The content identity behind the global completion marker: the verified
 -- manifest plus every staged image, raw map, and decoded resource payload.
 ---@param romSha1 string
----@param bundle { manifest: table<string, unknown>, images: table<string, { width: integer, height: integer, pixels: string }>, rawFiles: table<string, string>, pngImages: table<string, string>, resourcePayloads: table<string, table<string, unknown>>, provenance: table<string, unknown> } compileGlobal bundle
+---@param bundle { manifest: table<string, unknown>, images: table<string, { width: integer, height: integer, pixels: string }>, rawFiles: table<string, string>, rasterImages: table<string, string>, resourcePayloads: table<string, table<string, unknown>>, provenance: table<string, unknown> } compileGlobal bundle
 ---@return string marker
 function BattlePresentationCompiler.globalMarker(romSha1, bundle)
   local imageHashes = {}
   for name, image in pairs(bundle.images) do
     imageHashes[name] = Hashing.sha1hex(image.pixels)
   end
-  local pngHashes = {}
-  for path, png in pairs(bundle.pngImages) do
-    pngHashes[path] = Hashing.sha1hex(png)
+  local rasterHashes = {}
+  for path, raster in pairs(bundle.rasterImages) do
+    rasterHashes[path] = Hashing.sha1hex(raster)
   end
   local rawHashes = {}
   for path, bytes in pairs(bundle.rawFiles) do
@@ -6331,7 +6331,7 @@ function BattlePresentationCompiler.globalMarker(romSha1, bundle)
     Hashing.hashLua({
       manifest = bundle.manifest,
       images = imageHashes,
-      pngImages = pngHashes,
+      rasterImages = rasterHashes,
       rawFiles = rawHashes,
       resources = resourceHashes,
     })
@@ -6339,7 +6339,7 @@ function BattlePresentationCompiler.globalMarker(romSha1, bundle)
 end
 
 -- Stage one composed scene through a worker artifact: the schema-valid
--- record without its pixels, the staged scene PNG, and the completion
+-- record without its pixels, the staged scene raster, and the completion
 -- marker. Returns the marker.
 ---@param artifact PreparedArtifact
 ---@param scene BattlePresentationCompiler.SceneRecord compileScene record
@@ -6439,8 +6439,8 @@ end
 ---@return string marker
 function BattlePresentationCompiler.sceneMarker(romSha1, scene)
   local particleImageHashes = {}
-  for path, png in pairs(scene.encounterParticleImages) do
-    particleImageHashes[path] = Hashing.sha1hex(png)
+  for path, raster in pairs(scene.encounterParticleImages) do
+    particleImageHashes[path] = Hashing.sha1hex(raster)
   end
   return BattlePresentationCache.marker(
     romSha1,

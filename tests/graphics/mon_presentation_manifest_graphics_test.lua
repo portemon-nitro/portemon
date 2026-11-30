@@ -2,6 +2,7 @@
 -- production ROM class address correct rendered pixels through the existing
 -- field-actor visual contract. No separate follower draw path is introduced.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local GameVersion = require("romdump.src.source.GameVersion")
@@ -11,7 +12,7 @@ local RomImporter = require("romdump.src.source.RomImporter")
 local function pageData(cache, manifest, pageId, label)
   local page = assert(manifest.pages[pageId], label .. " page " .. pageId .. " must be declared")
   local imageBytes = assert(cache:read(page.image), label .. " page image must be present: " .. page.image)
-  return love.image.newImageData(love.filesystem.newFileData(imageBytes, page.image))
+  return ImageDerivative.imageDataFromBytes(imageBytes, page.image)
 end
 
 local function opaquePixelCount(data, x, y, width, height)

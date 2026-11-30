@@ -6,7 +6,7 @@ local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local Mon = require("libs.mons.src.Mon")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local PcStorageRenderer = require("libs.hgss.src.ui.PcStorageRenderer")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local ItemFixture = require("libs.items.tests.item_fixture")
@@ -2482,7 +2482,7 @@ stateRenderer = function(pool)
     end
   end
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  local image = PngWriter.encode(1, 1, string.char(255, 255, 255, 255))
+  local image = RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
   for _, visual in ipairs(stateVisualPaths(manifest)) do
     cache:write(visual.image, image)
   end

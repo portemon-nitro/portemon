@@ -18,7 +18,15 @@ local RuntimeValues = require("libs.hgss.src.script.RuntimeValues")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map:28" },
+    derivedAssets = {
+      "field-runtime",
+      "map-data:12",
+      "map-data:17",
+      "map-data:28",
+      "map-data:29",
+      "map-data:52",
+      "map:28",
+    },
     tags = { "field", "following-mon", "route-24" },
   },
   tests = {},

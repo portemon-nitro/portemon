@@ -10,9 +10,18 @@ local FakeCache = require("tests.support.FakeCache")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
 local FieldActorAssetProvider = require("libs.hgss.src.presentation.FieldActorAssetProvider")
 local FieldActorFixture = require("tests.support.FieldActorFixture")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 
 local T = {}
+
+local function atlasBytes(frameCount)
+  return RasterEncoder.encode(
+    frameCount * 32,
+    32,
+    string.rep(string.char(20, 40, 160, 255), frameCount * 32 * 32)
+  )
+end
 
 -- Records every image it creates so a test can assert on releases.
 local function stubGraphics(created, opts)
@@ -68,7 +77,7 @@ local function seed(spriteIds)
   })
   for _, spriteId in ipairs(spriteIds) do
     cache:writeLua(FieldActorCache.visualPath(spriteId), FieldActorFixture.visual(spriteId, { frameCount = 8 }))
-    cache:write(FieldActorCache.atlasPath(spriteId), "png-bytes")
+    cache:write(FieldActorCache.atlasPath(spriteId), atlasBytes(8))
   end
   return cache
 end
@@ -178,7 +187,7 @@ function T.acquires_a_visual_missing_from_the_compiled_index_and_evicts_it_once(
   local created = {}
   local cache = seed({ 0 })
   cache:writeLua(FieldActorCache.visualPath(900), FieldActorFixture.visual(900, { frameCount = 8 }))
-  cache:write(FieldActorCache.atlasPath(900), "png-bytes")
+  cache:write(FieldActorCache.atlasPath(900), atlasBytes(8))
   local p = FieldActorAssetProvider.new(cache, { graphics = stubGraphics(created), idleLimit = 1 })
   Assert.isFalse(p:knows(900), "the compiled index still omits the modded sprite")
   local first = p:acquire(900)
@@ -258,7 +267,7 @@ end
 -- through two independent leases, the provider-side cache is never asked
 -- for the atlas bytes, and no private GPU image is constructed.
 local POOLED_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
-local SHARED_TEST_ATLAS = "assets/generated/field/actors/shared-test.png"
+local SHARED_TEST_ATLAS = "assets/generated/field/actors/shared-test.g4im"
 
 local function pooledTestImage(width, height)
   local image = { released = false, releaseCount = 0 }
@@ -321,7 +330,7 @@ local function sharedAtlasSetup(spriteIds, failOnNewMesh)
     local visual = FieldActorFixture.visual(spriteId, { frameCount = 2 })
     visual.render.image = SHARED_TEST_ATLAS
     cache:writeLua(FieldActorCache.visualPath(spriteId), visual)
-    cache:write(FieldActorCache.atlasPath(spriteId), "png-bytes")
+    cache:write(FieldActorCache.atlasPath(spriteId), atlasBytes(2))
   end
   local innerRead = cache.read
   function cache.read(self, path)
@@ -463,7 +472,7 @@ local function pendingAtlasSetup(spriteIds, failOnNewMesh)
   })
   for _, spriteId in ipairs(spriteIds) do
     cache:writeLua(FieldActorCache.visualPath(spriteId), FieldActorFixture.visual(spriteId, { frameCount = 2 }))
-    cache:write(FieldActorCache.atlasPath(spriteId), "png-bytes")
+    cache:write(FieldActorCache.atlasPath(spriteId), atlasBytes(2))
   end
   local prefix = FieldActorCache.assetDir() .. "/"
   local innerRead = cache.read
@@ -529,7 +538,7 @@ local function sharedPendingAtlasSetup(spriteIds)
     local visual = FieldActorFixture.visual(spriteId, { frameCount = 2 })
     visual.render.image = SHARED_TEST_ATLAS
     cache:writeLua(FieldActorCache.visualPath(spriteId), visual)
-    cache:write(FieldActorCache.atlasPath(spriteId), "png-bytes")
+    cache:write(FieldActorCache.atlasPath(spriteId), atlasBytes(2))
   end
   local innerRead = cache.read
   function cache.read(self, path)

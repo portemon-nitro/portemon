@@ -3,7 +3,7 @@
 -- (map and placed-building models) and NeighborChunkCompiler (terrain models)
 -- both call compileModel; each caller owns its bundle accumulators and
 -- continues from the returned batches/materials/unresolved records. One source
--- model persists one native model bank of ordered draw command spans, and each
+-- model persists one native bank of ordered upload-ready draws, and each
 -- draw is selected from it by its zero-based draw index; the batch record's
 -- polygon draw state rides the shared PolygonState schema and the
 -- transform-mode vocabulary comes from PoseContract, so the serialized model
@@ -17,11 +17,12 @@ local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapUnits = require("romdump.src.digest.map.MapUnits")
 local MaterialCompiler = require("romdump.src.digest.model.MaterialCompiler")
 local MeshCompiler = require("romdump.src.digest.model.MeshCompiler")
-local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
+local NativeGeometryCompiler = require("romdump.src.digest.model.NativeGeometryCompiler")
 local NsbmdStaticTransforms = require("romdump.src.digest.model.NsbmdStaticTransforms")
 local PoseContract = require("libs.assets.src.model.PoseContract")
 local PolygonState = require("libs.assets.src.model.PolygonState")
 local AlphaClassifier = require("libs.nds.src.gx.AlphaClassifier")
+local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
 local TextureMatrixState = require("romdump.src.digest.model.TextureMatrixState")
 
 local ModelAssetCompiler = {}
@@ -74,7 +75,8 @@ end
 -- per-draw scene batches that select them. The producer resolves only what the
 -- runtime cannot derive from source-independent bytes: the tile-space draw and
 -- restore matrices, the geometry-engine color state each draw starts under, and
--- the UV normalization divisor. Geometry stays as source command bytes.
+-- the UV normalization divisor. The producer replays the source commands and
+-- persists the resulting upload-ready geometry.
 ---@class ModelAssetCompiler.BankDraw
 ---@field commands string source display-list command bytes
 ---@field nodeIndex integer
@@ -157,8 +159,8 @@ local function compileDraws(model, textureSizes, isTerrain)
       })
     end
 
-    -- Recording the resolved seed per draw lets the runtime replay the very
-    -- same state without the source model.
+    -- The resolved seed participates in producer-side replay and packing; runtime
+    -- receives only the resulting immutable vertex attributes.
     carriedState = scan.finalState
 
     if poly.cullMode ~= "all" then
@@ -207,10 +209,16 @@ end
 ---@param context table<string, unknown>
 ---@return { batches: table[], materials: table[], unresolved: table[] }
 local function compileModel(model, texturePack, meshes, textures, context)
-  local mat = MaterialCompiler.compile(model.materials, texturePack, { context = context })
-  for key, bank in pairs(mat.textures) do
-    textures[key] = bank
-  end
+  local terrainAnimationCompiler = context.terrainAnimationCompiler
+  local texturePairs = terrainAnimationCompiler and terrainAnimationCompiler.texturePairs or {}
+  local textureScratch = terrainAnimationCompiler and terrainAnimationCompiler.textureScratch
+    or TextureDecoder.newScratch()
+  local mat = MaterialCompiler.compile(model.materials, texturePack, {
+    context = context,
+    pairs = texturePairs,
+    scratch = textureScratch,
+    textures = textures,
+  })
 
   local unresolved = {}
   for _, entry in ipairs(mat.unresolved) do
@@ -261,7 +269,10 @@ local function compileModel(model, texturePack, meshes, textures, context)
     for i, m in ipairs(mat.materials) do
       -- A matched record yields a textureSwap record; an unmatched material
       -- or one that failed texture binding leaves the field omitted.
-      local swap = context.terrainAnimationCompiler:annotateMaterial(model.materials[i], m, texturePack, textures)
+      local swap = context.terrainAnimationCompiler:annotateMaterial(model.materials[i], m, texturePack, textures, {
+        pairs = texturePairs,
+        scratch = textureScratch,
+      })
       if swap then
         materials[i].textureSwap = swap
       end
@@ -269,7 +280,7 @@ local function compileModel(model, texturePack, meshes, textures, context)
   end
 
   local bankDraws, selectable = compileDraws(model, textureSizes, isTerrain)
-  local bankBytes = NativeGxFormat.encode({ draws = bankDraws })
+  local bankBytes = NativeGeometryCompiler.compile(bankDraws)
   local bankKey = Hashing.sha1hex(bankBytes)
   meshes[bankKey] = bankBytes
   local bankFile = MapAssetCache.modelBankPath(bankKey)

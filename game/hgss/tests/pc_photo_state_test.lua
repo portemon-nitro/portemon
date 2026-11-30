@@ -60,7 +60,7 @@ local function manifest()
     animations[animationId] = {
       frames = {
         {
-          image = "assets/generated/pc/test-photo-sprite.png",
+          image = "assets/generated/pc/test-photo-sprite.g4im",
           width = 8,
           height = 8,
           anchorX = 0,
@@ -75,14 +75,14 @@ local function manifest()
       ui = {
         backgrounds = {
           albumCanvas = {
-            image = "assets/generated/pc/test-photo-canvas.png",
+            image = "assets/generated/pc/test-photo-canvas.g4im",
             width = 256,
             height = 192,
             anchorX = 0,
             anchorY = 0,
           },
           albumControls = {
-            image = "assets/generated/pc/test-photo-controls.png",
+            image = "assets/generated/pc/test-photo-controls.g4im",
             width = 256,
             height = 192,
             anchorX = 0,

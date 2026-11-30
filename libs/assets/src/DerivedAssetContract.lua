@@ -7,8 +7,21 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- revision 22: combine revision 20 (upload-ready geometry and G4IM rasters)
+-- and revision 21 / battle data v5 (source flinch eligibility); the scalar
+-- moves because release generation identity mixes it and neither lineage
+-- alone describes the merged bytes.
+--
 -- revision 21 / battle data v5: move battle flags include source flinch
 -- eligibility for held-item flinch timing.
+--
+-- revision 20: native model banks persist prepared vertex/index upload
+-- streams, native texture members persist one resolved texture/palette pair,
+-- and generated raster images use canonical indexed/RGBA G4IM bytes instead
+-- of PNG. Runtime no longer replays source GX commands, decodes Nintendo
+-- texture banks, or transcodes generated PNGs. The scalar revision moves
+-- because release generation identity mixes it; only generated asset
+-- representations change.
 --
 -- revision 19: message banks persist one compact indexed binary payload
 -- (`.g4msg`) whose per-bank glyph dictionary stores each display string once
@@ -255,7 +268,7 @@
 
 local DerivedAssetContract = {}
 
-DerivedAssetContract.revision = 21
+DerivedAssetContract.revision = 22
 
 DerivedAssetContract.map = {
   cacheFormat = "map-cache-v8",
@@ -539,7 +552,7 @@ DerivedAssetContract.fieldEntry = {
 }
 
 -- The field-move cut-in banner family carries the single BG3 banner surface
--- of the move cut-in (one 256x256 PNG per game version) with the hardware
+-- of the move cut-in (one 256x256 G4IM raster per game version) with the hardware
 -- palette slot its composition was built against. It stages apart from the
 -- map and field families, so the banner producer runs and rebuilds alone.
 DerivedAssetContract.fieldMoveCutInBanner = {

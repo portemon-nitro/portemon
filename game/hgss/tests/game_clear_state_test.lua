@@ -58,11 +58,20 @@ local function actionInput()
   return { actionPressed = true, cancelPressed = false, menuPressed = false, uiEvents = {} }
 end
 
+local function blankPng(width, height)
+  local data = love.image.newImageData(width or 80, height or 80)
+  return data:encode("png"):getString()
+end
+
+-- Generated rasters decode through the shared G4IM contract: the fake serves
+-- real PNG bytes for legacy image paths, matching the decoder production uses.
+local BLANK_PNG = blankPng(80, 80)
+
 local function fakeAdmissionResources()
   return {
     cacheFs = {
       read = function(_, _)
-        return "png-bytes"
+        return BLANK_PNG
       end,
       newFileData = function(_, bytes, path)
         return { bytes = bytes, path = path }

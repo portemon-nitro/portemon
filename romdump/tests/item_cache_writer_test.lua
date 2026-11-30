@@ -2,12 +2,12 @@
 -- in-memory cache and synthetic bundles. Covers readiness, rejection of a
 -- malformed class, and failed-rebuild preservation of the previous artifact.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local Hashing = require("romdump.src.digest.Hashing")
-local PngWriter = require("tests.support.PngEncoder")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
@@ -137,24 +137,25 @@ function T.stages_through_a_prepared_artifact_without_touching_live_before_publi
   })
   Assert.equal(ItemCacheWriter.stage(artifact, bundle(marker)), marker)
   Assert.isFalse(ItemCache.isReady(cache, marker), "staging alone never reads ready before publication")
-  Assert.isFalse(
+  Assert.isTrue(
     artifact:exists(ItemCache.iconImagePath(), "file"),
-    "the source phase stages no PNG before its deferred continuation runs"
+    "the owning worker stages the canonical raster immediately"
   )
-  local deferred = assert(artifact:pendingImages()[1], "the icon atlas is deferred to the continuation")
-  Assert.equal(deferred.relativePath, ItemCache.iconImagePath())
-  artifact:write(deferred.relativePath, PngWriter.encode(deferred.width, deferred.height, deferred.rgba:getString()))
+  Assert.equal(
+    assert(artifact:readData(ItemCache.iconImagePath()), "the owning worker stages the canonical raster immediately")
+      :getString()
+      :sub(1, 4),
+    "G4IM",
+    "the staged icon atlas uses canonical raster bytes"
+  )
   artifact:finishSuccess({ marker = marker })
   ResidentArtifactFixture.materialize(artifact)
   Assert.isTrue(ItemCache.isReady(cache, marker), "the published class reads ready")
 end
 
--- A purpose-built 2D atlas stays a plain, human-editable PNG with exactly the
--- pixels and rectangle identities the compiler produced: publishing emits no
--- replacement representation, no palette-index sidecar, and the same input
--- keeps producing the same image, so the deferred encode/write path cannot
--- change what a mod author or the runtime image pool sees.
-function T.icon_atlas_stays_a_plain_png_with_identical_pixels_and_rectangles()
+-- A purpose-built 2D atlas stays one canonical generated raster with exactly
+-- the pixels and rectangle identities the compiler produced.
+function T.icon_atlas_stays_a_canonical_raster_with_identical_pixels_and_rectangles()
   local ItemCache, ItemCacheWriter = contracts()
   local colors = {
     string.char(200, 20, 30, 255),
@@ -198,9 +199,9 @@ function T.icon_atlas_stays_a_plain_png_with_identical_pixels_and_rectangles()
     return ItemCacheWriter.stage(artifact, first)
   end)
   local published = assert(cache:read(ItemCache.iconImagePath()), "the atlas image is published")
-  Assert.equal(published:sub(1, 4), "\137PNG", "the atlas is one plain PNG file on disk")
+  Assert.equal(published:sub(1, 4), "G4IM", "the atlas is one canonical raster file on disk")
 
-  local imageData, imageErr = love.image.newImageData(love.filesystem.newFileData(published, "icons.png"))
+  local imageData, imageErr = ImageDerivative.imageDataFromBytes(published, "icons.g4im")
   Assert.notNil(imageData, "the published atlas decodes through the standard image path: " .. tostring(imageErr))
   Assert.equal(imageData:getWidth(), first.icons.width, "the published atlas keeps the compiled width")
   Assert.equal(imageData:getHeight(), first.icons.height, "the published atlas keeps the compiled height")
@@ -209,7 +210,7 @@ function T.icon_atlas_stays_a_plain_png_with_identical_pixels_and_rectangles()
   Assert.equal(decoded, first.icons.pixels, "the published atlas carries the compiled pixels byte for byte")
 
   local manifest = assert(cache:loadLua(ItemCache.iconManifestPath()), "the atlas rectangles are published")
-  Assert.equal(manifest.atlas, ItemCache.iconImagePath(), "the manifest points at the published PNG")
+  Assert.equal(manifest.atlas, ItemCache.iconImagePath(), "the manifest points at the published raster")
   for name, rectangle in pairs(first.iconManifest.entries) do
     Assert.deepEqual(manifest.entries[name], rectangle, "the atlas keeps rectangle " .. tostring(name))
   end

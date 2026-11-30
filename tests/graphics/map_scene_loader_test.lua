@@ -7,13 +7,14 @@
 -- graphics; the unknown-wrap rejection and every post-acquisition failure that
 -- releases already-acquired images use an injected fake graphics namespace.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local MapSceneLoader = require("libs.hgss.src.presentation.MapSceneLoader")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
 local CollisionGridAsset = require("libs.assets.src.field.CollisionGridAsset")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
 local ControllableImageOwner = require("tests.support.ControllableImageOwner")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
@@ -115,7 +116,7 @@ local function cacheFs()
   end
   local blob = {
     [geomPath] = MeshWriter.encode(triangleBatch()),
-    [texPath] = PngWriter.encode(1, 1, string.char(255, 0, 0, 255)),
+    [texPath] = RasterEncoder.encode(1, 1, string.char(255, 0, 0, 255)),
     [MapAssetCache.collisionPath(1)] = CollisionGridAsset.encode({ width = 32, height = 32, cells = cells }),
   }
   local references = {}
@@ -245,7 +246,7 @@ local function fakeAssetPreparationQueue(cache, opts)
       return SceneMesh.prepareUpload(assert(cache:read(record.path), "missing mesh " .. record.path))
     end
     local bytes = assert(cache:read(record.path), "missing texture " .. record.path)
-    return { imageData = love.image.newImageData(love.filesystem.newFileData(bytes, "tex.png")) }
+    return { imageData = ImageDerivative.imageDataFromBytes(bytes, "tex.g4im") }
   end
   function queue:request(kind, path, priority)
     nextToken = nextToken + 1

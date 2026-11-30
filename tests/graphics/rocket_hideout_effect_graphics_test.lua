@@ -116,10 +116,14 @@ local function stageCompiledAssets(versionId, compiled)
   local store = ResidentCache.new(versionId, sourceId)
   local function entry(path, bytes)
     assert(type(bytes) == "string", "staged compiled asset is bytes: " .. path)
+    local packed = ResidentCache.pack(assert(love.data.newByteData(bytes)), path)
     return {
       path = path,
-      data = assert(love.data.newByteData(bytes)),
-      size = #bytes,
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
       sourceId = sourceId,
       contentId = versionId .. "\0" .. path,
     }

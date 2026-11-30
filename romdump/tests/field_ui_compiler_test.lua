@@ -879,7 +879,7 @@ end
 -- The normal naming chrome compiles from the producer-selected members: one
 -- opaque 256x192 base and three 256x112 page overlays keyed upper, lower,
 -- and symbols at the canonical y=80 placement, every image indexed by its
--- semantic asset id with PNG bytes matching the declared dimensions.
+-- semantic asset id with raster bytes matching the declared dimensions.
 function T.naming_chrome_compiles_the_normal_base_and_pages()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
@@ -904,8 +904,8 @@ function T.naming_chrome_compiles_the_normal_base_and_pages()
   for key, assetId in pairs(expectedPages) do
     local entry = assert(bundle.manifest.assets[assetId], "the " .. key .. " page asset is indexed")
     local width, height = PngReader.rgba(assert(bundle.assets[entry.image]))
-    Assert.equal(width, entry.width, key .. " png width")
-    Assert.equal(height, entry.height, key .. " png height")
+    Assert.equal(width, entry.width, key .. " raster width")
+    Assert.equal(height, entry.height, key .. " raster height")
   end
   local baseEntry = assert(bundle.manifest.assets[naming.base.asset], "the naming base asset is indexed")
   local baseWidth, baseHeight = PngReader.rgba(assert(bundle.assets[baseEntry.image]))
@@ -1007,7 +1007,7 @@ function T.compilation_is_deterministic()
   end
 end
 
--- The manifest asset entries must describe the actual PNGs: pixel value v
+-- The manifest asset entries must describe the actual rasters: pixel value v
 -- maps to palette color v (the fixture's frame tiles carry value 1, which is
 -- the fixture's second palette color 0x736 = (8,206,181), not the first
 -- 0x39B), every tile value the fixture emits is covered by the 16-color
@@ -1696,7 +1696,7 @@ function T.failed_rebuild_preserves_the_previous_class()
   end)
   local originalWrite = backend.write
   backend.write = function(self, path, data)
-    if path:find("start-menu.png", 1, true) then
+    if path:find("start-menu.g4im", 1, true) then
       error("injected")
     end
     return originalWrite(self, path, data)
@@ -2523,7 +2523,7 @@ function T.naming_keyboard_window_with_a_missing_palette_slot_is_a_source_defect
 end
 
 -- The compiled dialogue frames publish no application record: one RGBA
--- frame atlas beside the continuation cursor, with no second PNG payload.
+-- frame atlas beside the continuation cursor, with no second raster payload.
 function T.compiled_dialogue_frames_publish_no_application_record()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
@@ -2604,8 +2604,8 @@ function T.two_row_prompt_compiles_four_semantic_button_states()
     )
     local bytes = assert(bundle.assets[entry.image], "prompt state " .. index .. " image has payload")
     local width, height, rgba = PngReader.rgba(bytes)
-    Assert.equal(width, entry.width, "prompt state " .. index .. " png width")
-    Assert.equal(height, entry.height, "prompt state " .. index .. " png height")
+    Assert.equal(width, entry.width, "prompt state " .. index .. " raster width")
+    Assert.equal(height, entry.height, "prompt state " .. index .. " raster height")
     pixels[#pixels + 1] = rgba
   end
   for i = 1, #pixels do

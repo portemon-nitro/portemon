@@ -4,6 +4,7 @@
 -- and the host composition (the safe-area stage, accent placement and draw
 -- offsets). Presentation offsets never alter the sourced camera track.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 local DisplayContext = require("libs.ui.src.DisplayContext")
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
@@ -225,8 +226,7 @@ local TITLE_BUILD_WAIT = {}
 ---@return love.Image image
 local function ownedImage(self, path, width, height, filter)
   local bytes = assert(self.cacheFs:read(path), "generated title image is missing: " .. path)
-  local data = love.filesystem.newFileData(bytes, path)
-  local image = self.graphics.newImage(data)
+  local image = ImageDerivative.imageFromBytes(bytes, path, self.graphics)
   if filter == "linear" then
     image:setFilter("linear", "linear")
   else

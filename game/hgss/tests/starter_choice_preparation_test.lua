@@ -203,18 +203,18 @@ local function semanticManifest()
     },
     backgrounds = {
       machine = {
-        image = "assets/generated/starter_choice/machine-background.png",
+        image = "assets/generated/starter_choice/machine-background.g4im",
         width = 256,
         height = 192,
       },
       info = {
         base = {
-          image = "assets/generated/starter_choice/info-base.png",
+          image = "assets/generated/starter_choice/info-base.g4im",
           width = 256,
           height = 192,
         },
         overlay = {
-          image = "assets/generated/starter_choice/info-overlay.png",
+          image = "assets/generated/starter_choice/info-overlay.g4im",
           width = 256,
           height = 192,
         },
@@ -337,7 +337,15 @@ local function fakePreparationQueue()
     self.cancels[#self.cancels + 1] = token
   end
   function queue:acquireSource(reference)
-    return { value = reference.data, release = function() end }
+    local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+    return {
+      value = data,
+      release = function()
+        if reference.method == 8 then
+          data:release()
+        end
+      end,
+    }
   end
   function queue:release() end
   return queue
@@ -662,7 +670,7 @@ function T.reopening_prepares_the_new_presentation_again()
   Assert.isTrue(firstRequests > 0, "the first open requests its concrete resources")
   local machineImageRequests = 0
   for _, request in ipairs(queue.requests) do
-    if request.path == "assets/generated/starter_choice/machine-background.png" then
+    if request.path == "assets/generated/starter_choice/machine-background.g4im" then
       machineImageRequests = machineImageRequests + 1
     end
   end

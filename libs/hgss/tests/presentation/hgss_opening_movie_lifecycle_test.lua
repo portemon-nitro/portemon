@@ -5,6 +5,7 @@
 -- scene shape validated through the real startup cache reader.
 
 local Assert = require("tests.support.Assert")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local Contract = require("libs.assets.src.DerivedAssetContract")
 local DisplayContext = require("libs.ui.src.DisplayContext")
 local FakeGraphics = require("tests.support.FakeGraphics")
@@ -62,7 +63,7 @@ local function sceneEvents(sceneNumber)
         atStepTick = 0,
         engine = "main",
         bgSlot = 0,
-        image = root .. "upper-bg.png",
+        image = root .. "upper-bg.g4im",
         visible = true,
         priority = 0,
       },
@@ -73,7 +74,7 @@ local function sceneEvents(sceneNumber)
         atStepTick = 0,
         engine = "sub",
         bgSlot = 0,
-        image = root .. "lower-bg.png",
+        image = root .. "lower-bg.g4im",
         visible = true,
         priority = 0,
       },
@@ -120,7 +121,7 @@ local function sceneEvents(sceneNumber)
         y = 96,
         drawOrder = 1,
         objPriority = 1,
-        clipId = root .. "sprites/ethan.g4sprite",
+        clipId = root .. "sprites/ethan.g4im",
         animate = true,
       },
       { op = "waitTicks", stepId = "intro", atStepTick = 0, ticks = 10 },
@@ -209,7 +210,7 @@ local function testEmitter(id, group)
     polygonRotationAxis = "y",
     polygonPlane = "xy",
     texture = id,
-    textureImage = root .. "particles/texture" .. id .. ".png",
+    textureImage = root .. "particles/texture" .. id .. ".g4im",
     animations = {},
     child = nil,
     fields = {},
@@ -253,13 +254,13 @@ end
 ---@return table strict synthetic opening-scene manifest
 local function manifestFor(sceneNumber)
   local root = sceneRoot(sceneNumber)
-  local upperImage = root .. "upper-bg.png"
-  local lowerImage = root .. "lower-bg.png"
+  local upperImage = root .. "upper-bg.g4im"
+  local lowerImage = root .. "lower-bg.g4im"
   local clips = {}
   if sceneNumber == 1 then
     clips = {
       {
-        id = root .. "sprites/clip0.g4sprite",
+        id = root .. "sprites/clip0.g4im",
         frameCount = 1,
         playMode = "forward_loop",
         loopStartFrameIdx = 0,
@@ -269,7 +270,7 @@ local function manifestFor(sceneNumber)
   elseif sceneNumber == 4 then
     clips = {
       {
-        id = root .. "sprites/ethan.g4sprite",
+        id = root .. "sprites/ethan.g4im",
         frameCount = 1,
         playMode = "forward_loop",
         loopStartFrameIdx = 0,
@@ -317,10 +318,10 @@ local function manifestFor(sceneNumber)
         format = 1,
         width = 16,
         height = 16,
-        image = root .. "particles/texture" .. id .. ".png",
+        image = root .. "particles/texture" .. id .. ".g4im",
         sourceHash = string.rep("d", 40),
       }
-      manifest.assets[root .. "particles/texture" .. id .. ".png"] = true
+      manifest.assets[root .. "particles/texture" .. id .. ".g4im"] = true
     end
     manifest.particles = {
       emitters = emitters,
@@ -345,7 +346,7 @@ local function stubCache(manifests)
       return true
     end,
     read = function(_, path)
-      return "bytes:" .. tostring(path)
+      return RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
     end,
   }
 end
@@ -403,8 +404,8 @@ end
 ---@return table strict synthetic scene-five manifest with no effect program
 local function neutralSceneFive()
   local root = sceneRoot(5)
-  local upperImage = root .. "upper-bg.png"
-  local lowerImage = root .. "lower-bg.png"
+  local upperImage = root .. "upper-bg.g4im"
+  local lowerImage = root .. "lower-bg.g4im"
   return {
     schema = Contract.startupOpeningScene.schema,
     versionId = VERSION_ID,
@@ -1229,14 +1230,14 @@ function T.finished_wipe_brightness_holds_only_for_the_retail_kinds_until_the_ne
       sourceTickRate = Contract.startupOpeningScene.tickRate,
       initialDisplay = { mainPhysical = "upper", brightness = { main = "neutral", sub = "neutral" } },
       layers = {
-        main = { layer(0, root .. "layers/hold-upper.png") },
-        sub = { layer(0, root .. "layers/hold-lower.png") },
+        main = { layer(0, root .. "layers/hold-upper.g4im") },
+        sub = { layer(0, root .. "layers/hold-lower.g4im") },
       },
       spriteClips = {},
       models = {},
       particles = { emitters = {} },
       timeline = { steps = steps, events = events },
-      assets = { [root .. "layers/hold-upper.png"] = true, [root .. "layers/hold-lower.png"] = true },
+      assets = { [root .. "layers/hold-upper.g4im"] = true, [root .. "layers/hold-lower.g4im"] = true },
     },
   })
   local graphics = movieGraphics()
@@ -1348,8 +1349,8 @@ end
 -- cleanups terminate. Host draws and resizes never advance the shutters.
 function T.scene_five_shutter_opens_main_center_out_before_sub_bottom_up_and_waits_for_both_cleanups()
   local root = sceneRoot(5)
-  local upperImage = root .. "upper-bg.png"
-  local lowerImage = root .. "lower-bg.png"
+  local upperImage = root .. "upper-bg.g4im"
+  local lowerImage = root .. "lower-bg.g4im"
   local scenes, cacheFs = packWithOverrides({
     [5] = {
       schema = Contract.startupOpeningScene.schema,
@@ -1523,9 +1524,9 @@ end
 ---@return table strict synthetic opening scene carrying one blend program
 local function blendScene()
   local root = sceneRoot(1)
-  local upperImage = root .. "layers/blend-upper.png"
-  local midImage = root .. "layers/blend-mid.png"
-  local lowerImage = root .. "layers/blend-lower.png"
+  local upperImage = root .. "layers/blend-upper.g4im"
+  local midImage = root .. "layers/blend-mid.g4im"
+  local lowerImage = root .. "layers/blend-lower.g4im"
   return {
     schema = Contract.startupOpeningScene.schema,
     versionId = VERSION_ID,

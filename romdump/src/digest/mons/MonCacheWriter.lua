@@ -9,8 +9,8 @@
 -- only through their own staging; no whole-corpus pixel array is retained.
 
 local Errors = require("libs.errors.src.Errors")
-local PngEncoder = require("romdump.src.digest.PngEncoder")
-local PngWriter = require("libs.assets.src.PngWriter")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local MonCache = require("libs.assets.src.MonCache")
 local MonAssetSchema = require("libs.assets.src.MonAssetSchema")
 local Validate = require("libs.assets.src.Validate")
@@ -630,17 +630,19 @@ end
 
 local function persistPage(stage, bundle)
   local owned = checkPageBundle(bundle)
-  local png = PngEncoder.encode(owned.width, owned.height, owned.pixels)
-  stage:write(MonCache.pageImagePath(owned.kind, owned.pageId), png)
+  local raster = RasterEncoder.encode(owned.width, owned.height, owned.pixels)
+  stage:write(MonCache.pageImagePath(owned.kind, owned.pageId), raster)
   if owned.kind == "portraits" then
     stage:write(MonCache.portraitIndexPagePath(owned.pageId), owned.indicesR8)
     stage:write(MonCache.portraitPalettePagePath(owned.pageId), owned.basePalettesRgb555)
   end
   stage:write(MonCache.pageMarkerPath(owned.kind, owned.pageId), owned.marker)
-  local width, height =
-    PngWriter.completeDimensions(assert(stage:read(MonCache.pageImagePath(owned.kind, owned.pageId))))
-  if width ~= owned.width or height ~= owned.height then
-    fail("MON_WRITER_PNG_UNREADABLE", "staged page dimensions mismatch", {})
+  local staged =
+    assert(RasterImageFormat.read(assert(stage:read(MonCache.pageImagePath(owned.kind, owned.pageId))), function()
+      return ""
+    end))
+  if staged.width ~= owned.width or staged.height ~= owned.height then
+    fail("MON_WRITER_RASTER_UNREADABLE", "staged page dimensions mismatch", {})
   end
   if owned.kind == "portraits" then
     if stage:read(MonCache.portraitIndexPagePath(owned.pageId)) ~= owned.indicesR8 then

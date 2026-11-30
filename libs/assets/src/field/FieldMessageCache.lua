@@ -46,13 +46,18 @@ end
 -- producer or validator reader that holds no resident payload reads its file.
 ---@param cacheFs CacheFs
 ---@param path string
----@return string|love.Data|nil
+---@return string|love.Data|nil bytes
+---@return love.Data? ownedData
 local function probeBytes(cacheFs, path)
+  local reference = cacheFs:resolveAsset(path)
   local data = cacheFs:readData(path)
   if data ~= nil then
-    return data
+    if reference ~= nil and reference.method == 0 and reference.body == data then
+      return data, nil
+    end
+    return data, data
   end
-  return cacheFs:read(path)
+  return cacheFs:read(path), nil
 end
 
 -- True when the bank file carries one bounded compact payload with the current
@@ -64,11 +69,14 @@ end
 ---@param bankId integer
 ---@return boolean
 function FieldMessageCache.isBankReady(cacheFs, bankId)
-  local bytes = probeBytes(cacheFs, FieldMessageCache.bankPath(bankId))
+  local bytes, ownedData = probeBytes(cacheFs, FieldMessageCache.bankPath(bankId))
   if bytes == nil then
     return false
   end
   local opened, view = pcall(FieldMessageAsset.open, bytes, bankId)
+  if ownedData ~= nil then
+    ownedData:release()
+  end
   if opened then
     return true
   end

@@ -13,8 +13,8 @@
 --
 -- A candidate carries the fields the cache index declares plus resident
 -- payload references: sequence, identity, complete, firstPlay, milestones,
--- artifacts, and one immutable reference per member with path, size, Data,
--- sourceId and contentId. Readers that accept either a path-keyed map or a
+-- artifacts, and one immutable member reference per path with logical size,
+-- method, native body, CRC/hash, sourceId and contentId. Readers that accept either a path-keyed map or a
 -- sorted array of those references are normalized here so a suite asserts the
 -- served bytes, not the container the owner chose.
 
@@ -81,10 +81,16 @@ end
 ---@return table<string, unknown> immutable payload reference for one cut member
 function SnapshotBootFixture.blob(identity, path, text)
   local generationId = assert(identity.generationId, "the fixture identity carries its generation")
+  local logical = text == "" and assert(love.filesystem.newFileData("", path))
+    or assert(love.data.newByteData(text), "a cut needs real Data buffers")
+  local packed = require("libs.storage.src.ResidentCache").pack(logical, path)
   return {
     path = path,
-    data = assert(love.data.newByteData(text), "a cut needs real Data buffers"),
-    size = #text,
+    body = packed.body,
+    size = packed.size,
+    method = packed.method,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
     sourceId = "base:" .. generationId,
     contentId = generationId .. "\0" .. path,
   }
@@ -218,7 +224,7 @@ end
 ---@param value unknown
 ---@return boolean whether the value looks like one resident payload reference
 local function isReference(value)
-  return type(value) == "table" and type(value.path) == "string" and value.data ~= nil
+  return type(value) == "table" and type(value.path) == "string" and value.body ~= nil
 end
 
 -- Resident payload references of one candidate, with the installation
@@ -236,8 +242,8 @@ function SnapshotBootFixture.entries(candidate)
     local reference
     if isReference(value) then
       reference = value
-    elseif type(key) == "string" then
-      reference = { path = key, data = value }
+    elseif type(key) == "string" and type(value) == "userdata" then
+      reference = SnapshotBootFixture.blob({ generationId = generationId }, key, value:getString())
     end
     if reference ~= nil then
       if reference.sourceId == nil and type(generationId) == "string" then
@@ -273,7 +279,11 @@ end
 function SnapshotBootFixture.bytes(candidate)
   local served = {}
   for _, reference in ipairs(SnapshotBootFixture.entries(candidate)) do
-    served[reference.path] = assert(reference.data:getString(), "a resident payload is readable: " .. reference.path)
+    local logical = require("libs.storage.src.ResidentCache").readBlob(reference)
+    served[reference.path] = assert(logical:getString(), "a resident payload is readable: " .. reference.path)
+    if reference.method == 8 then
+      logical:release()
+    end
   end
   return served
 end

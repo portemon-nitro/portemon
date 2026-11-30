@@ -1,134 +1,111 @@
--- Worker-side effective-image classifier: exact RGBA scan over a contiguous
--- row-major RGBA8 buffer (a decoded ImageData or the love Data a decoder
--- already filled), first-seen palette order, bulk FFI copies. Consumed only
--- by the preparation worker; never touches GPU objects. At most 256 exact
--- RGBA words pack to one index byte per pixel plus an exact RGBA palette;
--- anything more crowded falls back to straight RGBA bytes. Transparent RGB
--- and fractional alpha stay distinct: all four channels feed both the palette
--- key and the pixel hash. Fails loudly off little-endian rather than
--- byte-swapping pixels silently.
+-- Host realization for canonical generated rasters. The format owner has
+-- already classified pixels; this module only copies bounded spans into
+-- worker-owned Data or expands indexed pixels into one straight RGBA8 native
+-- buffer for love.image.newImageData. It never decodes PNG or classifies
+-- generated pixels.
 
 local ffi = require("ffi")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 
 local ImageDerivative = {}
 
----@class ImageDerivativeClassification
----@field width integer
----@field height integer
----@field kind "r8"|"rgba8"
----@field colors integer palette slot count, zero for straight RGBA
----@field pixelHash string SHA256 over the raw row-major RGBA bytes
----@field indexData love.ByteData packed first-seen slots, or straight RGBA bytes on fallback
----@field paletteData love.ByteData? concatenated RGBA tuples in first-seen order; nil on fallback
-
----@class ImageDerivative
----@field classify fun(imageData: love.ImageData): ImageDerivativeClassification
----@field classifyPixels fun(width: integer, height: integer, pixels: love.Data): ImageDerivativeClassification
-
-local MAX_INDEXED_COLORS = 256
-
----@param pixels love.Data
----@param byteCount integer
----@return ffi.cdata* pointer
-local function pixelBufferPointer(pixels, byteCount)
-  assert(pixels ~= nil, "image classification requires a love Data pixel buffer")
-  local size = pixels:getSize()
-  assert(size == byteCount, string.format("image classification requires %d RGBA bytes, got %d", byteCount, size))
-  local pointer = pixels:getFFIPointer()
-  assert(pointer ~= nil, "image classification requires a contiguous pixel buffer")
-  return pointer
+local function pointer(span)
+  if type(span) == "string" then
+    return ffi.cast("const uint8_t *", span)
+  end
+  return span:pointer()
 end
 
--- Exact classification of one row-major RGBA8 pixel buffer. Returns
--- dimensions, the representation, the palette slot count (zero for straight
--- RGBA), the SHA256 pixel hash over the raw row-major RGBA bytes, and love
--- Data payloads (nil palette for straight RGBA). Two passes over contiguous
--- uint32 words with at most 256 Lua dictionary entries; the only per-byte
--- work is bulk ffi.copy, never per-pixel allocation.
----@param width integer
----@param height integer
----@param pixels love.Data exact row-major RGBA8 pixel bytes
----@return ImageDerivativeClassification classification record with love Data payloads
-function ImageDerivative.classifyPixels(width, height, pixels)
-  assert(
-    type(width) == "number" and width % 1 == 0 and width >= 1,
-    "image classification requires a positive integer width"
-  )
-  assert(
-    type(height) == "number" and height % 1 == 0 and height >= 1,
-    "image classification requires a positive integer height"
-  )
-  if ffi.abi("le") ~= true then
-    error("image classification requires a little-endian host", 0)
-  end
-  local count = width * height
-  local pointer = pixelBufferPointer(pixels, count * 4)
-  local words = ffi.cast("const uint32_t *", pointer)
-  local seen = {}
-  local order = {}
-  local distinct = 0
-  local crowded = false
-  for index = 0, count - 1 do
-    local word = words[index]
-    if seen[word] == nil then
-      if distinct >= MAX_INDEXED_COLORS then
-        crowded = true
-        break
-      end
-      seen[word] = distinct
-      distinct = distinct + 1
-      order[distinct] = word
+local function copyBytes(span)
+  local byteLength = type(span) == "string" and #span or span:length()
+  local out = love.data.newByteData(byteLength)
+  ffi.copy(out:getFFIPointer(), pointer(span), byteLength)
+  return out
+end
+
+---@param raster RasterImageFormat.Raster
+---@return { pixelHash: string, width: integer, height: integer, representation: "r8"|"rgba8", colors: integer, indexData: love.ByteData, paletteData: love.ByteData? }
+function ImageDerivative.copyRaster(raster)
+  local indexData = copyBytes(raster.indexData)
+  local paletteData
+  if raster.paletteData then
+    local ok, copied = pcall(copyBytes, raster.paletteData)
+    if not ok then
+      indexData:release()
+      error(copied, 0)
     end
-  end
-  local pixelHash = love.data.hash("sha256", pixels)
-  if crowded then
-    local rgba = love.data.newByteData(count * 4)
-    ffi.copy(rgba:getFFIPointer(), pointer, count * 4)
-    return {
-      width = width,
-      height = height,
-      kind = "rgba8",
-      colors = 0,
-      pixelHash = pixelHash,
-      indexData = rgba,
-      paletteData = nil,
-    }
-  end
-  local indexes = love.data.newByteData(count)
-  local palette = love.data.newByteData(distinct * 4)
-  local indexBytes = ffi.cast("uint8_t *", indexes:getFFIPointer())
-  local paletteWords = ffi.cast("uint32_t *", palette:getFFIPointer())
-  for slot = 0, distinct - 1 do
-    paletteWords[slot] = order[slot + 1]
-  end
-  for index = 0, count - 1 do
-    indexBytes[index] = seen[words[index]]
+    paletteData = copied
   end
   return {
-    width = width,
-    height = height,
-    kind = "r8",
-    colors = distinct,
-    pixelHash = pixelHash,
-    indexData = indexes,
-    paletteData = palette,
+    pixelHash = raster.pixelHash,
+    width = raster.width,
+    height = raster.height,
+    representation = raster.representation,
+    colors = raster.colors,
+    indexData = indexData,
+    paletteData = paletteData,
   }
 end
 
--- Classify one decoded RGBA8 image by reading its dimensions and handing its
--- own pixel bytes to the buffer core.
----@param imageData love.ImageData decoded RGBA8 image data
----@return ImageDerivativeClassification classification record with love Data payloads
-function ImageDerivative.classify(imageData)
-  assert(imageData ~= nil, "image classification requires decoded image data")
-  local data = imageData --[[@as table<string, fun(self: love.ImageData): unknown>]]
-  local width = data.getWidth(imageData)
-  local height = data.getHeight(imageData)
-  assert(type(width) == "number" and width % 1 == 0 and width >= 1, "image classification requires a decoded width")
-  assert(type(height) == "number" and height % 1 == 0 and height >= 1, "image classification requires a decoded height")
-  ---@cast width integer
-  ---@cast height integer
-  return ImageDerivative.classifyPixels(width, height, imageData)
+---@param raster RasterImageFormat.Raster
+---@return love.ByteData
+function ImageDerivative.expandRaster(raster)
+  if raster.representation == "rgba8" then
+    return copyBytes(raster.indexData)
+  end
+  local palette = pointer(raster.paletteData)
+  local indices = pointer(raster.indexData)
+  local out = love.data.newByteData(raster.width * raster.height * 4)
+  local bytes = ffi.cast("uint8_t *", out:getFFIPointer())
+  for pixel = 0, raster.width * raster.height - 1 do
+    local slot = indices[pixel] * 4
+    local offset = pixel * 4
+    bytes[offset] = palette[slot]
+    bytes[offset + 1] = palette[slot + 1]
+    bytes[offset + 2] = palette[slot + 2]
+    bytes[offset + 3] = palette[slot + 3]
+  end
+  return out
+end
+
+---@param raster RasterImageFormat.Raster
+---@return love.ImageData
+function ImageDerivative.imageData(raster)
+  local rgba = ImageDerivative.expandRaster(raster)
+  local ok, imageData = pcall(love.image.newImageData, raster.width, raster.height, "rgba8", rgba)
+  rgba:release()
+  if not ok then
+    error(imageData, 0)
+  end
+  return imageData
+end
+
+---@param bytes string
+---@param path string explicit logical image path
+---@return love.ImageData
+function ImageDerivative.imageDataFromBytes(bytes, path)
+  if path:sub(-5) == ".g4im" then
+    return ImageDerivative.imageData(assert(RasterImageFormat.read(bytes)))
+  end
+  local imageData, imageError = love.image.newImageData(love.filesystem.newFileData(bytes, path))
+  if imageData == nil then
+    error("unreadable image source: " .. tostring(path) .. ": " .. tostring(imageError), 0)
+  end
+  return imageData
+end
+
+---@param bytes string
+---@param path string explicit logical image path
+---@param graphics table<string, unknown>
+---@return love.Image
+function ImageDerivative.imageFromBytes(bytes, path, graphics)
+  local imageData = ImageDerivative.imageDataFromBytes(bytes, path)
+  local ok, image = pcall(graphics.newImage, imageData)
+  imageData:release()
+  if not ok then
+    error(image, 0)
+  end
+  return image
 end
 
 return ImageDerivative

@@ -178,6 +178,23 @@ function CacheFs:_rejectsMutation()
   return true
 end
 
+-- Convert one selected payload to text. DEFLATE and package reads allocate
+-- consumer-owned Data; STORE reads borrow the immutable resident body.
+---@param data love.Data
+---@param reference { method: integer?, body: love.Data? }?
+---@return string
+local function dataToString(data, reference)
+  local borrowed = reference ~= nil and reference.method == 0 and reference.body == data
+  local ok, text = pcall(data.getString, data)
+  if not borrowed then
+    data:release()
+  end
+  if not ok then
+    error(text, 0)
+  end
+  return text --[[@as string]]
+end
+
 -- Resident Lua chunks are evaluated from their own bytes through the shared
 -- confined loader: the same parse/eval error codes, no physical backend.
 ---@return ScopedFs.Backend
@@ -191,7 +208,7 @@ function CacheFs:_residentBackend()
     if data == nil then
       return nil, "no such resident entry"
     end
-    return data:getString()
+    return dataToString(data, store:resolveAsset(path))
   end
   return { getInfo = residentGetInfo, read = residentRead }
 end
@@ -249,7 +266,7 @@ function CacheFs:read(relativePath)
   if self._packages ~= nil then
     local winner, packages = self:_selectedWinner(relativePath)
     if winner ~= nil then
-      return assert(packages, "a selected winner belongs to its package set"):readData(winner):getString()
+      return dataToString(assert(packages, "a selected winner belongs to its package set"):readData(winner), winner)
     end
     return self:_baseReader():read(relativePath)
   end
@@ -258,7 +275,7 @@ function CacheFs:read(relativePath)
     if data == nil then
       return nil
     end
-    return data:getString()
+    return dataToString(data, self:resolveAsset(relativePath))
   end
   return self.backend:read(self:resolve(relativePath))
 end
@@ -427,7 +444,7 @@ function CacheFs:_loadSelectedChunk(relativePath, env)
     return { type = "file", size = reference.size }
   end
   local function selectedRead()
-    return set:readData(reference):getString()
+    return dataToString(set:readData(reference), reference)
   end
   local backend = { getInfo = selectedGetInfo, read = selectedRead }
   local ok, result, loadErr = pcall(ScopedFs.loadChunk, backend, relativePath, relativePath, CACHE_ERRORS, env)

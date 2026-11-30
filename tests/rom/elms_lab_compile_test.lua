@@ -14,7 +14,7 @@ local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local CollisionGridAsset = require("libs.assets.src.field.CollisionGridAsset")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
-local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
+local CompiledAsset = require("tests.rom.support.CompiledAsset")
 local CollisionGrid = require("libs.hgss.src.world.CollisionGrid")
 local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
@@ -171,16 +171,17 @@ end
 function T.uvs_are_normalized(romFs, version)
   local _, bundle = compileInto(romFs, version)
   local maxUV = 0
-  -- Geometry stays as draw command bytes: decode every draw of each source
-  -- model bank through the production runtime replay and bound the UVs.
+  -- Decode every prepared draw of each source model bank through the ROM
+  -- asset reader and bound the normalized UVs.
   for key, bank in pairs(bundle.meshes) do
     local bytes = bank
     if type(bytes) ~= "string" then
       bytes = assert(bytes:getString(), "a finalized model bank carries its bytes")
     end
     local file = MapAssetCache.modelBankPath(key)
-    local decoded = SceneMesh.decodeNativeBank(bytes, file)
-    for _, draw in ipairs(decoded.draws) do
+    local compiled = CompiledAsset.bank(bundle, file)
+    for drawIndex = 0, compiled.drawCount - 1 do
+      local draw = CompiledAsset.draw(bundle, { file = file, drawIndex = drawIndex })
       for _, vtx in ipairs(draw.vertices) do
         maxUV = math.max(maxUV, math.abs(vtx[4]), math.abs(vtx[5]))
       end
@@ -191,7 +192,7 @@ end
 
 -- Cache-only restart. After a successful compile the map loads and
 -- traverses from the derived cache alone -- no ROM, and geometry comes from
--- baked G4M2 batches rather than a re-parsed NSBMD. Modelled by building into an
+-- prepared G4GX draws rather than a re-parsed NSBMD. Modelled by building into an
 -- in-memory backend, then reopening a fresh CacheFs over the same backend and
 -- using nothing but cache reads below the "restart" line.
 function T.cache_only_restart(romFs, version)
@@ -219,8 +220,11 @@ function T.cache_only_restart(romFs, version)
     local file = ModelAsset.geometryFile(b.geometry)
     Assert.isTrue(file:find("^assets/generated/") ~= nil, "geometry is a derived asset: " .. file)
     local bytes = assert(cache:read(file), "model bank present: " .. file)
-    local decoded = SceneMesh.decodeNativeBank(bytes, file)
-    local draw = assert(decoded.draws[b.geometry.drawIndex + 1], "the bank carries the selected draw")
+    local key = assert(file:match("([^/]+)%.g4gx$"), "model bank path names its content key")
+    local draw = CompiledAsset.draw({ meshes = { [key] = bytes } }, {
+      file = file,
+      drawIndex = b.geometry.drawIndex,
+    })
     Assert.isTrue(draw.vertexCount > 0, "baked draw has vertices")
   end
   for _, inst in ipairs(scene.buildingInstances) do

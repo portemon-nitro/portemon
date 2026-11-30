@@ -3,7 +3,7 @@
 -- scene 4 particle member through the narrow particle compiler), decodes
 -- 2D art through the shared G2D owners, scene 3 towns through the shared
 -- dynamic model owner, and emits the strictly normalized source-independent
--- scene bundle: versioned manifest, staged PNG/mesh/clip files, closed
+-- scene bundle: versioned manifest, staged G4IM/mesh/clip files, closed
 -- movie event program keyed by source engine, numeric BG slot, sprite
 -- instance, and source step tick, and producer dependencies for the job
 -- receipt. No LÖVE objects, no ROM handles, and no source member identities
@@ -16,7 +16,7 @@ local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local Hashing = require("romdump.src.digest.Hashing")
 local Lz10 = require("romdump.src.digest.Lz10")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local Nsbmd = require("libs.nds.src.nitro.g3d.Nsbmd")
 local NitroAnimation = require("libs.nds.src.nitro.g3d.NitroAnimation")
 local DynamicModelCompiler = require("romdump.src.digest.model.DynamicModelCompiler")
@@ -287,8 +287,8 @@ local function compileBank(sceneNumber, bank, charData, paletteData, cellData, a
       end
     end
     local strip = filmstrip(rendered, bank.name .. "-seq" .. sequence)
-    local path = root .. "/sprites/" .. bank.name .. "-seq" .. sequence .. ".png"
-    files[path] = PngWriter.encode(strip.width, strip.height, strip.pixels)
+    local path = root .. "/sprites/" .. bank.name .. "-seq" .. sequence .. ".g4im"
+    files[path] = RasterEncoder.encode(strip.width, strip.height, strip.pixels)
     local clip = {
       id = path,
       bank = bank.name,
@@ -519,8 +519,8 @@ local function compileBackgrounds(archive, versionId, sceneNumber, root, files, 
         scene = sceneNumber,
         layer = role,
       })
-      local path = root .. "/layers/" .. base .. suffix .. ".png"
-      files[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+      local path = root .. "/layers/" .. base .. suffix .. ".g4im"
+      files[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
       return path, rendered.width, rendered.height
     end
     local image, width, height = renderTriple(background.char, background.screen, background.palette, "", base)

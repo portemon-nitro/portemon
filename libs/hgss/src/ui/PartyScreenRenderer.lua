@@ -6,6 +6,7 @@
 -- generated glyph images at their fixed fields. Draw never advances
 -- animation clocks.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local FieldTextWindowRenderer = require("libs.hgss.src.ui.FieldTextWindowRenderer")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
@@ -74,7 +75,7 @@ end
 ---@param key string
 ---@return love.Image
 local function loadImage(graphics, path, data, images, key)
-  local image = graphics.newImage(love.filesystem.newFileData(data, path))
+  local image = ImageDerivative.imageFromBytes(data, path, graphics)
   images[key] = image
   image:setFilter("nearest", "nearest")
   return image

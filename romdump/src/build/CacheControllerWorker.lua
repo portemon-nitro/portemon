@@ -844,7 +844,7 @@ end
 ---@param sequence integer
 ---@param initial boolean
 ---@param identity table<string, unknown>
----@param entries { path: string, size: integer, sourceId: string, contentId: string, data: love.Data }[] sorted by path
+---@param entries ResidentCache.BlobRef[] sorted by path
 function Worker:_emitInstallStream(epoch, generationId, sequence, initial, identity, entries)
   self.reply:push({
     op = "cache-install-begin",

@@ -1,12 +1,12 @@
 -- Persists a compiled field-UI bundle through the shared staged
 -- publication primitive: provenance, the manifest, and every generated image
 -- are written into a disposable staging root, readback-validated there, and
--- only then is the completed stage published with the marker last. A compiled
--- image record defers its PNG encode and write to the owning job's
--- low-priority continuation in the same stage; a direct write encodes it here.
--- Staging and validation are one step; publication happens outside that
--- step's error handler, so a publish failure never triggers writer-level stage
--- cleanup that could delete the last remaining copy of the previous class.
+-- only then is the completed stage published with the marker last. The owning
+-- compiler worker encodes every image as a canonical G4IM raster in the same
+-- private artifact. Staging and validation are one step; publication happens
+-- outside that step's error handler, so a publish failure never triggers
+-- writer-level stage cleanup that could delete the last remaining copy of the
+-- previous class.
 
 local Errors = require("libs.errors.src.Errors")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
@@ -17,13 +17,13 @@ function FieldUiCacheWriter.isReady(cacheFs, marker)
   return FieldUiAssetCache.isReady(cacheFs, marker)
 end
 
--- The staged copy of an image record is not written yet: its continuation owns
--- that file, so readback accepts the pending registration instead.
+-- Image records become canonical G4IM rasters on the owning compiler worker;
+-- already encoded members retain their supplied bytes.
 local function deferAssets(artifact, bundle)
   local stage = artifact
   for path, asset in pairs(bundle.assets) do
     if type(asset) == "table" then
-      artifact:deferImage(path, asset.width, asset.height, asset.pixels)
+      artifact:writeImage(path, asset.width, asset.height, asset.pixels)
     else
       stage:write(path, asset)
     end
@@ -66,7 +66,7 @@ function FieldUiCacheWriter.stage(artifact, bundle)
   artifact:addOwnedRoot(FieldUiAssetCache.dir())
   deferAssets(artifact, bundle)
   finishStage(artifact, bundle, function(image)
-    return artifact:hasDeferredImage(image) or artifact:exists(image, "file")
+    return artifact:exists(image) or artifact:exists(image, "file")
   end)
   return bundle.marker
 end

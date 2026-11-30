@@ -183,8 +183,8 @@ function T.not_ready_when_a_variant_texture_is_missing()
   local dir = MapAssetCache.mapDir(61)
   local modelKey = "indoor:1:abc"
   local modelPath = MapAssetCache.modelPath(modelKey)
-  local baseTexture = "assets/generated/maps/textures/base.png"
-  local variantTexture = "assets/generated/maps/textures/variant.png"
+  local baseTexture = "assets/generated/maps/textures/base.g4im"
+  local variantTexture = "assets/generated/maps/textures/variant.g4im"
   c:write(
     dir .. "/scene.lua",
     string.format(
@@ -225,7 +225,7 @@ end
 
 function T.referenced_paths_includes_neighbor_batches_and_materials()
   local neighborGeometry = "assets/generated/maps/geometry/abc.g4mesh"
-  local neighborTexture = "assets/generated/maps/textures/def.png"
+  local neighborTexture = "assets/generated/maps/textures/def.g4im"
   local neighborCollision = "data/generated/maps/0060/neighbors/3/collision.g4collision"
   local neighborTerrain = "data/generated/maps/0060/neighbors/3/terrain.lua"
   local scene = {
@@ -296,9 +296,9 @@ end
 
 -- ---- terrain-animation contract ----
 
-local BASE_TEX = "assets/generated/maps/textures/base.png"
-local ALT1_TEX = "assets/generated/maps/textures/alt1.png"
-local ALT2_TEX = "assets/generated/maps/textures/alt2.png"
+local BASE_TEX = "assets/generated/maps/textures/base.g4im"
+local ALT1_TEX = "assets/generated/maps/textures/alt1.g4im"
+local ALT2_TEX = "assets/generated/maps/textures/alt2.g4im"
 
 -- A minimal current-schema scene: no batches, no models, no neighbors, and
 -- the required terrainAnimations table with the explicit false clip.

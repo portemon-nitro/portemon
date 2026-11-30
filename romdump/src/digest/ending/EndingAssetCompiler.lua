@@ -40,7 +40,7 @@ local Hashing = require("romdump.src.digest.Hashing")
 local Contract = require("libs.assets.src.DerivedAssetContract")
 local Lz10 = require("romdump.src.digest.Lz10")
 local Lz11 = require("romdump.src.digest.Lz11")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local EndingAssetCache = require("libs.assets.src.ending.EndingAssetCache")
 local MonSources = require("romdump.src.config.MonSources")
 local SummaryPictureCompiler = require("romdump.src.digest.ui.SummaryPictureCompiler")
@@ -811,7 +811,7 @@ end
 ---@return table<string, unknown> published image record
 local function rasterize(charData, paletteData, screenData, role, images)
   local image = G2dRasterizer.renderScreen(charData, paletteData, screenData, { role = role }, { backdrop = true })
-  local png = PngWriter.encode(image.width, image.height, image.pixels)
+  local png = RasterEncoder.encode(image.width, image.height, image.pixels)
   return publishImage(png, images)
 end
 
@@ -903,7 +903,7 @@ local function decodeSourceMember(archive, symbol, memberId, role, decode)
 end
 
 -- Realizes every requested animation sequence of one NCER/NANR sprite group
--- into per-frame PNGs, preserving each frame's tick duration and the
+-- into per-frame G4IM rasters, preserving each frame's tick duration and the
 -- sequence play mode. Blank source frames keep only their mark and timing
 -- so the runtime draws nothing on exactly those frames.
 ---@param charData table<string, unknown>
@@ -944,7 +944,7 @@ local function realizeSequences(charData, paletteColors, cellData, animation, se
           nil,
           nil
         )
-        local png = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+        local png = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
         local staged = publishImage(png, images)
         local offset = rendered.offset or { x = 0, y = 0 }
         frames[frameIndex] = {
@@ -1084,7 +1084,7 @@ local function rasterizeRegistrationLayer(charData, paletteColors, archive, symb
     { role = role },
     { backdrop = true }
   )
-  return publishImage(PngWriter.encode(image.width, image.height, image.pixels), images)
+  return publishImage(RasterEncoder.encode(image.width, image.height, image.pixels), images)
 end
 
 -- The per-species picture animation scripts, cry delays and back-picture

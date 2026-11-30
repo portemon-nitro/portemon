@@ -46,7 +46,7 @@ function T.evolution_source_compiles_thirteen_emitters_and_embeds_texture_pixels
       id = 0,
       width = 32,
       height = 32,
-      image = "assets/generated/battle/evolution-particles-0.png",
+      image = "assets/generated/battle/evolution-particles-0.g4im",
       sampler = { minFilter = "nearest", magFilter = "nearest", wrapX = "clamp", wrapY = "clamp" },
       alphaUsage = { hasZero = true, hasPartial = false, hasOpaque = false },
     },

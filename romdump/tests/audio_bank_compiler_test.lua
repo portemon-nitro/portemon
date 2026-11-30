@@ -1350,12 +1350,10 @@ function T.failed_session_bank_stage_preserves_the_published_bank()
   end)
 end
 
--- Two independently compiled bank closures that reference the same source
--- wave share one parsed archive and one decoded wave inside the retained
--- worker session, while each bank job still stages its own sample output; a
--- repeated job stages again without decoding, and a new generation decodes
--- afresh.
-function T.session_reuses_one_source_wave_across_bank_closures()
+-- Independent bank closures in one retained session share the parsed SDAT
+-- and symbol lookup, but each compilation owns its wave memo and stages its
+-- own sample output. Repeated jobs and new sessions decode independently.
+function T.session_wave_reuse_is_bank_local_across_closures()
   Assert.equal(
     type(AudioCompiler.openSession),
     "function",
@@ -1401,30 +1399,30 @@ function T.session_reuses_one_source_wave_across_bank_closures()
     local session = assert(AudioCompiler.openSession(romFs, identity))
     local bankA, sinkA = compileIn(session, 4)
     local bankB, sinkB = compileIn(session, 7)
-    Assert.equal(counters.swar, 1, "one wave-archive decode serves both bank closures in a session")
-    Assert.equal(counters.swav["swav-bytes:3000:0"], 1, "one source wave decodes for both bank closures")
+    Assert.equal(counters.swar, 2, "each bank closure parses its own wave-archive memo")
+    Assert.equal(counters.swav["swav-bytes:3000:0"], 2, "each bank closure decodes its own source-wave memo")
     Assert.equal(#sinkA, 1, "the first bank stages its referenced sample")
     Assert.equal(#sinkB, 1, "the second bank independently stages its referenced sample")
     Assert.equal(sinkA[1].key, sinkB[1].key, "both banks reference the identical semantic sample")
     Assert.equal(sinkA[1].pcm, pcm, "the first bank stages the source PCM bytes")
-    Assert.equal(sinkB[1].pcm, pcm, "the reused decode stages the same PCM bytes to the second bank")
+    Assert.equal(sinkB[1].pcm, pcm, "the independent decode stages the same PCM bytes to the second bank")
     Assert.deepEqual(sinkA[1].metadata, sinkB[1].metadata, "both banks stage identical playback metadata")
     Assert.equal(sinkA[1].metadata.frames, 4, "the staged metadata keeps the decoded frame count")
     Assert.equal(sinkA[1].metadata.baseTimer, 8006, "the staged metadata keeps the source base timer")
     Assert.equal(bankA.bank.instruments[0].voice.generator.sample, sinkA[1].key, "the bank voice names its sample key")
-    Assert.equal(bankB.bank.instruments[0].voice.generator.sample, sinkB[1].key, "the reused voice names the key")
+    Assert.equal(bankB.bank.instruments[0].voice.generator.sample, sinkB[1].key, "the second bank voice names the key")
 
     local _, sinkAgain = compileIn(session, 7)
     Assert.equal(#sinkAgain, 1, "a repeated bank job stages its own sample again")
     Assert.equal(sinkAgain[1].key, sinkA[1].key, "the repeated bank job keeps the semantic key")
-    Assert.equal(counters.swav["swav-bytes:3000:0"], 1, "a repeated bank job decodes nothing new")
+    Assert.equal(counters.swav["swav-bytes:3000:0"], 3, "a repeated bank job decodes its own memo again")
     session:close()
 
     local nextSession = assert(AudioCompiler.openSession(romFs, identity))
     local _, sinkNext = compileIn(nextSession, 4)
     nextSession:close()
-    Assert.equal(counters.swav["swav-bytes:3000:0"], 2, "a new worker session decodes the source wave again")
-    Assert.equal(counters.swar, 2, "a new worker session parses the wave archive again")
+    Assert.equal(counters.swav["swav-bytes:3000:0"], 4, "a new worker session decodes the source wave again")
+    Assert.equal(counters.swar, 4, "a new worker session parses each bank memo again")
     Assert.equal(#sinkNext, 1, "the new session stages the sample for its bank")
     Assert.equal(sinkNext[1].key, sinkA[1].key, "the new session derives the identical semantic key")
     Assert.equal(sinkNext[1].pcm, pcm, "the new session stages the identical PCM bytes")

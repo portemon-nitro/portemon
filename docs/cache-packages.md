@@ -53,7 +53,7 @@ return {
   assetRevision = 0, -- use the installed value, not the placeholder
   scriptApi = 0,     -- use the installed value, not the placeholder
   files = {
-    { path = "assets/generated/example/thing.png", size = 1234 },
+    { path = "assets/generated/example/thing.g4im", size = 1234 },
   },
 }
 ```
@@ -114,8 +114,12 @@ is decompressed or loaded at start-up, and no payload is loaded because the
 manifest lists it:
 
 - A logical path a package names is read from that package the first time a
-  consumer needs it, and the bytes are then retained through the same shared
-  residency budget the base cache uses, until nothing holds them.
+  consumer needs it, and the bytes are then retained through the shared
+  materialized-source residency budget until nothing holds them. The installed
+  base corpus is different: it permanently retains only each member's final
+  compressed body and materializes logical bytes on demand. A compressed base
+  graphical or audio member uses the same background source stage as a package
+  member; a STORE base member is borrowed directly.
 - Extra members the manifest does not list are invisible; they are never used
   and cannot add executable code.
 - Logical paths no package names keep coming from the installed base cache,
@@ -169,8 +173,8 @@ A package replaces files at the logical paths the installed cache already
 uses, so it must supply the same generated formats:
 
 - serialized Lua data (manifests, script resources, per-map metadata),
-- PNG images,
-- native texture and draw banks (`.g4tx`, `.g4gx`),
+- canonical generated raster images (`.g4im`),
+- resolved native texture/palette pairs (`.g4tx` version 2) and prepared draw banks (`.g4gx` version 3),
 - meshes (`.g4mesh`) and collision data (`.g4collision`),
 - compact message banks (`.g4msg`),
 - packed PCM samples (`.pcm16le`) with their bank and sample metadata.
@@ -214,7 +218,7 @@ Two files, plus the load list:
 mods/soulsilver/load-order.lua
 mods/soulsilver/example.zip
   mod.lua
-  assets/generated/example/thing.png
+  assets/generated/example/thing.g4im
 ```
 
 `mod.lua`:
@@ -228,7 +232,7 @@ return {
   assetRevision = 0,        -- placeholder: the installed value
   scriptApi = 0,            -- placeholder: the installed value
   files = {
-    { path = "assets/generated/example/thing.png", size = 91 }, -- the member's real byte length
+    { path = "assets/generated/example/thing.g4im", size = 91 }, -- the member's real byte length
   },
 }
 ```

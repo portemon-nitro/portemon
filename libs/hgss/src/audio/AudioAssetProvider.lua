@@ -368,23 +368,22 @@ function AudioAssetProvider:acquireSample(key)
 end
 
 -- The selected source of one sample's compact bytes, or nil when the key
--- names no generated payload (acquisition raises its own structured failure)
--- or the epoch's resident base store already owns those bytes, for which
--- prediction needs no read, lease, or preparation.
+-- names no generated payload or the base already owns STORE bytes. Package and
+-- DEFLATE members both require the shared source stage before playback.
 ---@param key string
----@return CacheFs.PackageRef?
+---@return ResidentCache.BlobRef|CacheFs.PackageRef?
 function AudioAssetProvider:_sampleSource(key)
   local reference = self._cacheFs:resolveAsset(AudioCache.samplePath(key))
-  if reference == nil or reference.data ~= nil then
+  if reference == nil or (reference.method == 0 and type(reference.body) == "userdata") then
     return nil
   end
-  return reference --[[@as CacheFs.PackageRef]]
+  return reference
 end
 
 -- Resolves every sample a bank's instrument closure references, in closure
 -- order, reusing the shared bank reference walk instead of a second
--- instrument grammar. Base resident samples need no work; a selected package
--- sample joins the same source interest actual acquisition uses and is released
+-- instrument grammar. STORE base samples need no work; a package or compressed
+-- base sample joins the same source interest actual acquisition uses and is released
 -- again as soon as it is retained, so prediction adds no private PCM backing.
 ---@param idOrSymbol integer|string
 ---@return AudioAssetSample[]
@@ -499,7 +498,7 @@ local function returnRequiredState(queue, state)
 end
 
 -- Stages the required sample sources of one bank without voicing early:
--- true once every closure sample is base resident or retained, false while
+-- true once every closure sample is STORE resident or retained, false while
 -- any selected read is unsettled, nil plus a bank-and-key failure on a
 -- terminal read or a sample whose payload was never published. The bank and
 -- its closure must already resolve through the derived-bank paths; an
@@ -537,9 +536,7 @@ function AudioAssetProvider:requireBankSources(idOrSymbol)
       .. tostring(key)
       .. " is not staged: "
       .. tostring(cause)
-    if queue ~= nil then
-      returnRequiredState(queue, state)
-    end
+    returnRequiredState(queue, state)
     state.failed = failure
     return nil, failure
   end
@@ -549,9 +546,13 @@ function AudioAssetProvider:requireBankSources(idOrSymbol)
       if reference == nil then
         return fail(key, "no published sample payload")
       end
-      if reference.data == nil then
+      if not (reference.method == 0 and type(reference.body) == "userdata") then
         if queue == nil then
-          pending = true
+          local acquired, held = pcall(self._acquireSource, reference)
+          if not acquired then
+            return fail(key, held)
+          end
+          state.holds[key] = held --[[@as AssetPreparationQueueSourceLease]]
         else
           local token = state.tokens[key]
           if token == nil then

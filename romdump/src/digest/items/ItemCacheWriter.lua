@@ -3,8 +3,8 @@
 -- are written into a disposable staging root, read back and validated there
 -- (schemas, the icon-pixel identity, and catalog-to-manifest icon resolution),
 -- and only then is the completed stage published over the live item roots with
--- the marker last. The icon atlas reaches the stage either encoded here or
--- deferred to the owning job's low-priority PNG continuation. A failure at any
+-- the marker last. The owning compiler worker encodes and stages the icon
+-- atlas as a canonical G4IM raster before the artifact seals. A failure at any
 -- point leaves the previous live class untouched; the stage is discarded. The
 -- raw ROM dump and any other derived class are never touched.
 
@@ -79,9 +79,8 @@ local function checkBundle(bundle)
   checkRectsInBounds(bundle.iconManifest, bundle.icons, {}, "ITEM_WRITER_RECT_OUT_OF_BOUNDS", "icon")
 end
 
--- The icon atlas reaches the stage either encoded here (a direct write) or
--- deferred to the owning job's low-priority continuation. Everything else is
--- small Lua and marker data, so only the image write differs between paths.
+-- The owning compiler worker encodes and stages the icon atlas as a canonical
+-- G4IM raster. Everything else is small Lua and marker data.
 local function persist(stage, bundle, writeIcon)
   stage:writeLua(ItemCache.catalogPath(), bundle.catalog)
   stage:writeLua(ItemCache.indexPath(), bundle.index)
@@ -111,7 +110,7 @@ function ItemCacheWriter.stage(artifact, bundle)
   artifact:addOwnedRoot(ItemCache.dir())
   local icons = bundle.icons
   return persist(artifact, bundle, function()
-    artifact:deferImage(ItemCache.iconImagePath(), icons.width, icons.height, icons.pixels)
+    artifact:writeImage(ItemCache.iconImagePath(), icons.width, icons.height, icons.pixels)
   end)
 end
 

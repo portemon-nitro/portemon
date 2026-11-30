@@ -16,6 +16,7 @@ local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local ScriptCache = require("libs.assets.src.ScriptCache")
 local ScriptCacheFixture = require("tests.support.ScriptCacheFixture")
 local FieldMessageFixture = require("tests.support.FieldMessageFixture")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local T = {}
 local SCRIPT_GENERATION = string.rep("a", 40)
 local APRICORN_KEYS = {
@@ -654,6 +655,98 @@ function T.message_valid_artifact_is_ready()
   writeMessageIndex(c, { 542 })
   c:write(FieldMessageCache.bankPath(542), messageBank(542))
   Assert.isTrue(FieldMessageCache.isReady(c))
+end
+
+function T.message_readiness_releases_owned_data_after_bounded_validation()
+  local sourceId = "base:message-readiness-lifetime"
+  local store = ResidentCache.new("heartgold", sourceId)
+  local messages = {}
+  for index = 1, 80 do
+    messages[index] = { FieldMessageFixture.glyph(0x0141, string.rep("A", 80)), FieldMessageFixture.eos() }
+  end
+  local valid = FieldMessageFixture.encode(FieldMessageFixture.bank(542, messages))
+  local malformed = assert(love.data.newByteData("G4MS" .. string.rep("\0", 256)))
+  local borrowed = FieldMessageFixture.encode(FieldMessageFixture.bank(543, { { FieldMessageFixture.eos() } }))
+  local entries = {}
+  for _, item in ipairs({
+    { bankId = 542, data = valid },
+    { bankId = 544, data = malformed },
+    { bankId = 543, data = borrowed, store = true },
+  }) do
+    local path = FieldMessageCache.bankPath(item.bankId)
+    local packed = ResidentCache.pack(item.data, path)
+    if item.store then
+      if packed.body ~= item.data then
+        packed.body:release()
+      end
+      packed.body = item.data
+      packed.method = 0
+      packed.compressedSha256 = (love.data.hash("sha256", item.data):gsub(".", function(char)
+        return string.format("%02x", string.byte(char))
+      end))
+    end
+    entries[#entries + 1] = {
+      path = path,
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
+      sourceId = sourceId,
+      contentId = "message-readiness-lifetime\0" .. path,
+    }
+    if packed.method == 8 then
+      item.data:release()
+    end
+  end
+  store:commit(store:prepare(entries))
+  Assert.equal(store:resolveAsset(FieldMessageCache.bankPath(542)).method, 8, "the readiness bank is freshly materialized")
+  Assert.equal(store:resolveAsset(FieldMessageCache.bankPath(544)).method, 8, "the malformed bank is freshly materialized")
+  Assert.equal(store:resolveAsset(FieldMessageCache.bankPath(543)).method, 0, "the small bank remains a borrowed STORE body")
+  local reader = CacheFs.fromStore(store)
+  local realDecompress = love.data.decompress
+  local materialized = {}
+  love.data.decompress = function(...)
+    local data = realDecompress(...)
+    materialized[#materialized + 1] = data
+    return data
+  end
+  local function releaseIfLive(data)
+    local live = pcall(data.getSize, data)
+    if live then
+      data:release()
+    end
+    return live
+  end
+  local ok, failure = xpcall(function()
+    Assert.isTrue(FieldMessageCache.isBankReady(reader, 542), "a valid materialized bank is ready")
+    Assert.isFalse(releaseIfLive(materialized[1]), "valid readiness releases its logical Data")
+    Assert.isFalse(FieldMessageCache.isBankReady(reader, 544), "recognized malformed bytes are not ready")
+    Assert.isFalse(releaseIfLive(materialized[2]), "failed readiness releases its logical Data")
+    local body = store:resolveAsset(FieldMessageCache.bankPath(543)).body
+    Assert.isTrue(FieldMessageCache.isBankReady(reader, 543), "a valid STORE bank is ready")
+    Assert.equal(body:getString(), borrowed:getString(), "the borrowed STORE body keeps its exact bytes")
+
+    local packageReader = {
+      resolveAsset = function(_, path)
+        return { path = path, size = store:getInfo(path).size, physicalPath = "__package/" .. path }
+      end,
+      readData = function(_, path)
+        return store:readData(path)
+      end,
+    }
+    Assert.isTrue(FieldMessageCache.isBankReady(packageReader, 542), "package readiness keeps the same validation")
+    Assert.isFalse(releaseIfLive(materialized[3]), "package readiness releases its owned logical Data")
+  end, debug.traceback)
+  love.data.decompress = realDecompress
+  for _, data in ipairs(materialized) do
+    releaseIfLive(data)
+  end
+  store:close()
+  borrowed:release()
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 -- Map scene, model descriptors, and neighbor cells

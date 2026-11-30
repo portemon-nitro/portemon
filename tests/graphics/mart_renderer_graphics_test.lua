@@ -1,5 +1,6 @@
 -- ROM-backed MartRenderer proof against its generated backgrounds and focus layers.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
@@ -56,7 +57,7 @@ end
 
 local function decode(scope, cacheFs, path)
   local bytes = assert(cacheFs:read(path), "the prepared ROM cache contains the source image")
-  return scope:own(love.image.newImageData(love.filesystem.newFileData(bytes, path)))
+  return scope:own(ImageDerivative.imageDataFromBytes(bytes, path))
 end
 
 local function imageEntry(scope, cacheFs, image, x, y, width, height)

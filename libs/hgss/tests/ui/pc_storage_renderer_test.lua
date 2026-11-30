@@ -4,7 +4,7 @@ local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FakeGraphics = require("tests.support.FakeGraphics")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local MonCache = require("libs.assets.src.MonCache")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
@@ -126,7 +126,7 @@ local function rendererFixture(pool)
     end
   end
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  local image = PngWriter.encode(1, 1, string.char(255, 255, 255, 255))
+  local image = RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
   for _, visual in ipairs(visuals(manifest)) do
     cache:write(visual.image, image)
   end
@@ -136,7 +136,7 @@ local function rendererFixture(pool)
   )
   cache:write(
     MoveIconCache.manifestPath(),
-    "return { schema = 'g4-move-icons-v1', types = { grass = { image = 'assets/generated/move-icons/type-grass.png', width = 32, height = 16, offset = { x = -16, y = -8 } }, poison = { image = 'assets/generated/move-icons/type-poison.png', width = 32, height = 16, offset = { x = -16, y = -8 } } }, categories = {} }"
+    "return { schema = 'g4-move-icons-v1', types = { grass = { image = 'assets/generated/move-icons/type-grass.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } }, poison = { image = 'assets/generated/move-icons/type-poison.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } } }, categories = {} }"
   )
   local graphics = FakeGraphics.new()
   local text = {
@@ -538,7 +538,7 @@ local function storageFixture()
     end
   end
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
-  local image = PngWriter.encode(1, 1, string.char(255, 255, 255, 255))
+  local image = RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
   for _, visual in ipairs(visuals(manifest)) do
     cache:write(visual.image, image)
   end
@@ -548,7 +548,7 @@ local function storageFixture()
   )
   cache:write(
     MoveIconCache.manifestPath(),
-    "return { schema = 'g4-move-icons-v1', types = { grass = { image = 'assets/generated/move-icons/type-grass.png', width = 32, height = 16, offset = { x = -16, y = -8 } }, poison = { image = 'assets/generated/move-icons/type-poison.png', width = 32, height = 16, offset = { x = -16, y = -8 } } }, categories = {} }"
+    "return { schema = 'g4-move-icons-v1', types = { grass = { image = 'assets/generated/move-icons/type-grass.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } }, poison = { image = 'assets/generated/move-icons/type-poison.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } } }, categories = {} }"
   )
   local graphics = FakeGraphics.new()
   local text = {
@@ -1018,8 +1018,8 @@ function T.top_screen_draws_the_portrait_types_and_move_rows()
   renderer:drawPane(view, {}, "upper", placement())
   local movesPanel = renderer._images[manifest.storage.ui.movesPanel.image]
   local portrait = renderer._images[MonCache.portraitPagePath(0)]
-  local grass = renderer._images["assets/generated/move-icons/type-grass.png"]
-  local poison = renderer._images["assets/generated/move-icons/type-poison.png"]
+  local grass = renderer._images["assets/generated/move-icons/type-grass.g4im"]
+  local poison = renderer._images["assets/generated/move-icons/type-poison.g4im"]
   local function find(image, x, y)
     for _, draw in ipairs(graphics.draws) do
       if draw.image == image and draw.x == x and draw.y == y then

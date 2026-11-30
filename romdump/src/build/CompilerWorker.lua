@@ -1,11 +1,11 @@
--- Runs fixed producer jobs inside one persistent worker VM.
--- Each job carries its explicit source version, generation, epoch, and
--- dispatch identity. The worker builds one closed dependency view per job
--- from the committed entries the controller sends, compiles that job into a
--- private in-memory artifact, and returns its immutable output entries; it
--- never opens a generated filesystem and never decides readiness. Transient
--- geometry scratch is released at map job boundaries. The VM persists across
--- jobs: large compilations never retire it.
+-- Runs fixed producer jobs inside one worker VM until the controller
+-- requests a clean stop. Each job carries its explicit source version,
+-- generation, epoch, and dispatch identity. The worker builds one closed
+-- dependency view per job from the committed entries the controller sends,
+-- compiles that job into a private in-memory artifact, and returns its
+-- immutable output entries; it never opens a generated filesystem and never
+-- decides readiness. Transient geometry scratch is released at map job
+-- boundaries. Context resources close before the VM exits.
 
 local CacheFs = require("libs.storage.src.CacheFs")
 local Errors = require("libs.errors.src.Errors")
@@ -13,10 +13,8 @@ local ResidentCache = require("libs.storage.src.ResidentCache")
 local RomFs = require("romdump.src.source.RomFs")
 local RomSource = require("romdump.src.source.RomSource")
 local ArtifactJobs = require("romdump.src.build.ArtifactJobs")
-local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 local GxDisplayList = require("libs.nds.src.gx.GxDisplayList")
 local GxGeometryBuffer = require("libs.nds.src.gx.GxGeometryBuffer")
-local PngEncoder = require("romdump.src.digest.PngEncoder")
 
 local CompilerWorker = {}
 
@@ -210,16 +208,37 @@ function CompilerWorker.execute(job, context)
   return ArtifactJobs.execute(job, context)
 end
 
+---@param entries table<string, unknown>[]
+---@param generationId string
+---@return ResidentCache.BatchEntry[]
+local function packEntries(entries, generationId)
+  local packed = {}
+  for position, entry in ipairs(entries) do
+    local member = ResidentCache.pack(entry.data, entry.path)
+    packed[position] = {
+      path = entry.path,
+      sourceId = "base:" .. generationId,
+      contentId = generationId .. "\0" .. entry.path,
+      size = member.size,
+      method = member.method,
+      body = member.body,
+      unsignedCrc32 = member.unsignedCrc32,
+      compressedSha256 = member.compressedSha256,
+    }
+  end
+  return packed
+end
+
 ---@param resultChannel table<string, function>
 ---@param workerId integer
 ---@param job table<string, unknown> channel job carrying the controller identity
 ---@param executeJob table<string, unknown> worker job with the resolved key
----@param status string prepared, images-pending, or failed
+---@param status string prepared or failed
 ---@param timingReason string interleaved
 ---@param workSeconds number wall time spent on validation and compilation
 ---@param failure string|table<string, unknown>|nil channel-safe cause: the pool-reported typed error,
 --- a worker-caught compile or backend failure with its throw-site trace, or nothing on success paths
----@param artifactResult table<string, unknown>|nil sealed output or its pending image packet
+---@param artifactResult table<string, unknown>|nil sealed output
 local function pushCompletion(
   resultChannel,
   workerId,
@@ -249,18 +268,16 @@ local function pushCompletion(
     error = failure,
   }
   if artifactResult ~= nil then
-    local sealed = artifactResult.sealed
-    if sealed ~= nil then
+    local sealed = assert(artifactResult.sealed, "successful worker output must be sealed")
+    local packedOk, packed = pcall(packEntries, sealed.entries, job.generationId)
+    if not packedOk then
+      packet.status = "failed"
+      packet.error = "member packing failed: " .. tostring(packed)
+    else
       packet.marker = sealed.marker
       packet.ownedRoots = sealed.ownedRoots
       packet.sharedPaths = sealed.sharedPaths
-      packet.entries = sealed.entries
-    else
-      packet.marker = artifactResult.marker
-      packet.ownedRoots = artifactResult.ownedRoots
-      packet.sharedPaths = artifactResult.sharedPaths
-      packet.entries = artifactResult.entries
-      packet.images = artifactResult.images
+      packet.entries = packed
     end
   end
   resultChannel:push(packet)
@@ -337,56 +354,6 @@ function CompilerWorker.run(workerId, inputChannel, resultChannel)
       -- no acknowledgement, so the controller never mistakes it for closure.
       closeContext(context)
       resultChannel:push({ workerId = workerId, status = "context-closed", closeToken = job.closeToken })
-    elseif job.kind == "encode-png" then
-      -- The parent's authored output waits in its packet; this is the
-      -- deferred low-priority image encode into that same private map. The
-      -- owning parent seals only after every image is written, and a failure
-      -- settles it as failed instead.
-      openDependencyView(job, context)
-      local pending = assert(job.pending, "the png continuation has no pending parent")
-      local artifact = PreparedArtifact.fromPending(pending, {
-        cacheFs = assert(context.cacheFs, "worker context is incomplete"),
-        facts = assert(context.artifactFacts, "worker job requires its committed dependency facts"),
-      })
-      local sealed
-      local ok, failure = xpcall(function()
-        sealed = ArtifactJobs.completeDeferredImages(artifact, pending.marker, function(image)
-          local rgba = assert(image.rgba, "a pending image carries its RGBA pixels")
-          artifact:write(image.relativePath, PngEncoder.encode(image.width, image.height, rgba:getString()))
-        end)
-      end, function(err)
-        return completionCause(err, throwSiteTraceback())
-      end)
-      if not ok then
-        local abandoned, abandonError = pcall(ArtifactJobs.abandonDeferredImages, artifact, failure, nil)
-        if not abandoned then
-          failure = completionCause(abandonError, nil)
-        end
-      end
-      releaseDependencyView(context)
-      -- The continuation answers the parent attempt it belongs to: the
-      -- completion identity is the parent's job identity, never the private
-      -- encode task the pool handed over.
-      local parentIdentity = {
-        dispatchId = job.dispatchId,
-        epoch = job.epoch,
-        generationId = job.generationId,
-        versionId = job.versionId,
-        kind = assert(job.parentKind, "the png continuation names its parent job kind"),
-        key = job.key,
-        jobKey = job.jobKey,
-      }
-      pushCompletion(
-        resultChannel,
-        workerId,
-        parentIdentity,
-        { key = job.key },
-        ok and "prepared" or "failed",
-        "interleaved",
-        job.workSeconds or 0,
-        ok and nil or failure,
-        ok and { sealed = sealed } or nil
-      )
     else
       local startedAt = wallSeconds()
       openDependencyView(job, context)
@@ -448,32 +415,8 @@ function CompilerWorker.run(workerId, inputChannel, resultChannel)
           releaseGeometryScratch(context)
         end
         if ok then
-          if result.status == "images-pending" then
-            pushCompletion(
-              resultChannel,
-              workerId,
-              job,
-              executeJob,
-              "images-pending",
-              "interleaved",
-              workSeconds,
-              nil,
-              result
-            )
-          else
-            releaseDependencyView(context)
-            pushCompletion(
-              resultChannel,
-              workerId,
-              job,
-              executeJob,
-              "prepared",
-              "interleaved",
-              workSeconds,
-              nil,
-              result
-            )
-          end
+          releaseDependencyView(context)
+          pushCompletion(resultChannel, workerId, job, executeJob, "prepared", "interleaved", workSeconds, nil, result)
         else
           releaseDependencyView(context)
           pushCompletion(
@@ -490,12 +433,7 @@ function CompilerWorker.run(workerId, inputChannel, resultChannel)
       end
     end
   end
-  ArtifactJobs.closeSessions(context)
-  if context.romFs ~= nil then
-    local romFs = context.romFs
-    context.romFs = nil
-    romFs:close()
-  end
+  closeContext(context)
 end
 
 return CompilerWorker

@@ -64,7 +64,7 @@ local function imagePath(manifest, entry, what)
   error("naming chrome " .. what .. " names no generated image", 0)
 end
 
--- Every generated PNG the renderer draws, in deterministic acquisition
+-- Every generated G4IM raster the renderer draws, in deterministic acquisition
 -- order: static visuals by semantic key, then each unique animation atlas
 -- (normal frames first, pulse masks alongside their cursor record).
 local function acquireOrder(naming)

@@ -1,5 +1,6 @@
 -- Owns the concrete GPU, UI, and field-effect resources used by FieldState.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local BagCache = require("libs.assets.src.BagCache")
 local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
@@ -1693,7 +1694,7 @@ function FieldPresentationResources:_bannerSkinFor(styleKey)
   }
   local bytes = assert(self.cacheFs:read(path), "missing generated banner image " .. path)
   local graphics = assert(love and love.graphics, "the map-name banner needs its graphics namespace")
-  local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+  local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
   local filterOk, filterErr = pcall(function()
     image:setFilter("nearest", "nearest")
   end)
@@ -1877,7 +1878,7 @@ end
 -- Leases the one selected area-preview image the status names. A replacement
 -- materializes the new image before releasing the outgoing one, so a failed
 -- construction preserves the current selection and at most one preview image
--- is retained for the field lifetime. A missing generated PNG is a terminal
+-- is retained for the field lifetime. A missing generated G4IM raster is a terminal
 -- cache-integrity error named by its path; it never degrades to a substitute.
 ---@param imageKey string
 ---@return love.Image
@@ -1891,7 +1892,7 @@ function FieldPresentationResources:_previewImageFor(imageKey)
   local path = assert(asset.image, "preview asset " .. imageKey .. " names no image")
   local bytes = assert(self.cacheFs:read(path), "missing generated preview image " .. path)
   local graphics = assert(love and love.graphics, "the area preview needs its graphics namespace")
-  local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+  local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
   image:setFilter("nearest", "nearest")
   if retained ~= nil then
     retained:release()

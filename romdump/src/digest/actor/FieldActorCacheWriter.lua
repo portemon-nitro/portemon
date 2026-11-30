@@ -2,11 +2,10 @@
 -- publication primitive: atlases, visual definitions, provenance, and the
 -- index are written into a disposable staging root, read back and validated
 -- there, and only then is the completed stage published over the live actor
--- roots with the marker last. A compiled atlas defers its PNG encode and write
--- to the owning job's low-priority continuation in the same stage; a direct
--- write encodes it here. A failure at any point leaves the previous live actor
--- artifact untouched; the stage is discarded. The raw ROM dump and any compiled
--- map are never touched.
+-- roots with the marker last. The owning compiler worker encodes each compiled
+-- atlas as a canonical G4IM raster in the same private artifact. A failure at
+-- any point leaves the previous live actor artifact untouched; the stage is
+-- discarded. The raw ROM dump and any compiled map are never touched.
 
 local Errors = require("libs.errors.src.Errors")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
@@ -79,9 +78,9 @@ function FieldActorCacheWriter.stage(artifact, bundle)
   artifact:addOwnedRoot(FieldActorCache.dir())
   local stage = artifact
   return persist(stage, bundle, function(path, atlas)
-    artifact:deferImage(path, atlas.width, atlas.height, atlas.pixels)
+    artifact:writeImage(path, atlas.width, atlas.height, atlas.pixels)
   end, function(path)
-    return artifact:hasDeferredImage(path) or stage:exists(path, "file")
+    return artifact:exists(path) or stage:exists(path, "file")
   end)
 end
 

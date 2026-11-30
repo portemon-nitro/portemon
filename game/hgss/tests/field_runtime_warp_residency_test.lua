@@ -14,6 +14,8 @@ local MapSceneLoader = require("libs.hgss.src.presentation.MapSceneLoader")
 local MeshWriter = require("libs.assets.src.model.MeshWriter")
 local CollisionFixture = require("tests.support.CollisionFixture")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
+local ResidentCache = require("libs.storage.src.ResidentCache")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -463,10 +465,27 @@ local function warpSceneCache()
   local texPath = MapAssetCache.texturePath("bbbb")
   local stagedTexPath = MapAssetCache.texturePath("cccc")
   local collisionFile = "data/test/warp-rollback-collision.g4collision"
+  local textureBytes = RasterEncoder.encode(16, 16, string.rep(string.char(20, 40, 160, 255), 16 * 16))
   local blob = {
     [geomPath] = MeshWriter.encode(triangleBatch()),
+    [texPath] = textureBytes,
+    [stagedTexPath] = textureBytes,
     [collisionFile] = CollisionFixture.asset(32, 32),
   }
+  local references = {}
+  for path, bytes in pairs(blob) do
+    local packed = ResidentCache.pack(love.data.newByteData(bytes), path)
+    references[path] = {
+      path = path,
+      sourceId = "base:warp-rollback-fixture",
+      contentId = "warp-rollback-fixture\0" .. path,
+      size = packed.size,
+      method = packed.method,
+      body = packed.body,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
+    }
+  end
   local cache = {
     read = function(_, path)
       return blob[path]
@@ -475,10 +494,7 @@ local function warpSceneCache()
       return nil
     end,
     resolveAsset = function(_, path)
-      if path ~= collisionFile then
-        return nil
-      end
-      return { data = assert(love.data.newByteData(blob[path])) }
+      return references[path]
     end,
   }
   return cache, geomPath, texPath, stagedTexPath, collisionFile
@@ -575,7 +591,15 @@ function T.failed_staged_warp_cancels_only_staged_image_leases()
     graphics = fakeSceneGraphics(currentMeshes),
     imageAssets = pool,
     acquireSource = function(reference)
-      return { value = reference.data, release = function() end }
+      local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+      return {
+        value = data,
+        release = function()
+          if reference.method == 8 then
+            data:release()
+          end
+        end,
+      }
     end,
   })
   Assert.equal(pool.uploads, 1, "the current scene borrows its texture from the shared owner")
@@ -608,7 +632,15 @@ function T.failed_staged_warp_cancels_only_staged_image_leases()
       graphics = fakeSceneGraphics(),
       imageAssets = pool,
       acquireSource = function(reference)
-        return { value = reference.data, release = function() end }
+        local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+        return {
+          value = data,
+          release = function()
+            if reference.method == 8 then
+              data:release()
+            end
+          end,
+        }
       end,
     })
   local okScene = pcall(function()

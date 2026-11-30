@@ -1,8 +1,8 @@
 -- Readiness, paths, and strict validation for the generated HGSS
 -- field-move cut-in banner class: one manifest (`banner.lua`) carrying the
 -- single semantic banner key with its 256x256 BG3 surface and the hardware
--- palette slot the composition was built against; the binary PNG asset
--- under the banner asset root; and a completion marker written last with
+-- palette slot the composition was built against; the canonical G4IM raster
+-- asset under the banner asset root; and a completion marker written last with
 -- the ROM SHA-1 and producer dependency hash. The manifest is the single
 -- mod-facing contract: the banner key is semantic and the manifest never
 -- carries NARC/member ids. The cache is per game version, so one banner
@@ -39,7 +39,7 @@ FieldMoveCutInBannerAssetCache.SCHEMA = Contract.fieldMoveCutInBanner.schema
 FieldMoveCutInBannerAssetCache.BANNER_WIDTH = 256
 FieldMoveCutInBannerAssetCache.BANNER_HEIGHT = 256
 -- The hardware BG palette slot the retail loader places the banner colors
--- at; the generated PNG bakes those sixteen colors.
+-- at; the generated G4IM raster bakes those sixteen colors.
 FieldMoveCutInBannerAssetCache.PALETTE_SLOT = 12
 
 -- One error code for every malformed generated class: the manifest is the

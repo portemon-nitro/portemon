@@ -45,75 +45,79 @@ local function validManifest()
     reference = { width = 256, height = 192 },
     assets = {
       ["hgss.dialogue_frame.tiles"] = {
-        image = "assets/generated/field/ui/dialogue-frame-tiles.png",
+        image = "assets/generated/field/ui/dialogue-frame-tiles.g4im",
         width = 144,
         height = 168,
       },
-      ["hgss.signpost.tiles"] = { image = "assets/generated/field/ui/signpost-tiles.png", width = 288, height = 16 },
+      ["hgss.signpost.tiles"] = { image = "assets/generated/field/ui/signpost-tiles.g4im", width = 288, height = 16 },
       ["hgss.signpost.wayfinding"] = {
-        image = "assets/generated/field/ui/wayfinding-tiles.png",
+        image = "assets/generated/field/ui/wayfinding-tiles.g4im",
         width = 48,
         height = 64,
       },
-      ["hgss.start_menu.background"] = { image = "assets/generated/field/ui/start-menu.png", width = 256, height = 192 },
+      ["hgss.start_menu.background"] = {
+        image = "assets/generated/field/ui/start-menu.g4im",
+        width = 256,
+        height = 192,
+      },
       ["hgss.start_menu.icons"] = {
-        image = "assets/generated/field/ui/start-menu-icons.png",
+        image = "assets/generated/field/ui/start-menu-icons.g4im",
         width = 352,
         height = 80,
       },
       ["hgss.start_menu.icon_palette"] = {
-        image = "assets/generated/field/ui/start-menu-icon-palette.png",
+        image = "assets/generated/field/ui/start-menu-icon-palette.g4im",
         width = 16,
         height = 2,
       },
       ["hgss.start_menu.chrome_sub"] = {
-        image = "assets/generated/field/ui/start-menu-chrome-sub.png",
+        image = "assets/generated/field/ui/start-menu-chrome-sub.g4im",
         width = 256,
         height = 256,
       },
-      ["hgss.trainer_card.front"] = { image = "assets/generated/field/ui/trainer-card.png", width = 256, height = 192 },
+      ["hgss.trainer_card.front"] = { image = "assets/generated/field/ui/trainer-card.g4im", width = 256, height = 192 },
       ["hgss.dialogue_continue_cursor"] = {
-        image = "assets/generated/field/ui/dialogue-continue-cursor.png",
+        image = "assets/generated/field/ui/dialogue-continue-cursor.g4im",
         width = 48,
         height = 320,
       },
       ["hgss.naming_screen.base"] = {
-        image = "assets/generated/field/ui/naming-screen-base.png",
+        image = "assets/generated/field/ui/naming-screen-base.g4im",
         width = 256,
         height = 192,
       },
       ["hgss.naming_screen.page_upper"] = {
-        image = "assets/generated/field/ui/naming-screen-page-upper.png",
+        image = "assets/generated/field/ui/naming-screen-page-upper.g4im",
         width = 256,
         height = 112,
       },
       ["hgss.naming_screen.page_lower"] = {
-        image = "assets/generated/field/ui/naming-screen-page-lower.png",
+        image = "assets/generated/field/ui/naming-screen-page-lower.g4im",
         width = 256,
         height = 112,
       },
       ["hgss.naming_screen.page_symbols"] = {
-        image = "assets/generated/field/ui/naming-screen-page-symbols.png",
+        image = "assets/generated/field/ui/naming-screen-page-symbols.g4im",
         width = 256,
         height = 112,
       },
       ["hgss.yes_no_prompt.yes_normal"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-yes-normal.png",
+        image = "assets/generated/field/ui/yes-no-prompt-yes-normal.g4im",
         width = 48,
         height = 32,
       },
       ["hgss.yes_no_prompt.yes_selected"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-yes-selected.png",
+        image = "assets/generated/field/ui/yes-no-prompt-yes-selected.g4im",
         width = 48,
         height = 32,
       },
       ["hgss.yes_no_prompt.no_normal"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-no-normal.png",
+        image = "assets/generated/field/ui/yes-no-prompt-no-normal.g4im",
         width = 48,
         height = 32,
       },
       ["hgss.yes_no_prompt.no_selected"] = {
-        image = "assets/generated/field/ui/yes-no-prompt-no-selected.png",
+        image = "assets/generated/field/ui/yes-no-prompt-no-selected.g4im",
         width = 48,
         height = 32,
       },
@@ -375,7 +379,7 @@ function T.ready_requires_marker_manifest_and_every_indexed_file()
   cache:remove(FieldUiAssetCache.markerPath())
   Assert.isFalse(FieldUiAssetCache.isReady(cache, FieldUiAssetCache.marker("rom-sha", "dep-hash")))
   local cache2 = publishedCache()
-  cache2:remove("assets/generated/field/ui/start-menu.png")
+  cache2:remove("assets/generated/field/ui/start-menu.g4im")
   Assert.isFalse(
     FieldUiAssetCache.isReady(cache2, FieldUiAssetCache.marker("rom-sha", "dep-hash")),
     "a missing indexed file is not ready"
@@ -1016,13 +1020,13 @@ end
 -- generated record: a manifest without it is stale and must fail.
 local function promptAssets(manifest)
   manifest.assets["hgss.yes_no_prompt.yes_normal"] =
-    { image = "assets/generated/field/ui/yes-no-prompt-yes-normal.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/yes-no-prompt-yes-normal.g4im", width = 48, height = 32 }
   manifest.assets["hgss.yes_no_prompt.yes_selected"] =
-    { image = "assets/generated/field/ui/yes-no-prompt-yes-selected.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/yes-no-prompt-yes-selected.g4im", width = 48, height = 32 }
   manifest.assets["hgss.yes_no_prompt.no_normal"] =
-    { image = "assets/generated/field/ui/yes-no-prompt-no-normal.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/yes-no-prompt-no-normal.g4im", width = 48, height = 32 }
   manifest.assets["hgss.yes_no_prompt.no_selected"] =
-    { image = "assets/generated/field/ui/yes-no-prompt-no-selected.png", width = 48, height = 32 }
+    { image = "assets/generated/field/ui/yes-no-prompt-no-selected.g4im", width = 48, height = 32 }
 end
 
 local function promptSection()
@@ -1311,7 +1315,7 @@ function T.readiness_reports_ready_without_repeating_the_deep_contract_audit()
     cache:write(entry.image, "png")
   end
   Assert.isTrue(FieldUiAssetCache.isReady(cache, marker), "a published safe variant reads ready")
-  cache:remove("assets/generated/field/ui/start-menu.png")
+  cache:remove("assets/generated/field/ui/start-menu.g4im")
   Assert.isFalse(FieldUiAssetCache.isReady(cache, marker), "a missing indexed file is not ready")
   local wrongSchema = validManifest()
   wrongSchema.schema = "stale-schema"

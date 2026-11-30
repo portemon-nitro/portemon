@@ -59,7 +59,7 @@ local function fieldEntryManifest()
   for style = 0, FieldEntryAssetCache.BANNER_STYLE_COUNT - 1 do
     local key = "banner." .. style
     assets[key] = {
-      image = FieldEntryAssetCache.assetDir() .. "/banner-" .. style .. ".png",
+      image = FieldEntryAssetCache.assetDir() .. "/banner-" .. style .. ".g4im",
       width = FieldEntryAssetCache.BANNER_WIDTH,
       height = FieldEntryAssetCache.BANNER_HEIGHT,
     }
@@ -74,7 +74,7 @@ local function fieldEntryManifest()
   for slot = 0, FieldEntryAssetCache.PREVIEW_SLOTS - 1 do
     local key = "preview." .. slot
     assets[key] = {
-      image = FieldEntryAssetCache.assetDir() .. "/preview-" .. slot .. ".png",
+      image = FieldEntryAssetCache.assetDir() .. "/preview-" .. slot .. ".g4im",
       width = FieldEntryAssetCache.PREVIEW_WIDTH,
       height = FieldEntryAssetCache.PREVIEW_HEIGHT,
     }

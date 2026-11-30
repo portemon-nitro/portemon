@@ -2,6 +2,7 @@
 -- versioned bundles with source-timed transitions, layered/model/particle
 -- assets, and per-scene failure isolation.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local PngReader = require("tests.support.PngReader")
 local RomSuite = require("tests.rom.support.RomSuite")
@@ -1952,8 +1953,8 @@ end
 ---@return love.ImageData decoded art pixels
 local function decodedBundleImage(bundle, path, sceneNumber)
   local bytes = assert(bundle.files[path], "scene " .. sceneNumber .. " stages its art: " .. tostring(path))
-  local fileData = love.filesystem.newFileData(bytes, path)
-  return love.image.newImageData(fileData)
+  local imageData = ImageDerivative.imageDataFromBytes(bytes, path)
+  return imageData
 end
 
 -- Full base/variant extents reproduce the decoded NSCR renders, and every
@@ -3533,28 +3534,25 @@ local function townShadowTexelsDecodeFromTheirSourcePaletteEntry(romFs, versionI
         local staged = bundle.files[stagedPath]
         Assert.notNil(staged, where .. " stages its native texture bank: " .. stagedPath)
         local bank = assert(TextureBank.read(staged))
-        local bankTexture = assert(bank:texture(selector.textureName), where .. " bank holds its source texture")
-        Assert.equal(bankTexture.width, tex.width, where .. " keeps its source width")
-        Assert.equal(bankTexture.height, tex.height, where .. " keeps its source height")
+        Assert.equal(bank.textureName, selector.textureName, where .. " keeps its selected texture")
+        Assert.equal(bank.paletteName, selector.paletteName, where .. " keeps its selected palette")
+        Assert.equal(bank.raster.width, tex.width, where .. " keeps its source width")
+        Assert.equal(bank.raster.height, tex.height, where .. " keeps its source height")
         if indexed[tex.formatRaw] == true then
           local palette = material.paletteName ~= nil and pack.paletteByName[material.paletteName] or nil
           local opts = Nsbtx.decoderOpts(pack, tex, palette)
-          local allZero = #bankTexture.texels > 0
-          for offset = 1, #bankTexture.texels do
-            if string.byte(bankTexture.texels, offset) ~= 0 then
+          local allZero = #opts.texel > 0
+          for offset = 1, #opts.texel do
+            if string.byte(opts.texel, offset) ~= 0 then
               allZero = false
               break
             end
           end
           if allZero and selector.paletteName ~= nil and opts.palette ~= nil and #opts.palette >= 2 then
-            local bankPalette = assert(bank:palette(selector.paletteName), where .. " bank holds its source palette")
-            Assert.equal(bankPalette.data:sub(1, 2), opts.palette:sub(1, 2), where .. " keeps its source palette entry")
-            local word = string.byte(bankPalette.data, 1) + string.byte(bankPalette.data, 2) * 256
+            local word = string.byte(opts.palette, 1) + string.byte(opts.palette, 2) * 256
             local er, eg, eb = FixedPoint.rgb555(word)
             local ea = tex.color0Transparent and 0 or 255
-            local expected = string.rep(string.char(er, eg, eb, ea), bankTexture.width * bankTexture.height)
-            -- The scene root maps the bank beside its PNG siblings; the shared
-            -- reader takes the bank bytes by key.
+            local expected = string.rep(string.char(er, eg, eb, ea), tex.width * tex.height)
             local compiled = CompiledAsset.texturePixels({ [key] = staged }, selector, where)
             Assert.equal(compiled.pixels, expected, where .. " shadow texels match their source palette entry")
             checked = checked + 1

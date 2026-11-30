@@ -30,11 +30,11 @@ local function manifest()
       statusRect = { x = origin[1] + 24, y = origin[2] + 40, width = 24, height = 8 },
       cursorSequence = 1,
       chrome = {
-        normal = { image = "assets/generated/party/panel-normal.png", width = 128, height = 48 },
-        selected = { image = "assets/generated/party/panel-selected.png", width = 128, height = 48 },
-        fainted = { image = "assets/generated/party/panel-fainted.png", width = 128, height = 48 },
-        selectedFainted = { image = "assets/generated/party/panel-selected-fainted.png", width = 128, height = 48 },
-        switchSelection = { image = "assets/generated/party/panel-switch-selection.png", width = 128, height = 48 },
+        normal = { image = "assets/generated/party/panel-normal.g4im", width = 128, height = 48 },
+        selected = { image = "assets/generated/party/panel-selected.g4im", width = 128, height = 48 },
+        fainted = { image = "assets/generated/party/panel-fainted.g4im", width = 128, height = 48 },
+        selectedFainted = { image = "assets/generated/party/panel-selected-fainted.g4im", width = 128, height = 48 },
+        switchSelection = { image = "assets/generated/party/panel-switch-selection.g4im", width = 128, height = 48 },
       },
       text = {
         name = { x = origin[1] + 48, y = origin[2] + 8, width = 72, height = 16 },
@@ -50,7 +50,7 @@ local function manifest()
   end
   local digits = {}
   for digit = 0, 9 do
-    digits[digit + 1] = { image = "assets/generated/party/digit-" .. digit .. ".png", width = 8, height = 8 }
+    digits[digit + 1] = { image = "assets/generated/party/digit-" .. digit .. ".g4im", width = 8, height = 8 }
   end
   local anchors = {}
   for leaf = 0, 4 do
@@ -124,14 +124,14 @@ local function manifest()
       },
       frames = {
         standard = {
-          raised = { image = "assets/generated/party/context-standard-raised.png", width = 128, height = 32 },
-          selected = { image = "assets/generated/party/context-standard-selected.png", width = 128, height = 32 },
-          pressed = { image = "assets/generated/party/context-standard-pressed.png", width = 128, height = 32 },
+          raised = { image = "assets/generated/party/context-standard-raised.g4im", width = 128, height = 32 },
+          selected = { image = "assets/generated/party/context-standard-selected.g4im", width = 128, height = 32 },
+          pressed = { image = "assets/generated/party/context-standard-pressed.g4im", width = 128, height = 32 },
         },
         cancel = {
-          raised = { image = "assets/generated/party/context-cancel-raised.png", width = 56, height = 40 },
-          selected = { image = "assets/generated/party/context-cancel-selected.png", width = 56, height = 40 },
-          pressed = { image = "assets/generated/party/context-cancel-pressed.png", width = 56, height = 40 },
+          raised = { image = "assets/generated/party/context-cancel-raised.g4im", width = 56, height = 40 },
+          selected = { image = "assets/generated/party/context-cancel-selected.g4im", width = 56, height = 40 },
+          pressed = { image = "assets/generated/party/context-cancel-pressed.g4im", width = 56, height = 40 },
         },
       },
     },
@@ -139,7 +139,7 @@ local function manifest()
       cursor = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/cursor-0.png", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/cursor-0.g4im", width = 32, height = 32, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
@@ -148,12 +148,12 @@ local function manifest()
       balls = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/ball-0.png", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/ball-0.g4im", width = 32, height = 32, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/ball-1.png", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/ball-1.g4im", width = 32, height = 32, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
@@ -162,12 +162,12 @@ local function manifest()
       buttons = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/button-0.png", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/button-0.g4im", width = 32, height = 32, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/button-1.png", width = 32, height = 32, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/button-1.g4im", width = 32, height = 32, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
@@ -176,48 +176,48 @@ local function manifest()
       held = {
         sequences = {
           {
-            frames = { { image = "assets/generated/party/held-0.png", width = 8, height = 8, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/held-0.g4im", width = 8, height = 8, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/held-1.png", width = 8, height = 8, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/held-1.g4im", width = 8, height = 8, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
           {
-            frames = { { image = "assets/generated/party/held-2.png", width = 8, height = 8, durationTicks = 8 } },
+            frames = { { image = "assets/generated/party/held-2.g4im", width = 8, height = 8, durationTicks = 8 } },
             loopFrom = 1,
             playback = "static",
           },
         },
       },
       status = {
-        paralysis = { image = "assets/generated/party/status-paralysis.png", width = 24, height = 8 },
-        freeze = { image = "assets/generated/party/status-freeze.png", width = 24, height = 8 },
-        sleep = { image = "assets/generated/party/status-sleep.png", width = 24, height = 8 },
-        poison = { image = "assets/generated/party/status-poison.png", width = 24, height = 8 },
-        burn = { image = "assets/generated/party/status-burn.png", width = 24, height = 8 },
-        faint = { image = "assets/generated/party/status-faint.png", width = 24, height = 8 },
+        paralysis = { image = "assets/generated/party/status-paralysis.g4im", width = 24, height = 8 },
+        freeze = { image = "assets/generated/party/status-freeze.g4im", width = 24, height = 8 },
+        sleep = { image = "assets/generated/party/status-sleep.g4im", width = 24, height = 8 },
+        poison = { image = "assets/generated/party/status-poison.g4im", width = 24, height = 8 },
+        burn = { image = "assets/generated/party/status-burn.g4im", width = 24, height = 8 },
+        faint = { image = "assets/generated/party/status-faint.g4im", width = 24, height = 8 },
       },
       feedback = {
         frames = {
-          { image = "assets/generated/party/feedback-0.png", width = 16, height = 16, durationTicks = 3 },
-          { image = "assets/generated/party/feedback-1.png", width = 16, height = 16, durationTicks = 2 },
+          { image = "assets/generated/party/feedback-0.g4im", width = 16, height = 16, durationTicks = 3 },
+          { image = "assets/generated/party/feedback-1.g4im", width = 16, height = 16, durationTicks = 2 },
         },
         loopFrom = 1,
         playback = "once",
         hideAtFrame = 3,
       },
-      backdropMain = { image = "assets/generated/party/backdrop-main.png", width = 256, height = 256 },
-      backdropSub = { image = "assets/generated/party/backdrop-sub.png", width = 256, height = 256 },
-      detailSub = { image = "assets/generated/party/detail-sub.png", width = 256, height = 256 },
-      decoration = { image = "assets/generated/party/decoration.png", width = 128, height = 16 },
-      auxPanel = { image = "assets/generated/party/panel-aux.png", width = 128, height = 48 },
+      backdropMain = { image = "assets/generated/party/backdrop-main.g4im", width = 256, height = 256 },
+      backdropSub = { image = "assets/generated/party/backdrop-sub.g4im", width = 256, height = 256 },
+      detailSub = { image = "assets/generated/party/detail-sub.g4im", width = 256, height = 256 },
+      decoration = { image = "assets/generated/party/decoration.g4im", width = 128, height = 16 },
+      auxPanel = { image = "assets/generated/party/panel-aux.g4im", width = 128, height = 48 },
       hpBars = {
-        green = { image = "assets/generated/party/hp-green.png", width = 48, height = 4 },
-        yellow = { image = "assets/generated/party/hp-yellow.png", width = 48, height = 4 },
-        red = { image = "assets/generated/party/hp-red.png", width = 48, height = 4 },
+        green = { image = "assets/generated/party/hp-green.g4im", width = 48, height = 4 },
+        yellow = { image = "assets/generated/party/hp-yellow.g4im", width = 48, height = 4 },
+        red = { image = "assets/generated/party/hp-red.g4im", width = 48, height = 4 },
       },
     },
     controls = {
@@ -295,8 +295,8 @@ local function manifest()
       advance = 8,
       height = 8,
       digits = digits,
-      slash = { image = "assets/generated/party/slash.png", width = 8, height = 8 },
-      level = { image = "assets/generated/party/level.png", width = 16, height = 8 },
+      slash = { image = "assets/generated/party/slash.g4im", width = 8, height = 8 },
+      level = { image = "assets/generated/party/level.g4im", width = 16, height = 8 },
       placement = {
         level = { x = 5, y = 2 },
         current = { x = 0, y = 2 },
@@ -311,12 +311,12 @@ local function manifest()
       crownSequence = 7,
       paletteBank = 1,
       leaves = {
-        frames = { { image = "assets/generated/party/leaf-0.png", width = 16, height = 16, durationTicks = 4 } },
+        frames = { { image = "assets/generated/party/leaf-0.g4im", width = 16, height = 16, durationTicks = 4 } },
         loopFrom = 1,
         playback = "loop",
       },
       crown = {
-        frames = { { image = "assets/generated/party/crown-0.png", width = 16, height = 16, durationTicks = 4 } },
+        frames = { { image = "assets/generated/party/crown-0.g4im", width = 16, height = 16, durationTicks = 4 } },
         loopFrom = 1,
         playback = "loop",
       },

@@ -2912,75 +2912,83 @@ local function drawRetractCells(graphics, assets, view, role, paneId, surfaces, 
   for _, layer in ipairs(layers) do
     layerSet[layer] = true
   end
-  -- Native cells clip to rows 0-18 (152px); SUB content enters from below.
+  -- The clear covers the whole pane: the vacated rows below the moving
+  -- cells show the underlying planes, so any settled copy left outside
+  -- the cell band would survive as a ghost. The displaced replay paints
+  -- whatever lands on-pane under the same clip; SUB content enters from
+  -- below through its shifted displacement.
   local paneDy = dy
   if paneId == "information" then
     paneDy = 192 + dy
   end
-  withClip(graphics, { x = 0, y = 0, width = PokedexRenderer.SURFACE_WIDTH, height = 152 }, function()
-    local previousMode = nil
-    if type(graphics.getBlendMode) == "function" then
-      previousMode = { graphics.getBlendMode() }
-    end
-    if type(graphics.setBlendMode) == "function" then
-      graphics.setBlendMode("replace")
-    end
-    for _, layer in ipairs(layers) do
-      clearSurface(graphics, assert(surfaces[layer + 1], "retract cells address their serial surface"))
-    end
-    local backgrounds = page.backgrounds
-    -- The SUB retract carries the transferred MAIN snapshot, not the
-    -- settled SUB art: replay MAIN (controls) backgrounds onto SUB.
-    local contentPane = paneId
-    if paneId == "registration" then
-      contentPane = "information"
-    elseif paneId == "information" then
-      contentPane = "controls"
-    end
-    local entries = type(backgrounds) == "table" and backgrounds[contentPane] or nil
-    if type(entries) == "table" then
-      for _, entry in ipairs(entries) do
-        local targetLayer = entry.layer
-        if paneId == "information" and targetLayer == 0 then
-          targetLayer = 1
-        end
-        if layerSet[targetLayer] == true then
-          local drawn = entry
-          local variant = backgroundVariantFor(view, role, entry)
-          if variant ~= nil then
-            drawn = { chrome = variant, layer = targetLayer, x = entry.x, y = entry.y }
-          elseif targetLayer ~= entry.layer then
-            drawn = { chrome = entry.chrome, layer = targetLayer, x = entry.x, y = entry.y }
-          end
-          drawBackgroundEntry(graphics, chrome, drawn, surfaces, -bgScrollShift(view, entry), paneDy)
-        end
+  withClip(
+    graphics,
+    { x = 0, y = 0, width = PokedexRenderer.SURFACE_WIDTH, height = PokedexRenderer.SURFACE_HEIGHT },
+    function()
+      local previousMode = nil
+      if type(graphics.getBlendMode) == "function" then
+        previousMode = { graphics.getBlendMode() }
       end
-    end
-    local keys = page.windows
-    if type(keys) == "table" then
-      -- The retract runs on the search pages, which carry no cover
-      -- offset; the displaced windows ride the published row offset
-      -- exactly like the row-scrolled entry windows do.
-      for _, key in ipairs(keys) do
-        local window = assert(inventory[key], "the window inventory carries " .. tostring(key))
-        local matchesPane = window.pane == contentPane or (paneId == "information" and window.pane == "controls")
-        local targetLayer = window.layer
-        if paneId == "information" and window.pane == "controls" and targetLayer == 0 then
-          targetLayer = 1
-        end
-        if matchesPane and layerSet[targetLayer] == true then
-          local text = byWindow[window.textRole or key]
-          if text ~= nil then
-            assert(type(text) == "string", "prepared window strings stay strings")
-            drawWindowText(graphics, assets, window, key, text, surfaces, paneDy, 0)
+      if type(graphics.setBlendMode) == "function" then
+        graphics.setBlendMode("replace")
+      end
+      for _, layer in ipairs(layers) do
+        clearSurface(graphics, assert(surfaces[layer + 1], "retract cells address their serial surface"))
+      end
+      local backgrounds = page.backgrounds
+      -- The SUB retract carries the transferred MAIN snapshot, not the
+      -- settled SUB art: replay MAIN (controls) backgrounds onto SUB.
+      local contentPane = paneId
+      if paneId == "registration" then
+        contentPane = "information"
+      elseif paneId == "information" then
+        contentPane = "controls"
+      end
+      local entries = type(backgrounds) == "table" and backgrounds[contentPane] or nil
+      if type(entries) == "table" then
+        for _, entry in ipairs(entries) do
+          local targetLayer = entry.layer
+          if paneId == "information" and targetLayer == 0 then
+            targetLayer = 1
+          end
+          if layerSet[targetLayer] == true then
+            local drawn = entry
+            local variant = backgroundVariantFor(view, role, entry)
+            if variant ~= nil then
+              drawn = { chrome = variant, layer = targetLayer, x = entry.x, y = entry.y }
+            elseif targetLayer ~= entry.layer then
+              drawn = { chrome = entry.chrome, layer = targetLayer, x = entry.x, y = entry.y }
+            end
+            drawBackgroundEntry(graphics, chrome, drawn, surfaces, -bgScrollShift(view, entry), paneDy)
           end
         end
       end
+      local keys = page.windows
+      if type(keys) == "table" then
+        -- The retract runs on the search pages, which carry no cover
+        -- offset; the displaced windows ride the published row offset
+        -- exactly like the row-scrolled entry windows do.
+        for _, key in ipairs(keys) do
+          local window = assert(inventory[key], "the window inventory carries " .. tostring(key))
+          local matchesPane = window.pane == contentPane or (paneId == "information" and window.pane == "controls")
+          local targetLayer = window.layer
+          if paneId == "information" and window.pane == "controls" and targetLayer == 0 then
+            targetLayer = 1
+          end
+          if matchesPane and layerSet[targetLayer] == true then
+            local text = byWindow[window.textRole or key]
+            if text ~= nil then
+              assert(type(text) == "string", "prepared window strings stay strings")
+              drawWindowText(graphics, assets, window, key, text, surfaces, paneDy, 0)
+            end
+          end
+        end
+      end
+      if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
+        graphics.setBlendMode(previousMode[1], previousMode[2])
+      end
     end
-    if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
-      graphics.setBlendMode(previousMode[1], previousMode[2])
-    end
-  end)
+  )
 end
 
 -- Pressed-control flash drawing: the retail button palettes swap

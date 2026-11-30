@@ -381,11 +381,11 @@ function NeighborRing.begin(cacheFs, descriptors, opts)
     coroutine["yield"](1)
   end
   -- Geometry arrives the same way the central scene's does: the preparation
-  -- worker decodes a whole native bank once for every draw the ring selects,
-  -- and this build only realizes the prepared upload packets, yielding WAIT
-  -- while the worker is still busy. The task owns the outstanding ticket from
-  -- the request until the queue consumed it, so finish() can block-wait it and
-  -- every failure unwind can cancel it exactly once.
+  -- worker frames and copies the persisted native bank once for every draw the
+  -- ring selects, and this build only realizes the prepared upload packets,
+  -- yielding WAIT while the worker is still busy. The task owns the outstanding
+  -- ticket from the request until the queue consumed it, so finish() can
+  -- block-wait it and every failure unwind can cancel it exactly once.
   local meshEntries = {}
   ---@type NeighborRing.BuildTask
   local task

@@ -18,7 +18,7 @@ local OakIntroController = require("game.hgss.src.newgame.OakIntroController")
 local OakIntroRenderer = require("game.hgss.src.newgame.OakIntroRenderer")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local PixelScale = require("libs.ui.src.PixelScale")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -72,11 +72,11 @@ local TextButton = require("libs.ui.src.TextButton")
 local function manifest()
   local assets = {
     background = {
-      image = "background.png",
+      image = "background.g4im",
       width = 1,
       height = 192,
       sampling = "linear",
-      frames = { { image = "background.png", x = 0, y = 0, width = 1, height = 192, duration = 1 } },
+      frames = { { image = "background.g4im", x = 0, y = 0, width = 1, height = 192, duration = 1 } },
     },
   }
   for _, id in ipairs({
@@ -94,16 +94,16 @@ local function manifest()
     "naming_female",
   }) do
     assets[id] = {
-      image = id .. ".png",
+      image = id .. ".g4im",
       width = 4,
       height = 8,
       sampling = "nearest",
-      frames = { { image = id .. ".png", x = 0, y = 0, width = 4, height = 8, duration = 1 } },
+      frames = { { image = id .. ".g4im", x = 0, y = 0, width = 4, height = 8, duration = 1 } },
     }
   end
   assets.oak.frames = {
-    { image = "oak.png", x = 0, y = 0, width = 4, height = 4, duration = 1 },
-    { image = "oak.png", x = 0, y = 4, width = 4, height = 4, duration = 1 },
+    { image = "oak.g4im", x = 0, y = 0, width = 4, height = 4, duration = 1 },
+    { image = "oak.g4im", x = 0, y = 4, width = 4, height = 4, duration = 1 },
   }
   local background = assets.background
   assets.background = nil
@@ -233,12 +233,12 @@ T.responsive_renderer_uses_declared_sampling_and_identity_tint = function()
   for _, image in ipairs(graphics.images) do
     filters[image.path] = image.filters[1]
   end
-  Assert.equal(filters["background.png"].min, "linear")
-  Assert.equal(filters["background.png"].mag, "linear")
-  Assert.equal(filters["oak.png"].min, "nearest")
-  Assert.equal(filters["oak.png"].mag, "nearest")
-  Assert.deepEqual(filters["gender_male.png"], { min = "nearest", mag = "nearest" })
-  Assert.isNil(filters["gender-selector-male-backing.png"], "obsolete selector surfaces are not loaded")
+  Assert.equal(filters["background.g4im"].min, "linear")
+  Assert.equal(filters["background.g4im"].mag, "linear")
+  Assert.equal(filters["oak.g4im"].min, "nearest")
+  Assert.equal(filters["oak.g4im"].mag, "nearest")
+  Assert.deepEqual(filters["gender_male.g4im"], { min = "nearest", mag = "nearest" })
+  Assert.isNil(filters["gender-selector-male-backing.g4im"], "obsolete selector surfaces are not loaded")
   renderer:dispose()
   for _, image in ipairs(graphics.images) do
     Assert.isTrue(image.released)
@@ -339,7 +339,7 @@ T.background_only_view_draws_the_gradient_once_without_a_subject = function()
   renderer:draw(background)
 
   Assert.equal(#graphics.draws, 2, "background-only phases draw one image and one composite")
-  Assert.equal(graphics.draws[1].image.path, "background.png")
+  Assert.equal(graphics.draws[1].image.path, "background.g4im")
   Assert.equal(graphics.draws[1].sx, 160)
   Assert.equal(graphics.draws[1].sy, 120 / 192)
   renderer:dispose()
@@ -679,11 +679,11 @@ function T.animated_frames_use_distinct_images_and_release_unique_paths()
     imageSizes = { { 8, 8 }, { 4, 4 }, { 4, 4 }, { 4, 4 }, { 4, 4 }, { 4, 4 }, { 4, 4 }, { 4, 4 }, { 4, 4 } },
   })
   local manifestValue = manifest()
-  manifestValue.widgets.oak.image = "oak-frame-1.png"
+  manifestValue.widgets.oak.image = "oak-frame-1.g4im"
   manifestValue.widgets.oak.frames = {
-    { image = "oak-frame-1.png", x = 0, y = 0, width = 4, height = 4, duration = 1 },
-    { image = "oak-frame-2.png", x = 0, y = 0, width = 4, height = 4, duration = 1 },
-    { image = "oak-frame-2.png", x = 0, y = 0, width = 4, height = 4, duration = 1 },
+    { image = "oak-frame-1.g4im", x = 0, y = 0, width = 4, height = 4, duration = 1 },
+    { image = "oak-frame-2.g4im", x = 0, y = 0, width = 4, height = 4, duration = 1 },
+    { image = "oak-frame-2.g4im", x = 0, y = 0, width = 4, height = 4, duration = 1 },
   }
   local renderer = OakIntroRenderer.new({
     manifest = manifestValue,
@@ -705,14 +705,14 @@ function T.animated_frames_use_distinct_images_and_release_unique_paths()
   second.visualFrameIndex = 2
   renderer:draw(second)
 
-  Assert.equal(graphics.draws[2].image.path, "oak-frame-1.png")
-  Assert.equal(graphics.draws[5].image.path, "oak-frame-2.png")
+  Assert.equal(graphics.draws[2].image.path, "oak-frame-1.g4im")
+  Assert.equal(graphics.draws[5].image.path, "oak-frame-2.g4im")
   local loaded = {}
   for _, image in ipairs(graphics.images) do
     loaded[image.path] = (loaded[image.path] or 0) + 1
   end
-  Assert.equal(loaded["oak-frame-1.png"], 1)
-  Assert.equal(loaded["oak-frame-2.png"], 1)
+  Assert.equal(loaded["oak-frame-1.g4im"], 1)
+  Assert.equal(loaded["oak-frame-2.g4im"], 1)
   renderer:dispose()
   for _, image in ipairs(graphics.images) do
     Assert.isTrue(image.released)
@@ -771,10 +771,10 @@ T.gender_focus_leaves_portrait_draw_color_untinted = function()
   local maleColor, femaleColor
   local portraitDraws = {}
   for _, draw in ipairs(graphics.draws) do
-    if draw.image and draw.image.path == "gender_male.png" then
+    if draw.image and draw.image.path == "gender_male.g4im" then
       maleColor = draw.color
       portraitDraws[0] = draw
-    elseif draw.image and draw.image.path == "gender_female.png" then
+    elseif draw.image and draw.image.path == "gender_female.g4im" then
       femaleColor = draw.color
       portraitDraws[1] = draw
     end
@@ -904,8 +904,8 @@ function T.oak_name_edit_draws_source_chrome_and_manifest_subject()
       if
         draw.quad == nil
         and (
-          draw.image.path == "assets/generated/field/ui/naming-screen-base.png"
-          or draw.image.path == "assets/generated/field/ui/naming-screen-page-lower.png"
+          draw.image.path == "assets/generated/field/ui/naming-screen-base.g4im"
+          or draw.image.path == "assets/generated/field/ui/naming-screen-page-lower.g4im"
         )
       then
         chrome[#chrome + 1] = draw
@@ -914,15 +914,15 @@ function T.oak_name_edit_draws_source_chrome_and_manifest_subject()
         subjectDraws[#subjectDraws + 1] = draw
       end
       Assert.isFalse(
-        draw.image.path == "naming_female.png" or draw.image.path == "naming_male.png",
+        draw.image.path == "naming_female.g4im" or draw.image.path == "naming_male.g4im",
         "Oak draws no duplicate player subject of its own"
       )
     end
   end
   Assert.equal(#chrome, 2, "name editing draws the base and the selected page as full images")
-  Assert.equal(chrome[1].image.path, "assets/generated/field/ui/naming-screen-base.png")
+  Assert.equal(chrome[1].image.path, "assets/generated/field/ui/naming-screen-base.g4im")
   Assert.deepEqual({ x = chrome[1].x, y = chrome[1].y }, { x = 0, y = 0 })
-  Assert.equal(chrome[2].image.path, "assets/generated/field/ui/naming-screen-page-lower.png")
+  Assert.equal(chrome[2].image.path, "assets/generated/field/ui/naming-screen-page-lower.g4im")
   Assert.deepEqual({ x = chrome[2].x, y = chrome[2].y }, { x = 11, y = 80 })
   Assert.equal(#subjectDraws, 1, "the female player subject draws from the manifest")
   Assert.deepEqual({ x = subjectDraws[1].x, y = subjectDraws[1].y }, {
@@ -1005,7 +1005,7 @@ function T.logical_surface_uses_the_resolution_matrix_and_reuses_stable_canvases
   renderer:draw(marillFrame)
   local marillDraw
   for _, draw in ipairs(graphics.draws) do
-    if type(draw.image) == "table" and draw.image.path == "marill.png" then
+    if type(draw.image) == "table" and draw.image.path == "marill.g4im" then
       marillDraw = draw
     end
   end
@@ -1081,7 +1081,7 @@ function T.oak_hosts_naming_without_duplicate_player_subject_art()
         subjectDraws[#subjectDraws + 1] = draw
       end
       Assert.isFalse(
-        draw.image.path == "naming_male.png" or draw.image.path == "naming_female.png",
+        draw.image.path == "naming_male.g4im" or draw.image.path == "naming_female.g4im",
         "Oak draws no duplicate player subject of its own"
       )
     end
@@ -1108,22 +1108,22 @@ function T.battle_staging_borrows_classified_images_and_rolls_back_one_failure(_
   local sceneKey = "general/grass/day"
   local sceneImagePath = BattlePresentationCache.sceneImagePath(sceneKey)
   local artPaths = {
-    command = "assets/generated/battle-staging/command.png",
-    moves = "assets/generated/battle-staging/moves.png",
-    target = "assets/generated/battle-staging/target.png",
-    twoOption = "assets/generated/battle-staging/two-option.png",
-    lower = "assets/generated/battle-staging/lower.png",
-    enemyHud = "assets/generated/battle-staging/hud-enemy.png",
-    playerHud = "assets/generated/battle-staging/hud-player.png",
-    playerLeft = "assets/generated/battle-staging/hud-player-left.png",
-    playerRight = "assets/generated/battle-staging/hud-player-right.png",
-    enemyLeft = "assets/generated/battle-staging/hud-enemy-left.png",
-    enemyRight = "assets/generated/battle-staging/hud-enemy-right.png",
-    arrow = "assets/generated/battle-staging/arrow.png",
-    gauge0 = "assets/generated/battle-staging/gauge-0.png",
-    gauge1 = "assets/generated/battle-staging/gauge-1.png",
-    cursor = "assets/generated/battle-staging/cursor.png",
-    pulseMask = "assets/generated/battle-staging/pulse-mask.png",
+    command = "assets/generated/battle-staging/command.g4im",
+    moves = "assets/generated/battle-staging/moves.g4im",
+    target = "assets/generated/battle-staging/target.g4im",
+    twoOption = "assets/generated/battle-staging/two-option.g4im",
+    lower = "assets/generated/battle-staging/lower.g4im",
+    enemyHud = "assets/generated/battle-staging/hud-enemy.g4im",
+    playerHud = "assets/generated/battle-staging/hud-player.g4im",
+    playerLeft = "assets/generated/battle-staging/hud-player-left.g4im",
+    playerRight = "assets/generated/battle-staging/hud-player-right.g4im",
+    enemyLeft = "assets/generated/battle-staging/hud-enemy-left.g4im",
+    enemyRight = "assets/generated/battle-staging/hud-enemy-right.g4im",
+    arrow = "assets/generated/battle-staging/arrow.g4im",
+    gauge0 = "assets/generated/battle-staging/gauge-0.g4im",
+    gauge1 = "assets/generated/battle-staging/gauge-1.g4im",
+    cursor = "assets/generated/battle-staging/cursor.g4im",
+    pulseMask = "assets/generated/battle-staging/pulse-mask.g4im",
   }
   local fontPaths = {
     narration = "assets/generated/battle-staging/font-narration.fnt",
@@ -1132,7 +1132,7 @@ function T.battle_staging_borrows_classified_images_and_rolls_back_one_failure(_
   }
   local function artPng(seed)
     local pixel = string.char(seed % 256, (seed + 40) % 256, (seed + 90) % 256, 255)
-    return PngWriter.encode(8, 8, string.rep(pixel, 8 * 8))
+    return RasterEncoder.encode(8, 8, string.rep(pixel, 8 * 8))
   end
   local ManifestFixture = require("tests.support.BattlePresentationManifestFixture")
   local battleManifest = ManifestFixture.manifest()
@@ -1340,23 +1340,23 @@ function T.battle_staging_borrows_classified_images_and_rolls_back_one_failure(_
     sceneColors[index] = { r = 0, g = 0, b = 0 }
   end
   cache:writeLua(BattlePresentationCache.scenePalettePath(sceneKey), { colors = sceneColors })
-  cache:write(sceneImagePath, PngWriter.encode(512, 256, string.rep(string.char(12, 34, 56, 255), 512 * 256)))
+  cache:write(sceneImagePath, RasterEncoder.encode(512, 256, string.rep(string.char(12, 34, 56, 255), 512 * 256)))
   cache:write(
     BattlePresentationCache.sceneIntroImagePath(sceneKey),
-    PngWriter.encode(512, 256, string.rep(string.char(12, 34, 56, 255), 512 * 256))
+    RasterEncoder.encode(512, 256, string.rep(string.char(12, 34, 56, 255), 512 * 256))
   )
   cache:write(
     BattlePresentationCache.sceneTerrainSpritePath(sceneKey, "player"),
-    PngWriter.encode(80, 80, string.rep(string.char(12, 34, 56, 255), 80 * 80))
+    RasterEncoder.encode(80, 80, string.rep(string.char(12, 34, 56, 255), 80 * 80))
   )
   cache:write(
     BattlePresentationCache.sceneTerrainSpritePath(sceneKey, "foe"),
-    PngWriter.encode(80, 80, string.rep(string.char(12, 34, 56, 255), 80 * 80))
+    RasterEncoder.encode(80, 80, string.rep(string.char(12, 34, 56, 255), 80 * 80))
   )
   for _, set in ipairs(ParticlesFixture.sets(sceneKey)) do
     for _, texture in ipairs(set.textures) do
       local pixels = string.rep(string.char(12, 34, 56, 255), texture.width * texture.height)
-      cache:write(texture.image, PngWriter.encode(texture.width, texture.height, pixels))
+      cache:write(texture.image, RasterEncoder.encode(texture.width, texture.height, pixels))
     end
   end
   local seed = 7

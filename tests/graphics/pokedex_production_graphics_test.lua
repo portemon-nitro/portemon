@@ -10,6 +10,7 @@
 -- test that cannot run on the owned dumps reports blocked instead of
 -- passing.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
@@ -233,8 +234,7 @@ end
 ---@return table realized image, freed by the pool teardown
 local function realizedImage(cacheFs, path)
   local bytes = assert(cacheFs:read(path), "cache carries " .. path)
-  local file = assert(love.filesystem.newFileData(bytes, path), "file data wraps " .. path)
-  return love.graphics.newImage(file)
+  return ImageDerivative.imageFromBytes(bytes, path, love.graphics)
 end
 
 ---@param cacheFs table version cache reader
@@ -242,8 +242,7 @@ end
 ---@return table decoded 8-bit pixel buffer behind the artifact
 local function decodePage(cacheFs, path)
   local bytes = assert(cacheFs:read(path), "cache carries " .. path)
-  local file = assert(love.filesystem.newFileData(bytes, path), "file data wraps " .. path)
-  return love.image.newImageData(file)
+  return assert(ImageDerivative.imageDataFromBytes(bytes, path), "image data wraps " .. path)
 end
 
 ---@param owner table per-open resource owner under test

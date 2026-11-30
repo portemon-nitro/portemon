@@ -16,6 +16,7 @@
 -- transform push even when drawing raises. The runtime-validated manifest is
 -- injected explicitly; this renderer never reloads it from the cache.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
@@ -50,12 +51,12 @@ FieldDialogueRenderer.__index = FieldDialogueRenderer
 ---@field windowBackgroundColor fun(self: FieldDialogueRenderer.TextRenderer): number[]
 
 -- opts.cacheFs: version-scoped private cache holding the generated field-UI
--- class (frame strip PNGs); opts.manifest: the already-validated generated
+-- class (frame strip G4IM rasters); opts.manifest: the already-validated generated
 -- field-UI manifest the runtime loaded once (FieldRuntime.uiManifest);
 -- opts.text: the shared FieldTextRenderer (FieldState owns exactly one);
 -- opts.graphics: injectable LÖVE graphics namespace so tests can record draw
 -- calls; LÖVE itself remains an allowed presentation-layer dependency (the
--- PNG bytes still enter through love.filesystem.newFileData); opts.theme:
+-- Generated raster bytes enter through the shared image adapter); opts.theme:
 -- geometry record.
 
 -- Dialogue visuals sample point-filtered and clamped, matching the
@@ -189,7 +190,7 @@ function FieldDialogueRenderer.new(opts)
       self._cursorImage = assert(lease.image, "shared borrows carry their resolved image")
       self._cursorImage:setFilter("nearest", "nearest")
     else
-      self._cursorImage = graphics.newImage(love.filesystem.newFileData(cursorData, cursorPath))
+      self._cursorImage = ImageDerivative.imageFromBytes(cursorData, cursorPath, graphics)
       self._cursorImage:setFilter("nearest", "nearest")
     end
     self._cursorQuadCache = {}

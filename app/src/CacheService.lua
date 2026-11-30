@@ -111,9 +111,8 @@ local function isPositiveInteger(value)
   return type(value) == "number" and value % 1 == 0 and value >= 1
 end
 
--- One resident reference as the controller published it. The data buffer is
--- compared by identity on purpose: a replayed part must carry the very bytes
--- the producer prepared, never a different buffer under one content id.
+-- One immutable member reference as the controller published it. Replay checks
+-- bind all logical metadata and the exact native body, never a raw alias.
 ---@param first ResidentCache.BatchEntry
 ---@param second ResidentCache.BatchEntry
 ---@return boolean
@@ -122,7 +121,10 @@ local function sameEntry(first, second)
     and first.sourceId == second.sourceId
     and first.contentId == second.contentId
     and first.size == second.size
-    and first.data == second.data
+    and first.method == second.method
+    and first.body == second.body
+    and first.unsignedCrc32 == second.unsignedCrc32
+    and first.compressedSha256 == second.compressedSha256
 end
 
 -- Full installed identity equality: every declared field must match exactly in
@@ -1121,7 +1123,10 @@ function CacheService:_absorbInstallEntries(packet)
         sourceId = committed.sourceId,
         contentId = committed.contentId,
         size = committed.size,
-        data = committed.data,
+        method = committed.method,
+        body = committed.body,
+        unsignedCrc32 = committed.unsignedCrc32,
+        compressedSha256 = committed.compressedSha256,
       }
       assert(
         sameEntry(entry, expected),

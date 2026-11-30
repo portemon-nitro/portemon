@@ -7,7 +7,7 @@
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local Assert = require("tests.support.Assert")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local Presentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local WalkingPoolFixture = require("tests.support.WalkingPoolFixture")
@@ -116,30 +116,30 @@ local function startupTransparentAtlas(frameWidth, frameHeight)
       end
     end
   end
-  return PngWriter.encode(width, frameHeight, table.concat(parts))
+  return RasterEncoder.encode(width, frameHeight, table.concat(parts))
 end
 
 local function startupPairCacheFs(versionId)
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = startupPairVisual(16, 24),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = startupPairVisual(16, 24),
     },
   }
   local followers = {}
   local files = {}
   for _, path in ipairs({
-    "assets/generated/startup/loader/subjects/heroes/ethan.png",
-    "assets/generated/startup/loader/subjects/heroes/lyra.png",
+    "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
+    "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
   }) do
     files[path] = startupTransparentAtlas(16, 24)
   end
   for _, speciesId in ipairs(WalkingPoolFixture.followerSpeciesIds()) do
-    local path = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png"
+    local path = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im"
     followers[tostring(speciesId)] = { atlasPath = path, visual = startupPairVisual(12, 20) }
     files[path] = startupTransparentAtlas(12, 20)
   end
@@ -156,6 +156,13 @@ local function startupPairCacheFs(versionId)
     end,
     exists = function()
       return true
+    end,
+    resolveAsset = function(_, path)
+      return {
+        path = path,
+        size = #assert(files[path], "unexpected generated read " .. tostring(path)),
+        physicalPath = "__package/" .. path,
+      }
     end,
     readData = function(_, path)
       return assert(love.data.newByteData(assert(files[path], "unexpected generated read " .. tostring(path))))
@@ -706,10 +713,11 @@ end
 -- differ, and no plaintext preparing headline is ever the first frame.
 function T.failed_pair_adoption_releases_staged_art_without_half_published_sprites(scope)
   local good = startupPairCacheFs("heartgold")
-  local followerPath = "assets/generated/startup/loader/subjects/followers/155.png"
+  local followerPath = "assets/generated/startup/loader/subjects/followers/155.g4im"
   local bad = {
     loadLua = good.loadLua,
     exists = good.exists,
+    resolveAsset = good.resolveAsset,
     readData = function(_, path)
       if path == followerPath then
         return nil
@@ -829,24 +837,24 @@ end
 local function sizedPairCacheFs(followerWidth, versionId)
   local heroes = {
     ethan = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
       visual = startupPairVisual(16, 24),
     },
     lyra = {
-      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.png",
+      atlasPath = "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
       visual = startupPairVisual(16, 24),
     },
   }
   local followers = {}
   local files = {}
   for _, path in ipairs({
-    "assets/generated/startup/loader/subjects/heroes/ethan.png",
-    "assets/generated/startup/loader/subjects/heroes/lyra.png",
+    "assets/generated/startup/loader/subjects/heroes/ethan.g4im",
+    "assets/generated/startup/loader/subjects/heroes/lyra.g4im",
   }) do
     files[path] = startupTransparentAtlas(16, 24)
   end
   for _, speciesId in ipairs(WalkingPoolFixture.followerSpeciesIds()) do
-    local path = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".png"
+    local path = "assets/generated/startup/loader/subjects/followers/" .. speciesId .. ".g4im"
     followers[tostring(speciesId)] = { atlasPath = path, visual = startupPairVisual(followerWidth, 20) }
     files[path] = startupTransparentAtlas(followerWidth, 20)
   end
@@ -863,6 +871,13 @@ local function sizedPairCacheFs(followerWidth, versionId)
     end,
     exists = function()
       return true
+    end,
+    resolveAsset = function(_, path)
+      return {
+        path = path,
+        size = #assert(files[path], "unexpected generated read " .. tostring(path)),
+        physicalPath = "__package/" .. path,
+      }
     end,
     readData = function(_, path)
       return assert(love.data.newByteData(assert(files[path], "unexpected generated read " .. tostring(path))))

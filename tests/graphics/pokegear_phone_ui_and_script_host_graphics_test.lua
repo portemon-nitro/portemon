@@ -79,18 +79,18 @@ local function fixtureManifest(contacts, order)
     end
   end
   for skin = 0, 5 do
-    phoneForeground[skin] = visualRef("assets/generated/pokegear/phone-foreground-skin-" .. skin .. ".png", 256, 192)
+    phoneForeground[skin] = visualRef("assets/generated/pokegear/phone-foreground-skin-" .. skin .. ".g4im", 256, 192)
     phoneForegroundDim[skin] =
-      visualRef("assets/generated/pokegear/phone-foreground-dim-skin-" .. skin .. ".png", 256, 192)
+      visualRef("assets/generated/pokegear/phone-foreground-dim-skin-" .. skin .. ".g4im", 256, 192)
     phoneForegroundDimChoice[skin] =
-      visualRef("assets/generated/pokegear/phone-foreground-dim-choice-skin-" .. skin .. ".png", 256, 192)
+      visualRef("assets/generated/pokegear/phone-foreground-dim-choice-skin-" .. skin .. ".g4im", 256, 192)
     phoneDimShellForeground[skin] =
-      visualRef("assets/generated/pokegear/phone-dim-shell-foreground-skin-" .. skin .. ".png", 256, 192)
-    phoneUpper[skin] = visualRef("assets/generated/pokegear/phone-upper-skin-" .. skin .. ".png", 256, 192)
+      visualRef("assets/generated/pokegear/phone-dim-shell-foreground-skin-" .. skin .. ".g4im", 256, 192)
+    phoneUpper[skin] = visualRef("assets/generated/pokegear/phone-upper-skin-" .. skin .. ".g4im", 256, 192)
   end
   phonePanel = {
-    closed = visualRef("assets/generated/pokegear/phone-panel-closed.png", 240, 48),
-    open = visualRef("assets/generated/pokegear/phone-panel-open.png", 240, 48),
+    closed = visualRef("assets/generated/pokegear/phone-panel-closed.g4im", 240, 48),
+    open = visualRef("assets/generated/pokegear/phone-panel-open.g4im", 240, 48),
   }
   -- The compiled phone OBJ set in source animation order: two-frame
   -- blink arrows and corners, single-frame move variants, and the
@@ -103,7 +103,7 @@ local function fixtureManifest(contacts, order)
     local list = {}
     for frame = 1, frames do
       list[frame] = {
-        image = "assets/generated/pokegear/phone-sprite-phone-" .. sequence .. "-" .. frame .. ".png",
+        image = "assets/generated/pokegear/phone-sprite-phone-" .. sequence .. "-" .. frame .. ".g4im",
         width = phoneSpriteWidths[sequence],
         height = phoneSpriteHeights[sequence],
         anchorX = -math.floor(phoneSpriteWidths[sequence] / 2),
@@ -121,7 +121,7 @@ local function fixtureManifest(contacts, order)
     for frame = 1, #clip.frames do
       local bright = clip.frames[frame]
       list[frame] = {
-        image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-" .. frame .. ".png",
+        image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-" .. frame .. ".g4im",
         width = bright.width,
         height = bright.height,
         anchorX = bright.anchorX,
@@ -142,8 +142,8 @@ local function fixtureManifest(contacts, order)
   return {
     schema = "g4-pokegear-assets-v4",
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png", 256, 192) },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png", 32, 32) },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im", 256, 192) },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im", 32, 32) },
     phone = {
       foreground = phoneForeground,
       foregroundDim = phoneForegroundDim,
@@ -158,13 +158,13 @@ local function fixtureManifest(contacts, order)
       sprites = { phone = phoneSprites },
       spritesDim = { phone = phoneSpritesDim },
     },
-    map = { base = visualRef("assets/generated/pokegear/map-base.png", 32, 32) },
+    map = { base = visualRef("assets/generated/pokegear/map-base.g4im", 32, 32) },
     fly = {
-      base = visualRef("assets/generated/pokegear/fly-base.png", 32, 32),
-      menuTiles = visualRef("assets/generated/pokegear/fly-menu-tiles.png", 256, 16),
+      base = visualRef("assets/generated/pokegear/fly-base.g4im", 32, 32),
+      menuTiles = visualRef("assets/generated/pokegear/fly-menu-tiles.g4im", 256, 16),
       menuPalette = menuPalette,
     },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png", 32, 32) },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im", 32, 32) },
     catalog = {
       contacts = contacts,
       contactOrder = order,
@@ -1053,8 +1053,10 @@ function T.selection_frame_and_scroll_arrows_draw_in_pixels(scope)
   local data = drawPhone(scope, controller, resources)
   do
     local cornerPixel = { surfaceBytes(data, 19, 9) }
-    local cornerFrame1 = { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-3-1.png") }
-    local cornerFrame2 = { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-3-2.png") }
+    local cornerFrame1 =
+      { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-3-1.g4im") }
+    local cornerFrame2 =
+      { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-3-2.g4im") }
     Assert.isTrue(
       (cornerPixel[1] == cornerFrame1[1] and cornerPixel[2] == cornerFrame1[2] and cornerPixel[3] == cornerFrame1[3])
         or (
@@ -1067,8 +1069,8 @@ function T.selection_frame_and_scroll_arrows_draw_in_pixels(scope)
   end
   do
     local arrowPixel = { surfaceBytes(data, 124, 160) }
-    local arrowFrame1 = { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-2-1.png") }
-    local arrowFrame2 = { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-2-2.png") }
+    local arrowFrame1 = { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-2-1.g4im") }
+    local arrowFrame2 = { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-2-2.g4im") }
     Assert.isTrue(
       (arrowPixel[1] == arrowFrame1[1] and arrowPixel[2] == arrowFrame1[2] and arrowPixel[3] == arrowFrame1[3])
         or (arrowPixel[1] == arrowFrame2[1] and arrowPixel[2] == arrowFrame2[2] and arrowPixel[3] == arrowFrame2[3]),
@@ -1082,8 +1084,8 @@ function T.selection_frame_and_scroll_arrows_draw_in_pixels(scope)
   local scrolled = drawPhone(scope, controller, resources)
   do
     local arrowPixel = { surfaceBytes(scrolled, 124, 12) }
-    local arrowFrame1 = { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-1-1.png") }
-    local arrowFrame2 = { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-1-2.png") }
+    local arrowFrame1 = { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-1-1.g4im") }
+    local arrowFrame2 = { leaseBytes(scope, resources.images, "assets/generated/pokegear/phone-sprite-phone-1-2.g4im") }
     Assert.isTrue(
       (arrowPixel[1] == arrowFrame1[1] and arrowPixel[2] == arrowFrame1[2] and arrowPixel[3] == arrowFrame1[3])
         or (arrowPixel[1] == arrowFrame2[1] and arrowPixel[2] == arrowFrame2[2] and arrowPixel[3] == arrowFrame2[3]),

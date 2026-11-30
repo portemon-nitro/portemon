@@ -47,7 +47,7 @@ local function picture(portrait)
 end
 
 local function barVisual(name)
-  return { image = "assets/generated/summary/syn-" .. name .. ".png", width = 8, height = 8 }
+  return { image = "assets/generated/summary/syn-" .. name .. ".g4im", width = 8, height = 8 }
 end
 
 local function statRow(base, lo, hi)
@@ -80,103 +80,103 @@ local CHROME_ANIMATIONS = {
 
 function SummaryPresentationFixture.chromeVisuals()
   local visuals = {
-    detailBacking = { image = "assets/generated/summary/syn-detail-backing.png", width = 8, height = 8 },
-    stamp71 = { image = "assets/generated/summary/syn-stamp-71.png", width = 80, height = 32 },
-    stamp71Pressed = { image = "assets/generated/summary/syn-stamp-71-pressed.png", width = 80, height = 32 },
-    levelPrefix = { image = "assets/generated/summary/syn-level-prefix.png", width = 16, height = 8 },
+    detailBacking = { image = "assets/generated/summary/syn-detail-backing.g4im", width = 8, height = 8 },
+    stamp71 = { image = "assets/generated/summary/syn-stamp-71.g4im", width = 80, height = 32 },
+    stamp71Pressed = { image = "assets/generated/summary/syn-stamp-71-pressed.g4im", width = 80, height = 32 },
+    levelPrefix = { image = "assets/generated/summary/syn-level-prefix.g4im", width = 16, height = 8 },
     marking1Unset = {
-      image = "assets/generated/summary/syn-marking-1-unset.png",
+      image = "assets/generated/summary/syn-marking-1-unset.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking1Set = {
-      image = "assets/generated/summary/syn-marking-1-set.png",
+      image = "assets/generated/summary/syn-marking-1-set.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking2Unset = {
-      image = "assets/generated/summary/syn-marking-2-unset.png",
+      image = "assets/generated/summary/syn-marking-2-unset.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking2Set = {
-      image = "assets/generated/summary/syn-marking-2-set.png",
+      image = "assets/generated/summary/syn-marking-2-set.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking3Unset = {
-      image = "assets/generated/summary/syn-marking-3-unset.png",
+      image = "assets/generated/summary/syn-marking-3-unset.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking3Set = {
-      image = "assets/generated/summary/syn-marking-3-set.png",
+      image = "assets/generated/summary/syn-marking-3-set.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking4Unset = {
-      image = "assets/generated/summary/syn-marking-4-unset.png",
+      image = "assets/generated/summary/syn-marking-4-unset.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking4Set = {
-      image = "assets/generated/summary/syn-marking-4-set.png",
+      image = "assets/generated/summary/syn-marking-4-set.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking5Unset = {
-      image = "assets/generated/summary/syn-marking-5-unset.png",
+      image = "assets/generated/summary/syn-marking-5-unset.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking5Set = {
-      image = "assets/generated/summary/syn-marking-5-set.png",
+      image = "assets/generated/summary/syn-marking-5-set.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking6Unset = {
-      image = "assets/generated/summary/syn-marking-6-unset.png",
+      image = "assets/generated/summary/syn-marking-6-unset.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     marking6Set = {
-      image = "assets/generated/summary/syn-marking-6-set.png",
+      image = "assets/generated/summary/syn-marking-6-set.g4im",
       width = 8,
       height = 8,
       offset = { x = -4, y = -4 },
     },
     ["ballIcon_SYN-BALL"] = {
-      image = "assets/generated/summary/syn-ball.png",
+      image = "assets/generated/summary/syn-ball.g4im",
       width = 16,
       height = 16,
       offset = { x = -8, y = -8 },
     },
     ["ballIcon_POKE_BALL"] = {
-      image = "assets/generated/summary/syn-ball-poke-ball.png",
+      image = "assets/generated/summary/syn-ball-poke-ball.g4im",
       width = 16,
       height = 16,
       offset = { x = -8, y = -8 },
     },
     ["ballIcon_GREAT_BALL"] = {
-      image = "assets/generated/summary/syn-ball-great-ball.png",
+      image = "assets/generated/summary/syn-ball-great-ball.g4im",
       width = 16,
       height = 16,
       offset = { x = -8, y = -8 },
     },
   }
   for _, name in ipairs(CHROME_ANIMATIONS) do
-    visuals["syn-" .. name] = { image = "assets/generated/summary/syn-" .. name .. ".png", width = 16, height = 16 }
+    visuals["syn-" .. name] = { image = "assets/generated/summary/syn-" .. name .. ".g4im", width = 16, height = 16 }
   end
   return visuals
 end
@@ -334,7 +334,7 @@ local function ribbonEntries()
       name = "synRibbonName_" .. key,
       description = "synRibbonDescription_" .. key,
       art = {
-        image = "assets/generated/summary/syn-ribbon-" .. key .. ".png",
+        image = "assets/generated/summary/syn-ribbon-" .. key .. ".g4im",
         width = 32,
         height = 32,
         palette = 0,
@@ -978,7 +978,7 @@ function SummaryPresentationFixture.manifest()
       EEVEE = picture("EEVEE/f0/male/plain"),
       SHEDINJA = picture("SHEDINJA/f0/male/plain"),
       EGG = {
-        visual = "assets/generated/summary/syn-egg.png",
+        visual = "assets/generated/summary/syn-egg.g4im",
         cryDelayTicks = 0,
         samples = { sample() },
         terminal = {},

@@ -1,6 +1,6 @@
 -- Persists a compiled cut-in banner bundle through the shared staged
--- publication primitive: provenance, the manifest, and the generated PNG
--- are written into a disposable staging root, readback-validated there, and
+-- publication primitive: provenance, the manifest, and the canonical G4IM
+-- raster are written into a disposable staging root, readback-validated there, and
 -- only then is the completed stage published with the marker last. Staging
 -- and validation are one step; publication happens outside that step's
 -- error handler, so a publish failure never triggers writer-level stage

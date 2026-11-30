@@ -20,6 +20,7 @@ local PokegearSources = require("romdump.src.config.PokegearSources")
 local BattleSources = require("romdump.src.config.BattleSources")
 local BattlePresentationSources = require("romdump.src.config.BattlePresentationSources")
 local MenuProtocol = require("libs.assets.src.MenuProtocol")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 
 local T = {}
 
@@ -290,27 +291,27 @@ end
 ---@param bankIds integer[]
 ---@return FieldMessageProvider
 local function residentProvider(cache, bankIds)
-  local sourceId = "base:message-provider-test"
+  local identity = { generationId = "message-provider-test" }
+  local sourceId = "base:" .. identity.generationId
   local store = ResidentCache.new("heartgold", sourceId)
   local entries = {}
   for _, bankId in ipairs(bankIds) do
     local path = FieldMessageCache.bankPath(bankId)
     local bytes = assert(cache:read(path), "published bank " .. tostring(bankId))
-    entries[#entries + 1] = {
-      path = path,
-      data = assert(love.data.newByteData(bytes)),
-      size = #bytes,
-      sourceId = sourceId,
-      contentId = "heartgold\0" .. path,
-    }
+    entries[#entries + 1] = CompressedCacheFixture.blob(identity, path, bytes)
   end
   store:commit(store:prepare(entries))
   local reader = CacheFs.fromStore(store)
   return assert(FieldMessageProvider.new(reader, {
     acquireSource = function(reference)
-      local lease = { value = assert(reference).data }
+      local blob = assert(reference)
+      local value = ResidentCache.readBlob(blob)
+      local lease = { value = value }
       function lease:release()
         self.value = nil
+        if blob.method == 8 then
+          value:release()
+        end
       end
       return lease
     end,

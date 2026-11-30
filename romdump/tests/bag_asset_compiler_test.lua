@@ -745,14 +745,14 @@ local function layeredPocketBackgrounds()
       local rows = {}
       for row = 0, 2 do
         rows[#rows + 1] = {
-          image = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".png",
+          image = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".g4im",
           width = 124,
           height = 38,
         }
       end
       browse[pocket] = {
         base = {
-          image = "assets/generated/bag/background-browse-base-" .. pocket .. ".png",
+          image = "assets/generated/bag/background-browse-base-" .. pocket .. ".g4im",
           width = 256,
           height = 192,
         },
@@ -773,7 +773,7 @@ local function layeredPocketBackgrounds()
     local overlays = {}
     for _, pocket in ipairs(POCKETS) do
       overlays[pocket] = {
-        image = "assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".png",
+        image = "assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".g4im",
         width = 256,
         height = 192,
       }
@@ -784,7 +784,7 @@ local function layeredPocketBackgrounds()
     local overlays = {}
     for _, pocket in ipairs(POCKETS) do
       overlays[pocket] = {
-        image = "assets/generated/bag/background-sale-quantity-" .. pocket .. ".png",
+        image = "assets/generated/bag/background-sale-quantity-" .. pocket .. ".g4im",
         width = 256,
         height = 192,
       }
@@ -797,7 +797,7 @@ local function layeredPocketBackgrounds()
       local counts = {}
       for count = 0, 4 do
         counts[count] = {
-          image = "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".png",
+          image = "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".g4im",
           width = 256,
           height = 192,
         }
@@ -812,8 +812,8 @@ local function layeredPocketBackgrounds()
     local images = {}
     for _, pocket in ipairs(POCKETS) do
       images[pocket] = {
-        low = { image = "assets/generated/bag/move-marker-" .. pocket .. "-low.png", width = 128, height = 48 },
-        high = { image = "assets/generated/bag/move-marker-" .. pocket .. "-high.png", width = 128, height = 48 },
+        low = { image = "assets/generated/bag/move-marker-" .. pocket .. "-low.g4im", width = 128, height = 48 },
+        high = { image = "assets/generated/bag/move-marker-" .. pocket .. "-high.g4im", width = 128, height = 48 },
       }
     end
     backgrounds.moveMarker = {
@@ -865,18 +865,18 @@ local function syntheticBundle(marker)
     logicalSize = { width = 256, height = 192 },
     hero = {
       background = {
-        male = { image = "assets/generated/bag/upper-backdrop-male.png", width = 256, height = 256 },
-        female = { image = "assets/generated/bag/upper-backdrop-female.png", width = 256, height = 256 },
+        male = { image = "assets/generated/bag/upper-backdrop-male.g4im", width = 256, height = 256 },
+        female = { image = "assets/generated/bag/upper-backdrop-female.g4im", width = 256, height = 256 },
       },
       description = {
         frame = {
-          image = "assets/generated/bag/upper-base.png",
+          image = "assets/generated/bag/upper-base.g4im",
           rect = { x = 0, y = 144, width = 256, height = 48 },
         },
         textRect = { x = 20, y = 144, width = 236, height = 48 },
       },
       moveSummary = {
-        background = visualRef("assets/generated/bag/upper-alternate.png"),
+        background = visualRef("assets/generated/bag/upper-alternate.g4im"),
         labels = {
           type = "TYPE",
           pp = "PP",
@@ -957,27 +957,27 @@ local function syntheticBundle(marker)
       feedback = {
         totalTicks = 4,
         actionFace = {
-          normal = visualRef("assets/generated/bag/action-face-frame-1.png"),
-          selected = visualRef("assets/generated/bag/action-face-selected.png"),
+          normal = visualRef("assets/generated/bag/action-face-frame-1.g4im"),
+          selected = visualRef("assets/generated/bag/action-face-selected.g4im"),
         },
         cancelFace = {
-          normal = visualRef("assets/generated/bag/cancel-face-selected-base.png"),
-          selected = visualRef("assets/generated/bag/cancel-face-selected.png"),
+          normal = visualRef("assets/generated/bag/cancel-face-selected-base.g4im"),
+          selected = visualRef("assets/generated/bag/cancel-face-selected.g4im"),
         },
         quantityConfirm = {
-          normal = visualRef("assets/generated/bag/quantity-confirm-frame-1.png"),
-          selected = visualRef("assets/generated/bag/quantity-confirm-selected.png"),
+          normal = visualRef("assets/generated/bag/quantity-confirm-frame-1.g4im"),
+          selected = visualRef("assets/generated/bag/quantity-confirm-selected.g4im"),
         },
         quantityCancel = {
-          normal = visualRef("assets/generated/bag/quantity-cancel-frame-1.png"),
-          selected = visualRef("assets/generated/bag/quantity-cancel-selected.png"),
+          normal = visualRef("assets/generated/bag/quantity-cancel-frame-1.g4im"),
+          selected = visualRef("assets/generated/bag/quantity-cancel-selected.g4im"),
         },
       },
       moveTransition = {
         unchanged = {
           frames = {
             {
-              image = "assets/generated/bag/move-unchanged-0.png",
+              image = "assets/generated/bag/move-unchanged-0.g4im",
               width = 32,
               height = 32,
               durationTicks = 2,
@@ -989,7 +989,7 @@ local function syntheticBundle(marker)
         changed = {
           frames = {
             {
-              image = "assets/generated/bag/move-changed-0.png",
+              image = "assets/generated/bag/move-changed-0.g4im",
               width = 32,
               height = 32,
               durationTicks = 3,
@@ -1000,20 +1000,20 @@ local function syntheticBundle(marker)
         },
       },
       moveCursor = {
-        original = visualRef("assets/generated/bag/move-cursor-original.png"),
-        candidate = visualRef("assets/generated/bag/move-cursor-candidate.png"),
+        original = visualRef("assets/generated/bag/move-cursor-original.g4im"),
+        candidate = visualRef("assets/generated/bag/move-cursor-candidate.g4im"),
       },
       pocketTabs = {
         rects = tabs,
         strips = {
-          items = { image = "assets/generated/bag/tabs-items.png", width = 256, height = 32 },
-          medicine = { image = "assets/generated/bag/tabs-medicine.png", width = 256, height = 32 },
-          balls = { image = "assets/generated/bag/tabs-balls.png", width = 256, height = 32 },
-          tmhm = { image = "assets/generated/bag/tabs-tmhm.png", width = 256, height = 32 },
-          berries = { image = "assets/generated/bag/tabs-berries.png", width = 256, height = 32 },
-          mail = { image = "assets/generated/bag/tabs-mail.png", width = 256, height = 32 },
-          battle_items = { image = "assets/generated/bag/tabs-battle_items.png", width = 256, height = 32 },
-          key_items = { image = "assets/generated/bag/tabs-key_items.png", width = 256, height = 32 },
+          items = { image = "assets/generated/bag/tabs-items.g4im", width = 256, height = 32 },
+          medicine = { image = "assets/generated/bag/tabs-medicine.g4im", width = 256, height = 32 },
+          balls = { image = "assets/generated/bag/tabs-balls.g4im", width = 256, height = 32 },
+          tmhm = { image = "assets/generated/bag/tabs-tmhm.g4im", width = 256, height = 32 },
+          berries = { image = "assets/generated/bag/tabs-berries.g4im", width = 256, height = 32 },
+          mail = { image = "assets/generated/bag/tabs-mail.g4im", width = 256, height = 32 },
+          battle_items = { image = "assets/generated/bag/tabs-battle_items.g4im", width = 256, height = 32 },
+          key_items = { image = "assets/generated/bag/tabs-key_items.g4im", width = 256, height = 32 },
         },
       },
       itemSlots = {
@@ -1062,15 +1062,15 @@ local function syntheticBundle(marker)
           },
         },
         registration = {
-          slot1 = { image = "assets/generated/bag/registration-slot-1.png", width = 40, height = 16 },
-          slot2 = { image = "assets/generated/bag/registration-slot-2.png", width = 40, height = 16 },
+          slot1 = { image = "assets/generated/bag/registration-slot-1.g4im", width = 40, height = 16 },
+          slot2 = { image = "assets/generated/bag/registration-slot-2.g4im", width = 40, height = 16 },
           offset = { x = 0, y = 16 },
         },
       },
       pageIndicator = { rect = { x = 80, y = 168, width = 56, height = 16 }, textAt = { x = 0, y = 0 } },
       focus = {
         tabs = {
-          visual = { image = "assets/generated/bag/focus-tabs-frame-1.png", width = 16, height = 16 },
+          visual = { image = "assets/generated/bag/focus-tabs-frame-1.g4im", width = 16, height = 16 },
           targets = {
             { x = 16, y = 16 },
             { x = 48, y = 16 },
@@ -1083,7 +1083,7 @@ local function syntheticBundle(marker)
           },
         },
         items = {
-          visual = { image = "assets/generated/bag/focus-items-frame-1.png", width = 16, height = 16 },
+          visual = { image = "assets/generated/bag/focus-items-frame-1.g4im", width = 16, height = 16 },
           targets = {
             { x = 48, y = 56 },
             { x = 176, y = 56 },
@@ -1094,11 +1094,11 @@ local function syntheticBundle(marker)
           },
         },
         cancel = {
-          visual = { image = "assets/generated/bag/focus-cancel-frame-1.png", width = 16, height = 16 },
+          visual = { image = "assets/generated/bag/focus-cancel-frame-1.g4im", width = 16, height = 16 },
           target = { x = 224, y = 176 },
         },
         actions = {
-          visual = { image = "assets/generated/bag/focus-actions-frame-1.png", width = 16, height = 16 },
+          visual = { image = "assets/generated/bag/focus-actions-frame-1.g4im", width = 16, height = 16 },
           targets = {
             { x = 48, y = 144 },
             { x = 144, y = 144 },
@@ -1154,8 +1154,8 @@ local function syntheticBundle(marker)
       },
       selectionEntry = {
         frames = {
-          { image = "assets/generated/bag/selection-entry-0.png", width = 16, height = 16, durationTicks = 1 },
-          { image = "assets/generated/bag/selection-entry-1.png", width = 16, height = 16, durationTicks = 2 },
+          { image = "assets/generated/bag/selection-entry-0.g4im", width = 16, height = 16, durationTicks = 1 },
+          { image = "assets/generated/bag/selection-entry-1.g4im", width = 16, height = 16, durationTicks = 2 },
         },
         playback = "once",
         totalTicks = 3,
@@ -1173,7 +1173,7 @@ local function syntheticBundle(marker)
           wide = { contentRect = { x = 88, y = 8, width = 144, height = 32 } },
         },
         actionMenu = {
-          face = visualRef("assets/generated/bag/action-face-frame-1.png"),
+          face = visualRef("assets/generated/bag/action-face-frame-1.g4im"),
           slots = {
             {
               center = { x = 48, y = 144 },
@@ -1243,23 +1243,23 @@ local function syntheticBundle(marker)
           },
           visuals = {
             increment = {
-              normal = visualRef("assets/generated/bag/quantity-increment-normal.png"),
-              pressed = visualRef("assets/generated/bag/quantity-increment-pressed.png"),
+              normal = visualRef("assets/generated/bag/quantity-increment-normal.g4im"),
+              pressed = visualRef("assets/generated/bag/quantity-increment-pressed.g4im"),
             },
             decrement = {
-              normal = visualRef("assets/generated/bag/quantity-decrement-normal.png"),
-              pressed = visualRef("assets/generated/bag/quantity-decrement-pressed.png"),
+              normal = visualRef("assets/generated/bag/quantity-decrement-normal.g4im"),
+              pressed = visualRef("assets/generated/bag/quantity-decrement-pressed.g4im"),
             },
           },
           pressTicks = 2,
           confirm = {
-            visual = visualRef("assets/generated/bag/quantity-confirm-frame-1.png"),
+            visual = visualRef("assets/generated/bag/quantity-confirm-frame-1.g4im"),
             center = { x = 136, y = 176 },
             hitRect = { x = 96, y = 168, width = 78, height = 24 },
             labelAt = { x = 117, y = 168 },
           },
           cancel = {
-            visual = visualRef("assets/generated/bag/quantity-cancel-frame-1.png"),
+            visual = visualRef("assets/generated/bag/quantity-cancel-frame-1.g4im"),
             center = { x = 224, y = 176 },
             labelAt = { x = 197, y = 168 },
           },
@@ -1325,21 +1325,21 @@ function T.writer_closure_lists_layered_backgrounds_once_per_shared_layer()
     counts[path] = (counts[path] or 0) + 1
   end
   for _, pocket in ipairs(POCKETS) do
-    local base = "assets/generated/bag/background-browse-base-" .. pocket .. ".png"
+    local base = "assets/generated/bag/background-browse-base-" .. pocket .. ".g4im"
     Assert.equal(counts[base], 1, base .. " is referenced exactly once")
     for row = 0, 2 do
-      local patch = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".png"
+      local patch = "assets/generated/bag/background-browse-row-" .. pocket .. "-" .. row .. ".g4im"
       Assert.equal(counts[patch], 1, patch .. " is referenced exactly once")
     end
     for _, state in ipairs({ "action", "quantity" }) do
-      local overlay = "assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".png"
+      local overlay = "assets/generated/bag/background-" .. state .. "-overlay-" .. pocket .. ".g4im"
       Assert.equal(counts[overlay], 1, overlay .. " is referenced exactly once")
     end
     for count = 1, 4 do
-      local moveBase = "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".png"
+      local moveBase = "assets/generated/bag/background-move-" .. pocket .. "-count-" .. count .. ".g4im"
       Assert.equal(counts[moveBase], 1, moveBase .. " is referenced exactly once")
     end
-    local shared = "assets/generated/bag/background-move-" .. pocket .. "-count-0.png"
+    local shared = "assets/generated/bag/background-move-" .. pocket .. "-count-0.g4im"
     Assert.equal(counts[shared], 3, shared .. " backs the identical move counts 0, 5, and 6")
   end
 end
@@ -1376,7 +1376,7 @@ function T.writer_rejects_a_bundle_missing_a_referenced_asset()
     return BagCacheWriter.stage(artifact, first)
   end))
   local second = syntheticBundle(BagCache.marker("rom", "deps2"))
-  second.assets["assets/generated/bag/tabs-items.png"] = nil
+  second.assets["assets/generated/bag/tabs-items.g4im"] = nil
   local ok, err = pcall(ResidentArtifactFixture.publish, cacheFs, "bag", "global", function(artifact)
     return BagCacheWriter.stage(artifact, second)
   end)

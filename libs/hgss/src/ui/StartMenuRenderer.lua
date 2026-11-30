@@ -9,6 +9,7 @@
 -- resolved placement record. Construction is failure-safe and drawing
 -- restores every graphics state it touches.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
@@ -40,12 +41,12 @@ local StartMenuRenderer = {}
 StartMenuRenderer.__index = StartMenuRenderer
 
 -- opts.cacheFs: version-scoped private cache holding the generated field-UI
--- class (Start Menu PNGs); opts.manifest: the already-validated generated
+-- class (Start Menu G4IM rasters); opts.manifest: the already-validated generated
 -- field-UI manifest the runtime loaded once (FieldRuntime.uiManifest);
 -- opts.text: the shared text collaborator drawing caller-resolved labels;
 -- opts.graphics: injectable LÖVE graphics namespace so tests can record draw
 -- calls; LÖVE itself remains an allowed presentation-layer dependency (the
--- PNG bytes still enter through love.filesystem.newFileData).
+-- Generated raster bytes enter through the shared image adapter).
 
 ---@param opts { cacheFs: CacheFs, manifest: table<string, unknown>, text: unknown, graphics?: unknown, imagePool?: table<string, unknown>, selectionCursor?: table<string, unknown> }
 ---@return StartMenuRenderer
@@ -265,7 +266,7 @@ function StartMenuRenderer:_acquire(cacheFs, manifest, startMenu, chromeAsset)
       Errors.raise(code, what .. " missing at " .. path, { path = path })
     end
     data = assert(data)
-    local image = graphics.newImage(love.filesystem.newFileData(data, path))
+    local image = ImageDerivative.imageFromBytes(data, path, graphics)
     image:setFilter("nearest", "nearest")
     self._images[#self._images + 1] = image
     self._imageByAsset[assetId] = image
@@ -344,7 +345,7 @@ function StartMenuRenderer:_acquire(cacheFs, manifest, startMenu, chromeAsset)
               )
             end
             data = assert(data)
-            local image = graphics.newImage(love.filesystem.newFileData(data, path))
+            local image = ImageDerivative.imageFromBytes(data, path, graphics)
             image:setFilter("nearest", "nearest")
             self._images[#self._images + 1] = image
             self._imageByAsset[path] = image

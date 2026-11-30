@@ -4,6 +4,7 @@
 local Errors = require("libs.errors.src.Errors")
 local MoveIconAssetSchema = require("libs.assets.src.MoveIconAssetSchema")
 local MoveIconCache = require("libs.assets.src.MoveIconCache")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local Validate = require("libs.assets.src.Validate")
 
 local MoveIconCacheWriter = {}
@@ -15,6 +16,15 @@ MoveIconCacheWriter.ERROR = {
 
 function MoveIconCacheWriter.isReady(cacheFs, marker)
   return MoveIconCache.isReady(cacheFs, marker)
+end
+
+local function isRaster(bytes)
+  if type(bytes) ~= "string" then
+    return false
+  end
+  return pcall(RasterImageFormat.read, bytes, function()
+    return ""
+  end)
 end
 
 local function invalid(message, context)
@@ -55,7 +65,7 @@ local function validateBundle(bundle)
     end
   end
   for path, bytes in pairs(bundle.assets) do
-    if not references[path] or type(bytes) ~= "string" or bytes:sub(1, 8) ~= "\137PNG\r\n\26\n" then
+    if not references[path] or not isRaster(bytes) then
       invalid("carries an invalid or unreferenced image", { path = path })
     end
   end

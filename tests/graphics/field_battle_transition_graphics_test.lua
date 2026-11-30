@@ -190,6 +190,20 @@ local function assertPresentedRoute(scope, versionId, cacheFs, case)
   end
   Assert.isTrue(changedFrames >= 2, case.name .. " changes native pixels across source ticks")
   Assert.isNil(runtime.battleCoordinator:activeBattle(), case.name .. " remains before battle intro")
+  -- Run the route to completion before scope teardown: tearing down
+  -- mid-transition leaves live transition voices holding decoded sample
+  -- leases on whatever tick teardown lands on, which makes the teardown
+  -- census timing-dependent. The non-render leg above already settles
+  -- the same way; the frame assertions all ran before this drain.
+  for _ = 1, case.sampleTicks do
+    state:update(1 / 60)
+    local status = state.battleEnvelope:transitionStatus()
+    if status == nil or status.phase ~= "running" then
+      Assert.equal(status and status.phase, "complete", case.name .. " runs its source route to completion")
+      return
+    end
+  end
+  error(case.name .. " did not complete its source route within the sampled ticks", 0)
 end
 
 function T.field_transition_composes_selected_native_frames_before_battle_intro(scope)

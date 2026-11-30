@@ -2,6 +2,7 @@
 -- geometry, and the detail slide through the real renderer and icon provider.
 -- Pixel checks pin relationships, not copyrighted screenshots.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
@@ -86,8 +87,8 @@ end
 
 local function visualPixels(scope, cacheFs, visual)
   local bytes = assert(cacheFs:read(visual.image), "the generated Party visual is present")
-  local fileData = love.filesystem.newFileData(bytes, visual.image)
-  return scope:own(love.image.newImageData(fileData))
+  local imageData = ImageDerivative.imageDataFromBytes(bytes, visual.image)
+  return scope:own(imageData)
 end
 
 local function matchingOpaquePixels(rendered, source, sourceX, sourceY, x0, y0, width, height)

@@ -301,6 +301,7 @@ end
 ---@field private _done boolean
 ---@field private _presentationReady boolean
 ---@field private _preparationError string?
+---@field private _failureHeld boolean? whether a preparation failure already survived one result poll
 ---@field private _musicStarted boolean
 local NpcTradeState = {}
 NpcTradeState.__index = NpcTradeState
@@ -345,6 +346,7 @@ function NpcTradeState.new(opts)
     _done = false,
     _presentationReady = false,
     _preparationError = nil,
+    _failureHeld = false,
     _musicStarted = false,
   }, NpcTradeState)
   state:_enterScene(1)
@@ -489,9 +491,16 @@ function NpcTradeState:snapshot()
   })
 end
 
----@return PokemonCareTradeResult
+---@return PokemonCareTradeResult?
 function NpcTradeState:result()
   assert(self._done, "the trade sequence answers after it finished")
+  if self._preparationError ~= nil and not self._failureHeld then
+    -- A failed presentation reports its cause for one observable poll before
+    -- the demand retires: the exchange is already committed, so the held poll
+    -- changes no receipt, only the error's visibility to per-tick observers.
+    self._failureHeld = true
+    return nil
+  end
   return PokemonCareInterface.assertTradeResult({ kind = PokemonCareInterface.KINDS.trade, done = true })
 end
 

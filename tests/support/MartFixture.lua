@@ -11,7 +11,7 @@ local function rect(x, y, width, height)
 end
 
 local function visual(key)
-  return { image = "assets/generated/mart/" .. key .. ".png", width = 8, height = 8, offsetX = 0, offsetY = 0 }
+  return { image = "assets/generated/mart/" .. key .. ".g4im", width = 8, height = 8, offsetX = 0, offsetY = 0 }
 end
 
 local function textBox(x, y, width, height, textX, textY, alignment)

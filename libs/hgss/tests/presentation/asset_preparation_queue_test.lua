@@ -6,6 +6,9 @@
 -- in the graphics layer.
 
 local Assert = require("tests.support.Assert")
+local Zip32 = require("libs.codec.src.Zip32")
+local BinaryView = require("libs.codec.src.BinaryView")
+local nativeLove = assert(rawget(_G, "love"), "queue fixtures need native Data")
 
 local T = {}
 
@@ -46,13 +49,13 @@ local function fakeCacheFs()
           path = relativePath,
           sourceId = "base:test-generation",
           contentId = "test-generation\0" .. relativePath,
-          size = 0,
-          data = {
-            path = relativePath,
-            getString = function()
-              return "resident:" .. relativePath
-            end,
-          },
+          size = #("resident:" .. relativePath),
+          method = 0,
+          body = assert(nativeLove.data.newByteData("resident:" .. relativePath)),
+          unsignedCrc32 = Zip32.crc32(BinaryView.fromString("resident:" .. relativePath)),
+          compressedSha256 = (nativeLove.data.hash("sha256", "resident:" .. relativePath):gsub(".", function(char)
+            return string.format("%02x", string.byte(char))
+          end)),
         }
         references[relativePath] = reference
       end
@@ -890,7 +893,7 @@ function T.dispatched_requests_carry_the_resolved_resident_payload()
     Assert.notNil(record, "the request must reach the worker input channel")
     assert(record, "the pushed request record must be available")
     local reference = assert(cacheFs:resolveAsset("geometry/a.g4mesh"), "the queue resolves the resident reference")
-    Assert.isTrue(record.data == reference.data, "the worker receives the resolved resident bytes themselves")
+    Assert.isTrue(record.data == reference.body, "the worker receives the resolved resident bytes themselves")
     Assert.equal(record.path, "geometry/a.g4mesh", "the logical path still names the job for diagnostics")
     Assert.isNil(record.logicalPath, "the job carries one logical path, not a second bank-memo identity")
     Assert.isNil(record.versionId, "the worker builds no second versioned cache")
@@ -1104,7 +1107,7 @@ function T.coalesced_requests_transfer_independent_leases_over_one_charge()
 
     local reference = assert(cacheFs:resolveAsset("geometry/shared.g4mesh"))
     Assert.equal(
-      reference.data:getString(),
+      reference.body:getString(),
       "resident:geometry/shared.g4mesh",
       "the borrowed base bytes stay untouched and out of the charge"
     )
@@ -1228,7 +1231,7 @@ function T.a_disk_backed_request_dispatches_its_source_read_before_any_decode()
   local host = fakeThreadHost()
   withLove(host.love, function()
     local queue = newQueue(diskCacheFs())
-    local path = "assets/generated/field/30/package.png"
+    local path = "assets/generated/field/30/package.g4im"
     local token = queue:request("image-derivative", path, "demand")
     local dispatched = pushesFor(host, token)
     Assert.equal(#dispatched, 1, "one physical dispatch happens for the pending selected source")
@@ -1247,7 +1250,7 @@ function T.consumers_of_one_disk_source_share_a_single_physical_read()
   local host = fakeThreadHost()
   withLove(host.love, function()
     local queue = newQueue(diskCacheFs())
-    local path = "assets/generated/field/30/shared-package.png"
+    local path = "assets/generated/field/30/shared-package.g4im"
     local primary = queue:request("image-derivative", path, "demand")
     local follower = queue:request("image-derivative", path, "demand")
     local sourcePushes = 0
@@ -1322,7 +1325,7 @@ function T.a_compact_acquisition_joins_the_pending_selected_source()
   withLove(host.love, function()
     local cacheFs = diskCacheFs()
     local queue = newQueue(cacheFs)
-    local path = "assets/generated/field/30/pending-compact.png"
+    local path = "assets/generated/field/30/pending-compact.g4im"
     local decode = queue:request("image-derivative", path, "demand")
     local requestIndex = requestChannelIndexFor(host, decode)
     local response = sourceResponse(decode, path, string.rep("s", 24))
@@ -1349,7 +1352,7 @@ function T.cancelling_a_dispatched_source_owner_keeps_the_read_for_its_successor
   withLove(host.love, function()
     local cacheFs = diskCacheFs()
     local queue = newQueue(cacheFs)
-    local path = "assets/generated/field/30/forwarded-source.png"
+    local path = "assets/generated/field/30/forwarded-source.g4im"
     local owner = queue:request("image-derivative", path, "demand")
     local requestIndex = requestChannelIndexFor(host, owner)
     local waiter = queue:request("source", path, "demand")
@@ -1390,7 +1393,7 @@ function T.release_keeps_dispatched_source_lease_until_worker_join()
   })
   withLove(host.love, function()
     local queue = AssetPreparationQueue.new(diskCacheFs(), { decoded = decoded, thread = host.love.thread })
-    local path = "assets/generated/field/30/leased-package.png"
+    local path = "assets/generated/field/30/leased-package.g4im"
     local token = queue:request("image-derivative", path, "demand")
     local sourceRequest = requestChannelIndexFor(host, token)
     responseChannelFor(host, sourceRequest):push(sourceResponse(token, path, string.rep("p", 24)))
@@ -1849,14 +1852,14 @@ function T.worker_death_keeps_a_healthy_decode_input_pinned_until_release()
       thread = host.love.thread,
       workerSlots = 2,
     })
-    local pathA = "assets/generated/field/30/pinned-a.png"
+    local pathA = "assets/generated/field/30/pinned-a.g4im"
     local tokenA = queue:request("image-derivative", pathA, "demand")
     responseChannelFor(host, requestChannelIndexFor(host, tokenA)):push(
       sourceResponse(tokenA, pathA, string.rep("a", 24))
     )
     Assert.equal(queue:poll(tokenA), "pending", "the first source reply dispatches its decode")
 
-    local pathB = "assets/generated/field/30/pinned-b.png"
+    local pathB = "assets/generated/field/30/pinned-b.g4im"
     local tokenB = queue:request("image-derivative", pathB, "demand")
     local sourceB = requestChannelIndexFor(host, tokenB)
     Assert.notNil(sourceB, "the second source read takes the second slot")
@@ -1911,7 +1914,7 @@ function T.staged_coverage_borrows_selected_sources_without_blocking()
     Assert.equal(queue:poll(baseToken), "ready", "base bytes borrow without a worker round trip")
     Assert.equal(sourcePushCount(baseHost), 0, "base bytes borrow with no worker traffic")
     local baseLease = queue:takeSource(baseToken)
-    Assert.isTrue(baseLease.value == baseReference.data, "the base lease carries the resolved bytes directly")
+    Assert.isTrue(baseLease.value == baseReference.body, "the base lease carries the resolved bytes directly")
     baseLease:release()
     Assert.isNil(baseLease.value, "a returned base lease clears its reference")
     baseLease:release()

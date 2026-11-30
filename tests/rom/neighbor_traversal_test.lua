@@ -94,7 +94,15 @@ function T.new_bark_crosses_into_route_29_and_rejects_route_27_water(romFs, vers
   local world = assert(cacheFs:loadLua(MapAssetCache.worldPath()))
   local loader = FieldMapLoader.new(cacheFs, world, {
     acquireSource = function(reference)
-      return { value = reference.data, release = function() end }
+      local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+      return {
+        value = data,
+        release = function()
+          if reference.method == 8 then
+            data:release()
+          end
+        end,
+      }
     end,
   })
   local logical = loader:load(60)

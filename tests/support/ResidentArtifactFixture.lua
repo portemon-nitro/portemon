@@ -6,7 +6,6 @@
 -- entry comes from the artifact the production code sealed.
 
 local ArtifactState = require("romdump.src.build.ArtifactState")
-local PngEncoder = require("romdump.src.digest.PngEncoder")
 local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 
 local ResidentArtifactFixture = {}
@@ -51,7 +50,14 @@ end
 ---@param sealed PreparedArtifact.Sealed
 function ResidentArtifactFixture.mirror(cacheFs, sealed)
   for _, entry in ipairs(sealed.entries) do
-    cacheFs:write(entry.path, entry.data)
+    local data = entry.data
+    if data == nil then
+      data = require("libs.storage.src.ResidentCache").readBlob(entry)
+    end
+    cacheFs:write(entry.path, data)
+    if entry.data == nil and entry.method == 8 then
+      data:release()
+    end
   end
 end
 
@@ -67,7 +73,6 @@ end
 function ResidentArtifactFixture.seal(cacheFs, kind, key, stage, generationId)
   local artifact = ResidentArtifactFixture.new(cacheFs, kind, key, generationId)
   local marker = stage(artifact)
-  ResidentArtifactFixture.encodeDeferredImages(artifact)
   return marker, artifact:finishSuccess({ marker = marker })
 end
 
@@ -85,7 +90,6 @@ end
 function ResidentArtifactFixture.publish(cacheFs, kind, key, stage, generationId)
   local artifact = ResidentArtifactFixture.new(cacheFs, kind, key, generationId)
   local marker = stage(artifact)
-  ResidentArtifactFixture.encodeDeferredImages(artifact)
   local sealed = artifact:finishSuccess({ marker = marker })
   ResidentArtifactFixture.materialize(artifact, cacheFs)
   return marker, sealed
@@ -102,15 +106,6 @@ function ResidentArtifactFixture.commitFact(facts, sealed, dependencyKeys)
   local record = ArtifactState.prepareFact(sealed, dependencyKeys or {}, facts)
   ArtifactState.commitFact(facts, record)
   return record
-end
-
--- The production worker's deferred PNG continuation, run inline: every
--- pending RGBA row becomes one PNG written into the artifact's private output.
----@param artifact PreparedArtifact
-function ResidentArtifactFixture.encodeDeferredImages(artifact)
-  for _, image in ipairs(artifact:pendingImages()) do
-    artifact:write(image.relativePath, PngEncoder.encode(image.width, image.height, image.rgba:getString()))
-  end
 end
 
 return ResidentArtifactFixture

@@ -27,7 +27,7 @@ local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local InactiveMonNaming = require("tests.support.InactiveMonNaming")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local MonCache = require("libs.assets.src.MonCache")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local PokedexDexFixture = require("libs.hgss.tests.mons.pokedex_dex_fixture")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
@@ -37,7 +37,7 @@ local T = {}
 
 local TICK = 1 / 60
 local SCENE_KEY = "general/grass/day"
-local MENU_IMAGE = "assets/generated/battle/menu-command-1.png"
+local MENU_IMAGE = "assets/generated/battle/menu-command-1.g4im"
 local SELECT_SYMBOL = "SEQ_SE_DP_SELECT"
 local LEAD_SPECIES = "EEVEE"
 local FOE_SPECIES = "CHIKORITA"
@@ -176,7 +176,7 @@ local function solidPng(width, height)
   for _ = 1, width * height do
     pixels[#pixels + 1] = string.char(255, 255, 255, 255)
   end
-  return PngWriter.encode(width, height, table.concat(pixels))
+  return RasterEncoder.encode(width, height, table.concat(pixels))
 end
 
 -- The staged battle manifest the envelope loads: one scene, the shared

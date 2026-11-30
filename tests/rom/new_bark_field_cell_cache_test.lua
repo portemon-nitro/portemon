@@ -175,7 +175,15 @@ function T.committed_coverage_includes_everywhere_neighbors(romFs, versionId)
     anchorX = r.matrixX,
     anchorZ = r.matrixZ,
     acquireSource = function(reference)
-      return { value = reference.data, release = function() end }
+      local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+      return {
+        value = data,
+        release = function()
+          if reference.method == 8 then
+            data:release()
+          end
+        end,
+      }
     end,
   })
   local ok, err = pcall(function()

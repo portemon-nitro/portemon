@@ -189,10 +189,10 @@ local function checkAssetPath(path, label)
       )
     end
   end
-  if path:sub(-4) ~= ".png" then
+  if path:sub(-5) ~= ".g4im" then
     return fail(
       PokedexAssetSchema.ERROR.SHAPE_INVALID,
-      label .. " must reference a generated PNG image",
+      label .. " must reference a generated raster image",
       { label = label }
     )
   end

@@ -3,9 +3,9 @@
 -- visuals, messages/font): changing the font compiler must not disturb the raw
 -- ROM dump, compiled maps, or message banks. A font is ready only when the
 -- completion marker matches exactly and the definition, the glyph atlas, the
--- semantic glyph mask atlas, and the focus-indicator PNG are present. Paths
--- are cache-relative; all IO goes
--- through a CacheFs (PNG binaries live under the derived assets root).
+-- semantic glyph mask atlas, and the focus-indicator G4IM raster are present.
+-- Paths are cache-relative; all IO goes
+-- through a CacheFs (canonical raster binaries live under the derived assets root).
 
 local FieldFontCache = {}
 
@@ -53,7 +53,7 @@ function FieldFontCache.defPath(fontId)
   return string.format("%s/font-%d.lua", DATA_DIR, fontId)
 end
 function FieldFontCache.atlasPath(fontId)
-  return string.format("%s/font-%d.png", ASSET_DIR, fontId)
+  return string.format("%s/font-%d.g4im", ASSET_DIR, fontId)
 end
 
 -- The semantic glyph mask atlas: the same base-band glyph-layout geometry as
@@ -62,11 +62,11 @@ end
 -- so a palette-driven draw path can recolor glyphs against any runtime
 -- palette.
 function FieldFontCache.maskAtlasPath(fontId)
-  return string.format("%s/font-%d-mask.png", ASSET_DIR, fontId)
+  return string.format("%s/font-%d-mask.g4im", ASSET_DIR, fontId)
 end
 
 function FieldFontCache.focusIndicatorsPath(fontId)
-  return string.format("%s/font-%d-focus-indicators.png", ASSET_DIR, fontId)
+  return string.format("%s/font-%d-focus-indicators.g4im", ASSET_DIR, fontId)
 end
 function FieldFontCache.provenancePath()
   return DATA_DIR .. "/provenance.lua"

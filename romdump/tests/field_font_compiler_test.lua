@@ -142,7 +142,7 @@ function T.writer_failure_invalidates_the_class()
   local backend = FakeCache.new()
   local originalWrite = backend.write
   backend.write = function(self, path, data)
-    if path:find("font-4.png", 1, true) then
+    if path:find("font-4.g4im", 1, true) then
       error("injected")
     end
     return originalWrite(self, path, data)
@@ -166,7 +166,7 @@ function T.failed_rebuild_preserves_the_previous_font()
   end)
   local originalWrite = backend.write
   backend.write = function(self, path, data)
-    if path:find("font-4.png", 1, true) then
+    if path:find("font-4.g4im", 1, true) then
       error("injected")
     end
     return originalWrite(self, path, data)
@@ -214,7 +214,7 @@ function T.font_def_exposes_four_24x32_focus_frames_and_member6_dependencies()
   local bundle = assert(FieldFontCompiler.compile(romFs, sha1, hashLua)) --[[@as table]]
   local focus = bundle.fonts[0].font.focusIndicators
   Assert.notNil(focus, "the font definition must expose the focus indicator asset")
-  Assert.equal(focus.imagePath, "assets/generated/field/font/font-0-focus-indicators.png")
+  Assert.equal(focus.imagePath, "assets/generated/field/font/font-0-focus-indicators.g4im")
   Assert.equal(focus.count, 4)
   Assert.equal(focus.width, 24)
   Assert.equal(focus.height, 32)
@@ -229,7 +229,7 @@ function T.font_def_exposes_four_24x32_focus_frames_and_member6_dependencies()
       Assert.isTrue(rect.x >= 0 and rect.y >= 0, "focus mask rects are non-negative")
       Assert.isTrue(
         rect.x + rect.width <= focusW and rect.y + rect.height <= focusH,
-        "focus mask " .. layer.paletteSlot .. " must lie inside the focus PNG"
+        "focus mask " .. layer.paletteSlot .. " must lie inside the focus raster"
       )
     end
   end
@@ -377,9 +377,8 @@ function T.changing_only_member6_bytes_changes_the_font_marker()
   Assert.isTrue(first.marker ~= second.marker, "member 6 bytes must participate in the font dependency marker")
 end
 
--- A cache that is missing the focus-indicator PNG must not be ready, so a
--- stale pre-change font cache cannot pass readiness after the contract bump.
-function T.cache_missing_the_focus_indicator_png_is_not_ready()
+-- A cache missing the focus-indicator raster is not ready.
+function T.cache_missing_the_focus_indicator_raster_is_not_ready()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldFontCompiler.compile(romFs, sha1, hashLua)) --[[@as table]]
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
@@ -387,7 +386,7 @@ function T.cache_missing_the_focus_indicator_png_is_not_ready()
     return FieldFontCacheWriter.stage(artifact, bundle)
   end)
   cache:remove(FieldFontCache.focusIndicatorsPath(0))
-  Assert.isFalse(FieldFontCache.isReady(cache, bundle.marker), "a cache without the focus PNG must not be ready")
+  Assert.isFalse(FieldFontCache.isReady(cache, bundle.marker), "a cache without the focus raster must not be ready")
 end
 
 function T.cache_missing_font_one_is_not_ready()
@@ -461,9 +460,9 @@ function T.mask_atlas_encodes_the_categorical_glyph_class_exactly()
   )
 end
 
--- A cache that is missing the semantic glyph mask atlas PNG must not be
--- ready: readiness fails just like a missing focus-indicator PNG.
-function T.cache_missing_the_mask_atlas_png_is_not_ready()
+-- A cache missing the semantic glyph mask atlas raster is not ready, just
+-- like a missing focus-indicator raster.
+function T.cache_missing_the_mask_atlas_raster_is_not_ready()
   local romFs, sha1, hashLua = fixture()
   local bundle = assert(FieldFontCompiler.compile(romFs, sha1, hashLua)) --[[@as table]]
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
@@ -471,7 +470,7 @@ function T.cache_missing_the_mask_atlas_png_is_not_ready()
     return FieldFontCacheWriter.stage(artifact, bundle)
   end)
   cache:remove(FieldFontCache.maskAtlasPath(0))
-  Assert.isFalse(FieldFontCache.isReady(cache, bundle.marker), "a cache without the mask atlas PNG must not be ready")
+  Assert.isFalse(FieldFontCache.isReady(cache, bundle.marker), "a cache without the mask atlas raster must not be ready")
 end
 
 return { tests = T }

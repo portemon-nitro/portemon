@@ -671,7 +671,7 @@ local function validHoOhAppearanceDefinition(definition, _)
         if
           type(frame) ~= "table"
           or type(frame.path) ~= "string"
-          or not frame.path:match("^assets/generated/field/effects/textures/[%da-f]+%.png$")
+          or not frame.path:match("^assets/generated/field/effects/textures/[%da-f]+%.g4im$")
           or frame.width ~= 256
           or frame.height ~= 256
         then
@@ -781,7 +781,7 @@ local function validOverlayDefinition(definition, _)
   end
   if
     type(overlay.texture) ~= "string"
-    or overlay.texture:match("^assets/generated/field/effects/textures/([0-9a-f]+)%.png$") == nil
+    or overlay.texture:match("^assets/generated/field/effects/textures/([0-9a-f]+)%.g4im$") == nil
   then
     return false
   end
@@ -871,7 +871,7 @@ local function validLanceDepartureDefinition(definition, kind)
   if #definition.clipIds == 0 or type(definition.trainerSequences) ~= "table" or type(definition.flyer) ~= "table" then
     return false
   end
-  local texturePath = "^assets/generated/field/effects/textures/([0-9a-f]+)%.png$"
+  local texturePath = "^assets/generated/field/effects/textures/([0-9a-f]+)%.g4im$"
   local function validFrame(image)
     return type(image) == "table"
       and type(image.path) == "string"
@@ -953,7 +953,7 @@ local function validArceusCinematicDefinition(definition, kind)
       return false
     end
   end
-  local texturePath = "^assets/generated/field/effects/textures/([0-9a-f]+)%.png$"
+  local texturePath = "^assets/generated/field/effects/textures/([0-9a-f]+)%.g4im$"
   for fileId, layer in pairs(definition.layers) do
     if not finiteNumber(fileId) or type(layer) ~= "table" or type(layer.path) ~= "string" then
       return false
@@ -1139,10 +1139,10 @@ end
 function FieldEffectAssetCache.texturePath(sha1)
   return ASSET_DIR .. "/textures/" .. sha1 .. ".g4tx"
 end
--- Retained 2D effect images (rasterized cinematic layers) keep the readable
--- PNG contract beside the 3D texture banks.
+-- Retained 2D effect images (rasterized cinematic layers) keep the canonical
+-- G4IM contract beside the 3D texture banks.
 function FieldEffectAssetCache.imagePath(sha1)
-  return ASSET_DIR .. "/textures/" .. sha1 .. ".png"
+  return ASSET_DIR .. "/textures/" .. sha1 .. ".g4im"
 end
 
 -- Repoint one compiled model descriptor's content-addressed assets at this

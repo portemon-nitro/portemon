@@ -87,7 +87,7 @@ local suite = RomSuite.fromFacts({
     Assert.equal(record.width % 8, 0, "the overlay keeps whole source tiles in x")
     Assert.equal(record.height % 8, 0, "the overlay keeps whole source tiles in y")
     local sha1 = assert(
-      record.texture:match("^assets/generated/field/effects/textures/([0-9a-f]+)%.png$"),
+      record.texture:match("^assets/generated/field/effects/textures/([0-9a-f]+)%.g4im$"),
       "the overlay texture publishes under the effect root"
     )
     Assert.notNil(textures[sha1], "the overlay texture bytes are compiled")

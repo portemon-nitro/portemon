@@ -61,167 +61,13 @@ end
 
 -- ---- native model banks -------------------------------------------------
 --
--- A G4GX bank keeps the display-list command bytes, so the runtime replays
--- them. These fixtures pin the work a bank operation performs: one replay per
--- distinct decode context and one terrain repair for the whole bank, whatever
--- number of draws a scene later selects.
+-- A G4GX bank persists ordered upload-ready draw packets. These fixtures pin
+-- the runtime's framing/copy work: every selected draw keeps its exact vertex
+-- and index bytes, and preparation never replays source commands or repairs
+-- terrain a second time.
 
 local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
 local GxDisplayList = require("libs.nds.src.gx.GxDisplayList")
-local TerrainBoundaryConformer = require("libs.hgss.src.presentation.TerrainBoundaryConformer")
-
-local function gxU32(value)
-  return string.char(
-    value % 256,
-    math.floor(value / 256) % 256,
-    math.floor(value / 65536) % 256,
-    math.floor(value / 16777216) % 256
-  )
-end
-
-local function gxVertex(gx, x, y, z)
-  return gxU32(gx.fixed(x) + gx.fixed(y) * 0x10000) .. gxU32(gx.fixed(z))
-end
-
-local GX_FIXED = {
-  fixed = function(value)
-    return math.floor(value * 4096) % 0x10000
-  end,
-}
-
--- BEGIN_VTXS(quads), one normal plus one VTX_16 per corner, END_VTXS, packed
--- into the geometry FIFO's four-opcode groups.
-local function packGxCommands(ops, params)
-  local out = {}
-  for group = 0, #ops / 4 - 1 do
-    local opcodeBytes = {}
-    for slot = 1, 4 do
-      opcodeBytes[slot] = string.char(ops[group * 4 + slot])
-    end
-    out[#out + 1] = table.concat(opcodeBytes)
-    for slot = 1, 4 do
-      out[#out + 1] = params[group * 4 + slot]
-    end
-  end
-  return table.concat(out)
-end
-
-local function gxQuad(vertices)
-  local ops, params = { 0x40 }, { gxU32(1) }
-  for _, vertex in ipairs(vertices) do
-    ops[#ops + 1], params[#params + 1] = 0x21, gxU32(0x00000FFF)
-    ops[#ops + 1], params[#params + 1] = 0x22, gxU32(0)
-    ops[#ops + 1], params[#params + 1] = 0x23, gxVertex(GX_FIXED, vertex[1], vertex[2], vertex[3])
-  end
-  ops[#ops + 1], params[#params + 1] = 0x41, ""
-  while #ops % 4 ~= 0 do
-    ops[#ops + 1], params[#params + 1] = 0x00, ""
-  end
-  return packGxCommands(ops, params)
-end
-
--- BEGIN_VTXS(quads), one VTX_16 per corner and nothing else: a shape that
--- issues neither COLOR nor NORMAL, so every vertex attribute comes from the
--- geometry-engine state its bank draw seeds.
-local function gxUncoloredQuad(vertices)
-  local ops, params = { 0x40 }, { gxU32(1) }
-  for _, vertex in ipairs(vertices) do
-    ops[#ops + 1], params[#params + 1] = 0x23, gxVertex(GX_FIXED, vertex[1], vertex[2], vertex[3])
-  end
-  ops[#ops + 1], params[#params + 1] = 0x41, ""
-  while #ops % 4 ~= 0 do
-    ops[#ops + 1], params[#params + 1] = 0x00, ""
-  end
-  return packGxCommands(ops, params)
-end
-
--- One quad display list prefixed by raw matrix commands: a shape that re-homes
--- its own transform, exactly like the DS applies it at the next vertex
--- submission, so the vertices land in normalized model units whatever matrix
--- the bank draw seeded.
----@param matrixCommands { [1]: integer, [2]: string }[] opcode plus its param words ('' for none)
----@param vertices number[][] four { x, y, z } corners in normalized model units
----@return string
-local function gxQuadAfter(matrixCommands, vertices)
-  local ops, params = {}, {}
-  for _, command in ipairs(matrixCommands) do
-    ops[#ops + 1], params[#params + 1] = command[1], command[2]
-  end
-  ops[#ops + 1], params[#params + 1] = 0x40, gxU32(1)
-  for _, vertex in ipairs(vertices) do
-    ops[#ops + 1], params[#params + 1] = 0x23, gxVertex(GX_FIXED, vertex[1], vertex[2], vertex[3])
-  end
-  ops[#ops + 1], params[#params + 1] = 0x41, ""
-  while #ops % 4 ~= 0 do
-    ops[#ops + 1], params[#params + 1] = 0x00, ""
-  end
-  return packGxCommands(ops, params)
-end
-
--- One terrain bank: two eligible draws sharing the boundary x=0 (the coarse
--- side's z span is broken at z=2 by the fine neighbour) plus a third eligible
--- draw and one ineligible draw that must not take part in the repair.
-local function terrainBank()
-  return NativeGxFormat.encode({
-    draws = {
-      {
-        commands = gxQuad({ { -4, 1, 0 }, { 0, 1, 0 }, { 0, 1, 4 }, { -4, 1, 4 } }),
-        nodeIndex = 0,
-        materialIndex = 0,
-        shapeIndex = 0,
-        transformMode = "static",
-        terrainBoundaryEligible = true,
-      },
-      {
-        commands = gxQuad({ { 0, 1, 0 }, { 4, 1, 0 }, { 4, 1, 2 }, { 0, 1, 2 } })
-          .. gxQuad({ { 0, 1, 2 }, { 4, 1, 2 }, { 4, 1, 4 }, { 0, 1, 4 } }),
-        nodeIndex = 0,
-        materialIndex = 1,
-        shapeIndex = 0,
-        transformMode = "static",
-        terrainBoundaryEligible = true,
-      },
-      {
-        commands = gxQuad({ { -8, 1, 0 }, { -4, 1, 0 }, { -4, 1, 4 }, { -8, 1, 4 } }),
-        nodeIndex = 0,
-        materialIndex = 2,
-        shapeIndex = 0,
-        transformMode = "static",
-        terrainBoundaryEligible = true,
-      },
-      {
-        commands = gxQuad({ { 8, 2, 0 }, { 12, 2, 0 }, { 12, 2, 4 }, { 8, 2, 4 } }),
-        nodeIndex = 0,
-        materialIndex = 3,
-        shapeIndex = 0,
-        transformMode = "static",
-      },
-    },
-  })
-end
-
--- Runs `fn` with the GX replay and the terrain repair counted, so a bank
--- operation's work multiplicity is observable without asserting internals.
-local function countingBankWork(fn)
-  local decode = GxDisplayList.decode
-  local conform = TerrainBoundaryConformer.conform
-  local counts = { replay = 0, conform = 0 }
-  GxDisplayList.decode = function(...)
-    counts.replay = counts.replay + 1
-    return decode(...)
-  end
-  TerrainBoundaryConformer.conform = function(...)
-    counts.conform = counts.conform + 1
-    return conform(...)
-  end
-  local ok, result = pcall(fn)
-  GxDisplayList.decode = decode
-  TerrainBoundaryConformer.conform = conform
-  if not ok then
-    error(result, 0)
-  end
-  return result, counts
-end
 
 return {
   tests = {
@@ -484,334 +330,199 @@ return {
       end)
     end,
 
-    ["a native bank replays each draw once and repairs its terrain group once"] = function()
-      local bytes = terrainBank()
-      local prepared, prepareWork = countingBankWork(function()
-        return SceneMesh.prepareNativeBank(bytes, "scene-mesh-bank")
-      end)
-      Assert.equal(#prepared.draws, 4, "every draw of the bank comes back as one upload packet")
-      Assert.equal(prepareWork.replay, 4, "each distinct draw context is replayed exactly once")
-      Assert.equal(prepareWork.conform, 1, "the whole eligible group is repaired in one pass")
-      Assert.equal(prepared.draws[1].vertexCount, 5, "the coarse draw adopts the neighbour's breakpoint")
-      Assert.equal(prepared.draws[1].indexCount, 9, "the repaired draw expresses the shared breakpoint once")
-      Assert.equal(prepared.draws[2].indexCount, 12, "the already-segmented neighbour keeps its four triangles")
-      Assert.equal(prepared.draws[4].indexCount, 6, "the ineligible draw is decoded without sibling repair")
-      Assert.isNil(prepared.draws[1].mesh, "preparation never realizes a GPU object")
-
-      local decoded, decodeWork = countingBankWork(function()
-        return SceneMesh.decodeNativeBank(bytes, "scene-mesh-bank")
-      end)
-      Assert.equal(decodeWork.replay, 4, "the reference path performs the same single replay per draw")
-      Assert.equal(decodeWork.conform, 1, "the reference path repairs the group once")
-      Assert.equal(decoded.draws[1].vertexCount, 5, "both paths report the same repaired topology")
-      Assert.equal(decoded.draws[1].indexCount, prepared.draws[1].indexCount)
-      Assert.equal(decoded.draws[2].indexCount, prepared.draws[2].indexCount)
-    end,
-
-    ["a native bank replays one shared command stream for every pose segment"] = function()
-      -- One shape whose display list restores matrix slot 2 halfway through:
-      -- the transform-preserving replay splits it into two segments, and each
-      -- segment draw selects one of them without replaying the shape.
-      local commands = gxQuad({ { 0, 1, 0 }, { 4, 1, 0 }, { 4, 1, 1 }, { 0, 1, 1 } })
-        .. string.char(0x14, 0, 0, 0)
-        .. gxU32(2)
-        .. gxQuad({ { 0, 2, 0 }, { 4, 2, 0 }, { 4, 2, 1 }, { 0, 2, 1 } })
-      local bytes = NativeGxFormat.encode({
-        draws = {
-          {
-            commands = commands,
-            nodeIndex = 0,
-            materialIndex = 0,
-            shapeIndex = 0,
-            transformMode = "static",
-            segmentIndex = 0,
-            positionScale = 1,
-          },
-          {
-            commands = commands,
-            nodeIndex = 0,
-            materialIndex = 0,
-            shapeIndex = 0,
-            transformMode = "static",
-            segmentIndex = 1,
-            positionScale = 1,
-          },
-        },
-      })
-      local prepared, work = countingBankWork(function()
-        return SceneMesh.prepareNativeBank(bytes, "scene-mesh-segments")
-      end)
-      Assert.equal(work.replay, 1, "both pose segments of one shape come from a single replay")
-      Assert.equal(#prepared.draws, 2, "each segment draw still gets its own upload packet")
-      Assert.equal(prepared.draws[1].indexCount, 6, "the first segment carries its own quad")
-      Assert.equal(prepared.draws[2].indexCount, 6, "the second segment carries its own quad")
-    end,
-
-    ["a native bank rejects a draw that names a pose segment its shape lacks"] = function()
-      local bytes = NativeGxFormat.encode({
-        draws = {
-          {
-            commands = gxQuad({ { 0, 1, 0 }, { 4, 1, 0 }, { 4, 1, 1 }, { 0, 1, 1 } }),
-            nodeIndex = 0,
-            materialIndex = 0,
-            shapeIndex = 0,
-            transformMode = "static",
-            segmentIndex = 3,
-          },
-        },
-      })
-      throwsCode("SCENE_MESH_NATIVE_SEGMENT_MISSING", function()
-        SceneMesh.prepareNativeBank(bytes, "scene-mesh-segments")
-      end)
-    end,
-
-    ["a native bank replay applies each draw's seeded state and baked matrix"] = function()
-      -- Both shapes issue neither COLOR nor NORMAL, so the seeded color and
-      -- normal are the only source of those vertex attributes; the billboard
-      -- draw's pose-independent matrix scales its replayed positions.
-      local doubleScale = { 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1 }
-      local bytes = NativeGxFormat.encode({
-        draws = {
-          {
-            commands = gxUncoloredQuad({ { 0, 1, 0 }, { 4, 1, 0 }, { 4, 1, 1 }, { 0, 1, 1 } }),
-            nodeIndex = 0,
-            materialIndex = 0,
-            shapeIndex = 0,
-            transformMode = "static",
-            positionScale = 1,
-            seedColorSource = 1,
-            seedColor = { 12, 34, 56 },
-            seedNormal = { 0, 0, 1 },
-          },
-          {
-            commands = gxUncoloredQuad({ { 0, 3, 0 }, { 4, 3, 0 }, { 4, 3, 1 }, { 0, 3, 1 } }),
-            nodeIndex = 1,
-            materialIndex = 1,
-            shapeIndex = 0,
-            transformMode = "billboard",
-            segmentIndex = 0,
-            positionScale = 1,
-            seedColorSource = 2,
-            seedColor = { 255, 255, 255 },
-            matrix = doubleScale,
-          },
-        },
-      })
-      local decoded = SceneMesh.decodeNativeBank(bytes, "scene-mesh-replay-state")
-
-      local seeded = decoded.draws[1].vertices[1]
-      Assert.equal(seeded[9], 12 / 255, "the inherited vertex color reaches the packed vertex")
-      Assert.equal(seeded[10], 34 / 255, "the inherited vertex color reaches the packed vertex")
-      Assert.equal(seeded[11], 56 / 255, "the inherited vertex color reaches the packed vertex")
-      Assert.equal(seeded[13], 1, "the inherited color source reaches the packed vertex")
-      Assert.near(seeded[6], 0, 1e-6, "the inherited normal drives the vertex direction")
-      Assert.near(seeded[8], 1, 1e-6, "the inherited normal drives the vertex direction")
-
-      local baked = decoded.draws[2].vertices[2]
-      Assert.near(baked[1], 8, 1e-6, "the draw's baked matrix scales the replayed position")
-      Assert.near(baked[2], 6, 1e-6, "the draw's baked matrix scales the replayed position")
-      Assert.equal(baked[13], 2, "each draw keeps its own inherited color source")
-    end,
-
-    ["transform-preserving draws that share commands keep their own inherited state"] = function()
-      local commands = gxUncoloredQuad({ { 0, 1, 0 }, { 4, 1, 0 }, { 4, 1, 1 }, { 0, 1, 1 } })
-      local bytes = NativeGxFormat.encode({
-        draws = {
-          {
-            commands = commands,
-            nodeIndex = 0,
-            materialIndex = 0,
-            shapeIndex = 0,
-            transformMode = "static",
-            segmentIndex = 0,
-            positionScale = 1,
-            seedColorSource = 1,
-            seedColor = { 10, 0, 0 },
-          },
-          {
-            commands = commands,
-            nodeIndex = 0,
-            materialIndex = 1,
-            shapeIndex = 0,
-            transformMode = "static",
-            segmentIndex = 0,
-            positionScale = 1,
-            seedColorSource = 1,
-            seedColor = { 0, 20, 0 },
-          },
-        },
-      })
-      local prepared, work = countingBankWork(function()
-        return SceneMesh.prepareNativeBank(bytes, "scene-mesh-shared-state")
-      end)
-      Assert.equal(work.replay, 2, "draws that inherit different state keep their own replay")
-      local first = SceneMesh.decodeNativeBank(bytes, "scene-mesh-shared-state").draws
-      Assert.equal(first[1].vertices[1][9], 10 / 255, "the first draw keeps its own seeded color")
-      Assert.equal(first[2].vertices[1][9], 0, "the second draw does not reuse the first draw's state")
-      Assert.equal(first[2].vertices[1][10], 20 / 255, "the second draw keeps its own seeded color")
-      Assert.equal(#prepared.draws, 2, "both draws still get their own upload packet")
-    end,
-
-    ["a static draw converts the positions its matrix commands resolve to runtime units"] = function()
-      -- The DS applies the shape's own matrix commands at the next vertex
-      -- submission, so the producer's resolved draw matrix only seeds the
-      -- replay. Whatever the commands leave in place is still normalized model
-      -- units, and that is what the single tile conversion has to see.
-      local scale = 1 / 16
-      local restoreSlot = 2
-      local loadTranslation = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 4, 0, 4, 1 }
-      local seedTranslation = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1 }
-      local restoredTranslation = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 8, 0, 0, 1 }
-      local function loadParams(matrix)
-        local parts = {}
-        for index = 1, 16 do
-          parts[index] = gxU32(GX_FIXED.fixed(matrix[index]))
-        end
-        return table.concat(parts)
+    ["prepared native banks preserve repaired terrain packets without runtime replay"] = function()
+      local Fixture = require("tests.support.RuntimeReadyGeometryFixture")
+      local expected = Fixture.terrain()
+      local draws = {}
+      for _, packet in ipairs(expected.draws) do
+        draws[#draws + 1] = {
+          vertexData = packet.vertexData,
+          indexData = packet.indexData,
+          vertexCount = packet.vertexCount,
+          indexCount = packet.indexCount,
+          indexWidth = 2,
+          minX = packet.minX,
+          maxX = packet.maxX,
+          minY = packet.minY,
+          maxY = packet.maxY,
+          minZ = packet.minZ,
+          maxZ = packet.maxZ,
+          centerX = packet.centerX,
+          centerY = packet.centerY,
+          centerZ = packet.centerZ,
+        }
       end
-      local bytes = NativeGxFormat.encode({
-        draws = {
-          {
-            -- A literal matrix load replaces the seeded draw matrix.
-            commands = gxQuadAfter({ { 0x16, loadParams(loadTranslation) } }, {
-              { 0, 0, 0 },
-              { 1, 0, 0 },
-              { 1, 0, 1 },
-              { 0, 0, 1 },
-            }),
-            nodeIndex = 0,
-            materialIndex = 0,
-            shapeIndex = 0,
-            transformMode = "static",
-            positionScale = scale,
-            matrix = seedTranslation,
-            seedColorSource = 0,
-            seedColor = { 255, 255, 255 },
-          },
-          {
-            -- A restored matrix slot replaces the seeded draw matrix too.
-            commands = gxQuadAfter({ { 0x14, gxU32(restoreSlot) } }, {
-              { 0, 0, 0 },
-              { 1, 0, 0 },
-              { 1, 0, 1 },
-              { 0, 0, 1 },
-            }),
-            nodeIndex = 0,
-            materialIndex = 1,
-            shapeIndex = 0,
-            transformMode = "static",
-            positionScale = scale,
-            matrix = seedTranslation,
-            restoreStack = { [restoreSlot] = restoredTranslation },
-            seedColorSource = 0,
-            seedColor = { 255, 255, 255 },
-          },
-          {
-            -- A bank draw without a starting matrix replays from the identity.
-            commands = gxQuadAfter({}, { { 1, 0, 0 }, { 2, 0, 0 }, { 2, 0, 1 }, { 1, 0, 1 } }),
-            nodeIndex = 0,
-            materialIndex = 2,
-            shapeIndex = 0,
-            transformMode = "static",
-            positionScale = scale,
-            seedColorSource = 0,
-            seedColor = { 255, 255, 255 },
-          },
-        },
-      })
-
-      local prepared = SceneMesh.prepareNativeBank(bytes, "scene-mesh-scale")
-      local components = componentsPerVertex()
-      local function packedPositions(draw)
-        local floats = ffi.cast("float *", draw.vertexData:getFFIPointer())
-        local positions = {}
-        for index = 0, draw.vertexCount - 1 do
-          local base = index * components
-          positions[#positions + 1] = { floats[base], floats[base + 1], floats[base + 2] }
-        end
-        return positions
+      local bytes = NativeGxFormat.encode({ draws = draws })
+      local decode = GxDisplayList.decode
+      GxDisplayList.decode = function()
+        error("runtime replayed prepared geometry", 0)
       end
-      local function assertCorners(label, actual, expected)
-        Assert.equal(#actual, #expected, label .. " keeps every corner")
-        for index, corner in ipairs(expected) do
-          local got = actual[index]
-          Assert.near(got[1], corner[1], 1e-6, label .. " x of corner " .. index)
-          Assert.near(got[2], corner[2], 1e-6, label .. " y of corner " .. index)
-          Assert.near(got[3], corner[3], 1e-6, label .. " z of corner " .. index)
+      local ok, prepared = pcall(SceneMesh.prepareNativeBank, bytes, "prepared-terrain")
+      GxDisplayList.decode = decode
+      Assert.isTrue(ok, "prepared terrain needs no runtime GX replay")
+      Assert.equal(#prepared.draws, 4, "every repaired draw keeps its position")
+      Assert.equal(prepared.draws[1].vertexCount, 5, "the coarse draw keeps the persisted seam breakpoint")
+      Assert.equal(prepared.draws[1].indexCount, 9, "the repaired topology is already persisted")
+      Assert.equal(prepared.draws[4].indexCount, 6, "the ineligible draw stays unchanged")
+      for index, packet in ipairs(expected.draws) do
+        Assert.equal(
+          prepared.draws[index].vertexData:getString(),
+          type(packet.vertexData) == "string" and packet.vertexData or packet.vertexData:getString(),
+          "draw " .. index .. " vertex bytes"
+        )
+        Assert.equal(
+          prepared.draws[index].indexData:getString(),
+          type(packet.indexData) == "string" and packet.indexData or packet.indexData:getString(),
+          "draw " .. index .. " index bytes"
+        )
+      end
+      Fixture.release(prepared)
+      Fixture.release(expected)
+    end,
+
+    ["prepared pose segments keep distinct packets and a synchronous view"] = function()
+      local Fixture = require("tests.support.RuntimeReadyGeometryFixture")
+      local expected = Fixture.dynamic()
+      local draws = {}
+      for _, packet in ipairs(expected.draws) do
+        draws[#draws + 1] = {
+          vertexData = packet.vertexData,
+          indexData = packet.indexData,
+          vertexCount = packet.vertexCount,
+          indexCount = packet.indexCount,
+          indexWidth = 2,
+          minX = packet.minX,
+          maxX = packet.maxX,
+          minY = packet.minY,
+          maxY = packet.maxY,
+          minZ = packet.minZ,
+          maxZ = packet.maxZ,
+          centerX = packet.centerX,
+          centerY = packet.centerY,
+          centerZ = packet.centerZ,
+        }
+      end
+      local bytes = NativeGxFormat.encode({ draws = draws })
+      local prepared = SceneMesh.prepareNativeBank(bytes, "prepared-segments")
+      local decoded = SceneMesh.decodeNativeBank(bytes, "prepared-segments")
+      Assert.equal(#prepared.draws, 2, "both immutable pose segments stay distinct")
+      Assert.isTrue(
+        prepared.draws[1].vertexData:getString() ~= prepared.draws[2].vertexData:getString(),
+        "segment state never merges"
+      )
+      Assert.deepEqual(
+        decoded.draws[1].indices,
+        { 0, 1, 2, 0, 2, 3 },
+        "the synchronous view reads zero-based packed indices"
+      )
+      Fixture.release(prepared)
+      Fixture.release(expected)
+    end,
+
+    ["prepared native bank allocation failures release every acquired draw buffer"] = function()
+      local Fixture = require("tests.support.RuntimeReadyGeometryFixture")
+      local expected = Fixture.dynamic()
+      local draws = {}
+      for _, packet in ipairs(expected.draws) do
+        draws[#draws + 1] = {
+          vertexData = packet.vertexData,
+          indexData = packet.indexData,
+          vertexCount = packet.vertexCount,
+          indexCount = packet.indexCount,
+          indexWidth = 2,
+          minX = packet.minX,
+          maxX = packet.maxX,
+          minY = packet.minY,
+          maxY = packet.maxY,
+          minZ = packet.minZ,
+          maxZ = packet.maxZ,
+          centerX = packet.centerX,
+          centerY = packet.centerY,
+          centerZ = packet.centerZ,
+        }
+      end
+      local bytes = NativeGxFormat.encode({ draws = draws })
+      local scenarios = {}
+      -- Allocation 2 is the first draw's index; allocation 3 is the next
+      -- draw's vertex after one complete draw must roll back.
+      for _, failureAt in ipairs({ 2, 3 }) do
+        local realNewByteData = love.data.newByteData
+        local allocations = {}
+        love.data.newByteData = function(size)
+          if #allocations + 1 == failureAt then
+            error("injected native allocation failure", 0)
+          end
+          local data = assert(realNewByteData(size))
+          allocations[#allocations + 1] = data
+          return data
+        end
+        local prepared
+        local ok, failure = pcall(SceneMesh.prepareNativeBank, bytes, "native-allocation-failure")
+        love.data.newByteData = realNewByteData
+        local live = {}
+        for index, data in ipairs(allocations) do
+          live[index] = pcall(data.getSize, data)
+          if live[index] then
+            data:release()
+          end
+        end
+        if ok then
+          Fixture.release(prepared)
+        end
+        scenarios[#scenarios + 1] = { failureAt = failureAt, ok = ok, failure = failure, live = live }
+      end
+      Fixture.release(expected)
+      for _, scenario in ipairs(scenarios) do
+        Assert.isFalse(scenario.ok, "native allocation " .. scenario.failureAt .. " fails preparation")
+        Assert.equal(scenario.failure, "injected native allocation failure", "the allocation failure propagates")
+        Assert.equal(#scenario.live, scenario.failureAt - 1, "only allocations before the injected failure succeed")
+        for index, stillLive in ipairs(scenario.live) do
+          Assert.isFalse(stillLive, "failed preparation releases native Data allocation " .. index)
         end
       end
-
-      -- Source (0..1) + (4, 0, 4) from the literal load, in tiles.
-      assertCorners("the literal matrix load", packedPositions(prepared.draws[1]), {
-        { 4 * scale, 0, 4 * scale },
-        { 5 * scale, 0, 4 * scale },
-        { 5 * scale, 0, 5 * scale },
-        { 4 * scale, 0, 5 * scale },
-      })
-      -- Source (0..1) + (8, 0, 0) from the restored slot, in tiles.
-      assertCorners("the restored matrix slot", packedPositions(prepared.draws[2]), {
-        { 8 * scale, 0, 0 },
-        { 9 * scale, 0, 0 },
-        { 9 * scale, 0, 1 * scale },
-        { 8 * scale, 0, 1 * scale },
-      })
-      -- No seeded matrix at all: identity-transformed source units, in tiles.
-      local identity = packedPositions(prepared.draws[3])
-      assertCorners("the identity replay", identity, {
-        { 1 * scale, 0, 0 },
-        { 2 * scale, 0, 0 },
-        { 2 * scale, 0, 1 * scale },
-        { 1 * scale, 0, 1 * scale },
-      })
-      Assert.near(prepared.draws[3].minX, identity[1][1], 1e-6, "the reported bounds are in the same tiles")
-      Assert.near(prepared.draws[3].maxX, identity[2][1], 1e-6, "the reported bounds are in the same tiles")
-      Assert.near(prepared.draws[3].maxZ, identity[3][3], 1e-6, "the reported bounds are in the same tiles")
     end,
 
-    -- Runtime preparation reads the generated bytes the resident store already
-    -- owns: a packed batch and a native bank prepare straight from Data, with
-    -- the same upload payloads and the same per-draw packets as the authoring
-    -- string path, and a short buffer fails its bounded length check before any
-    -- vertex pointer is read.
     ["packed geometry and native banks prepare from resident Data with string parity"] = function()
-      local dataOf = function(bytes)
-        return assert(love.data.newByteData(bytes), "generated geometry must be admissible as Data")
+      local Fixture = require("tests.support.RuntimeReadyGeometryFixture")
+      local expected = Fixture.terrain()
+      local draws = {}
+      for _, packet in ipairs(expected.draws) do
+        draws[#draws + 1] = {
+          vertexData = packet.vertexData,
+          indexData = packet.indexData,
+          vertexCount = packet.vertexCount,
+          indexCount = packet.indexCount,
+          indexWidth = 2,
+          minX = packet.minX,
+          maxX = packet.maxX,
+          minY = packet.minY,
+          maxY = packet.maxY,
+          minZ = packet.minZ,
+          maxZ = packet.maxZ,
+          centerX = packet.centerX,
+          centerY = packet.centerY,
+          centerZ = packet.centerZ,
+        }
       end
-      local sha = function(data)
-        return love.data.hash("sha256", data:getString())
+      local bank = NativeGxFormat.encode({ draws = draws })
+      local fromString = SceneMesh.prepareNativeBank(bank, "native-data")
+      local fromData = SceneMesh.prepareNativeBank(assert(love.data.newByteData(bank)), "native-data")
+      for index = 1, #fromString.draws do
+        Assert.equal(
+          fromData.draws[index].vertexData:getString(),
+          fromString.draws[index].vertexData:getString(),
+          "Data vertices match string vertices"
+        )
+        Assert.equal(
+          fromData.draws[index].indexData:getString(),
+          fromString.draws[index].indexData:getString(),
+          "Data indices match string indices"
+        )
       end
-
-      local batch = MeshWriter.encode(sampleBatch())
-      local fromString = SceneMesh.prepareUpload(batch, "scene-mesh-data")
-      local fromData = SceneMesh.prepareUpload(dataOf(batch), "scene-mesh-data")
-      Assert.equal(fromData.vertexCount, fromString.vertexCount, "a Data batch keeps its vertex count")
-      Assert.equal(fromData.indexCount, fromString.indexCount, "a Data batch keeps its index count")
-      Assert.equal(fromData.indexType, fromString.indexType, "a Data batch keeps its index width")
-      Assert.equal(sha(fromData.vertexData), sha(fromString.vertexData), "a Data batch packs identical vertex bytes")
-      Assert.equal(sha(fromData.indexData), sha(fromString.indexData), "a Data batch packs identical index bytes")
-      Assert.equal(fromData.centerX, fromString.centerX, "a Data batch reports the same centre")
-
-      local bank = terrainBank()
-      local stringBank = SceneMesh.prepareNativeBank(bank, "scene-mesh-bank-data")
-      local dataBank = SceneMesh.prepareNativeBank(dataOf(bank), "scene-mesh-bank-data")
-      Assert.equal(#dataBank.draws, #stringBank.draws, "a Data bank keeps every draw of the source model")
-      for index = 1, #stringBank.draws do
-        local expected = stringBank.draws[index]
-        local actual = dataBank.draws[index]
-        Assert.notNil(actual, "a Data bank prepares draw " .. index .. " instead of consuming the shared packet")
-        Assert.equal(actual.vertexCount, expected.vertexCount)
-        Assert.equal(actual.indexCount, expected.indexCount)
-        Assert.equal(sha(actual.vertexData), sha(expected.vertexData), "draw " .. index .. " packs identical vertices")
-        Assert.equal(sha(actual.indexData), sha(expected.indexData), "draw " .. index .. " packs identical indices")
-      end
-
-      local short = batch:sub(1, #batch - 1)
-      throwsCode("MESH_BAD_LENGTH", function()
-        SceneMesh.prepareUpload(dataOf(short), "scene-mesh-data")
-      end)
-      local shortBank = bank:sub(1, #bank - 4)
-      local okBank, bankError = pcall(SceneMesh.prepareNativeBank, dataOf(shortBank), "scene-mesh-bank-data")
-      Assert.isFalse(okBank, "a truncated Data bank fails instead of reading past its bytes: " .. tostring(bankError))
+      Assert.isFalse(pcall(SceneMesh.prepareNativeBank, bank:sub(1, #bank - 4)), "a truncated prepared bank fails")
+      Fixture.release(fromString)
+      Fixture.release(fromData)
+      Fixture.release(expected)
     end,
   },
 }

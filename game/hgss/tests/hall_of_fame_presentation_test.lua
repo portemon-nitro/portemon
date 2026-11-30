@@ -6,6 +6,7 @@
 
 local Assert = require("tests.support.Assert")
 local HallOfFamePresentation = require("game.hgss.src.ending.HallOfFamePresentation")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = { tests = {} }
 
@@ -82,6 +83,9 @@ local function blankPng(width, height)
 end
 
 local BLANK_PNG = blankPng(80, 80)
+-- Generated rasters decode through the shared G4IM contract, so generated
+-- paths serve canonical raster bytes while legacy PNG paths keep real PNG.
+local BLANK_G4IM = RasterEncoder.encode(80, 80, string.rep("\0", 80 * 80 * 4))
 
 local function fakeResources(sink)
   local images = {}
@@ -170,6 +174,9 @@ local function fakeResources(sink)
     images = images,
     cacheFs = {
       read = function(_, path)
+        if type(path) == "string" and path:sub(-5) == ".g4im" then
+          return BLANK_G4IM
+        end
         return BLANK_PNG
       end,
       newFileData = function(_, bytes, path)

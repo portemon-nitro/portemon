@@ -8,6 +8,7 @@
 -- animation frames, draw order, and slice geometry live in the cheap renderer
 -- units.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local FieldCallNoticeRenderer = require("game.hgss.src.field.FieldCallNoticeRenderer")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
@@ -96,7 +97,7 @@ local function imagePool(scope, cacheFs)
   local pool = { leases = {} }
   function pool:request(path)
     local data = assert(cacheFs:read(path), "the fixture cache carries " .. path)
-    local image = scope:own(love.graphics.newImage(scope:own(love.filesystem.newFileData(data, path))))
+    local image = scope:own(love.graphics.newImage(scope:own(ImageDerivative.imageDataFromBytes(data, path))))
     self.leases[#self.leases + 1] = StubLease.over(image)
     return #self.leases
   end

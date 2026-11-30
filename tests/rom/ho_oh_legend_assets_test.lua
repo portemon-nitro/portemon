@@ -106,7 +106,7 @@ local function testHoOhLegendModels(romFs, version)
       local layer = assert(leaves[layerName], "HeartGold publishes " .. layerName)
       Assert.equal(#layer.frames, 6, "the " .. layerName .. " layer has six source tilemaps")
       for _, frame in ipairs(layer.frames) do
-        Assert.notNil(bundle.textures[assert(frame.path:match("/([^/]+)%.png$"))], "leaf frame texture is compiled")
+        Assert.notNil(bundle.textures[assert(frame.path:match("/([^/]+)%.g4im$"))], "leaf frame texture is compiled")
       end
     end
   end

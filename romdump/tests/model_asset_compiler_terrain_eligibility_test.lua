@@ -1,8 +1,5 @@
--- ModelAssetCompiler terrain routing: only the terrain roles (map and
--- neighbor) mark their filled-surface draws as taking part in boundary repair.
--- Repair itself runs at runtime over those grouped draws; the producer's
--- decision travels in the native model bank so the runtime never re-derives
--- which source model owned the seam.
+-- ModelAssetCompiler terrain routing: filled-surface draws of terrain roles
+-- take part in producer-side boundary repair; other roles never enter it.
 
 local Assert = require("tests.support.Assert")
 local ModelAssetCompiler = require("romdump.src.digest.model.ModelAssetCompiler")
@@ -12,6 +9,7 @@ local NsbmdFixture = require("tests.support.NsbmdFixture")
 local Nsbtx = require("libs.nds.src.nitro.g3d.Nsbtx")
 local TF = require("tests.support.TextureFixtures")
 local Tex0Fixture = require("tests.support.Tex0Fixture")
+local TerrainBoundaryConformer = require("romdump.src.digest.model.TerrainBoundaryConformer")
 
 local T = {}
 
@@ -38,6 +36,12 @@ local function fixtures()
 end
 
 local function compileFor(role)
+  local calls = 0
+  local conform = TerrainBoundaryConformer.conform
+  TerrainBoundaryConformer.conform = function(...)
+    calls = calls + 1
+    return conform(...)
+  end
   local model, pack = fixtures()
   local meshes, textures = {}, {}
   local result = ModelAssetCompiler.compileModel(model, pack, meshes, textures, {
@@ -52,27 +56,24 @@ local function compileFor(role)
   local key, bytes = next(meshes)
   Assert.notNil(key, "the role compiles one native model bank")
   local bank = assert(NativeGxFormat.read(assert(bytes)))
-  return result, bank
+  TerrainBoundaryConformer.conform = conform
+  return result, bank, calls
 end
 
-function T.terrain_roles_mark_their_filled_draws_for_boundary_repair()
+function T.terrain_roles_run_filled_draw_boundary_repair_in_the_producer()
   for _, role in ipairs({ "map", "neighbor" }) do
-    local result, bank = compileFor(role)
+    local result, bank, calls = compileFor(role)
     Assert.isTrue(bank.drawCount > 0, role .. " compiles at least one draw")
     Assert.equal(bank.drawCount, #result.batches, role .. " keeps one batch per bank draw")
-    for index, draw in ipairs(bank.draws) do
-      Assert.isTrue(draw.terrainBoundaryEligible, role .. " draw " .. (index - 1) .. " takes part in repair")
-    end
+    Assert.equal(calls, 1, role .. " repairs its eligible draw group during compilation")
   end
 end
 
 function T.non_terrain_roles_never_take_part_in_boundary_repair()
   for _, role in ipairs({ "building", "actor" }) do
-    local _, bank = compileFor(role)
+    local _, bank, calls = compileFor(role)
     Assert.isTrue(bank.drawCount > 0, role .. " compiles the model")
-    for index, draw in ipairs(bank.draws) do
-      Assert.isFalse(draw.terrainBoundaryEligible, role .. " draw " .. (index - 1) .. " stays out of repair")
-    end
+    Assert.equal(calls, 0, role .. " draw group stays out of producer repair")
   end
 end
 

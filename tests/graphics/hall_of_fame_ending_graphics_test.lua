@@ -6,6 +6,7 @@
 
 local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local EndingAssetCache = require("libs.assets.src.ending.EndingAssetCache")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
@@ -232,14 +233,13 @@ function T.congratulations_paints_the_registered_party(scope)
   for _, scene in ipairs(bundle.credits.scenes) do
     for _, layer in ipairs({ scene.lower, scene.upper }) do
       local bytes = assert(GeneratedCacheFixture.reader(readyVersion()):read(layer.path))
-      local file = assert(love.filesystem.newFileData(bytes, layer.path))
-      scope:own(love.graphics.newImage(file))
+      scope:own(love.graphics.newImage(ImageDerivative.imageDataFromBytes(bytes, layer.path)))
       images = images + 1
     end
   end
   do
     local bytes = assert(GeneratedCacheFixture.reader(readyVersion()):read(bundle.credits.theEnd.path))
-    scope:own(love.graphics.newImage(assert(love.filesystem.newFileData(bytes, bundle.credits.theEnd.path))))
+    scope:own(love.graphics.newImage(ImageDerivative.imageDataFromBytes(bytes, bundle.credits.theEnd.path)))
     images = images + 1
   end
   Assert.equal(images, 13, "the roll's six scene pairs and The End upload as real images")

@@ -9,7 +9,7 @@ local Assert = require("tests.support.Assert")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
 local FieldDialogueFixture = require("tests.support.FieldDialogueFixture")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -245,7 +245,7 @@ local function patternedBottomStrip()
       parts[#parts + 1] = string.char(color[1], color[2], color[3], color[4])
     end
   end
-  return PngWriter.encode(144, 16, table.concat(parts))
+  return RasterEncoder.encode(144, 16, table.concat(parts))
 end
 
 local function cacheWithStrip(png)

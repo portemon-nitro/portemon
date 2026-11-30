@@ -7,6 +7,7 @@
 -- images. The construction/draw failure paths are injected fakes and stay in
 -- trainer_card_renderer_test.lua.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
@@ -142,8 +143,7 @@ end
 ---@return love.ImageData
 local function fixtureReference(presentation)
   local reference = love.image.newImageData(CANONICAL_WIDTH, CANONICAL_HEIGHT)
-  local art =
-    love.image.newImageData(love.filesystem.newFileData(FieldUiFixture.cardBytes(), FieldUiFixture.TRAINER_CARD_PATH))
+  local art = ImageDerivative.imageDataFromBytes(FieldUiFixture.cardBytes(), FieldUiFixture.TRAINER_CARD_PATH)
   local function blend(target, source, originX, originY)
     for y = 0, source:getHeight() - 1 do
       for x = 0, source:getWidth() - 1 do
@@ -261,7 +261,7 @@ function T.canonical_golden_matches_the_real_generated_card_pixel_for_pixel(scop
   Assert.equal(fontDef.schema, FieldFontCache.SCHEMA, "the real font def schema")
 
   local reference = love.image.newImageData(CANONICAL_WIDTH, CANONICAL_HEIGHT)
-  local art = love.image.newImageData(love.filesystem.newFileData(assert(cache:read(front.image)), front.image))
+  local art = ImageDerivative.imageDataFromBytes(assert(cache:read(front.image)), front.image)
   local function blend(target, source, originX, originY)
     for y = 0, source:getHeight() - 1 do
       for x = 0, source:getWidth() - 1 do
@@ -290,9 +290,8 @@ function T.canonical_golden_matches_the_real_generated_card_pixel_for_pixel(scop
       local char = text:sub(i, i)
       local code = fontDef.charmap[char]
       local glyph = fontDef.glyphs[code] or fontDef.glyphs[0]
-      local glyphData = love.image.newImageData(
-        love.filesystem.newFileData(assert(cache:read("assets/generated/field/font/font-0.png")), "font-0.png")
-      )
+      local glyphData =
+        ImageDerivative.imageDataFromBytes(assert(cache:read("assets/generated/field/font/font-0.g4im")), "font-0.g4im")
       local width, height = glyph.w, glyph.h
       local tile = love.image.newImageData(width, height)
       tile:paste(glyphData, 0, 0, glyph.x, glyph.y, width, height)

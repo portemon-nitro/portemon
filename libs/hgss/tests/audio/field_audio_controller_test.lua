@@ -122,13 +122,7 @@ local function providerFor(sequences, banks)
   -- The selected runtime's base source boundary: an acquisition roots the
   -- store's own packed bytes and hands that reference back on release.
   return AudioAssetProvider.new(cache, {
-    acquireSource = function(reference)
-      local lease = { value = reference.data }
-      function lease:release()
-        self.value = nil
-      end
-      return lease
-    end,
+    acquireSource = AudioFixture.acquireSource(),
   })
 end
 

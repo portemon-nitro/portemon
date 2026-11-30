@@ -309,11 +309,11 @@ function PredictionDriver:_commit(runtime, currentId, orderedIds)
   -- never blocks the update, and the single drain below adopts whatever
   -- completed meanwhile.
   pcall(function()
-    audio:prewarmAudioBanks(currentBanks)
+    audio:prewarmAudioBanksBackground(currentBanks)
   end)
   for _, bankId in ipairs(nearBanks) do
     pcall(function()
-      audio:prewarmAudioBanks({ bankId })
+      audio:prewarmAudioBanksBackground({ bankId })
     end)
   end
   pcall(function()

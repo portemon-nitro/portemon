@@ -612,7 +612,7 @@ end
 -- caller and message plates, the phone card's own plan render never runs,
 -- and its plan images realize through the shared companion image owner.
 function T.a_script_host_call_draws_the_call_window_over_the_field()
-  local upper = "assets/generated/pokegear/phone-upper-skin-0.png"
+  local upper = "assets/generated/pokegear/phone-upper-skin-0.g4im"
   local drawn = nil
   local plan = {
     content = { upper = upper },

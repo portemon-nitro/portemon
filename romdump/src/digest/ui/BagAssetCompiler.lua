@@ -11,7 +11,7 @@
 -- models with pocket-indexed animation states. Source member selection and
 -- geometry live in romdump/src/config/BagSources.lua; this module owns the
 -- decode, rasterization, model/animation delegation, and the normalized
--- bundle. 2D mechanics reuse G2dDecoder/G2dRasterizer/PngWriter; model
+-- bundle. 2D mechanics reuse G2dDecoder/G2dRasterizer/RasterEncoder; model
 -- conversion delegates to the digest/model compilers (Nsbmd decode,
 -- MapPropAnimCompiler clips, DynamicModelCompiler descriptors) rather than
 -- duplicating them. Item icons resolve through the item class and are never
@@ -21,7 +21,7 @@
 
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local Nsbmd = require("libs.nds.src.nitro.g3d.Nsbmd")
 local NitroAnimation = require("libs.nds.src.nitro.g3d.NitroAnimation")
@@ -122,8 +122,8 @@ local function compileScreens(archive, dependencies, assets)
     if spec.upper then
       local image = rasterizeScreen(upperChar, upperPalette.colors, screen, spec.role)
       image = RgbaImage.crop(image, { x = 0, y = 0, width = 256, height = 192 }, spec.role)
-      local path = BagCache.assetDir() .. "/" .. spec.role .. ".png"
-      assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+      local path = BagCache.assetDir() .. "/" .. spec.role .. ".g4im"
+      assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
       references[spec.role] = { image = path, width = image.width, height = image.height }
     else
       for _, entry in ipairs(screen.entries) do
@@ -187,11 +187,11 @@ local function compileSelectionEntry(spriteData, selector, assets, stem)
         frame = frameIndex - 1,
       })
     end
-    local path = BagCache.assetDir() .. "/" .. stem .. "-" .. (frameIndex - 1) .. ".png"
+    local path = BagCache.assetDir() .. "/" .. stem .. "-" .. (frameIndex - 1) .. ".g4im"
     local cell = type(frame.cell) == "number" and cellData.cells[frame.cell + 1] or nil
     local visual
     if cell ~= nil and type(cell.objs) == "table" and #cell.objs == 0 then
-      assets[path] = PngWriter.encode(1, 1, string.char(0, 0, 0, 0))
+      assets[path] = RasterEncoder.encode(1, 1, string.char(0, 0, 0, 0))
       visual = { image = path, width = 1, height = 1, durationTicks = frame.duration }
     else
       local rendered = G2dRasterizer.renderAnimationFrame(
@@ -203,7 +203,7 @@ local function compileSelectionEntry(spriteData, selector, assets, stem)
         { role = "selection-entry", animation = selector.animation, frame = frameIndex - 1 },
         selector.palette
       )
-      assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+      assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
       visual = { image = path, width = rendered.width, height = rendered.height, durationTicks = frame.duration }
       if rendered.offset.x ~= 0 or rendered.offset.y ~= 0 then
         visual.offset = rendered.offset
@@ -226,7 +226,7 @@ local function compileSpriteData(archive, group, role, dependencies)
 end
 
 local function writeSpriteFrame(rendered, path, assets)
-  assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+  assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
   local visual = { image = path, width = rendered.width, height = rendered.height }
   if rendered.offset.x ~= 0 or rendered.offset.y ~= 0 then
     visual.offset = rendered.offset
@@ -268,7 +268,7 @@ local function compileVisual(spriteData, selector, role, assets)
     error(rendered, 0)
   end
   assert(type(rendered) == "table", "static visual rasterization returns an image")
-  return writeSpriteFrame(rendered, BagCache.assetDir() .. "/" .. role .. "-frame-1.png", assets)
+  return writeSpriteFrame(rendered, BagCache.assetDir() .. "/" .. role .. "-frame-1.g4im", assets)
 end
 
 -- Realize one static sprite frame under an alternate palette: the same
@@ -296,7 +296,7 @@ local function compileFlashVisual(spriteData, selector, flashPalette, role, asse
     { role = role, animation = selector.animation, frame = 0 },
     flashPalette
   )
-  return writeSpriteFrame(rendered, BagCache.assetDir() .. "/" .. role .. "-frame-1.png", assets)
+  return writeSpriteFrame(rendered, BagCache.assetDir() .. "/" .. role .. "-frame-1.g4im", assets)
 end
 
 -- Realize the first frame of a cursor animation as its static target
@@ -321,7 +321,7 @@ local function compileCursorVisual(spriteData, selector, role, assets)
     { role = role, animation = selector.animation, frame = 0 },
     selector.palette
   )
-  return writeSpriteFrame(rendered, BagCache.assetDir() .. "/" .. role .. "-frame-1.png", assets)
+  return writeSpriteFrame(rendered, BagCache.assetDir() .. "/" .. role .. "-frame-1.g4im", assets)
 end
 
 local function sameRenderedFrame(first, second)
@@ -381,8 +381,8 @@ local function compilePressedPair(spriteData, normalSelector, pressedSelector, r
     sourceError(role .. " pressed sequence does not return to its normal visual", {})
   end
   return {
-    normal = writeSpriteFrame(normal, BagCache.assetDir() .. "/" .. role .. "-normal.png", assets),
-    pressed = writeSpriteFrame(pressed, BagCache.assetDir() .. "/" .. role .. "-pressed.png", assets),
+    normal = writeSpriteFrame(normal, BagCache.assetDir() .. "/" .. role .. "-normal.g4im", assets),
+    pressed = writeSpriteFrame(pressed, BagCache.assetDir() .. "/" .. role .. "-pressed.g4im", assets),
     pressTicks = pressTicks,
   }
 end
@@ -570,8 +570,8 @@ local function compileSprites(archive, dependencies, assets)
       )
     end
     local strip = compositeTabStrip(frames, placements, pocketState.pocket)
-    local path = BagCache.assetDir() .. "/tabs-" .. pocketState.pocket .. ".png"
-    assets[path] = PngWriter.encode(strip.width, strip.height, strip.pixels)
+    local path = BagCache.assetDir() .. "/tabs-" .. pocketState.pocket .. ".g4im"
+    assets[path] = RasterEncoder.encode(strip.width, strip.height, strip.pixels)
     strips[pocketState.pocket] = { image = path, width = strip.width, height = strip.height }
   end
   local focusStates = BagSources.spriteStates.focus
@@ -848,8 +848,8 @@ local function compileStateOverlay(lower, screenKey, stem, assets)
     local palette = effectiveLowerPalette(lower.colors, pocketIndex - 1)
     local layer = rasterizeScreen(lower.charData, palette.colors, assert(lower.screens[screenKey]), stem)
     local image = RgbaImage.crop(layer, { x = 0, y = 0, width = 256, height = 192 }, stem)
-    local path = BagCache.assetDir() .. "/" .. stem .. "-" .. pocketState.pocket .. ".png"
-    assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+    local path = BagCache.assetDir() .. "/" .. stem .. "-" .. pocketState.pocket .. ".g4im"
+    assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
     pockets[pocketState.pocket] = { image = path, width = image.width, height = image.height }
   end
   return pockets
@@ -971,8 +971,8 @@ local function compileMoveBackgrounds(lower, screenRoles, cancelFace, assets)
       local image = RgbaImage.compose({ wash, slotLayer }, "interactive background move")
       image = RgbaImage.crop(image, { x = 0, y = 0, width = 256, height = 192 }, "interactive background move")
       image = compositeCancelChrome(image, cancelFace)
-      local path = BagCache.assetDir() .. "/background-move-" .. pocketState.pocket .. "-count-" .. count .. ".png"
-      assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+      local path = BagCache.assetDir() .. "/background-move-" .. pocketState.pocket .. "-count-" .. count .. ".g4im"
+      assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
       counts[count] = { image = path, width = image.width, height = image.height }
     end
     -- Counts 5 and 6 replay no count mutation, so their screens are the
@@ -993,8 +993,8 @@ local function compileMoveBackgrounds(lower, screenRoles, cancelFace, assets)
         width = row.width * 8,
         height = row.height * 8,
       }, "interactive move marker " .. spec.band)
-      local path = BagCache.assetDir() .. "/move-marker-" .. pocketState.pocket .. "-" .. spec.band .. ".png"
-      assets[path] = PngWriter.encode(patch.width, patch.height, patch.pixels)
+      local path = BagCache.assetDir() .. "/move-marker-" .. pocketState.pocket .. "-" .. spec.band .. ".g4im"
+      assets[path] = RasterEncoder.encode(patch.width, patch.height, patch.pixels)
       patches[spec.band] = { image = path, width = patch.width, height = patch.height }
     end
     markers[pocketState.pocket] = patches
@@ -1022,8 +1022,8 @@ local function compileBrowseBackgrounds(lower, screenRoles, cancelFace, cellRect
     local base = RgbaImage.compose({ wash, emptyLayer }, "interactive background browse")
     base = RgbaImage.crop(base, { x = 0, y = 0, width = 256, height = 192 }, "interactive background browse")
     base = compositeCancelChrome(base, cancelFace)
-    local basePath = BagCache.assetDir() .. "/background-browse-base-" .. pocketState.pocket .. ".png"
-    assets[basePath] = PngWriter.encode(base.width, base.height, base.pixels)
+    local basePath = BagCache.assetDir() .. "/background-browse-base-" .. pocketState.pocket .. ".g4im"
+    assets[basePath] = RasterEncoder.encode(base.width, base.height, base.pixels)
     local rows = {}
     for row = 0, 2 do
       local filled = browseScreenForCount(assert(lower.screens[slotsRole]), row * 2 + 2)
@@ -1036,8 +1036,8 @@ local function compileBrowseBackgrounds(lower, screenRoles, cancelFace, cellRect
         width = rect.width,
         height = rect.height,
       }, "interactive browse row " .. row)
-      local path = BagCache.assetDir() .. "/background-browse-row-" .. pocketState.pocket .. "-" .. row .. ".png"
-      assets[path] = PngWriter.encode(patch.width, patch.height, patch.pixels)
+      local path = BagCache.assetDir() .. "/background-browse-row-" .. pocketState.pocket .. "-" .. row .. ".g4im"
+      assets[path] = RasterEncoder.encode(patch.width, patch.height, patch.pixels)
       rows[row + 1] = { image = path, width = patch.width, height = patch.height }
     end
     pockets[pocketState.pocket] = {
@@ -1313,8 +1313,8 @@ local function compileRegistrationMarkers(archive, fontArchive, dependencies, as
       local rowBase = (registration.sourceY + y) * registration.bitmapWidth * 4
       rows[#rows + 1] = bitmap.pixels:sub(rowBase + sourceX * 4 + 1, rowBase + (sourceX + registration.markerWidth) * 4)
     end
-    local path = BagCache.assetDir() .. "/" .. role .. ".png"
-    assets[path] = PngWriter.encode(registration.markerWidth, registration.markerHeight, table.concat(rows))
+    local path = BagCache.assetDir() .. "/" .. role .. ".g4im"
+    assets[path] = RasterEncoder.encode(registration.markerWidth, registration.markerHeight, table.concat(rows))
     return { image = path, width = registration.markerWidth, height = registration.markerHeight }
   end
   return {

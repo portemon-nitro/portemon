@@ -295,10 +295,10 @@ local function buildScene(pool, cacheFs, scene, opts, checkpoint, task)
   local function acquireMesh(path)
     local entry = meshEntries[path]
     if entry == nil then
-      -- With a preparation queue the worker owns the CPU work: it decodes a
-      -- whole native bank once for every draw the scene selects (one replay
-      -- per decode context, one terrain repair) and this staged build only
-      -- realizes the resulting upload packets into LÖVE meshes.
+      -- With a preparation queue the worker owns the CPU work: it frames
+      -- and copies the persisted native bank once for every draw the scene
+      -- selects, and this staged build only realizes the resulting upload
+      -- packets into LÖVE meshes.
       if queue then
         -- The pool borrows the awaited lease's shared value for the upload; the
         -- task returns that lease immediately afterwards, on success or failure.

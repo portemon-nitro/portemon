@@ -20,7 +20,7 @@ local function cursorStates()
       totalTicks = 1,
       frames = {
         {
-          image = ApricornBoxAssetCache.assetDir() .. "/cursor-" .. sequenceId .. ".png",
+          image = ApricornBoxAssetCache.assetDir() .. "/cursor-" .. sequenceId .. ".g4im",
           width = 12,
           height = 12,
           offsetX = 0,
@@ -37,7 +37,7 @@ local function readyCache()
   local rows = {}
   local files = {}
   for index, key in ipairs(ROW_KEYS) do
-    local framePath = ApricornBoxAssetCache.assetDir() .. "/icon-" .. index .. ".png"
+    local framePath = ApricornBoxAssetCache.assetDir() .. "/icon-" .. index .. ".g4im"
     local position = ICON_POSITIONS[index]
     local window = COUNT_WINDOWS[index]
     rows[index] = {
@@ -63,21 +63,21 @@ local function readyCache()
   local manifest = {
     schema = ApricornBoxAssetCache.SCHEMA,
     upper = {
-      image = ApricornBoxAssetCache.assetDir() .. "/upper-background.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/upper-background.g4im",
       width = 256,
       height = 192,
       offsetX = 0,
       offsetY = 0,
     },
     lower = {
-      image = ApricornBoxAssetCache.assetDir() .. "/lower-background.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/lower-background.g4im",
       width = 256,
       height = 192,
       offsetX = 0,
       offsetY = 0,
     },
     actionMenu = {
-      image = ApricornBoxAssetCache.assetDir() .. "/action-menu-tiles.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/action-menu-tiles.g4im",
       width = 216,
       height = 8,
       offsetX = 0,
@@ -85,7 +85,7 @@ local function readyCache()
       charOffset = 31,
     },
     selectionCursor = {
-      image = ApricornBoxAssetCache.assetDir() .. "/selection-cursor.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/selection-cursor.g4im",
       width = 12,
       height = 12,
       offsetX = 0,
@@ -93,7 +93,7 @@ local function readyCache()
       states = cursorStates(),
     },
     quantityPanel = {
-      image = ApricornBoxAssetCache.assetDir() .. "/quantity-panel.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/quantity-panel.g4im",
       width = 256,
       height = 192,
       offsetX = 0,

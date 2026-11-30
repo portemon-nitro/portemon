@@ -259,6 +259,9 @@ local function selectedLeafHost()
   function derived.requestBattleEvolution(urgency)
     return answer("battle-evolution", "global", urgency)
   end
+  function derived.requestAudioBank(bankId, urgency)
+    return answer("audio-bank", bankId, urgency)
+  end
   host.derivedAssets = derived
   return host
 end
@@ -286,6 +289,12 @@ local function bindEnvelope(runtime, versionId, measurement, audio)
       return measurement
     end,
   })
+  doubles.demands = {}
+  local prepare = envelope._services.prepare
+  function envelope._services.prepare(demand)
+    doubles.demands[#doubles.demands + 1] = demand
+    return prepare(demand)
+  end
   local ports = {}
   local factory = envelope:factory()
   local binding = runtime:bindBattlePresentation(function(descriptor)
@@ -810,7 +819,7 @@ function T.cold_and_special_starts_raise_only_the_chosen_track_on_the_cover_tick
     for _, leg in ipairs(legs) do
       local runtime = bootRuntime(versionId)
       local log = {}
-      local envelope, binding, _ =
+      local envelope, binding, doubles =
         bindEnvelope(runtime, versionId, dualMeasurement("cover-tick:" .. leg.name), richCueDouble(log))
       local trace = freshMusicTrace()
       watchMusic(runtime.audio, trace)
@@ -870,7 +879,7 @@ function T.cold_and_special_starts_raise_only_the_chosen_track_on_the_cover_tick
           startedAtCover == FULL_COVER,
           "the " .. leg.name .. " music starts on the exact cover tick on " .. versionId
         )
-        local demands = envelope:preparedDemands()
+        local demands = doubles.demands
         local staged = false
         for _, demand in ipairs(demands) do
           local audio = type(demand) == "table" and demand.audio or nil
@@ -1073,7 +1082,7 @@ function T.heard_battle_cases_trace_their_cues_and_render_audible_samples()
     do
       local runtime = bootRuntime(versionId)
       local log = {}
-      local envelope, binding, _ = bindEnvelope(runtime, versionId, dualMeasurement("heard-cases"), richCueDouble(log))
+      local envelope, binding, doubles = bindEnvelope(runtime, versionId, dualMeasurement("heard-cases"), richCueDouble(log))
       local trace = freshMusicTrace()
       watchMusic(runtime.audio, trace)
       local ok, legErr = xpcall(function()
@@ -1081,7 +1090,7 @@ function T.heard_battle_cases_trace_their_cues_and_render_audible_samples()
         local screen = driveToCommand(runtime, envelope)
         local faintSequence = stagedProvider:sequence(BattleAudio.SINK_SOUNDS.faint)
         local faintRoleStaged, faintBankStaged = false, false
-        for _, demand in ipairs(envelope:preparedDemands()) do
+        for _, demand in ipairs(doubles.demands) do
           local audio = type(demand) == "table" and demand.audio or nil
           if type(audio) == "table" then
             for _, role in ipairs(audio.roles or {}) do
@@ -1549,7 +1558,7 @@ function T.every_outcome_hands_music_back_exactly_once_without_retiring_the_engi
     do
       local runtime = bootRuntime(versionId)
       local log = {}
-      local envelope, binding, _ = bindEnvelope(runtime, versionId, dualMeasurement("win-handoff"), richCueDouble(log))
+      local envelope, binding, doubles = bindEnvelope(runtime, versionId, dualMeasurement("win-handoff"), richCueDouble(log))
       local trace = freshMusicTrace()
       watchMusic(runtime.audio, trace)
       local ok, legErr = xpcall(function()
@@ -1587,7 +1596,7 @@ function T.every_outcome_hands_music_back_exactly_once_without_retiring_the_engi
             "the opening start keeps the battle track on " .. versionId
           )
         end
-        local demands = envelope:preparedDemands()
+        local demands = doubles.demands
         local banked = false
         for _, demand in ipairs(demands) do
           local audio = type(demand) == "table" and demand.audio or nil
@@ -1846,11 +1855,14 @@ return {
       "audio-bank:720",
       "audio-bank:702",
       "audio-bank:751",
+      "audio-bank:152",
       "map-data:63",
       "map-data:64",
       "map:63",
       "map:64",
       "trainers:global",
+      "battle-trainer-picture:back-PKMN_TRAINER_ETHAN",
+      "battle-ball:POKE_BALL",
       "encounters:global",
       "battle-presentation:global",
       "battle-scene:building_1/building/day",

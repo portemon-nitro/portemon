@@ -20,7 +20,7 @@ local Nsbmd = require("libs.nds.src.nitro.g3d.Nsbmd")
 local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local Hashing = require("romdump.src.digest.Hashing")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local PokemonCareAssetSchema = require("libs.assets.src.PokemonCareAssetSchema")
 local PokemonCareCache = require("libs.assets.src.PokemonCareCache")
 local PokemonCareSources = require("romdump.src.config.PokemonCareSources")
@@ -84,11 +84,11 @@ end
 ---@param assets table<string, string>
 ---@return table<string, unknown>
 local function stageImage(path, image, assets)
-  local png = PngWriter.encode(image.width, image.height, image.pixels)
-  if png == nil then
+  local raster = RasterEncoder.encode(image.width, image.height, image.pixels)
+  if raster == nil then
     sourceError("image could not be encoded", { path = path })
   end
-  assets[path] = assert(png, "hatch image encoding is malformed")
+  assets[path] = assert(raster, "hatch image encoding is malformed")
   return { image = path, width = image.width, height = image.height }
 end
 
@@ -96,7 +96,7 @@ end
 ---@param index integer
 ---@return string
 local function framePath(base, index)
-  return string.format("%s/%s-%d.png", PokemonCareCache.hatchDir(), base, index)
+  return string.format("%s/%s-%d.g4im", PokemonCareCache.hatchDir(), base, index)
 end
 
 -- Decodes one sprite group's source members: the character tiles, the
@@ -201,7 +201,7 @@ local function compileAnimationFrames(charData, palette, cellData, sequence, rol
         error(rendered, 0)
       end
       local image = rendered --[[@as { width: integer, height: integer, pixels: string }]]
-      local path = string.format("%s/%s-%d.png", directory, role, frameIndex - 1)
+      local path = string.format("%s/%s-%d.g4im", directory, role, frameIndex - 1)
       local frame = stageImage(path, image, assets)
       frame.durationTicks = duration
       frames[frameIndex] = frame
@@ -373,7 +373,7 @@ local function compileParticles(romFs, dependencies, assets)
     local memberId = assert(source[variant].member --[[@as integer]])
     local bytes = readMember(archive, memberId, "particle-" .. variant, dependencies, "hatch-particles")
     local function particleTexturePath(textureId)
-      return string.format("%s/particle-%s-%d.png", PokemonCareCache.hatchDir(), variant, textureId)
+      return string.format("%s/particle-%s-%d.g4im", PokemonCareCache.hatchDir(), variant, textureId)
     end
     local compiled, compileErr = SplEmitterCompiler.compile(bytes, {
       texturePath = particleTexturePath,
@@ -586,7 +586,7 @@ local function compileTradeLayer(archive, layerSource, role, dependencies, asset
       sourceError
     )
     local path =
-      string.format("%s/%s%s.png", PokemonCareCache.tradeDir(), role, variant ~= nil and ("-" .. variant) or "")
+      string.format("%s/%s%s.g4im", PokemonCareCache.tradeDir(), role, variant ~= nil and ("-" .. variant) or "")
     return stageImage(path, image, assets)
   end
 
@@ -980,7 +980,7 @@ local function compileReminderSurface(archive, charData, palette, screenMember, 
   )
   local image =
     UiAssetHelpers.rasterizeScreen(charData, assert(palette.colors) --[[@as table]], screenData, role, sourceError)
-  return stageImage(PokemonCareCache.reminderDir() .. "/" .. role .. ".png", image, assets)
+  return stageImage(PokemonCareCache.reminderDir() .. "/" .. role .. ".g4im", image, assets)
 end
 
 -- Compiles the move reminder / singleton tutor presentation: the source's main

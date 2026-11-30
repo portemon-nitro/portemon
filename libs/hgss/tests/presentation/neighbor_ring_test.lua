@@ -623,63 +623,44 @@ end
 function T.native_neighbor_geometry_arrives_through_the_preparation_queue()
   local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
   local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
-  local function u32(value)
-    return string.char(
-      value % 256,
-      math.floor(value / 256) % 256,
-      math.floor(value / 65536) % 256,
-      math.floor(value / 16777216) % 256
-    )
-  end
-  local function vtx16(vertex)
-    local function fx(value)
-      return math.floor(value * 4096) % 0x10000
-    end
-    return u32(fx(vertex[1]) + fx(vertex[2]) * 0x10000) .. u32(fx(vertex[3]))
-  end
-  local function triangle(vertices)
-    local ops, params = { 0x40 }, { u32(0) }
-    for _, vertex in ipairs(vertices) do
-      ops[#ops + 1], params[#params + 1] = 0x21, u32(0x00000FFF)
-      ops[#ops + 1], params[#params + 1] = 0x22, u32(0)
-      ops[#ops + 1], params[#params + 1] = 0x23, vtx16(vertex)
-    end
-    ops[#ops + 1], params[#params + 1] = 0x41, ""
-    while #ops % 4 ~= 0 do
-      ops[#ops + 1], params[#params + 1] = 0x00, ""
-    end
+  local Float32 = require("libs.codec.src.Float32")
+  local function floats(values)
     local out = {}
-    for group = 0, #ops / 4 - 1 do
-      local opcodeBytes = {}
-      for slot = 1, 4 do
-        opcodeBytes[slot] = string.char(ops[group * 4 + slot])
-      end
-      out[#out + 1] = table.concat(opcodeBytes)
-      for slot = 1, 4 do
-        out[#out + 1] = params[group * 4 + slot]
-      end
+    for _, value in ipairs(values) do
+      local bits = Float32.bits(value)
+      out[#out + 1] = string.char(
+        bits % 256,
+        math.floor(bits / 256) % 256,
+        math.floor(bits / 65536) % 256,
+        math.floor(bits / 16777216) % 256
+      )
     end
     return table.concat(out)
   end
+  local function triangle(centerX)
+    local vertices = {}
+    for _, xyz in ipairs({ { centerX - 1, 0, 0 }, { centerX + 1, 0, 0 }, { centerX + 1, 0, 2 } }) do
+      vertices[#vertices + 1] = floats({ xyz[1], xyz[2], xyz[3], 0, 0, 0, 0, 1, 1, 1, 1, 1, 0 })
+    end
+    return {
+      vertexData = table.concat(vertices),
+      indexData = string.char(0, 0, 1, 0, 2, 0),
+      vertexCount = 3,
+      indexCount = 3,
+      indexWidth = 2,
+      minX = centerX - 1,
+      maxX = centerX + 1,
+      minY = 0,
+      maxY = 0,
+      minZ = 0,
+      maxZ = 2,
+      centerX = centerX,
+      centerY = 0,
+      centerZ = 1,
+    }
+  end
   local bankPath = "assets/generated/maps/geometry/neighbor-bank.g4gx"
-  local bankBytes = NativeGxFormat.encode({
-    draws = {
-      {
-        commands = triangle({ { 0, 0, 0 }, { 2, 0, 0 }, { 2, 0, 2 } }),
-        nodeIndex = 0,
-        materialIndex = 0,
-        shapeIndex = 0,
-        transformMode = "static",
-      },
-      {
-        commands = triangle({ { 4, 0, 0 }, { 6, 0, 0 }, { 6, 0, 2 } }),
-        nodeIndex = 0,
-        materialIndex = 0,
-        shapeIndex = 0,
-        transformMode = "static",
-      },
-    },
-  })
+  local bankBytes = NativeGxFormat.encode({ draws = { triangle(1), triangle(-5) } })
   local backend = FakeCache.new()
   backend:write(bankPath, bankBytes)
   local material = groundMaterial("neighbor-ground.png")

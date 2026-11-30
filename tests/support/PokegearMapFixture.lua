@@ -37,7 +37,7 @@ local function spriteSet(set, count, frames)
     local list = {}
     for frame = 1, frames do
       list[frame] = {
-        image = "assets/generated/pokegear/map-sprite-" .. set .. "-" .. sequence .. "-" .. frame .. ".png",
+        image = "assets/generated/pokegear/map-sprite-" .. set .. "-" .. sequence .. "-" .. frame .. ".g4im",
         width = 16,
         height = 16,
         anchorX = -8,
@@ -123,14 +123,14 @@ end
 ---@return table phone section with the required dim roles
 local function phoneDimSection()
   local section = {
-    panel = visualRef("assets/generated/pokegear/phone-panel.png"),
+    panel = visualRef("assets/generated/pokegear/phone-panel.g4im"),
     foregroundDim = {},
     foregroundDimChoice = {},
     dimShellForeground = {},
     listPaletteDim = {},
   }
   for skin = 0, 5 do
-    local suffix = "-skin-" .. skin .. ".png"
+    local suffix = "-skin-" .. skin .. ".g4im"
     section.foregroundDim[skin] = visualRef("assets/generated/pokegear/phone-foreground-dim" .. suffix, 256, 192)
     section.foregroundDimChoice[skin] =
       visualRef("assets/generated/pokegear/phone-foreground-dim-choice" .. suffix, 256, 192)
@@ -143,7 +143,7 @@ local function phoneDimSection()
     dimSprites[sequence] = {
       frames = {
         {
-          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.png",
+          image = "assets/generated/pokegear/phone-sprite-dim-phone-" .. sequence .. "-1.g4im",
           width = 16,
           height = 16,
           anchorX = -8,
@@ -163,7 +163,7 @@ end
 function PokegearMapFixture.manifest()
   local foreground, world, markingPanel, markingBackdrop, upper, previews, textPalette = {}, {}, {}, {}, {}, {}, {}
   for skin = 0, 5 do
-    local suffix = "-skin-" .. skin .. ".png"
+    local suffix = "-skin-" .. skin .. ".g4im"
     foreground[skin] = visualRef("assets/generated/pokegear/map-foreground" .. suffix, 256, 296)
     world[skin] = visualRef("assets/generated/pokegear/map-world" .. suffix, 512, 512)
     markingPanel[skin] = visualRef("assets/generated/pokegear/map-marking-panel" .. suffix, 256, 192)
@@ -175,8 +175,8 @@ function PokegearMapFixture.manifest()
   return {
     schema = "g4-pokegear-assets-v4",
     skins = { 0, 1, 2, 3, 4, 5 },
-    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.png") },
-    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.png") },
+    shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
+    configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
     phone = phoneDimSection(),
     map = {
       foreground = foreground,
@@ -194,16 +194,16 @@ function PokegearMapFixture.manifest()
       },
     },
     fly = {
-      world = visualRef("assets/generated/pokegear/fly-world.png", 512, 512),
-      foreground = visualRef("assets/generated/pokegear/fly-foreground.png", 256, 256),
-      top = visualRef("assets/generated/pokegear/fly-top.png", 256, 192),
-      upper = visualRef("assets/generated/pokegear/fly-upper.png", 256, 192),
-      previews = visualRef("assets/generated/pokegear/fly-previews.png", 256, 280),
-      menuTiles = visualRef("assets/generated/pokegear/fly-menu-tiles.png", 216, 8),
+      world = visualRef("assets/generated/pokegear/fly-world.g4im", 512, 512),
+      foreground = visualRef("assets/generated/pokegear/fly-foreground.g4im", 256, 256),
+      top = visualRef("assets/generated/pokegear/fly-top.g4im", 256, 192),
+      upper = visualRef("assets/generated/pokegear/fly-upper.g4im", 256, 192),
+      previews = visualRef("assets/generated/pokegear/fly-previews.g4im", 256, 280),
+      menuTiles = visualRef("assets/generated/pokegear/fly-menu-tiles.g4im", 216, 8),
       menuPalette = paletteBank(16),
       textPalette = { upper = paletteBank(16), lower = paletteBank(16) },
     },
-    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.png") },
+    radio = { dial = visualRef("assets/generated/pokegear/radio-dial.g4im") },
     catalog = {
       contacts = { { key = "test.caller.falkner", sortWeight = 10 } },
       contactOrder = { "test.caller.falkner" },

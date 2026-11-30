@@ -110,9 +110,8 @@ function NsbmdDynamicModel.compile(model, context)
       textureSizes[index] = { width = size.width, height = size.height }
     end
   end
-  -- The authored extent is the UV divisor the draw's command bytes need: the
-  -- bank keeps no expanded vertices, so the runtime replay divides the
-  -- texel-unit UVs by these dimensions at the same numeric seam the static path
+  -- The authored extent is the UV divisor the producer applies while packing
+  -- the draw's prepared vertices at the same numeric seam the static path
   -- normalizes against.
   return {
     program = program,

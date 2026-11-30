@@ -349,27 +349,17 @@ end
 ---@param path string staged path used as image identity
 ---@return love.Image image handle
 local function newSceneImage(graphics, bytes, path)
-  local filesystem = love and love.filesystem
-  if filesystem ~= nil and type(filesystem.newFileData) == "function" then
-    local ok, data = pcall(filesystem.newFileData, bytes, path)
-    if ok then
-      local image = graphics.newImage(data)
-      if image.setFilter ~= nil then
-        image:setFilter("nearest", "nearest")
-      end
-      return image
-    end
-  end
-  local image = graphics.newImage(bytes)
+  local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+  local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
   if image.setFilter ~= nil then
     image:setFilter("nearest", "nearest")
   end
   return image
 end
 
--- One generated material texture reference as a scene image. A PNG path uploads
--- as bytes; a native texture bank selector decodes its named texels under the
--- named palette first, exactly like the field worker does.
+-- One generated material texture reference as a scene image. A G4IM path uploads
+-- as bytes; a native texture pair envelope supplies its named, already decoded
+-- raster, exactly like the field worker does.
 ---@param slot OpeningMovieSlot scene slot collecting its GPU handles
 ---@param self HgssOpeningMovie
 ---@param reference string|ModelAsset.TextureReference material texture reference
@@ -377,37 +367,22 @@ end
 local function acquireImage(slot, self, reference)
   if type(reference) == "table" then
     local NativeTextureBank = require("libs.assets.src.model.NativeTextureBank")
-    local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
+    local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
     local file = assert(reference.file)
     local bankBytes = self.cacheFs:read(file)
     if type(bankBytes) ~= "string" then
       error(invalid("opening scene staged art is missing", { scene = slot.sceneNumber, path = file }), 0)
     end
     local bank = assert(NativeTextureBank.read(bankBytes))
-    local texture = assert(
-      bank:texture(assert(reference.textureName)),
-      "opening texture bank has no texture " .. tostring(reference.textureName)
-    )
-    local palette = reference.paletteName and assert(bank:palette(reference.paletteName)) or nil
-    local opts = {
-      format = texture.formatRaw,
-      width = texture.width,
-      height = texture.height,
-      color0Transparent = texture.color0Transparent,
-      texel = texture.texels,
-      palette = palette and palette.data or "",
-    }
-    if texture.indexData ~= nil then
-      opts.indexData = texture.indexData
+    if bank.textureName ~= reference.textureName or bank.paletteName ~= reference.paletteName then
+      error("opening texture pair selector does not match " .. tostring(file), 0)
     end
-    local rgba = love.data.newByteData(texture.width * texture.height * 4)
-    local rgbaSize = rgba:getSize()
-    ---@cast rgbaSize integer
-    TextureDecoder.decodeInto(opts, rgba:getFFIPointer(), rgbaSize, TextureDecoder.newScratch(), {
-      name = texture.name,
-    })
-    local imageData = love.image.newImageData(texture.width, texture.height, "rgba8", rgba --[[@as string]])
-    local image = self.graphics.newImage(imageData)
+    local imageData = ImageDerivative.imageData(bank.raster)
+    local uploaded, image = pcall(self.graphics.newImage, imageData)
+    imageData:release()
+    if not uploaded then
+      error(image, 0)
+    end
     image:setFilter("nearest", "nearest")
     slot.images[#slot.images + 1] = image
     slot.imageByPath[reference] = image

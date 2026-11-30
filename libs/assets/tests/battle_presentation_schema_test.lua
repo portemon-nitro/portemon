@@ -119,7 +119,7 @@ function T.trainer_pictures_validate_semantic_role_selectors_and_staged_images()
     "trainer raster offsets are integer source coordinates"
   )
   local foreignImage = ManifestFixture.trainerPictureRecord("front:YOUNGSTER")
-  foreignImage.entry.image = "assets/generated/battle/trainer-pictures/front-LEADER_FALKNER-0.png"
+  foreignImage.entry.image = "assets/generated/battle/trainer-pictures/front-LEADER_FALKNER-0.g4im"
   Assert.isFalse(
     pcall(Schema.assertTrainerPicture, foreignImage),
     "a trainer leaf never stages through a sibling selector prefix"
@@ -128,9 +128,9 @@ end
 
 function T.trainer_picture_sequences_validate_ordered_staged_source_frames()
   local leafPrefix = "assets/generated/battle/trainer-pictures/back-PKMN_TRAINER_ETHAN"
-  local image0 = leafPrefix .. "-0.png"
-  local image1 = leafPrefix .. "-1.png"
-  local sequenceImage = leafPrefix .. "-sequence-1-frame-0.png"
+  local image0 = leafPrefix .. "-0.g4im"
+  local image1 = leafPrefix .. "-1.g4im"
+  local sequenceImage = leafPrefix .. "-sequence-1-frame-0.g4im"
   local function frameSourceIndices(image)
     return {
       format = "source-index-rgba8",
@@ -139,7 +139,7 @@ function T.trainer_picture_sequences_validate_ordered_staged_source_frames()
       height = 8,
       variants = {
         ["slot:48"] = {
-          path = image:gsub("%.png$", "-slot48.rgba8"),
+          path = image:gsub("%.g4im$", "-slot48.rgba8"),
           firstSlot = 48,
         },
       },
@@ -225,7 +225,7 @@ function T.trainer_picture_sequences_validate_ordered_staged_source_frames()
   )
 
   local missingEntry = entryFixture()
-  missingEntry.animation.frames[2].image = "assets/generated/battle/missing-trainer-frame.png"
+  missingEntry.animation.frames[2].image = "assets/generated/battle/missing-trainer-frame.g4im"
   Assert.isFalse(
     pcall(Schema.assertTrainerPicture, leafRecord(missingEntry)),
     "every source frame image must stage under the leaf prefix"
@@ -261,7 +261,7 @@ function T.trainer_picture_sequences_validate_ordered_staged_source_frames()
 
   local missingSequenceEntry = entryFixture()
   missingSequenceEntry.animation.sequences[2].frames[1].image =
-    "assets/generated/battle/missing-trainer-sequence-frame.png"
+    "assets/generated/battle/missing-trainer-sequence-frame.g4im"
   Assert.isFalse(
     pcall(Schema.assertTrainerPicture, leafRecord(missingSequenceEntry)),
     "every selected source sequence frame must stage under the leaf prefix"
@@ -286,13 +286,13 @@ function T.battle_ball_frames_validate_ordered_semantic_drawables_and_staged_ima
   local valid = ManifestFixture.ballRecord("ball:POKE_BALL")
   Assert.isTrue(pcall(Schema.assertBall, valid), "the source-shaped ball frame leaf validates")
   local missingImage = ManifestFixture.ballRecord("ball:POKE_BALL")
-  missingImage.entry.frames[1].image = "assets/generated/battle/missing.png"
+  missingImage.entry.frames[1].image = "assets/generated/battle/missing.g4im"
   Assert.isFalse(pcall(Schema.assertBall, missingImage), "ball frames must stage under the item-owned leaf prefix")
   local wrongFrame = ManifestFixture.ballRecord("ball:POKE_BALL")
   wrongFrame.entry.frames[1].drawableKey = "battle-ball:POKE_BALL:1"
   Assert.isFalse(pcall(Schema.assertBall, wrongFrame), "ball frame drawables follow the zero-based source order")
   local foreignImage = ManifestFixture.ballRecord("ball:POKE_BALL")
-  foreignImage.entry.frames[1].image = "assets/generated/battle/balls/GREAT_BALL-0.png"
+  foreignImage.entry.frames[1].image = "assets/generated/battle/balls/GREAT_BALL-0.g4im"
   Assert.isFalse(pcall(Schema.assertBall, foreignImage), "a ball leaf never stages through a sibling item prefix")
 end
 
@@ -309,7 +309,7 @@ function T.battle_ball_opening_animation_carries_ordered_source_cells()
   wrongCell.entry.opening.frames[2].drawableKey = "battle-ball-open:POKE_BALL:0"
   Assert.isFalse(pcall(Schema.assertBall, wrongCell), "opening cells follow their zero-based source order")
   local foreignPrefix = ManifestFixture.ballRecord("ball:POKE_BALL")
-  foreignPrefix.entry.opening.frames[1].image = "assets/generated/battle/balls/GREAT_BALL-open-0.png"
+  foreignPrefix.entry.opening.frames[1].image = "assets/generated/battle/balls/GREAT_BALL-open-0.g4im"
   Assert.isFalse(pcall(Schema.assertBall, foreignPrefix), "opening cells never stage through a sibling item prefix")
   local emptyOpening = ManifestFixture.ballRecord("ball:POKE_BALL")
   emptyOpening.entry.opening.frames = {}
@@ -676,7 +676,7 @@ function T.evolution_particle_contract_requires_thirteen_ordered_emitters_and_st
   Assert.isFalse(pcall(Schema.assertEvolution, wrongOrder), "the payload preserves ordered retail emitter IDs")
 
   local wrongImage = ManifestFixture.evolutionRecord()
-  wrongImage.particles.textures[1].image = "assets/generated/battle/source-narc-member-0.png"
+  wrongImage.particles.textures[1].image = "assets/generated/battle/source-narc-member-0.g4im"
   Assert.isFalse(pcall(Schema.assertEvolution, wrongImage), "texture paths use the normalized evolution asset contract")
 end
 
@@ -695,7 +695,7 @@ function T.evolution_graphics_require_all_visible_source_rasters()
   Assert.isFalse(pcall(Schema.assertEvolution, wrongSize), "evolution BG rasters match the visible display size")
 
   local wrongPath = ManifestFixture.evolutionRecord()
-  wrongPath.graphics.sub.image = "assets/generated/battle/fallback.png"
+  wrongPath.graphics.sub.image = "assets/generated/battle/fallback.g4im"
   Assert.isFalse(pcall(Schema.assertEvolution, wrongPath), "evolution layers use their semantic staged paths")
 
   local missingCursor = ManifestFixture.evolutionRecord()
@@ -1254,15 +1254,15 @@ local function scene()
         },
       },
     },
-    imagePath = "assets/generated/battle/scenes/general-grass-day.png",
+    imagePath = "assets/generated/battle/scenes/general-grass-day.g4im",
     introLayer = {
-      image = "assets/generated/battle/scenes/general-grass-day-intro.png",
+      image = "assets/generated/battle/scenes/general-grass-day-intro.g4im",
       width = 512,
       height = 256,
     },
     terrainSprites = {
       player = {
-        image = "assets/generated/battle/scenes/general-grass-day-terrain-player.png",
+        image = "assets/generated/battle/scenes/general-grass-day-terrain-player.g4im",
         width = 80,
         height = 80,
         origin = { x = -40, y = -40 },
@@ -1275,7 +1275,7 @@ local function scene()
         },
       },
       foe = {
-        image = "assets/generated/battle/scenes/general-grass-day-terrain-foe.png",
+        image = "assets/generated/battle/scenes/general-grass-day-terrain-foe.g4im",
         width = 80,
         height = 80,
         origin = { x = -40, y = -40 },
@@ -1345,7 +1345,7 @@ function T.encounter_particle_sets_require_resolvable_textures_and_the_retail_st
   Assert.isFalse(Schema.isValidScene(emitterTexture), "an emitter must name a staged texture of its set")
 
   local emitterImage = scene()
-  emitterImage.encounterParticles[1].emitters[1].textureImage = "assets/generated/battle/scenes/other.png"
+  emitterImage.encounterParticles[1].emitters[1].textureImage = "assets/generated/battle/scenes/other.g4im"
   Assert.isFalse(Schema.isValidScene(emitterImage), "an emitter image must be its texture's staged image")
 
   local animTexture = scene()
@@ -1423,7 +1423,7 @@ function T.scene_records_validate_their_key_and_viewport()
   fractionalOrigin.terrainSprites.player.origin.x = 0.5
   Assert.isFalse(Schema.isValidScene(fractionalOrigin), "terrain OBJ origins are integer cell coordinates")
   local escapingImage = scene()
-  escapingImage.introLayer.image = "assets/generated/battle/scenes/../outside.png"
+  escapingImage.introLayer.image = "assets/generated/battle/scenes/../outside.g4im"
   Assert.isFalse(Schema.isValidScene(escapingImage), "scene images cannot escape their generated root")
   local escaped = scene()
   escaped.viewport = { x = 300, y = 0, width = 256, height = 192 }

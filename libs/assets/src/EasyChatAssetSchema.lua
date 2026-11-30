@@ -511,10 +511,10 @@ local function checkAssetPath(value, label)
       { label = label }
     )
   end
-  if value:sub(-4) ~= ".png" then
+  if value:sub(-5) ~= ".g4im" then
     return fail(
       EasyChatAssetSchema.ERROR.SHAPE_INVALID,
-      label .. " must reference a generated PNG image",
+      label .. " must reference a generated raster image",
       { label = label }
     )
   end

@@ -209,13 +209,7 @@ local function newGameSound(sequences, opts)
   -- The selected runtime's base source boundary: each acquisition roots the
   -- store's own packed bytes and hands that reference back on release.
   local provider = AudioAssetProvider.new(cache, {
-    acquireSource = function(reference)
-      local lease = { value = reference.data }
-      function lease:release()
-        self.value = nil
-      end
-      return lease
-    end,
+    acquireSource = AudioFixture.acquireSource(),
   }) --[[@as AudioAssetProvider]]
   local mixer = VoiceMixer.new({ sampleRate = SAMPLE_RATE })
   local spy = { readings = {}, faderWrites = {} }

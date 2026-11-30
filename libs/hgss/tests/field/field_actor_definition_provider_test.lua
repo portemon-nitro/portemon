@@ -8,6 +8,7 @@ local FakeCache = require("tests.support.FakeCache")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
 local FieldActorDefinitionProvider = require("libs.hgss.src.actors.FieldActorDefinitionProvider")
 local FieldActorFixture = require("tests.support.FieldActorFixture")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -113,7 +114,10 @@ end
 function T.asset_provider_loads_published_visual_without_semantic_runtime_validation()
   local FieldActorAssetProvider = require("libs.hgss.src.presentation.FieldActorAssetProvider")
   local seeded = cache()
-  seeded:write(FieldActorCache.atlasPath(0), "png-bytes")
+  seeded:write(
+    FieldActorCache.atlasPath(0),
+    RasterEncoder.encode(8 * 32, 32, string.rep(string.char(20, 40, 160, 255), 8 * 32 * 32))
+  )
   local calls = 0
   local original = FieldActorCache.isValidVisual
   rawset(FieldActorCache, "isValidVisual", function(...)

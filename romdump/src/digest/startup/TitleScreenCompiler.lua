@@ -6,7 +6,7 @@ local DerivedAssetContract = require("libs.assets.src.DerivedAssetContract")
 local Hashing = require("romdump.src.digest.Hashing")
 local Nsbmd = require("libs.nds.src.nitro.g3d.Nsbmd")
 local NitroAnimation = require("libs.nds.src.nitro.g3d.NitroAnimation")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local RgbaImage = require("romdump.src.digest.ui.RgbaImage")
@@ -240,8 +240,8 @@ local function compileSurface(archive, spec, role, dependencies, files)
     role = role,
   })
   local surface = RgbaImage.crop(rendered, { x = 0, y = 0, width = 256, height = 192 }, "title " .. role)
-  local path = "assets/generated/startup/title/surfaces/" .. role .. ".png"
-  files[path] = PngWriter.encode(surface.width, surface.height, surface.pixels)
+  local path = "assets/generated/startup/title/surfaces/" .. role .. ".g4im"
+  files[path] = RasterEncoder.encode(surface.width, surface.height, surface.pixels)
   return {
     width = surface.width,
     height = surface.height,

@@ -6,6 +6,7 @@
 
 local Assert = require("tests.support.Assert")
 local ArtifactState = require("romdump.src.build.ArtifactState")
+local ResidentCache = require("libs.storage.src.ResidentCache")
 local FakeCache = require("tests.support.FakeCache")
 local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 
@@ -75,6 +76,13 @@ local function pooledSupply(job)
     generationId = job.generationId,
     epoch = job.epoch,
     romByteData = supplyBytes(),
+  }
+end
+
+local function scriptedSealed(marker)
+  return {
+    status = "prepared",
+    sealed = { marker = marker, ownedRoots = {}, sharedPaths = {}, entries = {} },
   }
 end
 
@@ -177,7 +185,7 @@ function T.missing_source_asks_the_pool_and_compiles_after_its_supply()
   end
   local realExecute = CompilerWorker.execute
   CompilerWorker.execute = function(_, _)
-    return { stageName = "font-stage", result = { marker = "fresh-marker" } }
+    return scriptedSealed("fresh-marker")
   end
   local runOk, runErr = withLove(fakeLove(), function()
     return pcall(CompilerWorker.run, 1, input, resultsChannel)
@@ -281,7 +289,7 @@ function T.mismatched_pool_reply_is_rejected_until_the_matching_supply_arrives()
   end
   local realExecute = CompilerWorker.execute
   CompilerWorker.execute = function(_, _)
-    return { stageName = "map-stage", result = { marker = "fresh-marker" } }
+    return scriptedSealed("fresh-marker")
   end
   local runOk, runErr = withLove(fakeLove(), function()
     return pcall(CompilerWorker.run, 1, input, resultsChannel)
@@ -458,7 +466,7 @@ function T.missing_source_suspends_the_job_and_reuses_one_supply()
     end
     local realExecute = CompilerWorker.execute
     CompilerWorker.execute = function(_)
-      return { stageName = "map-stage", result = { marker = "fresh-marker" } }
+      return scriptedSealed("fresh-marker")
     end
     local backend = FakeCache.new()
     local fake = {
@@ -709,8 +717,8 @@ function T.new_generation_rebuilds_the_job_and_leaves_saves_untouched()
       return { close = function(_) end }
     end
     local realExecute = CompilerWorker.execute
-    CompilerWorker.execute = function(executeJob)
-      return { stageName = executeJob.stageName, result = { marker = "fresh" } }
+    CompilerWorker.execute = function(_)
+      return scriptedSealed("fresh")
     end
     local completed, runErr = pcall(CompilerWorker.run, 1, input, resultsChannel)
     RomFs.open = realOpen
@@ -746,12 +754,10 @@ function T.new_generation_rebuilds_the_job_and_leaves_saves_untouched()
   Assert.equal(backend:read(modPath), modLogical, "generated publication leaves mods untouched")
 end
 
--- A real 2D atlas family runs end to end through the worker: the field-font
--- source phase stages its definitions and defers every atlas as one image
--- packet, the low-priority continuation encodes those RGBA rows into the same
--- private output, and the parent seals once with its PNGs. While the images are
--- pending the packet carries no PNG and the parent is not sealed.
-function T.real_atlas_producer_defers_its_pngs_until_the_continuation_writes_them()
+-- The real field-font producer encodes every atlas, mask, and focus layer
+-- on its owning worker and returns one sealed completion immediately after
+-- the pooled source arrives. No continuation or parallel PNG member exists.
+function T.real_atlas_producer_seals_its_g4ims_immediately_after_source_supply()
   local CompilerWorker = require("romdump.src.build.CompilerWorker")
   local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
   local FieldFontSourceFixture = require("tests.support.FieldFontSourceFixture")
@@ -763,7 +769,7 @@ function T.real_atlas_producer_defers_its_pngs_until_the_continuation_writes_the
   local loveHost = fakeLove(backend)
   loveHost.data = hostLove.data
   local versionId = "heartgold"
-  local generation = "deferred-png-real-producer-generation"
+  local generation = "immediate-g4im-real-producer-generation"
   local romFs = assert(FieldFontSourceFixture.build())
   romFs.close = function() end
   local cacheFs = CacheFs.forVersion(versionId, backend)
@@ -785,55 +791,14 @@ function T.real_atlas_producer_defers_its_pngs_until_the_continuation_writes_the
     producerFingerprint = "producer",
   }
   asDispatched(sourceJob)
-  local input = scriptedChannel({ sourceJob, pooledSupply(sourceJob) })
+  local input = scriptedChannel({ sourceJob, pooledSupply(sourceJob), { kind = "stop" } })
   local resultsChannel, received = recordingChannel()
-  local imagePacket, continuationSent, entriesBeforeContinuation
+  local consumedKinds = {}
   local realDemand = input.demand
   input.demand = function(self)
-    if self:getCount() > 0 then
-      return self:pop()
-    end
-    if continuationSent then
-      return { kind = "stop" }
-    end
-    local parent
-    for _, message in ipairs(received) do
-      if message.jobKey == sourceJob.jobKey and message.status == "images-pending" then
-        parent = message
-      end
-    end
-    Assert.notNil(parent, "the real producer reports its pending image packet before any continuation")
-    imagePacket = parent
-    local stagedPaths = {}
-    for _, entry in ipairs(parent.entries) do
-      stagedPaths[entry.path] = true
-    end
-    entriesBeforeContinuation = stagedPaths
-    continuationSent = true
-    return {
-      kind = "encode-png",
-      workerId = 1,
-      dispatchId = sourceJob.dispatchId,
-      parentKind = sourceJob.kind,
-      key = sourceJob.key,
-      jobKey = sourceJob.jobKey,
-      versionId = sourceJob.versionId,
-      generationId = sourceJob.generationId,
-      epoch = sourceJob.epoch,
-      dependencies = sourceJob.dependencies,
-      pending = {
-        generationId = generation,
-        epoch = 1,
-        kind = sourceJob.kind,
-        key = sourceJob.key,
-        jobKey = sourceJob.jobKey,
-        marker = parent.marker,
-        ownedRoots = parent.ownedRoots,
-        sharedPaths = parent.sharedPaths,
-        entries = parent.entries,
-        images = parent.images,
-      },
-    }
+    local message = realDemand(self)
+    consumedKinds[#consumedKinds + 1] = message.kind
+    return message
   end
   local realOpen = RomFs.open
   RomFs.open = function()
@@ -846,34 +811,43 @@ function T.real_atlas_producer_defers_its_pngs_until_the_continuation_writes_the
   RomFs.open = realOpen
   input.demand = realDemand
   Assert.isTrue(runOk, "the driven worker loop resolves: " .. tostring(runErr))
-  Assert.isTrue(continuationSent, "the worker asked for its continuation after the parent deferred its images")
-  Assert.equal(#imagePacket.images, 9, "the field-font family defers three images for each of its three fonts")
-  Assert.isNil(imagePacket.entries ~= nil and imagePacket.entries[1] and nil, "no payload travels as an argument")
-  for _, path in ipairs(imagePaths) do
-    Assert.isNil(entriesBeforeContinuation[path], "no PNG is staged before the continuation: " .. path)
-  end
-  local sealedReply = nil
-  for _, message in ipairs(received) do
-    if message.jobKey == sourceJob.jobKey and message.status == "prepared" then
-      sealedReply = message
-    end
-  end
-  Assert.notNil(sealedReply, "the continuation seals the parent exactly once")
-  Assert.equal(sealedReply.dispatchId, sourceJob.dispatchId, "the sealed reply answers the parent attempt")
+  Assert.deepEqual(consumedKinds, { "field-font", "source-supplied", "stop" }, "no continuation input is consumed")
+  Assert.equal(#received, 2, "the job requests its source and reports one immediate completion")
+  Assert.equal(received[1].status, "source-needed", "the job first emits its typed pool request")
+  local sealedReply = received[2]
+  Assert.equal(sealedReply.jobKey, sourceJob.jobKey, "the completion answers the source job")
+  Assert.equal(sealedReply.status, "prepared", "the source supply produces a sealed completion")
+  Assert.equal(sealedReply.dispatchId, sourceJob.dispatchId, "the completion answers the parent attempt")
+  Assert.isNil(sealedReply.images, "no deferred raster packet travels with the completion")
+  Assert.notNil(sealedReply.entries, "the sealed completion carries its staged members")
+
   local sealedPaths = {}
+  local imageCount = 0
   for _, entry in ipairs(sealedReply.entries) do
     sealedPaths[entry.path] = entry
+    Assert.isNil(entry.path:lower():find("%.png$"), "the sealed output holds no PNG member: " .. entry.path)
+    if entry.path:sub(-5) == ".g4im" then
+      imageCount = imageCount + 1
+    end
   end
+  Assert.equal(imageCount, #imagePaths, "every expected font raster is one G4IM member")
   for _, path in ipairs(imagePaths) do
-    local entry = assert(sealedPaths[path], "the sealed parent carries the deferred PNG: " .. path)
-    Assert.equal(entry.data:getString():sub(1, 4), "\137PNG", "the continuation writes one plain PNG: " .. path)
+    local entry = assert(sealedPaths[path], "the sealed completion carries the staged G4IM: " .. path)
+    local data = assert(ResidentCache.readBlob(entry), "the packed G4IM member is readable")
+    Assert.equal(data:getString():sub(1, 4), "G4IM", "the owning worker staged canonical raster bytes: " .. path)
+    if entry.method == 8 then
+      data:release()
+    end
   end
   for _, entry in ipairs(sealedReply.entries) do
-    Assert.isNil(entry.path:find("%.rgba$"), "the sealed output holds no persistent RGBA file: " .. entry.path)
+    local data = assert(ResidentCache.readBlob(entry), "the packed member is readable")
+    cacheFs:write(entry.path, data:getString())
+    if entry.method == 8 then
+      data:release()
+    end
   end
-  ResidentArtifactFixture.mirror(cacheFs, sealedReply)
   for _, path in ipairs(imagePaths) do
-    Assert.notNil(cacheFs:read(path), "the published generation carries the deferred PNG: " .. path)
+    Assert.equal(cacheFs:read(path):sub(1, 4), "G4IM", "the published generation carries the immediate G4IM: " .. path)
   end
 end
 

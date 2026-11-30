@@ -2,6 +2,7 @@
 -- portrait/icon selectors against the real atlases, and a real
 -- party-application frame cycle through the production menu.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local Assert = require("tests.support.Assert")
 local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
@@ -26,7 +27,7 @@ local function atlasPages(cache, manifestPath)
     __index = function(self, pageId)
       local page = assert(manifest.pages[pageId], "page must be declared: " .. pageId)
       local imageBytes = assert(cache:read(page.image), "page must be present: " .. tostring(page.image))
-      local data = love.image.newImageData(love.filesystem.newFileData(imageBytes, page.image))
+      local data = ImageDerivative.imageDataFromBytes(imageBytes, page.image)
       rawset(self, pageId, data)
       return data
     end,

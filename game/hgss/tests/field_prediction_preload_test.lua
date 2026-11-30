@@ -9,11 +9,10 @@
 -- new prediction round supersedes the previous one, live music and radio
 -- survive, and prediction itself retains no PCM: every sounding sample holds
 -- one accountable acquisition over the resident bytes. Synthetic fixtures
--- only; the single live leg below compares against the producer closure on a
--- user-owned dump and skips loudly without one. No proximity scoring and no
+-- only; the live producer-closure comparison lives in
+-- field_prediction_live_closure_test. No proximity scoring and no
 -- recursive reachability.
 
-local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local Assert = require("tests.support.Assert")
 local AudioCache = require("libs.assets.src.audio.AudioCache")
 local AudioBank = require("libs.assets.src.audio.AudioBank")
@@ -21,6 +20,9 @@ local AudioFixture = require("tests.support.AudioFixture")
 local AudioAssetProvider = require("libs.hgss.src.audio.AudioAssetProvider")
 local FieldAudioController = require("libs.hgss.src.audio.FieldAudioController")
 local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
+local ResidentCache = require("libs.storage.src.ResidentCache")
+local RasterEncoder = require("tests.support.RasterEncoder")
+local CompressedCacheFixture = require("tests.support.CompressedCacheFixture")
 
 local T = { tests = {} }
 
@@ -239,7 +241,22 @@ local function fakeThreadHost()
   return state
 end
 
+-- Incompressible synthetic G4IM bytes keep the probe on the direct STORE
+-- decode path, so tests can drive classification replies without a source
+-- materialization round.
+local function probeRasterBytes()
+  local rgba = {}
+  for counter = 0, 127 do
+    local digest = love.data.hash("sha256", "near-ram-probe:" .. counter)
+    for index = 1, #digest do
+      rgba[#rgba + 1] = digest:sub(index, index)
+    end
+  end
+  return RasterEncoder.encode(32, 32, table.concat(rgba))
+end
+
 local function fakeCacheFs()
+  local references = {}
   return {
     versionId = "near-ram-probe",
     resolve = function(_, relativePath)
@@ -248,13 +265,24 @@ local function fakeCacheFs()
     -- The queue resolves one immutable payload reference per request; this
     -- probe states only that shape, and a main-thread byte read stays an error.
     resolveAsset = function(_, relativePath)
-      return {
-        path = relativePath,
-        sourceId = "base:near-ram-probe",
-        contentId = "near-ram-probe\0" .. relativePath,
-        size = 2,
-        data = love.data.newByteData("{}"),
-      }
+      if references[relativePath] == nil then
+        local packed = ResidentCache.pack(love.data.newByteData(probeRasterBytes()), relativePath)
+        assert(
+          packed.method == 0,
+          "the direct decode probe needs an uncompressed member: " .. packed.size .. " -> " .. packed.body:getSize()
+        )
+        references[relativePath] = {
+          path = relativePath,
+          sourceId = "base:near-ram-probe",
+          contentId = "near-ram-probe\0" .. relativePath,
+          size = packed.size,
+          method = packed.method,
+          body = packed.body,
+          unsignedCrc32 = packed.unsignedCrc32,
+          compressedSha256 = packed.compressedSha256,
+        }
+      end
+      return references[relativePath]
     end,
     read = function()
       error("the preparation queue must not read cache bytes on the main thread", 0)
@@ -368,9 +396,8 @@ end
 -- destination, the published script closure, and day/night alternates all
 -- join one prediction; affordable predicted samples are actual packed RAM
 -- buffers (no synchronous decode on first note) and image demand resolves
--- through the single shared owner. The live leg compares the same predicted
--- bank set against the producer closure on a user-owned dump.
-function T.tests.predicted_near_sounds_and_images_rest_in_ram_before_first_use(context)
+-- through the single shared owner.
+function T.tests.predicted_near_sounds_and_images_rest_in_ram_before_first_use(_)
   local provider, store = readyProvider()
   local sound = stubSound()
   local night = { value = false }
@@ -456,13 +483,13 @@ function T.tests.predicted_near_sounds_and_images_rest_in_ram_before_first_use(c
   local host = fakeThreadHost()
   local pool = imagePool(graphics, host)
   local sampler = matchingSampler()
-  local nearToken = pool:request("gen/field/near-a.png", sampler, "prefetch")
+  local nearToken = pool:request("assets/generated/field/near-a.g4im", sampler, "prefetch")
   local job = requestedJobToken(host, "image-derivative")
   Assert.notNil(job, "near image interest enrolls background classification work")
   replyTo(host, job, imageDerivativeReply(2, 1, "near-a"))
   Assert.equal(pool:poll(nearToken), "ready", "near image classification stages without blocking gameplay")
   local nearLease = pool:acquire(nearToken)
-  local againToken = pool:request("gen/field/near-a.png", sampler, "prefetch")
+  local againToken = pool:request("assets/generated/field/near-a.g4im", sampler, "prefetch")
   local againJob = requestedJobToken(host, "image-derivative", { [job] = true })
   replyTo(host, againJob, imageDerivativeReply(2, 1, "near-a"))
   Assert.equal(pool:poll(againToken), "ready", "the repeated near request stages as well")
@@ -471,91 +498,6 @@ function T.tests.predicted_near_sounds_and_images_rest_in_ram_before_first_use(c
   Assert.isTrue(pool:release(nearLease), "first near lease returns its borrow")
   Assert.isTrue(pool:release(againLease), "second near lease returns its borrow")
   pool:dispose()
-
-  -- Live leg: the same predicted bank set must match the producer closure
-  -- for a real map. Needs a user-owned dump and prepared field records;
-  -- anything else skips loudly instead of passing silently.
-  local hasRom = context ~= nil and type(context.hasCapability) == "function" and context:hasCapability("rom_dump")
-  if not hasRom then
-    context:skip("the live closure comparison needs a user-owned dump; synthetic prediction coverage ran above")
-  end
-  local romOk, GameVersion = pcall(require, "romdump.src.source.GameVersion")
-  Assert.isTrue(romOk, "the live comparison needs the dump version set: " .. tostring(GameVersion))
-  local importerOk, RomImporter = pcall(require, "romdump.src.source.RomImporter")
-  Assert.isTrue(importerOk, "the live comparison needs dump readiness: " .. tostring(RomImporter))
-  local readyVersion = nil
-  for _, versionId in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(versionId) then
-      readyVersion = versionId
-      break
-    end
-  end
-  if readyVersion == nil then
-    context:skip("no ready game dump behind the capability gate")
-  end
-  local cacheOk, CacheFs = pcall(require, "libs.storage.src.CacheFs")
-  Assert.isTrue(cacheOk, "the live comparison needs the versioned cache: " .. tostring(CacheFs))
-  local planOk, LogicalFieldPlan = pcall(require, "romdump.src.build.LogicalFieldPlan")
-  Assert.isTrue(planOk, "the live comparison needs the producer closure reference: " .. tostring(LogicalFieldPlan))
-  local fieldOk, FieldMapDataCache = pcall(require, "libs.assets.src.field.FieldMapDataCache")
-  Assert.isTrue(fieldOk, "the live comparison needs published field records: " .. tostring(FieldMapDataCache))
-  local scriptOk, ScriptCache = pcall(require, "libs.assets.src.ScriptCache")
-  Assert.isTrue(scriptOk, "the live comparison needs the published script index: " .. tostring(ScriptCache))
-  local cacheFs = GeneratedCacheFixture.reader(readyVersion)
-  local audioIndex = cacheFs:loadLua(AudioCache.indexPath())
-  if audioIndex == nil then
-    context:skip("the prepared scope carries no audio artifacts; synthetic prediction coverage ran above")
-  end
-  local liveProvider = AudioAssetProvider.new(cacheFs, { acquireSource = AudioFixture.acquireSource() })
-  local mapId = nil
-  local fieldRecord = nil
-  for candidate = 1, 64 do
-    local record = cacheFs:loadLua(FieldMapDataCache.fieldPath(candidate))
-    if record ~= nil then
-      mapId = candidate
-      fieldRecord = record
-      break
-    end
-  end
-  if mapId == nil then
-    context:skip("the prepared scope has no field records; seed a field scope to run the live comparison")
-  end
-  local closure = {}
-  local scriptIndex = cacheFs:loadLua(ScriptCache.activeIndexPath())
-  if scriptIndex ~= nil then
-    closure = ScriptCache.audioSequencesForMember(scriptIndex, 1) or {}
-  end
-  local members = LogicalFieldPlan.members(mapId, fieldRecord, closure, {
-    sequences = audioIndex.sequences,
-    sequenceBySymbol = audioIndex.sequenceBySymbol,
-  })
-  local referenceBanks = {}
-  for _, member in ipairs(members) do
-    if member.kind == "audio-bank" then
-      referenceBanks[#referenceBanks + 1] = tonumber(member.key)
-    end
-  end
-  Assert.isTrue(#referenceBanks > 0, "the producer closure names audio banks for the live map")
-  -- Only banks the prepared scope actually carries can be compared: a scope
-  -- prepared for another suite leaves a bank out, and naming it is not this
-  -- suite's failure.
-  local compared = 0
-  for _, bankId in ipairs(referenceBanks) do
-    if cacheFs:resolveAsset(AudioCache.bankPath(bankId)) ~= nil then
-      compared = compared + 1
-      liveProvider:prewarmBank(bankId)
-      local keys = AudioBank.sampleKeys(liveProvider:bank(bankId)) or {}
-      for _, key in ipairs(keys) do
-        local lease = liveProvider:acquireSample(key)
-        Assert.isTrue(
-          assert(lease.value).pcm.data == cacheFs:readData(AudioCache.samplePath(key)),
-          "the predicted sample for bank " .. tostring(bankId) .. " is borrowed from the installed bytes"
-        )
-        lease:release()
-      end
-    end
-  end
-  Assert.isTrue(compared > 0, "the prepared scope must carry at least one predicted audio bank for comparison")
 end
 
 -- Scenario 2: new predictions supersede stale preparation work without
@@ -619,8 +561,8 @@ function T.tests.new_predictions_supersede_stale_audio_work_without_dropping_liv
   -- prefetch: demand dispatches before queued prefetch, cancelled stale
   -- work never transfers, and the current round takes exactly its payload.
   local queue, host, decoded = preparationQueue()
-  local prefetchToken = queue:request("image-derivative", "gen/field/stale.png", "prefetch")
-  local demandToken = queue:request("image-derivative", "gen/audio/current.png", "demand")
+  local prefetchToken = queue:request("image-derivative", "assets/generated/field/stale.g4im", "prefetch")
+  local demandToken = queue:request("image-derivative", "assets/generated/audio/current.g4im", "demand")
   local firstDispatched = nil
   for _, entry in ipairs(host.allPushes) do
     local value = entry.value
@@ -654,7 +596,7 @@ function T.tests.image_idle_budget_trims_oldest_first_and_reuse_shields_the_pred
   local otherSampler = { wrapX = "clamp", wrapY = "clamp", minFilter = "nearest", magFilter = "nearest" }
   local seen = {}
   local function warm(tag, width, height)
-    local token = pool:request("gen/field/" .. tag .. ".png", sampler, "prefetch")
+    local token = pool:request("assets/generated/field/" .. tag .. ".g4im", sampler, "prefetch")
     local job = requestedJobToken(host, "image-derivative", seen)
     Assert.notNil(job, "image interest enrolls classification work for " .. tag)
     replyTo(host, job, imageDerivativeReply(width or 2, height or 1, tag))
@@ -667,7 +609,7 @@ function T.tests.image_idle_budget_trims_oldest_first_and_reuse_shields_the_pred
   -- genuine miss still enrolls classification work, and the pushed job is
   -- consumed so later demand resolves its own token.
   local function reuse(tag, useSampler)
-    local path = "gen/field/" .. tag .. ".png"
+    local path = "assets/generated/field/" .. tag .. ".g4im"
     local token = pool:request(path, useSampler, "prefetch")
     local job = requestedJobToken(host, "image-derivative", seen)
     if job == nil then
@@ -736,7 +678,7 @@ function T.tests.image_idle_budget_trims_oldest_first_and_reuse_shields_the_pred
   local overPool = budgetedImagePool(overGraphics, overHost, 25)
   local overSeen = {}
   local function warmBig(tag)
-    local token = overPool:request("gen/field/" .. tag .. ".png", sampler, "prefetch")
+    local token = overPool:request("assets/generated/field/" .. tag .. ".g4im", sampler, "prefetch")
     local job = requestedJobToken(overHost, "image-derivative", overSeen)
     Assert.notNil(job, "oversize interest enrolls classification work for " .. tag)
     replyTo(overHost, job, {
@@ -774,30 +716,31 @@ local ScriptCache = require("libs.assets.src.ScriptCache")
 -- fixed map, music, audio round, day band, coverage anchor, and stable
 -- membership, with a toggling hold sensor behind the existing session
 -- method and counters for background demand actions.
-local function holdPredictionRuntime(initialHold)
+local function holdPredictionRuntime(initialHold, audioOverride)
   local hold = { value = initialHold }
   local counters = { holdCalls = 0, prewarms = 0, drains = 0, prunes = 0 }
-  local audio = {
-    effectiveMusic = function()
-      return 42
-    end,
-    predictionEpoch = function()
-      return 7
-    end,
-    predictedBanksFor = function()
-      return {}
-    end,
-    prewarmAudioBanks = function()
-      counters.prewarms = counters.prewarms + 1
-    end,
-    drainBackgroundSamples = function()
-      counters.drains = counters.drains + 1
-    end,
-    bankSampleKeys = function()
-      return {}
-    end,
-    cancelUnpredictedSamples = function() end,
-  }
+  local audio = audioOverride
+    or {
+      effectiveMusic = function()
+        return 42
+      end,
+      predictionEpoch = function()
+        return 7
+      end,
+      predictedBanksFor = function()
+        return {}
+      end,
+      prewarmAudioBanksBackground = function()
+        counters.prewarms = counters.prewarms + 1
+      end,
+      drainBackgroundSamples = function()
+        counters.drains = counters.drains + 1
+      end,
+      bankSampleKeys = function()
+        return {}
+      end,
+      cancelUnpredictedSamples = function() end,
+    }
   local residency = {
     coverage = { anchorX = 3, anchorZ = 5 },
     predictionMembership = function()
@@ -1119,6 +1062,148 @@ function T.tests.a_runtime_without_preparers_enrolls_nothing()
   end)
   Assert.isTrue(ok, tostring(err))
   Assert.deepEqual(log, {})
+end
+
+-- The production field driver must enroll compressed current and nearby banks
+-- through the provider's nonblocking path. A pending worker cannot turn a
+-- prediction epoch into synchronous source acquisition; stale interest
+-- cancels, ready replies adopt on a later tick, and playback borrows the
+-- retained source normally.
+function T.tests.field_prediction_enrolls_compressed_banks_without_synchronous_acquisition()
+  local AssetPreparationQueue = require("libs.hgss.src.presentation.AssetPreparationQueue")
+  local bundle = predictionBundle()
+  for _, key in ipairs({ KEY_A, KEY_C, KEY_D }) do
+    bundle.samples[key] = string.rep(AudioFixture.pcm16le({ 1000 }), 4096)
+    bundle.sampleMetadata[key] = AudioFixture.sampleMetadata(key, { frames = 4096, loopEnabled = false })
+  end
+  local physical = AudioFixture.readyCache(bundle)
+  local assets = {}
+  local function collect(relative)
+    for _, name in ipairs(physical:getDirectoryItems(relative)) do
+      local path = relative == "" and name or relative .. "/" .. name
+      local info = physical:getInfo(path)
+      if info.type == "directory" then
+        collect(path)
+      elseif info.type == "file" then
+        assets[path] = assert(physical:read(path))
+      end
+    end
+  end
+  collect("")
+  local cache, store = CompressedCacheFixture.resident("heartgold", assets, {
+    [AudioCache.samplePath(KEY_A)] = 8,
+    [AudioCache.samplePath(KEY_C)] = 8,
+    [AudioCache.samplePath(KEY_D)] = 8,
+  })
+  local host = fakeThreadHost()
+  local decoded = ResidentAssetCache.new({ idleByteLimit = 1024 * 1024, release = function() end })
+  local queue = AssetPreparationQueue.new(cache, { decoded = decoded, thread = host.love.thread })
+  queue:setWorkerSlots(3)
+  local synchronousAcquisitions = 0
+  local acquireSource = queue.acquireSource
+  queue.acquireSource = function(self, reference)
+    synchronousAcquisitions = synchronousAcquisitions + 1
+    error("field prediction attempted a synchronous source acquisition", 0)
+  end
+  local provider = AudioAssetProvider.new(cache, {
+    acquireSource = function(reference)
+      return queue:acquireSource(reference)
+    end,
+    assetPreparation = queue,
+  })
+  local sound = stubSound()
+  local controller = predictionController(provider, sound)
+  local runtime = holdPredictionRuntime(false, controller)
+  local nearIds = { 12 }
+  runtime.residency.predictionMembership = function()
+    return {}, nearIds
+  end
+  runtime.residency.mapForId = function(_, mapId)
+    if mapId == 11 then
+      return { fieldData = outdoorFieldData() }
+    elseif mapId == 12 then
+      return { fieldData = { music = { day = "SEQ_RADIO_TUNE", night = "SEQ_RADIO_TUNE" } } }
+    end
+    return { fieldData = {} }
+  end
+  runtime.runtimeMap = { mapId = 11, fieldData = outdoorFieldData() }
+
+  local ok, failure = xpcall(function()
+    runtime:_refreshPrediction()
+    Assert.equal(synchronousAcquisitions, 0, "a cold prediction epoch never waits for source materialization")
+    local requests, tokens = {}, {}
+    for _, entry in ipairs(host.allPushes) do
+      local value = entry.value
+      if type(value) == "table" and value.kind == "source" and value.ok == nil then
+        requests[#requests + 1] = value
+        tokens[value.path] = value.token
+      end
+    end
+    Assert.equal(
+      #requests,
+      3,
+      "current banks and the nearby radio bank enroll every compressed sample (got " .. #requests .. ")"
+    )
+    Assert.deepEqual({
+      requests[1].path,
+      requests[2].path,
+      requests[3].path,
+    }, {
+      AudioCache.samplePath(KEY_A),
+      AudioCache.samplePath(KEY_C),
+      AudioCache.samplePath(KEY_D),
+    }, "current banks enroll before nearby work")
+    for _, request in ipairs(requests) do
+      Assert.equal(request.kind, "source", "prediction uses source materialization rather than PCM decode")
+    end
+
+    nearIds = {}
+    runtime.session.currentMap = { mapId = 12 }
+    runtime.runtimeMap = { mapId = 12, fieldData = runtime.residency:mapForId(12).fieldData }
+    runtime:_refreshPrediction()
+    Assert.equal(synchronousAcquisitions, 0, "a superseding epoch also stays nonblocking")
+    Assert.isNil(provider._sampleSources[KEY_A], "stale current-map interest cancels")
+    Assert.isNil(provider._sampleSources[KEY_C], "stale alternate-bank interest cancels")
+    Assert.equal(
+      provider._sampleSources[KEY_D],
+      tokens[AudioCache.samplePath(KEY_D)],
+      "the new current bank remains enrolled"
+    )
+    Assert.equal(queue:poll(tokens[AudioCache.samplePath(KEY_D)]), "pending", "the new current bank remains pending")
+
+    for _, key in ipairs({ KEY_A, KEY_C, KEY_D }) do
+      local path = AudioCache.samplePath(key)
+      local reference = assert(cache:resolveAsset(path))
+      host.channels[2]:push({
+        token = tokens[path],
+        ok = true,
+        kind = "source",
+        path = path,
+        sourceId = reference.sourceId,
+        contentId = reference.contentId,
+        size = reference.size,
+        payload = love.data.newByteData(bundle.samples[key]),
+      })
+    end
+    runtime:_refreshPrediction()
+    Assert.equal(provider:drainReadySamples(), 0, "the steady field tick already adopted the ready current source")
+    Assert.equal(synchronousAcquisitions, 0, "adoption polls ready work without acquiring it synchronously")
+
+    queue.acquireSource = acquireSource
+    local lease = provider:acquireSample(KEY_D)
+    local sample = assert(lease.value)
+    Assert.equal(sample.pcm.frames, 4096, "actual playback sees the adopted compressed sample")
+    Assert.equal(sample.pcm:read(0), 1000, "the retained source feeds exact PCM frames")
+    lease:release()
+  end, debug.traceback)
+  queue.acquireSource = acquireSource
+  pcall(provider.dispose, provider)
+  pcall(queue.release, queue)
+  decoded:trim()
+  store:close()
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 return { tests = T.tests }

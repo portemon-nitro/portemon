@@ -268,7 +268,7 @@ local function validIconManifest()
     schema = "g4-mon-icon-manifest-v2",
     version = { id = "heartgold", language = "english" },
     pages = {
-      [0] = { pageId = 0, image = "assets/generated/mon/icons/0.png", width = 256, height = 128 },
+      [0] = { pageId = 0, image = "assets/generated/mon/icons/0.g4im", width = 256, height = 128 },
     },
     pageIds = { 0 },
     entries = {
@@ -289,7 +289,7 @@ local function validPortraitManifest()
   local Spinda = require("romdump.src.config.MonSources").SPINDA_SPOT_ROWS
   local manifest = validIconManifest()
   manifest.schema = "g4-mon-portrait-manifest-v3"
-  manifest.pages[0].image = "assets/generated/mon/portraits/0.png"
+  manifest.pages[0].image = "assets/generated/mon/portraits/0.g4im"
   manifest.pages[0].width = 640
   manifest.pages[0].height = 320
   manifest.pages[0].indexed = {
@@ -461,7 +461,7 @@ function T.manifests_require_entries_and_resolving_representatives()
     schema = "g4-mon-icon-manifest-v2",
     version = { id = "heartgold", language = "english" },
     pages = {
-      [0] = { pageId = 0, image = "assets/generated/mon/icons/0.png", width = 256, height = 128 },
+      [0] = { pageId = 0, image = "assets/generated/mon/icons/0.g4im", width = 256, height = 128 },
     },
     pageIds = { 0 },
     entries = {
@@ -525,7 +525,7 @@ function T.manifests_require_entries_and_resolving_representatives()
     pages = {
       [0] = {
         pageId = 0,
-        image = "assets/generated/mon/portraits/0.png",
+        image = "assets/generated/mon/portraits/0.g4im",
         width = 640,
         height = 320,
         indexed = {
@@ -588,7 +588,7 @@ function T.atlas_manifests_reject_broken_page_identity()
   -- Page identity is zero-based: a manifest keyed from one is rejected on both validators.
   local oneBased = validIconManifest()
   oneBased.pages = {
-    [1] = { pageId = 1, image = "assets/generated/mon/icons/1.png", width = 256, height = 128 },
+    [1] = { pageId = 1, image = "assets/generated/mon/icons/1.g4im", width = 256, height = 128 },
   }
   oneBased.pageIds = { 1 }
   oneBased.entries["CHIKORITA/f0"].pageId = 1
@@ -601,7 +601,7 @@ function T.atlas_manifests_reject_broken_page_identity()
   Assert.isFalse(MonAssetSchema.isValidIconManifest(mismatched))
   -- The page inventory is dense and ordered from zero.
   local reordered = validIconManifest()
-  reordered.pages[1] = { pageId = 1, image = "assets/generated/mon/icons/1.png", width = 256, height = 128 }
+  reordered.pages[1] = { pageId = 1, image = "assets/generated/mon/icons/1.g4im", width = 256, height = 128 }
   reordered.pageIds = { 1, 0 }
   Assert.isFalse(MonAssetSchema.isValidIconManifest(reordered))
   reordered.pageIds = { 0, 0 }
@@ -758,7 +758,7 @@ function T.atlas_geometry_failures_report_the_manifest_error()
   end
   rejectsOnBoth(function(manifest)
     manifest.pages = {
-      [1] = { pageId = 1, image = "assets/generated/mon/icons/1.png", width = 256, height = 128 },
+      [1] = { pageId = 1, image = "assets/generated/mon/icons/1.g4im", width = 256, height = 128 },
     }
     manifest.pageIds = { 1 }
     manifest.entries["CHIKORITA/f0"].pageId = 1
@@ -767,7 +767,7 @@ function T.atlas_geometry_failures_report_the_manifest_error()
     manifest.pages[0].pageId = 1
   end)
   rejectsOnBoth(function(manifest)
-    manifest.pages[1] = { pageId = 1, image = "assets/generated/mon/icons/1.png", width = 256, height = 128 }
+    manifest.pages[1] = { pageId = 1, image = "assets/generated/mon/icons/1.g4im", width = 256, height = 128 }
     manifest.pageIds = { 1, 0 }
   end)
   rejectsOnBoth(function(manifest)

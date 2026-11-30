@@ -49,14 +49,7 @@ end
 -- The selected runtime's resident reader and its source-acquisition boundary.
 local function residentRuntime()
   local cache = AudioFixture.residentCache()
-  return cache,
-    function(reference)
-      local lease = { value = reference.data }
-      function lease:release()
-        self.value = nil
-      end
-      return lease
-    end
+  return cache, AudioFixture.acquireSource()
 end
 
 function T.core_composition_exposes_the_hgss_facade_and_renderer()

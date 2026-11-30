@@ -29,7 +29,7 @@ local MonPresentationCompiler = require("romdump.src.digest.mons.MonPresentation
 local MonSources = require("romdump.src.config.MonSources")
 local MonsSave = require("libs.mons.src.MonsSave")
 local Party = require("libs.mons.src.Party")
-local PngWriter = require("libs.assets.src.PngWriter")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
 local Schema = require("libs.script.src.Schema")
 local Sha256 = require("libs.script.src.Sha256")
@@ -482,8 +482,8 @@ function T.catalog_stages_without_rasterizing_any_pixels()
   Assert.equal(type(MonCache.iconPagePath), "function", "icon pages have their own path constructor")
   local counts = { failOn = { decodeChar = true, decodePalette = true, decodeAnimation = true, decodeCell = true } }
   local saved = trapPixelDecoders(counts)
-  local pngEncode = PngWriter.encode
-  PngWriter.encode = function()
+  local pngEncode = RasterEncoder.encode
+  RasterEncoder.encode = function()
     error("catalog staging must not encode pixels", 0)
   end
   local ok, err = pcall(function()
@@ -504,7 +504,7 @@ function T.catalog_stages_without_rasterizing_any_pixels()
     Assert.equal(type(MonCache.portraitPagePath), "function", "portrait pages have their own path constructor")
     Assert.isFalse(cache:exists(MonCache.portraitPagePath(0), "file"), "catalog staging writes no portrait pages")
   end)
-  PngWriter.encode = pngEncode
+  RasterEncoder.encode = pngEncode
   restorePixelDecoders(saved)
   if not ok then
     error(err, 0)

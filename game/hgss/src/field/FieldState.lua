@@ -2034,7 +2034,7 @@ function FieldState:_realizeCompanionImages(nodes)
       for _, value in pairs(node) do
         realize(value)
       end
-    elseif type(node) == "string" and node:sub(-4) == ".png" and images[node] == nil then
+    elseif type(node) == "string" and node:sub(-5) == ".g4im" and images[node] == nil then
       acquire(node)
     end
   end

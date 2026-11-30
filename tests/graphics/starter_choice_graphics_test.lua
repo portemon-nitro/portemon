@@ -7,6 +7,7 @@ local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
 local GameVersion = require("romdump.src.source.GameVersion")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local RomImporter = require("romdump.src.source.RomImporter")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
@@ -39,30 +40,12 @@ local function preparationQueue(cacheFs)
     requireModule("libs.hgss.src.presentation.SceneMesh", "the mesh preparation packs upload buffers from cache bytes")
   local ModelAsset = requireModule("libs.assets.src.model.ModelAsset", "generated references name their bank files")
   local NativeTextureBank =
-    requireModule("libs.assets.src.model.NativeTextureBank", "a texture bank holds the named texels and palettes")
-  local TextureDecoder = requireModule("libs.nds.src.gx.TextureDecoder", "the DS texture decode")
-  -- The visible pixels one texture selector resolves to, exactly like the
-  -- production worker: named texels decoded under the named palette.
+    requireModule("libs.assets.src.model.NativeTextureBank", "a texture pair holds its resolved raster")
   local function bankImage(selector)
     local bank = assert(NativeTextureBank.read(assert(cacheFs:read(ModelAsset.textureFile(selector)))))
-    local texture = assert(bank:texture(assert(selector.textureName)))
-    local palette = selector.paletteName and assert(bank:palette(selector.paletteName)) or nil
-    local opts = {
-      format = texture.formatRaw,
-      width = texture.width,
-      height = texture.height,
-      color0Transparent = texture.color0Transparent,
-      texel = texture.texels,
-      palette = palette and palette.data or "",
-    }
-    if texture.indexData then
-      opts.indexData = texture.indexData
-    end
-    local rgba = love.data.newByteData(texture.width * texture.height * 4)
-    TextureDecoder.decodeInto(opts, rgba:getFFIPointer(), rgba:getSize(), TextureDecoder.newScratch(), {
-      name = texture.name,
-    })
-    return love.image.newImageData(texture.width, texture.height, "rgba8", rgba)
+    Assert.equal(bank.textureName, selector.textureName, "resolved pair keeps its texture selector")
+    Assert.equal(bank.paletteName, selector.paletteName, "resolved pair keeps its palette selector")
+    return ImageDerivative.imageData(bank.raster)
   end
   local records = {}
   local nextToken = 0
@@ -86,7 +69,7 @@ local function preparationQueue(cacheFs)
         record.payload = SceneMesh.prepareUpload(assert(cacheFs:read(record.path), "missing mesh " .. record.path))
       else
         local bytes = assert(cacheFs:read(record.path), "missing texture " .. record.path)
-        record.payload = { imageData = love.image.newImageData(love.filesystem.newFileData(bytes, "tex.png")) }
+        record.payload = { imageData = ImageDerivative.imageDataFromBytes(bytes, record.path) }
       end
     end
     return "ready"
@@ -101,7 +84,15 @@ local function preparationQueue(cacheFs)
     records[token] = nil
   end
   function queue:acquireSource(reference)
-    return { value = reference.data, release = function() end }
+    local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+    return {
+      value = data,
+      release = function()
+        if reference.method == 8 then
+          data:release()
+        end
+      end,
+    }
   end
   function queue:release() end
   return queue
@@ -396,7 +387,7 @@ local function machineSampleCandidates(host, manifest, cacheFs)
   Assert.equal(machine.width, 256, "machine artwork keeps native logical width")
   Assert.equal(machine.height, 192, "machine artwork keeps native logical height")
   local bytes = assert(cacheFs:read(machine.image), "machine artwork is present in the ready generated cache")
-  local source = love.image.newImageData(love.filesystem.newFileData(bytes, "machine-background.png"))
+  local source = ImageDerivative.imageDataFromBytes(bytes, machine.image)
   local candidates = {}
   for y = 0, machine.height - 1, 3 do
     for _, x in ipairs({ 2, 6, 250, 254 }) do
@@ -1086,7 +1077,7 @@ function T.actual_topology_replaces_fabricated_screens_with_usable_machine_pane(
     local manifest = loadManifest(cacheModule, cacheFs)
     local machine = assert(manifest.backgrounds.machine, versionId .. " generated machine artwork is present")
     local machineBytes = assert(cacheFs:read(machine.image), versionId .. " machine image bytes are available")
-    local machineSource = love.image.newImageData(love.filesystem.newFileData(machineBytes, "machine-background.png"))
+    local machineSource = ImageDerivative.imageDataFromBytes(machineBytes, machine.image)
     local red, green, blue, alpha = machineSource:getPixel(16, 150)
     Assert.isTrue(alpha > 0.98, "the generated banner supplies an opaque sample above the prompt area")
     Assert.isTrue(math.max(red, green, blue) > 0.1, "the generated banner sample is visibly colored")
@@ -1145,7 +1136,7 @@ function T.native_like_inspect_shows_the_machine_derived_chooser(scope, context)
     local manifest = loadManifest(cacheModule, cacheFs)
     local machine = assert(manifest.backgrounds.machine, versionId .. " generated machine artwork is present")
     local machineBytes = assert(cacheFs:read(machine.image), versionId .. " machine image bytes are available")
-    local machineSource = love.image.newImageData(love.filesystem.newFileData(machineBytes, "machine-background.png"))
+    local machineSource = ImageDerivative.imageDataFromBytes(machineBytes, machine.image)
     local red, green, blue, alpha = machineSource:getPixel(16, 150)
     Assert.isTrue(alpha > 0.98, "the generated banner supplies an opaque sample above the prompt area")
     Assert.isTrue(math.max(red, green, blue) > 0.1, "the generated banner sample is visibly colored")

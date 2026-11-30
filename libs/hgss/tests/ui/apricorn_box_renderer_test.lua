@@ -5,8 +5,11 @@
 local Assert = require("tests.support.Assert")
 local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
 local ApricornBoxRenderer = require("libs.hgss.src.ui.ApricornBoxRenderer")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = { tests = {} }
+local PROMPT_PATH = ApricornBoxAssetCache.assetDir() .. "/prompt.g4im"
+local PROMPT_BYTES = RasterEncoder.encode(8, 8, string.rep(string.char(40, 180, 80, 255), 64))
 
 local function fakeImage()
   local image = {}
@@ -93,7 +96,7 @@ end
 
 local function iconFrame(index)
   return {
-    image = ApricornBoxAssetCache.assetDir() .. "/apricorn-" .. index .. ".png",
+    image = ApricornBoxAssetCache.assetDir() .. "/apricorn-" .. index .. ".g4im",
     width = 32,
     height = 32,
     offsetX = -16,
@@ -137,7 +140,7 @@ local function manifest()
       totalTicks = 1,
       frames = {
         {
-          image = ApricornBoxAssetCache.assetDir() .. "/cursor-" .. sequenceId .. ".png",
+          image = ApricornBoxAssetCache.assetDir() .. "/cursor-" .. sequenceId .. ".g4im",
           width = edge,
           height = 32,
           offsetX = -edge / 2,
@@ -151,7 +154,7 @@ local function manifest()
   for _, sequenceId in ipairs({ 24, 26 }) do
     local states = cursorStates[sequenceId]
     states.frames[#states.frames + 1] = {
-      image = ApricornBoxAssetCache.assetDir() .. "/cursor-" .. sequenceId .. "b.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/cursor-" .. sequenceId .. "b.g4im",
       width = 32,
       height = 32,
       offsetX = -16,
@@ -162,11 +165,11 @@ local function manifest()
   end
   return {
     schema = ApricornBoxAssetCache.SCHEMA,
-    upper = { image = ApricornBoxAssetCache.assetDir() .. "/upper-background.png", width = 256, height = 192 },
-    lower = { image = ApricornBoxAssetCache.assetDir() .. "/lower-background.png", width = 256, height = 192 },
-    actionMenu = { image = ApricornBoxAssetCache.assetDir() .. "/action-menu-tiles.png", width = 216, height = 8 },
+    upper = { image = ApricornBoxAssetCache.assetDir() .. "/upper-background.g4im", width = 256, height = 192 },
+    lower = { image = ApricornBoxAssetCache.assetDir() .. "/lower-background.g4im", width = 256, height = 192 },
+    actionMenu = { image = ApricornBoxAssetCache.assetDir() .. "/action-menu-tiles.g4im", width = 216, height = 8 },
     quantityPanel = {
-      image = ApricornBoxAssetCache.assetDir() .. "/quantity-panel.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/quantity-panel.g4im",
       width = 256,
       height = 192,
       offsetX = 0,
@@ -205,7 +208,7 @@ local function manifest()
     },
     selectedDetail = { window = { bg = 7, x = 2, y = 17, width = 28, height = 6 } },
     selectionCursor = {
-      image = ApricornBoxAssetCache.assetDir() .. "/selection-cursor.png",
+      image = ApricornBoxAssetCache.assetDir() .. "/selection-cursor.g4im",
       width = 12,
       height = 12,
       states = cursorStates,
@@ -222,7 +225,7 @@ local function uiManifest()
   end
   return {
     yesNoPrompt = { shapes = { compact = { yes = row(), no = row() } } },
-    assets = { prompt = { image = ApricornBoxAssetCache.assetDir() .. "/prompt.png" } },
+    assets = { prompt = { image = PROMPT_PATH } },
   }
 end
 
@@ -261,8 +264,9 @@ local function renderer(textFake)
   local graphicsFake = graphics()
   local instance = ApricornBoxRenderer.new({
     cacheFs = {
-      read = function()
-        return "bytes"
+      read = function(_, path)
+        Assert.equal(path, PROMPT_PATH, "the prompt reads its generated raster")
+        return PROMPT_BYTES
       end,
     },
     manifest = manifest(),
@@ -451,7 +455,7 @@ function T.tests.quantity_feedback_replays_pressed_art_bounce_and_dimming()
   Assert.isTrue(touched ~= nil and touched:find("cursor-26b", 1, true) ~= nil, "the touched arrow advances its bounce")
   local resting = drawnImageAt(graphicsFake.draws, 87, 80)
   Assert.isTrue(
-    resting ~= nil and resting:find("cursor-24.png", 1, true) ~= nil,
+    resting ~= nil and resting:find("cursor-24.g4im", 1, true) ~= nil,
     "the untouched arrow rests on its first frame"
   )
   instance:release()

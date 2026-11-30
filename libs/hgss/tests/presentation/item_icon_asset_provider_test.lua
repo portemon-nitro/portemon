@@ -29,7 +29,10 @@ end
 local function seed(manifestOverride, imageBytes)
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
   cache:writeLua(ItemCache.iconManifestPath(), manifestOverride or manifest())
-  cache:write(ItemCache.iconImagePath(), imageBytes or "png-bytes")
+  cache:write(
+    ItemCache.iconImagePath(),
+    imageBytes or require("tests.support.RasterEncoder").encode(1, 1, string.char(255, 255, 255, 255))
+  )
   return cache
 end
 

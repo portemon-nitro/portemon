@@ -337,7 +337,7 @@ local function bannerManifest()
     },
     assets = {
       banner = {
-        image = "assets/generated/field/cutin-banner/banner.png",
+        image = "assets/generated/field/cutin-banner/banner.g4im",
         width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
         height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
       },
@@ -481,7 +481,7 @@ function T.fly_departure_presents_the_staged_banner_before_the_white_cover()
   Assert.equal(cutin.starts[1].slot, 2, "the cut-in names the departing slot")
   local banner = assert(cutin.starts[1].banner, "the cut-in carries the staged banner")
   Assert.equal(banner.key, "banner", "the cut-in selects the semantic staged banner")
-  Assert.equal(banner.image, "assets/generated/field/cutin-banner/banner.png")
+  Assert.equal(banner.image, "assets/generated/field/cutin-banner/banner.g4im")
   Assert.equal(banner.width, 256, "the cut-in carries the staged banner width")
   Assert.equal(banner.height, 256, "the cut-in carries the staged banner height")
   Assert.equal(banner.paletteSlot, 12, "the cut-in carries the staged hardware palette slot")

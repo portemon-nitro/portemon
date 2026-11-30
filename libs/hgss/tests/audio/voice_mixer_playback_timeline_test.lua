@@ -93,13 +93,7 @@ local function composeAt(rate)
   local composed = AudioRuntime.compose({
     cacheFs = cache,
     outputRate = rate,
-    acquireSource = function(reference)
-      local lease = { value = reference.data }
-      function lease:release()
-        self.value = nil
-      end
-      return lease
-    end,
+    acquireSource = AudioFixture.acquireSource(),
   })
   Assert.notNil(composed.sound, "the composition owns the semantic facade at " .. rate .. " Hz")
   Assert.notNil(composed.renderer, "the composition owns the rendering engine at " .. rate .. " Hz")
@@ -265,13 +259,7 @@ end
 function T.sounding_voices_keep_their_borrowed_sample_after_provider_release()
   local cache = AudioFixture.residentCache(timelineBundle())
   local provider = AudioAssetProvider.new(cache, {
-    acquireSource = function(reference)
-      local lease = { value = reference.data }
-      function lease:release()
-        self.value = nil
-      end
-      return lease
-    end,
+    acquireSource = AudioFixture.acquireSource(),
   })
   local function startBorrowedVoice(mixer, lease)
     local borrowed = assert(lease.value).pcm

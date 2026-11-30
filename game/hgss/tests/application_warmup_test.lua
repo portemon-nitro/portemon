@@ -400,8 +400,8 @@ local function warmDemand(key, selectors)
     iconKeys = icons,
     cryBanks = {},
     chrome = {
-      "assets/generated/summary/syn-ball.png",
-      "assets/generated/summary/syn-ribbon-syn_ds1_00.png",
+      "assets/generated/summary/syn-ball.g4im",
+      "assets/generated/summary/syn-ribbon-syn_ds1_00.g4im",
     },
   }
 end

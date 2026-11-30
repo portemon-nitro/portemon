@@ -466,6 +466,13 @@ end
 -- its own door and presses through it. The walk is what admits the neighbouring
 -- outdoor map's frozen actors, so the route's on-transition script meets them
 -- exactly as it does in play; the source door then answers the facing path.
+--
+-- A press is only issued on a settled field (no transition in flight): the
+-- door warp parks in async staging phases with an idle player motion while
+-- the destination compiles, so waiting on motion alone returns instantly and
+-- hammers the transition with a press per tick. The wait below instead runs
+-- until the landing publishes or the field settles back, letting one press
+-- carry the whole warp even when destination staging is slow.
 ---@param game table
 ---@return table the outdoor landing snapshot
 local function enterRoute34(game)
@@ -478,11 +485,21 @@ local function enterRoute34(game)
   )
   local landed = false
   for _ = 1, 30 do
-    game:move("south")
+    local before = game:snapshot()
+    if before.mapSymbol == MAN_MAP then
+      landed = true
+      break
+    end
+    -- Never press into a live transition: the warp suppression would swallow
+    -- the edge at best, so an unsettled field only needs more ticks.
+    if before.transition.phase == "idle" and before.player.motion == "idle" then
+      game:move("south")
+    end
     game:advanceUntil("door ingress resolves", function(snapshot)
-      return snapshot.player.motion == "idle"
-    end, 120)
-    if game:snapshot().mapSymbol == MAN_MAP then
+      return snapshot.mapSymbol == MAN_MAP or (snapshot.transition.phase == "idle" and snapshot.player.motion == "idle")
+    end, 1200)
+    local snap = game:snapshot()
+    if snap.mapSymbol == MAN_MAP then
       landed = true
       break
     end

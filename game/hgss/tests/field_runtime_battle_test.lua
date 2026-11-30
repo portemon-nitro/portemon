@@ -2888,6 +2888,7 @@ function T.settled_roamer_battles_publish_one_lifecycle_word()
     local decision = settle({
       key = "native.raikou",
       mon = { species = "RAIKOU" },
+      native = { slot = 0 },
       lifecycle = case[1],
       revision = 1,
     })

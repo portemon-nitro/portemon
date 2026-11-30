@@ -7,7 +7,7 @@ local Lz10 = require("romdump.src.digest.Lz10")
 local Errors = require("libs.errors.src.Errors")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local PcAssetSchema = require("libs.assets.src.PcAssetSchema")
 local PcCache = require("libs.assets.src.PcCache")
 local PcSources = require("romdump.src.config.PcSources")
@@ -54,8 +54,8 @@ local function renderBackground(archive, selection, role, assets, dependencies, 
     { role = role },
     options
   )
-  local path = PcCache.assetDir() .. "/" .. role .. ".png"
-  assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+  local path = PcCache.assetDir() .. "/" .. role .. ".g4im"
+  assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
   return { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
 end
 
@@ -85,8 +85,8 @@ local function compileStorageWindowFrames(archive, fileId, assets, dependencies,
         paletteBank,
         { role = "storage.windowFrames." .. styleName .. ".paletteBank" .. paletteBank }
       )
-      local path = PcCache.assetDir() .. "/storage-window-frame-" .. styleName .. "-palette-" .. paletteBank .. ".png"
-      assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+      local path = PcCache.assetDir() .. "/storage-window-frame-" .. styleName .. "-palette-" .. paletteBank .. ".g4im"
+      assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
       styleFrames["paletteBank" .. paletteBank] = {
         image = path,
         width = image.width,
@@ -146,8 +146,8 @@ local function compileStoragePlates(archive, fileId, assets, dependencies, selec
           { tile = role[part][3], palette = role.paletteBank, flipH = false, flipV = false },
         },
       }, { role = "storage.plates." .. roleName .. "." .. part })
-      local path = PcCache.assetDir() .. "/storage-plate-" .. roleName .. "-" .. part .. ".png"
-      assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+      local path = PcCache.assetDir() .. "/storage-plate-" .. roleName .. "-" .. part .. ".g4im"
+      assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
       plate[part] = { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
       selections["storage.plates." .. roleName .. "." .. part] = {
         path = PcSources.archives.storage.path,
@@ -185,8 +185,8 @@ local function compileStoragePanelMarkings(archive, fileId, assets, dependencies
         source.paletteBank,
         { role = "storage.panelMarkings." .. bit .. "." .. state }
       )
-      local path = PcCache.assetDir() .. "/storage-panel-marking-" .. bit .. "-" .. state .. ".png"
-      assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+      local path = PcCache.assetDir() .. "/storage-panel-marking-" .. bit .. "-" .. state .. ".g4im"
+      assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
       pair[state] = { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
       selections["storage.panelMarkings." .. bit .. "." .. state] = {
         path = PcSources.archives.storage.path,
@@ -222,8 +222,8 @@ local function compileStorageInfoGlyphs(fontArchive, fileId, assets, dependencie
       source.paletteBank,
       { role = "storage.infoGlyphs." .. role }
     )
-    local path = PcCache.assetDir() .. "/storage-info-" .. role .. ".png"
-    assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+    local path = PcCache.assetDir() .. "/storage-info-" .. role .. ".g4im"
+    assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
     glyphs[role] = { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
     selections["storage.infoGlyphs." .. role] = {
       path = PcSources.archives.font.path,
@@ -271,8 +271,8 @@ local function compileStorageYesNo(promptArchive, fileId, assets, dependencies, 
       image.width == 48 and image.height == 32,
       "the Storage confirmation button is the compact 48x32 surface: " .. button.key
     )
-    local path = PcCache.assetDir() .. "/storage-yesno-" .. button.key .. ".png"
-    assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+    local path = PcCache.assetDir() .. "/storage-yesno-" .. button.key .. ".g4im"
+    assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
     buttons[button.key] = { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
     selections["storage.yesNo." .. button.key] = {
       path = PcSources.archives.touch_subwindow.path,
@@ -306,8 +306,8 @@ local function compileStorageMarkings(archive, fileId, assets, dependencies, sel
         { role = "storage.markings." .. bit .. "." .. state }
       )
       local role = "storage-marking-" .. bit .. "-" .. state
-      local path = PcCache.assetDir() .. "/" .. role .. ".png"
-      assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+      local path = PcCache.assetDir() .. "/" .. role .. ".g4im"
+      assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
       pair[state] = { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
       selections["storage.markings." .. bit .. "." .. state] = {
         path = PcSources.archives.storage.path,
@@ -366,8 +366,8 @@ local function compileStorageBoxThumbnails(archive, swatchColors, assets, depend
       0,
       { role = "storage.boxThumbnail." .. logicalId }
     )
-    local path = PcCache.assetDir() .. "/storage-box-thumbnail-" .. logicalId .. ".png"
-    assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+    local path = PcCache.assetDir() .. "/storage-box-thumbnail-" .. logicalId .. ".g4im"
+    assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
     variants[logicalId] = { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
   end
   local lockedImage = G2dRasterizer.renderTileGrid(
@@ -379,8 +379,8 @@ local function compileStorageBoxThumbnails(archive, swatchColors, assets, depend
     0,
     { role = "storage.boxThumbnail.locked" }
   )
-  local lockedPath = PcCache.assetDir() .. "/storage-box-thumbnail-locked.png"
-  assets[lockedPath] = PngWriter.encode(lockedImage.width, lockedImage.height, lockedImage.pixels)
+  local lockedPath = PcCache.assetDir() .. "/storage-box-thumbnail-locked.g4im"
+  assets[lockedPath] = RasterEncoder.encode(lockedImage.width, lockedImage.height, lockedImage.pixels)
   local dots = {}
   local function isZero(entry)
     return entry == nil or (entry.r == 0 and entry.g == 0 and entry.b == 0)
@@ -435,8 +435,8 @@ local function compileStorageWallpaperSwatchSprites(archive, swatchColors, asset
       assert(cell.cells[1], "wallpaper swatch cell carries its object list"),
       { role = "storage.wallpaperSwatch." .. role }
     )
-    local path = PcCache.assetDir() .. "/storage-wallpaper-swatch-" .. role .. ".png"
-    assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+    local path = PcCache.assetDir() .. "/storage-wallpaper-swatch-" .. role .. ".g4im"
+    assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
     return {
       image = path,
       width = image.width,
@@ -484,8 +484,8 @@ local function compileStorageSprites(archive, assets, dependencies)
       nil,
       mapping
     )
-    local path = PcCache.assetDir() .. "/" .. fileStem .. ".png"
-    assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+    local path = PcCache.assetDir() .. "/" .. fileStem .. ".g4im"
+    assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
     return {
       image = path,
       width = rendered.width,
@@ -589,8 +589,8 @@ local function compileAlbumAnimations(archive, assets, dependencies)
         .. (animationId - 1)
         .. "-"
         .. (frameIndex - 1)
-        .. ".png"
-      assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+        .. ".g4im"
+      assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
       frames[frameIndex] = {
         image = path,
         width = rendered.width,
@@ -648,8 +648,13 @@ local function compileMailboxAnimations(archive, assets, dependencies)
         frameIndex,
         { role = "mailbox.animation." .. (animationId - 1), frame = frameIndex - 1 }
       )
-      local path = PcCache.assetDir() .. "/mailbox-animation-" .. (animationId - 1) .. "-" .. (frameIndex - 1) .. ".png"
-      assets[path] = PngWriter.encode(rendered.width, rendered.height, rendered.pixels)
+      local path = PcCache.assetDir()
+        .. "/mailbox-animation-"
+        .. (animationId - 1)
+        .. "-"
+        .. (frameIndex - 1)
+        .. ".g4im"
+      assets[path] = RasterEncoder.encode(rendered.width, rendered.height, rendered.pixels)
       frames[frameIndex] = {
         image = path,
         width = rendered.width,
@@ -696,8 +701,8 @@ local function compileListMenu(romFs, assets, dependencies, selections)
     tileIndices[#tileIndices + 1] = index
   end
   local image = G2dRasterizer.renderTiles(charData, paletteData, tileIndices, { role = "mailbox.listMenu" })
-  local path = PcCache.assetDir() .. "/list-menu-tiles.png"
-  assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+  local path = PcCache.assetDir() .. "/list-menu-tiles.g4im"
+  assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
   local palette = {}
   for index = 1, 16 do
     local color = paletteData.colors[index]
@@ -884,8 +889,8 @@ local function compileStationeryWrite(archive, fileId, stationeryType, assets, d
     end
     return table.concat(parts)
   end
-  local backgroundPath = PcCache.assetDir() .. "/stationery-" .. stationeryType .. "-write-background.png"
-  assets[backgroundPath] = PngWriter.encode(256, 192, encodeRgba(composite, 256, 192))
+  local backgroundPath = PcCache.assetDir() .. "/stationery-" .. stationeryType .. "-write-background.g4im"
+  assets[backgroundPath] = RasterEncoder.encode(256, 192, encodeRgba(composite, 256, 192))
   -- Top-display backdrop: source tile 1 at palette 2, repeated over the
   -- native surface with tile transparency preserved.
   local backdropTile = {}
@@ -911,8 +916,8 @@ local function compileStationeryWrite(archive, fileId, stationeryType, assets, d
       backdrop[y][x] = backdropTile[(y - 1) % 8 + 1][(x - 1) % 8 + 1]
     end
   end
-  local backdropPath = PcCache.assetDir() .. "/stationery-" .. stationeryType .. "-write-backdrop.png"
-  assets[backdropPath] = PngWriter.encode(256, 192, encodeRgba(backdrop, 256, 192, string.char(0, 0, 0, 0)))
+  local backdropPath = PcCache.assetDir() .. "/stationery-" .. stationeryType .. "-write-backdrop.g4im"
+  assets[backdropPath] = RasterEncoder.encode(256, 192, encodeRgba(backdrop, 256, 192, string.char(0, 0, 0, 0)))
   -- Touch masks: five rect-local binary strings in cursor order, eligible
   -- unless the decoded BG2 character pixel index is the rejected 1.
   local hitMasks = {}
@@ -1013,8 +1018,8 @@ local function compileStationeryWrite(archive, fileId, stationeryType, assets, d
         .. position
         .. "-"
         .. level
-        .. ".png"
-      assets[framePath] = PngWriter.encode(width, height, encodeRgba(frame, width, height, string.char(0, 0, 0, 0)))
+        .. ".g4im"
+      assets[framePath] = RasterEncoder.encode(width, height, encodeRgba(frame, width, height, string.char(0, 0, 0, 0)))
       frames[#frames + 1] = {
         image = framePath,
         width = width,

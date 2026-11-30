@@ -49,7 +49,7 @@ local function validManifest()
   local bannerTextPalettes = {}
   for style = 0, FieldEntryFixture.BANNER_STYLE_COUNT - 1 do
     assets["banner/" .. style] = {
-      image = ASSET_DIR .. "/banner-" .. style .. ".png",
+      image = ASSET_DIR .. "/banner-" .. style .. ".g4im",
       width = 136,
       height = 32,
     }
@@ -68,7 +68,7 @@ local function validManifest()
     for slot = 0, 3 do
       local key = "preview/" .. index[assert(destination.bases[slot + 1])]
       slots[slot] = key
-      assets[key] = { image = ASSET_DIR .. "/" .. key:gsub("/", "-") .. ".png", width = 256, height = 192 }
+      assets[key] = { image = ASSET_DIR .. "/" .. key:gsub("/", "-") .. ".g4im", width = 256, height = 192 }
     end
     previewByMapId[mapId] = slots
   end
@@ -176,10 +176,10 @@ function T.assets_must_be_non_empty_with_finite_in_root_dimensions()
     m.assets["banner/0"].width = math.huge
   end)
   reject(function(m)
-    m.assets["banner/0"].image = "assets/generated/field/other/banner-0.png"
+    m.assets["banner/0"].image = "assets/generated/field/other/banner-0.g4im"
   end)
   reject(function(m)
-    m.assets["banner/0"].image = "assets/generated/field/entry/../entry/banner-0.png"
+    m.assets["banner/0"].image = "assets/generated/field/entry/../entry/banner-0.g4im"
   end)
   reject(function(m)
     m.assets["banner/0"].image = ""
@@ -191,7 +191,7 @@ function T.references_must_be_dangling_free_and_closed()
     m.bannerStyles[3] = "banner/missing"
   end)
   reject(function(m)
-    m.assets["preview/orphan"] = { image = ASSET_DIR .. "/preview-orphan.png", width = 256, height = 192 }
+    m.assets["preview/orphan"] = { image = ASSET_DIR .. "/preview-orphan.g4im", width = 256, height = 192 }
   end)
   reject(function(m)
     local mapId = firstPreviewMapId(m)
@@ -245,7 +245,7 @@ function T.readiness_requires_the_marker_manifest_and_every_indexed_file()
   cache:remove(FieldEntryAssetCache.markerPath())
   Assert.isFalse(FieldEntryAssetCache.isReady(cache, MARKER), "an absent marker is not ready")
   local missingFile = publishedCache()
-  missingFile:remove(ASSET_DIR .. "/banner-0.png")
+  missingFile:remove(ASSET_DIR .. "/banner-0.g4im")
   Assert.isFalse(FieldEntryAssetCache.isReady(missingFile, MARKER), "a missing indexed file is not ready")
   local wrongSchema = validManifest()
   wrongSchema.schema = "g4-field-entry-v0"

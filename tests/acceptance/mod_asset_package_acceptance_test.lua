@@ -19,7 +19,7 @@ local FieldMessageCache = require("libs.assets.src.field.FieldMessageCache")
 local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local ModPackageFixture = require("tests.support.ModPackageFixture")
-local PngEncoder = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 local ResidentAssetCache = require("libs.hgss.src.field.ResidentAssetCache")
 
 local T = {
@@ -195,7 +195,7 @@ function T.tests.selected_package_overrides_reach_the_running_field_in_order()
       state.packages = packages
       local reference = selected:resolveAsset(overridePath)
       Assert.notNil(reference, "the selected view resolves the overridden logical path")
-      Assert.isNil(reference.data, "a package entry is a disk source, never resident base bytes")
+      Assert.isNil(reference.body, "a package entry is a disk source, never a resident base body")
       Assert.isTrue(
         reference.sourceId ~= baseOverride.sourceId,
         "a package entry never shares identity with the base entry at the same path"
@@ -374,9 +374,11 @@ function T.tests.broken_selection_and_broken_payload_stay_visible_at_their_sourc
     for _, mismatch in ipairs({
       { field = "versionId", value = versionId == "soulsilver" and "heartgold" or "soulsilver" },
       { field = "assetRevision", value = identity.assetRevision + 1 },
+      { field = "assetRevision", value = 19, label = "pre-cutover" },
       { field = "scriptApi", value = identity.scriptApi + 1 },
     }) do
-      local basename = "mismatch-" .. mismatch.field .. ".zip"
+      local caseName = mismatch.label or mismatch.field
+      local basename = "mismatch-" .. caseName .. ".zip"
       local manifestIdentity = {
         versionId = identity.versionId,
         assetRevision = identity.assetRevision,
@@ -384,13 +386,13 @@ function T.tests.broken_selection_and_broken_payload_stay_visible_at_their_sourc
       }
       manifestIdentity[mismatch.field] = mismatch.value
       ModPackageFixture.writeArchive(versionId, basename, manifestIdentity, {
-        id = "mismatched-" .. mismatch.field,
+        id = "mismatched-" .. caseName,
         files = {
           [overridePath] = ModPackageFixture.messageBank(OVERRIDE_BANK, "PACKAGE"),
         },
       })
       writingWatched(function()
-        rejecting(basename, "mismatched-" .. mismatch.field, incompatible)
+        rejecting(basename, "mismatched-" .. caseName, incompatible)
       end)
     end
 
@@ -555,7 +557,7 @@ end
 ---@return string 4x4 opaque RGBA scanlines
 local function pngBytes()
   local row = string.rep(string.char(0x20, 0x60, 0xA0, 0xFF), 4)
-  return PngEncoder.encode(4, 4, string.rep(row, 4))
+  return RasterEncoder.encode(4, 4, string.rep(row, 4))
 end
 
 -- A synthetic audio family whose two sequences sound the same sample on two
@@ -612,7 +614,7 @@ function T.tests.package_source_leases_are_shared_pinned_and_released_before_unm
   local versionId = AcceptanceHarness.defaultVersion()
   local identity = ModPackageFixture.identity(versionId)
   local base = GeneratedCacheFixture.reader(versionId)
-  local pngPath = "assets/generated/acceptance/selected.png"
+  local pngPath = "assets/generated/acceptance/selected.g4im"
   local big = ModPackageFixture.pcmSample(4000)
   Assert.isTrue(#big.data:getString() > 1024, "the oversized fixture payload exceeds the small idle limit")
 
@@ -841,13 +843,7 @@ local function closedCompleteBase(identity, root, baseOnlyPath, replacedPath)
   local store = ResidentCache.new(identity.versionId, "base:" .. tostring(identity.generationId))
   local batch = {}
   for position, reference in ipairs(SnapshotBootFixture.entries(candidate)) do
-    batch[position] = {
-      path = reference.path,
-      data = reference.data,
-      size = reference.size,
-      sourceId = reference.sourceId,
-      contentId = reference.contentId,
-    }
+    batch[position] = reference
   end
   store:commit(store:prepare(batch))
   return CacheFs.fromStore(store), candidate
@@ -883,12 +879,13 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
     measurements.closedBaseArchiveBytes = assert(love.filesystem.getInfo(closedRoot .. "/cache.zip")).size
     measurements.closedBaseResidentBytes = 0
     for _, entry in ipairs(candidate.entries) do
-      measurements.closedBaseResidentBytes = measurements.closedBaseResidentBytes + entry.size
+      measurements.closedBaseResidentBytes = measurements.closedBaseResidentBytes + entry.body:getSize()
     end
     Assert.isTrue(measurements.closedBaseArchiveBytes > 0, "a persisted complete base has archive bytes")
     Assert.isTrue(
-      measurements.closedBaseResidentBytes >= measurements.closedBaseArchiveBytes - 4096,
-      "the resident base carries at least the payload the archive stored, minus archive framing"
+      measurements.closedBaseResidentBytes > 0
+        and measurements.closedBaseResidentBytes <= measurements.closedBaseArchiveBytes,
+      "the resident base carries the compressed payload bodies stored by the archive"
     )
 
     ModPackageFixture.withReadLog(log, function()
@@ -903,9 +900,16 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
       state.packages = packages
       local provider = FieldMessageProvider.new(selected, {
         acquireSource = function(target)
-          local data = target.data or assert(packages:readData(target))
+          local data = target.physicalPath and assert(packages:readData(target))
+            or require("libs.storage.src.ResidentCache").readBlob(target)
           local lease = { value = data }
           function lease:release()
+            if self.value == nil then
+              return
+            end
+            if target.method == 8 then
+              self.value:release()
+            end
             self.value = nil
           end
           return lease
@@ -920,7 +924,7 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
       provider:dispose()
       local baseOnly = assert(selected:resolveAsset(closedOnlyPath), "a path no package names falls through to base")
       Assert.equal(
-        assert(baseOnly.data:getString()),
+        assert(selected:readData(closedOnlyPath):getString()),
         "return { closedBaseMember = true }\n",
         "the closed base's own bytes are served unchanged"
       )
@@ -944,7 +948,7 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
     measurements.baseArchiveBytes = assert(love.filesystem.getInfo(versionId .. "/cache.zip")).size
     measurements.residentBaseBytes = 0
     for _, entry in ipairs(preparedSnapshot.entries) do
-      measurements.residentBaseBytes = measurements.residentBaseBytes + entry.size
+      measurements.residentBaseBytes = measurements.residentBaseBytes + entry.body:getSize()
     end
     for _, bankId in ipairs({ OVERRIDE_BANK, BASE_BANK }) do
       local reference = assert(base:resolveAsset(FieldMessageCache.bankPath(bankId)), "the base carries its banks")
@@ -980,9 +984,18 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
       local game = state.game
       game:waitForFieldEntry()
       local provider = assert(game.runtime.messageProvider, "the running field owns its message provider")
-      local idleAfterRound = {}
+      local decoded = assert(game.runtime.decoded, "the running field borrows the shared decoded owner")
+      local bankDeltaAfterWarm = {}
       local readsAfterRound = {}
       for round = 1, 3 do
+        local providerBefore = provider:stats()
+        -- The bank operation alone is the measured window: the field keeps
+        -- simulating between rounds (streaming notes, prefetch staging), so a
+        -- round-spanning byte census would charge ambient streaming to the
+        -- bank. Measuring acquire-to-release isolates the transition the
+        -- test owns: the first round warms the bank decode, later rounds must
+        -- serve it from the shared cache without publishing anything new.
+        local idleBeforeBank = decoded:stats().idleBytes
         assert(provider:acquireBank(OVERRIDE_BANK), "round " .. round .. " opens the selected bank")
         Assert.equal(
           assert(provider:get(OVERRIDE_BANK, 0)).text,
@@ -990,17 +1003,25 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
           "round " .. round .. " serves the selected content"
         )
         provider:releaseBank(OVERRIDE_BANK)
+        bankDeltaAfterWarm[round] = decoded:stats().idleBytes - idleBeforeBank
+        local providerAfter = provider:stats()
+        Assert.equal(
+          providerAfter.live,
+          providerBefore.live,
+          "round " .. round .. " closes every message bank it opened"
+        )
+        Assert.equal(
+          providerAfter.references,
+          providerBefore.references,
+          "round " .. round .. " returns every message reference it took"
+        )
         game:step()
-        local decoded = assert(game.runtime.decoded, "the running field borrows the shared decoded owner")
-        local stats = decoded:stats()
-        Assert.equal(stats.pinnedBytes, 0, "round " .. round .. " returns every lease it took")
-        idleAfterRound[round] = stats.idleBytes
         readsAfterRound[round] = ModPackageFixture.payloadReadCount(log, overridePath)
       end
-      Assert.equal(idleAfterRound[2], idleAfterRound[1], "a repeated transition does not accumulate idle package bytes")
-      Assert.equal(idleAfterRound[3], idleAfterRound[1], "ownership stays stable over the third transition")
+      Assert.equal(bankDeltaAfterWarm[2], 0, "a repeated bank transition publishes no new decoded bytes")
+      Assert.equal(bankDeltaAfterWarm[3], 0, "ownership stays stable over the third transition")
       Assert.equal(readsAfterRound[3], readsAfterRound[1], "a repeated transition re-reads no package payload")
-      measurements.sharedDecodedIdleBytes = idleAfterRound[3]
+      measurements.sharedDecodedIdleBytes = assert(game.runtime.decoded):stats().idleBytes
       measurements.packagePayloadReads = readsAfterRound[3]
       for _, path in ipairs(log.reads) do
         Assert.isTrue(
@@ -1014,7 +1035,10 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
       )
       Assert.equal(game:renderAttempts(), 0, "the scenario stops before GPU rendering")
       measurements.outstandingPinnedBytes = assert(game.runtime.decoded):stats().pinnedBytes
-      Assert.equal(measurements.outstandingPinnedBytes, 0, "the played field holds no outstanding lease")
+      game:close()
+      state.game = nil
+      Assert.equal(decoded:stats().pinnedBytes, 0, "closing the played field returns its active source leases")
+      measurements.outstandingPinnedBytes = decoded:stats().pinnedBytes
     end)
 
     love.filesystem.write = originalWrite

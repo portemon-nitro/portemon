@@ -323,8 +323,11 @@ end
 ---@return fun(reference: table): { value: love.Data?, release: fun(self: table) }
 function AudioFixture.acquireSource()
   return function(reference)
-    local lease = { value = reference.data }
+    local lease = { value = ResidentCache.readBlob(reference) }
     function lease:release()
+      if self.value ~= nil and reference.method == 8 then
+        self.value:release()
+      end
       self.value = nil
     end
     return lease
@@ -400,10 +403,15 @@ function AudioFixture.residentCache(bundle)
         -- A resident store holds real payload bytes only, so an empty fixture
         -- payload is simply absent from the installed view.
         if #bytes > 0 then
+          local logical = assert(love.data.newByteData(bytes))
+          local packed = ResidentCache.pack(logical, child)
           entries[#entries + 1] = {
             path = child,
-            data = assert(love.data.newByteData(bytes)),
-            size = #bytes,
+            body = packed.body,
+            size = packed.size,
+            method = packed.method,
+            unsignedCrc32 = packed.unsignedCrc32,
+            compressedSha256 = packed.compressedSha256,
             sourceId = sourceId,
             contentId = versionId .. "\0" .. child,
           }

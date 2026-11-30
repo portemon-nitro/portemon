@@ -113,7 +113,7 @@ local function pcManifest()
     stationery[type] = {
       itemKey = STATIONERY[type + 1],
       background = {
-        image = "assets/generated/pc/stationery-" .. type .. ".png",
+        image = "assets/generated/pc/stationery-" .. type .. ".g4im",
         width = 256,
         height = 192,
         anchorX = 0,

@@ -155,7 +155,15 @@ function T.starter_balls_render_on_the_machine_in_the_real_lab_frame(scope)
         assetPreparation = selectedRuntime.preparationQueue,
         decoded = selectedRuntime.decoded,
         acquireSource = function(reference)
-          return { value = reference.data, release = function() end }
+          local data = require("libs.storage.src.ResidentCache").readBlob(reference)
+          return {
+            value = data,
+            release = function()
+              if reference.method == 8 then
+                data:release()
+              end
+            end,
+          }
         end,
       })
       scope:own({

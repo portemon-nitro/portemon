@@ -1,10 +1,11 @@
--- The generated asset bytes a committed compile produces live in memory, not
--- on disk: one compact byte owner prepares a whole batch privately, publishes
--- it in one non-yielding commit, and lends the identical LÖVE Data buffer to
--- every reader until it is closed. Nothing here knows job keys, ROM identity,
--- or eviction: it owns immutable bytes and their visibility only.
+-- The generated asset bytes a committed compile produces live in memory as
+-- immutable ZIP member bodies: one owner prepares a whole batch privately,
+-- publishes it in one non-yielding commit, and materializes logical bytes only
+-- when a reader asks. Nothing here knows job keys, ROM identity, or eviction.
 
 local Assert = require("tests.support.Assert")
+local Errors = require("libs.errors.src.Errors")
+local StorageErrors = require("libs.storage.src.errors")
 
 local T = {}
 
@@ -29,10 +30,15 @@ end
 ---@param text string
 ---@return table entry
 local function entry(path, text)
+  local logical = byteData(text)
+  local packed = requireResidentCache().pack(logical, path)
   return {
     path = path,
-    data = byteData(text),
-    size = #text,
+    body = packed.body,
+    size = packed.size,
+    method = packed.method,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
     sourceId = SOURCE_ID,
     contentId = "probe-generation\0" .. path,
   }
@@ -55,7 +61,7 @@ end
 function T.committed_bytes_are_visible_only_after_one_commit()
   local owner = newOwner()
   local scene = entry("data/generated/field/30/scene.lua", "return { mapId = 30 }\n")
-  local atlas = entry("assets/generated/field/30/atlas.png", "PNGDATA")
+  local atlas = entry("assets/generated/field/30/atlas.g4im", "PNGDATA")
 
   local prepared = assert(owner:prepare({ scene, atlas }), "a confined batch prepares")
   Assert.isNil(owner:resolveAsset(scene.path), "a prepared entry is not visible before its commit")
@@ -69,11 +75,16 @@ function T.committed_bytes_are_visible_only_after_one_commit()
   Assert.equal(resolved.size, scene.size, "the resolved reference reports its payload size")
   Assert.isTrue(resolved.path:find("^data/generated/") ~= nil, "a resident path stays a logical generated path")
 
-  local borrowed = assert(owner:readData(scene.path), "a committed entry lends its bytes")
-  Assert.isTrue(borrowed == resolved.data, "the resolved reference and the lent bytes are one buffer, never a copy")
-  Assert.equal(borrowed:getSize(), scene.size, "the lent buffer reports the committed payload size")
-  Assert.equal(borrowed:getString(), scene.data:getString(), "the lent buffer holds the committed bytes")
-  Assert.isTrue(owner:readData(atlas.path) == atlas.data, "every committed entry lends its own buffer")
+  local borrowed = assert(owner:readData(scene.path), "a committed entry materializes its bytes")
+  Assert.equal(borrowed:getSize(), scene.size, "the logical buffer reports the committed payload size")
+  Assert.equal(borrowed:getString(), "return { mapId = 30 }\n", "the logical buffer holds the committed bytes")
+  if scene.method == 0 then
+    Assert.isTrue(borrowed == resolved.body, "STORE reads borrow the committed body")
+  else
+    Assert.isTrue(borrowed ~= resolved.body, "DEFLATE reads allocate logical bytes without replacing the body")
+    borrowed:release()
+  end
+  Assert.isTrue(owner:readData(atlas.path) == atlas.body, "STORE members lend their own body")
 
   local listed = owner:paths("data/generated/")
   Assert.equal(#listed, 1, "a prefix lists only the entries beneath it")
@@ -119,7 +130,7 @@ function T.rejected_preparation_leaves_committed_bytes_untouched()
     return owner:prepare({ aliased })
   end, "an aliased path must not address a resident entry")
 
-  local embeddedNul = entry("data/generated/field/31/scene.lua\0.png", "nul")
+  local embeddedNul = entry("data/generated/field/31/scene.lua\0.g4im", "nul")
   assertRefused(function()
     return owner:prepare({ embeddedNul })
   end, "a path with an embedded NUL is refused")
@@ -156,9 +167,88 @@ function T.close_revokes_new_lookups_and_keeps_borrowed_bytes_readable()
   Assert.isNil(owner:readData(scene.path), "a closed view lends nothing new")
   Assert.equal(#owner:paths(""), 0, "a closed view lists nothing")
   Assert.equal(borrowed:getString(), "borrowed", "the borrowed buffer stays readable after retirement")
+  if scene.method == 8 then
+    borrowed:release()
+  end
 
   owner:close()
   Assert.isNil(owner:readData(scene.path), "closing twice stays closed")
+end
+
+-- A valid level-1 raw stream rejected by the pinned native raw-DEFLATE API is
+-- materialized through the storage owner's transient gzip framing path. The
+-- wrapper never survives the call, and a damaged body remains a typed failure.
+function T.valid_level_one_deflate_uses_native_gzip_fallback_without_retaining_wrappers()
+  local ResidentCache = requireResidentCache()
+  local path = "data/generated/field/33/source-index.rgba8"
+  local parts = {}
+  for slot = 0, 255 do
+    if slot % 8 < 4 then
+      parts[#parts + 1] = string.char(65 + slot % 4, 68 + slot % 3, 72 + slot % 2, 255)
+    else
+      parts[#parts + 1] = "\0\0\0\0"
+    end
+  end
+  local logical = byteData(table.concat(parts))
+  local packed = ResidentCache.pack(logical, path)
+  Assert.equal(packed.method, 8, "the repeated logical fixture selects raw DEFLATE")
+  local reference = {
+    path = path,
+    sourceId = SOURCE_ID,
+    contentId = "probe-generation\0" .. path,
+    size = packed.size,
+    method = packed.method,
+    body = packed.body,
+    unsignedCrc32 = packed.unsignedCrc32,
+    compressedSha256 = packed.compressedSha256,
+  }
+  local realDecompress = love.data.decompress
+  local formats, wrappers = {}, {}
+  love.data.decompress = function(container, format, data)
+    formats[#formats + 1] = format
+    if format == "gzip" then
+      wrappers[#wrappers + 1] = data
+    end
+    return realDecompress(container, format, data)
+  end
+  local materialized
+  local ok, failure = xpcall(function()
+    materialized = assert(ResidentCache.readBlob(reference))
+    Assert.equal(materialized:getString(), table.concat(parts), "the fallback returns every logical byte")
+    Assert.deepEqual(formats, { "deflate", "gzip" }, "raw native decompression is attempted before gzip framing")
+    Assert.equal(#wrappers, 1, "one affected member owns one transient wrapper")
+    Assert.isTrue(not pcall(wrappers[1].getSize, wrappers[1]), "the successful wrapper is released before return")
+
+    local bytes = reference.body:getString()
+    bytes = bytes:sub(1, -2) .. string.char((bytes:byte(-1) + 1) % 256)
+    local damaged = assert(love.data.newByteData(bytes))
+    local damagedReference = {}
+    for key, value in pairs(reference) do
+      damagedReference[key] = value
+    end
+    damagedReference.body = damaged
+    local readFailure = Assert.throws(function()
+      ResidentCache.readBlob(damagedReference)
+    end)
+    Assert.isTrue(Errors.is(readFailure), "a failed native fallback stays typed")
+    Assert.equal(readFailure.code, StorageErrors.CACHE_READ_FAILED)
+    Assert.equal(readFailure.context.path, path, "the failure names the logical member")
+    Assert.isTrue(tostring(readFailure.context.cause):find("raw DEFLATE", 1, true) ~= nil, "the raw cause is retained")
+    Assert.isTrue(tostring(readFailure.context.cause):find("gzip", 1, true) ~= nil, "the fallback cause is retained")
+    Assert.equal(#wrappers, 2, "the failed member also owns one wrapper")
+    Assert.isTrue(not pcall(wrappers[2].getSize, wrappers[2]), "the failed wrapper is released before raising")
+    Assert.equal(reference.body:getSize(), packed.body:getSize(), "the original body remains unchanged")
+    damaged:release()
+  end, debug.traceback)
+  love.data.decompress = realDecompress
+  if materialized ~= nil then
+    materialized:release()
+  end
+  reference.body:release()
+  logical:release()
+  if not ok then
+    error(failure, 0)
+  end
 end
 
 return { tests = T }

@@ -257,6 +257,18 @@ local function buildPort(envelope, descriptor)
   return envelope:factory()(descriptor)
 end
 
+-- The test owns request observations at the production service seam; the
+-- envelope itself carries only current launch state.
+local function recordPreparationDemands(envelope)
+  local demands = {}
+  local prepare = envelope._services.prepare
+  function envelope._services.prepare(demand)
+    demands[#demands + 1] = demand
+    return prepare(demand)
+  end
+  return demands
+end
+
 -- The selected-game leaf demand host behind the staged launches: strict
 -- C01 selector validation answering ready with every demand recorded.
 -- The suite's prepared cache stages the named leaf receipts, so ready
@@ -285,6 +297,10 @@ local function readyLeafHost()
   end
   function derived.requestBattleEvolution(urgency)
     host.asks[#host.asks + 1] = { kind = "battle-evolution", selector = "global", urgency = urgency }
+    return true, nil
+  end
+  function derived.requestAudioBank(bankId, urgency)
+    host.asks[#host.asks + 1] = { kind = "audio-bank", selector = bankId, urgency = urgency }
     return true, nil
   end
   host.derivedAssets = derived
@@ -330,8 +346,6 @@ local function stagedPortraitSelector(cacheFs, species, facing)
   local portraits =
     assert(cacheFs:loadLua(MonCache.portraitManifestPath()), "the staged cache carries its portrait manifest")
   local entries = assert(portraits.entries, "the staged cache plans its portrait entries")
-  local markers =
-    assert(cacheFs:loadLua(MonCache.indexPath()), "the staged cache carries its mon page markers").portraitPages
   local fallback = nil
   local keys = {}
   for selector in pairs(entries) do
@@ -341,12 +355,14 @@ local function stagedPortraitSelector(cacheFs, species, facing)
   for _, selector in ipairs(keys) do
     local entry = entries[selector]
     local isBack = selector:sub(-5) == "/back"
+    local pageId = type(entry) == "table" and entry.pageId or nil
+    local marker = type(pageId) == "number" and cacheFs:read(MonCache.portraitPageMarkerPath(pageId)) or nil
     if
       selector:sub(1, #species + 1) == species .. "/"
       and ((facing == "back") == isBack)
-      and type(entry) == "table"
-      and type(entry.pageId) == "number"
-      and MonCache.isPageReady(cacheFs, "portraits", entry.pageId, markers[entry.pageId + 1])
+      and type(pageId) == "number"
+      and type(marker) == "string"
+      and MonCache.isPageReady(cacheFs, "portraits", pageId, marker)
     then
       if selector:find("/male/plain", 1, true) ~= nil then
         return selector
@@ -457,6 +473,9 @@ local function driveToEnter(envelope, port, launchId, versionId)
     ticks = ticks + 1
     if port.enter({ launchId = launchId, kind = "wild", encounterPaletteRestoreType = "wild" }) then
       return
+    end
+    if love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.001)
     end
   end
   local screen = envelope:liveScreen()
@@ -571,23 +590,27 @@ end
 -- draw), so the frame right after the command drive can still be
 -- missing late arrivals that the next frame resolves. Pumps bounded
 -- draws, yielding briefly for worker decodes between unsettled frames,
--- until one draw decodes and uploads nothing; the frames after it reuse
+-- until two consecutive draws decode and upload nothing; later frames reuse
 -- the resolved images.
 ---@param versionId string ready game version under test
 ---@param render fun() one production frame under measurement
 local function settleBattleFrames(versionId, render)
-  local settled = false
+  local quiet = 0
   for _ = 1, 120 do
     local decoded, uploaded = countFrameDraws(render)
     if decoded == 0 and uploaded == 0 then
-      settled = true
-      break
+      quiet = quiet + 1
+      if quiet == 2 then
+        return
+      end
+    else
+      quiet = 0
     end
     if love.timer ~= nil and love.timer.sleep ~= nil then
       love.timer.sleep(0.005)
     end
   end
-  Assert.isTrue(settled, versionId .. " settles its battle frame without late image resolves")
+  Assert.isTrue(quiet == 2, versionId .. " settles its battle frame without late image resolves")
 end
 
 -- A full presented launch renders production frames with real staged
@@ -633,6 +656,7 @@ function T.presented_launch_renders_real_staged_frames(scope, context)
       imagePool = images,
     })
     local launchId = "battle-production"
+    local demands = recordPreparationDemands(envelope)
     local host = stubHost()
     local port = buildPort(envelope, {
       launchId = launchId,
@@ -643,7 +667,6 @@ function T.presented_launch_renders_real_staged_frames(scope, context)
     local canvas = scope:own(love.graphics.newCanvas(256, 192, { format = "rgba8", readable = true }))
     love.graphics.setCanvas(canvas)
     driveToEnter(envelope, port, launchId, versionId)
-    local demands = envelope:preparedDemands()
     Assert.isTrue(#demands >= 1, versionId .. " prepares its exact launch demand")
     local first = demands[1]
     Assert.deepEqual(first.scenes, { SCENE_KEY }, versionId .. " demands exactly its staged scene")
@@ -663,7 +686,7 @@ function T.presented_launch_renders_real_staged_frames(scope, context)
       foeFront = stagedPortraitSelector(cacheFs, FOE_SPECIES, "front"),
     }
     driveToCommand(envelope, port, launchId, versionId, portraits)
-    local grown = envelope:preparedDemands()
+    local grown = demands
     local pages, cries = {}, {}
     for _, demand in ipairs(grown) do
       for _, page in ipairs(demand.pages or {}) do
@@ -858,6 +881,7 @@ function T.cold_global_and_scene_build_one_verified_screen(scope, context)
         imagePool = images,
       })
       local launchId = "battle-cold-global"
+      local demands = recordPreparationDemands(envelope)
       local port = buildPort(envelope, {
         launchId = launchId,
         kind = "wild",
@@ -889,7 +913,16 @@ function T.cold_global_and_scene_build_one_verified_screen(scope, context)
       end
       revealed = true
       worker.ready = true
-      driveToEnter(envelope, port, launchId, versionId)
+      local realRead = view.read
+      view.read = function(reader, path)
+        if type(path) == "string" and path:sub(-#".bg3.chars") == ".bg3.chars" then
+          error("compressed BG3 characters were read synchronously on the gameplay thread: " .. path, 0)
+        end
+        return realRead(reader, path)
+      end
+      local entered, enterFailure = pcall(driveToEnter, envelope, port, launchId, versionId)
+      view.read = realRead
+      assert(entered, enterFailure)
       Assert.equal(
         #constructions,
         1,
@@ -901,7 +934,6 @@ function T.cold_global_and_scene_build_one_verified_screen(scope, context)
           and constructions[1].manifest.verified == true,
         versionId .. " backs its screen with the staged global"
       )
-      local demands = envelope:preparedDemands()
       Assert.isTrue(#demands >= 1, versionId .. " prepares its exact launch demand")
       Assert.deepEqual(demands[1].scenes, { SCENE_KEY }, versionId .. " demands exactly its staged scene")
       local carriesWild = false
@@ -1193,26 +1225,35 @@ function T.idle_warmup_reuses_staged_scene_on_first_battle_entry(scope, context)
   })
   local acquired = spyAcquires(warmImages)
   local spent = 0
-  local quiet = 0
-  for _ = 1, 256 do
+  -- A round with no new adoption is normal while worker decodes are
+  -- still pending: yield briefly so asynchronous preparation can
+  -- progress. Quiet rounds prove nothing on their own -- a contended
+  -- machine can stay quiet far longer than any fixed streak -- so the
+  -- loop only stops early once every predicted scene image is adopted
+  -- (the entry below proves none of them may be rebuilt). The round cap
+  -- is the only failure bound; the author's adoption assertions below
+  -- still render the verdict.
+  local adoptedPaths = {}
+  for _ = 1, 1024 do
     local used, failure = warmEnvelope:advanceWarmup(SCENE_KEY, 1)
     Assert.isNil(failure, versionId .. " warms without failure: " .. tostring(failure))
-    -- A round with no new adoption is normal while worker decodes are
-    -- still pending: yield briefly so asynchronous preparation can
-    -- progress, and only stop after sustained quiet. A fixed small
-    -- round count would mistake a quiet round for a settled group now
-    -- that idle rounds no longer reread staged documents.
     if used == true then
       spent = spent + 1
-      quiet = 0
-    else
-      quiet = quiet + 1
-      if quiet >= 20 then
+    elseif love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.005)
+    end
+    for _, path in ipairs(acquired) do
+      adoptedPaths[path] = true
+    end
+    local complete = true
+    for path in pairs(warmedPaths) do
+      if adoptedPaths[path] ~= true then
+        complete = false
         break
       end
-      if love.timer ~= nil and love.timer.sleep ~= nil then
-        love.timer.sleep(0.005)
-      end
+    end
+    if complete then
+      break
     end
   end
   Assert.isTrue(spent >= 1, versionId .. " adopts warmed image pairs during idle")
@@ -1546,8 +1587,11 @@ suite.metadata.derivedAssets = {
   "battle-scene:city/sand/night",
   "battle-trainer-picture:back-PKMN_TRAINER_ETHAN",
   "battle-ball:POKE_BALL",
+  "audio-bank:152",
+  "audio-bank:751",
   "field-font:global",
   "field-ui:global",
+  "move-icons:global",
   "mon-portrait-page:34",
   "mon-portrait-page:164",
 }

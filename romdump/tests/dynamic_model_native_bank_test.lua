@@ -12,13 +12,12 @@
 
 local Assert = require("tests.support.Assert")
 local DynamicModelCompiler = require("romdump.src.digest.model.DynamicModelCompiler")
-local GxDisplayList = require("libs.nds.src.gx.GxDisplayList")
-local GxGeometryBuffer = require("libs.nds.src.gx.GxGeometryBuffer")
 local NativeGxFormat = require("libs.assets.src.model.NativeGxFormat")
 local Nsbmd = require("libs.nds.src.nitro.g3d.Nsbmd")
 local NsbmdDynamicModel = require("romdump.src.digest.model.NsbmdDynamicModel")
 local NsbmdFixture = require("tests.support.NsbmdFixture")
 local Tex0Fixture = require("tests.support.Tex0Fixture")
+local ffi = require("ffi")
 
 local T = {}
 
@@ -74,40 +73,23 @@ end
 ---@param mesh table reference mesh compiled from the same source model
 ---@param draw NativeGxFormat.Draw bank record under test
 ---@param texture { width: integer, height: integer } the reference material's extent
-local function assertSegmentMatchesReference(label, segment, mesh, draw, texture)
-  Assert.equal(segment.vertexCount, mesh.batch.vertexCount, label .. " keeps its vertex count")
-  local positionScale = draw.positionScale or 1
-  local uScale = 1 / assert(draw.texWidth)
-  local vScale = 1 / assert(draw.texHeight)
-  for offset = 0, segment.vertexCount - 1 do
-    local actual = segment.arena.numeric[segment.vertexOffset + offset]
-    local actualAttrib = segment.arena.attrib[segment.vertexOffset + offset]
+local function assertSegmentMatchesReference(label, mesh, draw, texture)
+  Assert.equal(draw.vertexCount, mesh.batch.vertexCount, label .. " keeps its vertex count")
+  Assert.equal(draw.indexCount, mesh.batch.indexCount, label .. " keeps its index count")
+  local floats = ffi.cast("const float *", draw.vertexData --[[@as string]])
+  for offset = 0, draw.vertexCount - 1 do
     local expected = mesh.batch.arena.numeric[mesh.batch.vertexOffset + offset]
     local expectedAttrib = mesh.batch.arena.attrib[mesh.batch.vertexOffset + offset]
-
-    -- The bank's texture extent is the UV divisor the replay needs, so a
-    -- dropped or wrong extent shows up as a scaled UV.
-    Assert.near(actual.x * positionScale, expected.x, MATCH_TOLERANCE, label .. " position x")
-    Assert.near(actual.y * positionScale, expected.y, MATCH_TOLERANCE, label .. " position y")
-    Assert.near(actual.z * positionScale, expected.z, MATCH_TOLERANCE, label .. " position z")
-    Assert.near(actual.u * uScale, expected.u / texture.width, MATCH_TOLERANCE, label .. " normalized u")
-    Assert.near(actual.v * vScale, expected.v / texture.height, MATCH_TOLERANCE, label .. " normalized v")
-
-    -- Normals compare by direction: the two replays may differ in length.
-    local actualLength = math.sqrt(actual.nx * actual.nx + actual.ny * actual.ny + actual.nz * actual.nz)
-    local expectedLength = math.sqrt(expected.nx * expected.nx + expected.ny * expected.ny + expected.nz * expected.nz)
-    Assert.isTrue(actualLength > 0 and expectedLength > 0, label .. " carries a direction")
-    local function direction(value, length)
-      return value / length
-    end
-    Assert.near(direction(actual.nx, actualLength), direction(expected.nx, expectedLength), 1e-5, label .. " normal x")
-    Assert.near(direction(actual.ny, actualLength), direction(expected.ny, expectedLength), 1e-5, label .. " normal y")
-    Assert.near(direction(actual.nz, actualLength), direction(expected.nz, expectedLength), 1e-5, label .. " normal z")
-
-    Assert.equal(actualAttrib.r, expectedAttrib.r, label .. " seeded red")
-    Assert.equal(actualAttrib.g, expectedAttrib.g, label .. " seeded green")
-    Assert.equal(actualAttrib.b, expectedAttrib.b, label .. " seeded blue")
-    Assert.equal(actualAttrib.colorSource, expectedAttrib.colorSource, label .. " color source")
+    local base = offset * 13
+    Assert.near(floats[base], expected.x, MATCH_TOLERANCE, label .. " position x")
+    Assert.near(floats[base + 1], expected.y, MATCH_TOLERANCE, label .. " position y")
+    Assert.near(floats[base + 2], expected.z, MATCH_TOLERANCE, label .. " position z")
+    Assert.near(floats[base + 3], expected.u / texture.width, MATCH_TOLERANCE, label .. " normalized u")
+    Assert.near(floats[base + 4], expected.v / texture.height, MATCH_TOLERANCE, label .. " normalized v")
+    Assert.near(floats[base + 8], expectedAttrib.r / 255, MATCH_TOLERANCE, label .. " seeded red")
+    Assert.near(floats[base + 9], expectedAttrib.g / 255, MATCH_TOLERANCE, label .. " seeded green")
+    Assert.near(floats[base + 10], expectedAttrib.b / 255, MATCH_TOLERANCE, label .. " seeded blue")
+    Assert.equal(floats[base + 12], expectedAttrib.colorSource, label .. " color source")
   end
 end
 
@@ -169,34 +151,14 @@ function T.billboard_draws_survive_the_native_bank_as_replayable_geometry()
   for _, mesh in ipairs(reference.meshes) do
     referenceByDraw[mesh.id] = mesh
   end
-  local arena = GxGeometryBuffer.new()
-  local scratch = GxDisplayList.newScratch()
   for index, draw in ipairs(bank.draws) do
     local record = descriptor.dynamic.batches[index]
     local mesh = assert(referenceByDraw[record.id], "bank draw " .. index .. " matches a compiled mesh")
     local label = "bank draw " .. record.id
-
-    -- The billboard's pose-independent post-BB matrix is what makes the shape
-    -- the authored size (the fixture folds posScale 8 in), so it travels in
-    -- the bank rather than being re-derived at draw time.
-    Assert.notNil(draw.matrix, label .. " carries its pose-independent bake matrix")
-    Assert.equal(draw.matrix[1], 8, label .. " bakes the model's POSSCALE into the replay")
-    Assert.notNil(draw.seedColorSource, label .. " inherits a resolved engine color source")
-
-    local replay = assert(
-      GxDisplayList.decode(rawBytes(draw.commands), {
-        arena = arena,
-        scratch = scratch,
-        collectCommands = false,
-        dynamic = true,
-        matrix = draw.matrix,
-        initialState = { color = draw.seedColor, normal = draw.seedNormal, colorSource = draw.seedColorSource },
-      }),
-      label .. " replays its command stream"
-    )
-    local segment = assert(replay.segments[draw.segmentIndex + 1], label .. " keeps its pose segment")
+    Assert.equal(record.segmentIndex, reference.meshes[index].segmentIndex, label .. " keeps its pose segment")
+    Assert.isNil(record.positionSource, label .. " keeps the fully baked billboard contract")
     local texture = assert(reference.textureSizes[mesh.materialIndex])
-    assertSegmentMatchesReference(label, segment, mesh, draw, texture)
+    assertSegmentMatchesReference(label, mesh, draw, texture)
   end
 end
 

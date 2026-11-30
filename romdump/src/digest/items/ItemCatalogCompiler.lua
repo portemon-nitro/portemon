@@ -809,8 +809,8 @@ function ItemCatalogCompiler.compileAll(romFs, opts)
     must(ItemAssetSchema.assertIconManifest(icons.manifest))
     must(ItemAssetSchema.assertCatalogIcons(catalog, icons.manifest))
     local catalogHash = Hashing.hashLua(catalog)
-    -- The icon identity hashes the atlas pixels, not an encoded PNG: the
-    -- writer encodes (or defers) the image after the source phase.
+    -- The icon identity hashes the atlas pixels; the owning compiler worker's
+    -- writer encodes those pixels as a canonical G4IM raster.
     local iconHash = Hashing.sha1hex(icons.image.pixels)
     local index = {
       schema = ItemCache.INDEX_SCHEMA,

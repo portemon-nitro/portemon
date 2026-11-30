@@ -4,7 +4,7 @@
 -- roles published separately) and the distinct location-preview composites
 -- selected by the pinned destination/time table (NCLR base, NCGR base+1,
 -- NSCR base+2, palette index 0 kept as the opaque MAIN BG2 backdrop, NSCR
--- flips/geometry retained), all as decoded PNG surfaces plus the strict,
+-- flips/geometry retained), all as canonical G4IM rasters plus the strict,
 -- source-independent manifest. Source member selection lives in
 -- romdump/src/config/FieldEntrySources.lua; this module owns the HGSS decode
 -- and the normalized bundle. The runtime consumes only the manifest and the
@@ -13,7 +13,7 @@
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
 local Lz10 = require("romdump.src.digest.Lz10")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local MapCatalog = require("romdump.src.digest.map.MapCatalog")
@@ -168,8 +168,8 @@ local function compileAll(romFs, sha1hex, hashLua)
       member = charMember,
     })
     local key = "banner/" .. style
-    local path = FieldEntryAssetCache.assetDir() .. "/banner-" .. style .. ".png"
-    assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+    local path = FieldEntryAssetCache.assetDir() .. "/banner-" .. style .. ".g4im"
+    assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
     manifestAssets[key] = { image = path, width = image.width, height = image.height }
     bannerStyles[style] = key
     bannerTextPalettes[style] = textPalette(paletteData, paletteMember)
@@ -184,7 +184,7 @@ local function compileAll(romFs, sha1hex, hashLua)
   local previewArchive, previewBytes = loadArchive(romFs, FieldEntrySources.PREVIEWS_ALIAS)
   deps[#deps + 1] = { name = FieldEntrySources.PREVIEWS_ALIAS .. ":narc", sha1 = sha1hex(previewBytes) }
 
-  -- One semantic preview key and one PNG per distinct source triple base. The
+  -- One semantic preview key and one G4IM raster per distinct source triple base. The
   -- ordinal is the position of the base in the ascending selected set, so
   -- duplicated time slots and shared map headers reuse one image.
   local ordinalByBase = {}
@@ -208,8 +208,8 @@ local function compileAll(romFs, sha1hex, hashLua)
       { backdrop = true }
     )
     local key = "preview/" .. ordinal
-    local path = FieldEntryAssetCache.assetDir() .. "/preview-" .. ordinal .. ".png"
-    assets[path] = PngWriter.encode(image.width, image.height, image.pixels)
+    local path = FieldEntryAssetCache.assetDir() .. "/preview-" .. ordinal .. ".g4im"
+    assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
     manifestAssets[key] = { image = path, width = image.width, height = image.height }
     deps[#deps + 1] = { name = FieldEntrySources.PREVIEWS_ALIAS .. ":member:" .. base, sha1 = sha1hex(paletteBytes) }
     deps[#deps + 1] = {

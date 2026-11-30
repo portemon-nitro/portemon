@@ -20,7 +20,7 @@ local T = {}
 
 local SCENE_PATH = "data/generated/field/30/scene.lua"
 local SCRIPT_PATH = "data/generated/scripts/30.lua"
-local ATLAS_PATH = "assets/generated/field/30/atlas.png"
+local ATLAS_PATH = "assets/generated/field/30/atlas.g4im"
 local ATLAS_BYTES = "PNG-ATLAS-PAYLOAD-FOR-FIELD-30"
 local MISSING_PATH = "data/generated/audio/summary/1.lua"
 
@@ -98,7 +98,11 @@ end
 local function payloadsOf(cut)
   local payloads = {}
   for _, entry in ipairs(cut.entries) do
-    payloads[entry.path] = entry.data:getString()
+    local logical = require("libs.storage.src.ResidentCache").readBlob(entry)
+    payloads[entry.path] = logical:getString()
+    if entry.method == 8 then
+      logical:release()
+    end
   end
   return payloads
 end
@@ -279,7 +283,7 @@ function T.a_damaged_snapshot_yields_no_candidate()
       local restored = SnapshotBootFixture.open(root, identity)
       Assert.notNil(restored, label .. ": the same root boots again once its saved bytes are restored")
       for _, entry in ipairs(assert(restored).entries) do
-        entry.data:release()
+        entry.body:release()
       end
     end
 
@@ -324,23 +328,20 @@ function T.a_damaged_snapshot_yields_no_candidate()
       end)
     end
 
-    -- Native ZIP checksums still protect the container. Ordinary hydration
-    -- does not reject a same-length payload merely because the manifest's
-    -- redundant CRC metadata was not recomputed in Lua.
+    -- A same-length body alteration is accidental corruption: warm boot checks
+    -- the exact compressed-body hash without inflating any logical member.
     local alteredAtlas = ATLAS_BYTES:sub(1, -2) .. "X"
-    local trustedBytes = rebuild(function() end, { replacements = { [ATLAS_PATH] = alteredAtlas } })
-    SnapshotBootFixture.writeCanonical(root, trustedBytes)
-    local trusted = SnapshotBootFixture.open(root, identity)
-    Assert.notNil(trusted, "a valid ZIP with same-length member bytes hydrates without a Lua CRC rewalk")
-    Assert.equal(
-      SnapshotBootFixture.bytes(assert(trusted))[ATLAS_PATH],
-      alteredAtlas,
-      "ordinary hydration returns the bytes the native mount read"
-    )
-    for _, entry in ipairs(assert(trusted).entries) do
-      entry.data:release()
+    local atlasRow
+    for _, entry in ipairs(SnapshotArchive.parseIndex(assert(rawIndex)).entries) do
+      if entry.path == ATLAS_PATH then
+        atlasRow = entry
+      end
     end
-    SnapshotBootFixture.writeCanonical(root, goodBytes)
+    local offset = assert(atlasRow).localHeaderOffset + 30 + #ATLAS_PATH + assert(atlasRow).compressedSize - 1
+    local damagedBody = goodBytes:sub(1, offset - 1)
+      .. string.char((goodBytes:byte(offset) + 1) % 256)
+      .. goodBytes:sub(offset + 1)
+    assertRejected("compressed body hash", damagedBody, "CACHE_ARCHIVE_UNREADABLE")
 
     -- One manifest row declares a size the member does not have.
     assertRejected(
@@ -354,7 +355,7 @@ function T.a_damaged_snapshot_yields_no_candidate()
         end
         error("the manifest lists the scene member")
       end),
-      "CACHE_ARCHIVE_UNREADABLE"
+      "CACHE_ARCHIVE_SCHEMA_INVALID"
     )
 
     -- A declared member that the native mount cannot provide rejects the
@@ -362,7 +363,7 @@ function T.a_damaged_snapshot_yields_no_candidate()
     assertRejected(
       "missing member",
       rebuild(function() end, { omit = { [SCENE_PATH] = true } }),
-      "CACHE_ARCHIVE_UNREADABLE"
+      "CACHE_ARCHIVE_SCHEMA_INVALID"
     )
 
     assertRejected(
@@ -379,6 +380,10 @@ function T.a_damaged_snapshot_yields_no_candidate()
           path = parsed.entries[1].path,
           uncompressedSize = parsed.entries[1].uncompressedSize,
           unsignedCrc32 = parsed.entries[1].unsignedCrc32,
+          method = parsed.entries[1].method,
+          compressedSize = parsed.entries[1].compressedSize,
+          localHeaderOffset = parsed.entries[1].localHeaderOffset,
+          compressedSha256 = parsed.entries[1].compressedSha256,
         }
         sortEntries(parsed)
       end),
@@ -393,6 +398,10 @@ function T.a_damaged_snapshot_yields_no_candidate()
           path = "data/generated/../../escape.lua",
           uncompressedSize = 1,
           unsignedCrc32 = 0,
+          method = 0,
+          compressedSize = 1,
+          localHeaderOffset = 0,
+          compressedSha256 = string.rep("0", 64),
         }
         sortEntries(parsed)
       end),

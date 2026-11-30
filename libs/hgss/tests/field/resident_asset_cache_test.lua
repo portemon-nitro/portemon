@@ -230,10 +230,17 @@ local function messageCacheWith(ids)
     local data = FieldMessageFixture.encode(FieldMessageFixture.bank(bankId, {
       { FieldMessageFixture.glyph(0x0141, "A"), FieldMessageFixture.eos() },
     }))
+    local packed = require("libs.storage.src.ResidentCache").pack(data, path)
+    if packed.body ~= data then
+      data:release()
+    end
     entries[#entries + 1] = {
       path = path,
-      data = data,
-      size = data:getSize(),
+      size = packed.size,
+      method = packed.method,
+      body = packed.body,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
       sourceId = sourceId,
       contentId = "heartgold\0" .. path,
     }
@@ -246,8 +253,10 @@ end
 -- bytes, charge nothing to the decoded kernel, and clear on release.
 local function baseAcquirer()
   return function(reference)
-    local lease = { value = assert(reference).data }
+    local value = assert(require("libs.storage.src.ResidentCache").readBlob(assert(reference)))
+    local lease = { value = value }
     function lease:release()
+      self.value:release()
       self.value = nil
     end
     return lease

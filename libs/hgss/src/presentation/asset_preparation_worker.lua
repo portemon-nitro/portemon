@@ -24,10 +24,11 @@ function Worker.run(requestChannel, replyChannel)
 
   local Errors = require("libs.errors.src.Errors")
   local StorageErrors = require("libs.storage.src.errors")
+  local ResidentCache = require("libs.storage.src.ResidentCache")
   local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
   local NativeTextureBank = require("libs.assets.src.model.NativeTextureBank")
+  local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
   local SceneMesh = require("libs.hgss.src.presentation.SceneMesh")
-  local TextureDecoder = require("libs.nds.src.gx.TextureDecoder")
 
   ---@param payload unknown
   ---@return love.Data
@@ -43,10 +44,6 @@ function Worker.run(requestChannel, replyChannel)
     local text = Errors.is(cause) and Errors.format(cause) or tostring(cause)
     replyChannel:push({ token = token, ok = false, kind = kind, path = path, error = text })
   end
-
-  -- One decoder scratch for every serial texture job: decodeInto resizes and
-  -- rewrites the palette storage it needs, so successive jobs can share it.
-  local textureScratch = TextureDecoder.newScratch()
 
   local function prepareMesh(token, data, path)
     local ok, prepared = pcall(SceneMesh.prepareUpload, payloadData(data), path)
@@ -76,30 +73,24 @@ function Worker.run(requestChannel, replyChannel)
     })
   end
 
-  -- A generated PNG is the only persistent image asset: it is decoded here,
-  -- classified into the padded/indexed upload payload, and never copied into a
-  -- second on-disk derivative. Replies carry only Data plus small metadata; a
-  -- missing or damaged generated PNG fails loudly instead of substituting
-  -- bytes. Never touches graphics.
+  -- Generated raster members already contain their canonical indexed or RGBA
+  -- payload. Copy only the selected spans into worker-owned Data for the reply.
   local function prepareImageDerivative(token, data, path)
     local function work()
-      local imageData, imageError = love.image.newImageData(payloadData(data) --[[@as love.FileData]])
-      if imageData == nil then
-        error("unreadable image source: " .. tostring(path) .. ": " .. tostring(imageError), 0)
-      end
-      local classified = ImageDerivative.classify(imageData)
+      local raster = assert(RasterImageFormat.view(payloadData(data)))
+      local copied = ImageDerivative.copyRaster(raster)
       replyChannel:push({
         token = token,
         ok = true,
         kind = "image-derivative",
         path = path,
-        pixelHash = classified.pixelHash,
-        width = classified.width,
-        height = classified.height,
-        representation = classified.kind,
-        colors = classified.colors,
-        indexData = classified.indexData,
-        paletteData = classified.paletteData,
+        pixelHash = copied.pixelHash,
+        width = copied.width,
+        height = copied.height,
+        representation = copied.representation,
+        colors = copied.colors,
+        indexData = copied.indexData,
+        paletteData = copied.paletteData,
       })
     end
     local ok, err = pcall(work)
@@ -108,15 +99,12 @@ function Worker.run(requestChannel, replyChannel)
     end
   end
 
-  -- One whole native model bank, decoded and packed for upload: every draw of
-  -- the bank replays once (transform-preserving draws replay each shared
-  -- command stream once and fan their pose segments out), the bank's terrain
-  -- group is repaired once, and one upload packet per draw comes back. The
-  -- main thread then only realizes the draws the scene actually selects. No
-  -- ROM source and no GPU object.
+  -- One whole native model bank, already packed by the producer: preparation
+  -- validates framing and copies the selected vertex/index spans for upload.
+  -- No ROM source and no GPU object.
   local function prepareNativeBank(token, data, path)
     local function work()
-      return SceneMesh.prepareNativeBank(payloadData(data), path)
+      return SceneMesh.prepareNativeBank(payloadData(data))
     end
     local ok, prepared = pcall(work)
     if not ok then
@@ -132,57 +120,23 @@ function Worker.run(requestChannel, replyChannel)
     })
   end
 
-  -- One named texture/palette pair of a native texture bank: the compact
-  -- source texels decode straight to RGBA in this worker, then classify into
-  -- the same upload payload the PNG path produces. The palette is selected by
-  -- name, never baked into the perspective of one material. The decoded RGBA
-  -- bytes go to the classifier as the ByteData the decoder filled, so no
-  -- intermediate ImageData is created.
+  -- One resolved G4TX pair: verify the requested selector against the
+  -- envelope and return its already prepared G4IM payload.
   local function prepareNativeTexture(token, data, path, selector)
     local function work()
       assert(
         type(selector) == "table" and type(selector.textureName) == "string",
         "native texture preparation requires a named texture"
       )
-      -- Each job parses the bank out of its own resident bytes: the borrowed
-      -- spans live only for this reply, and nothing parsed survives the job.
-      local bank, bankError = NativeTextureBank.view(payloadData(data))
-      if bank == nil then
-        error(bankError, 0)
+      local bank = assert(NativeTextureBank.view(payloadData(data)))
+      if bank.textureName ~= selector.textureName or bank.paletteName ~= selector.paletteName then
+        error("resolved texture pair selector does not match " .. tostring(path), 0)
       end
-      local texture = bank:texture(selector.textureName)
-      if texture == nil then
-        error("texture bank has no texture " .. tostring(selector.textureName) .. ": " .. tostring(path), 0)
-      end
-      local palette = nil
-      if selector.paletteName ~= nil then
-        palette = bank:palette(selector.paletteName)
-        if palette == nil then
-          error("texture bank has no palette " .. tostring(selector.paletteName) .. ": " .. tostring(path), 0)
-        end
-      end
-      local opts = {
-        format = texture.formatRaw,
-        width = texture.width,
-        height = texture.height,
-        color0Transparent = texture.color0Transparent,
-        texel = texture.texels,
-        palette = palette and palette.data or "",
-      }
-      if texture.indexData ~= nil then
-        opts.indexData = texture.indexData
-      end
-      local rgba = love.data.newByteData(texture.width * texture.height * 4)
-      local rgbaSize = rgba:getSize()
-      ---@cast rgbaSize integer
-      TextureDecoder.decodeInto(opts, rgba:getFFIPointer(), rgbaSize, textureScratch, {
-        name = texture.name,
-      })
-      return ImageDerivative.classifyPixels(texture.width, texture.height, rgba)
+      return ImageDerivative.copyRaster(bank.raster)
     end
-    local ok, classified = pcall(work)
+    local ok, prepared = pcall(work)
     if not ok then
-      fail(token, "g4tx", path, classified)
+      fail(token, "g4tx", path, prepared)
       return
     end
     replyChannel:push({
@@ -190,21 +144,24 @@ function Worker.run(requestChannel, replyChannel)
       ok = true,
       kind = "image-derivative",
       path = path,
-      pixelHash = classified.pixelHash,
-      width = classified.width,
-      height = classified.height,
-      representation = classified.kind,
-      colors = classified.colors,
-      indexData = classified.indexData,
-      paletteData = classified.paletteData,
+      pixelHash = prepared.pixelHash,
+      width = prepared.width,
+      height = prepared.height,
+      representation = prepared.representation,
+      colors = prepared.colors,
+      indexData = prepared.indexData,
+      paletteData = prepared.paletteData,
     })
   end
 
-  -- Plain images decode from the same resident payload reference as every
-  -- other job kind, so the PNG decode and the reply shape stay exactly as
-  -- before.
+  -- Generated .g4im images use the shared raw raster adapter. Other
+  -- explicit image paths, such as imported icons and bundled artwork, keep
+  -- the ordinary host PNG/image decoder.
   local function prepareImage(token, data, path)
     local function work()
+      if path:sub(-5) == ".g4im" then
+        return ImageDerivative.imageData(assert(RasterImageFormat.view(payloadData(data))))
+      end
       local imageData, imageError = love.image.newImageData(payloadData(data) --[[@as love.FileData]])
       if imageData == nil then
         error("unreadable image source: " .. tostring(path) .. ": " .. tostring(imageError), 0)
@@ -219,53 +176,93 @@ function Worker.run(requestChannel, replyChannel)
     replyChannel:push({ token = token, ok = true, kind = "image", path = path, imageData = imageData })
   end
 
-  -- One selected package member: read exactly the confined mounted path the
-  -- main thread resolved, verify the actual byte count against the manifest, and
-  -- return the Data once with its source identity. A known read failure keeps
-  -- the selected source's identity and logical path in the typed category; a
-  -- malformed dispatch record is a programming error that stops the worker, not
-  -- a plausible read failure. Nothing retains the bytes after the reply.
+  -- Materialize the exact selected winner on this worker. Package refs keep
+  -- their confined physical read; compressed base refs use the storage
+  -- owner's native materialization path. STORE base refs never dispatch here.
   local function prepareSource(token, job)
     assert(type(job.path) == "string" and job.path ~= "", "source preparation requires its logical path")
-    assert(type(job.physicalPath) == "string" and job.physicalPath ~= "", "source preparation requires a confined path")
     assert(type(job.size) == "number" and job.size >= 0, "source preparation requires a declared size")
     assert(
       type(job.sourceId) == "string" and type(job.contentId) == "string",
       "source preparation requires its source identity"
     )
-    ---@type boolean, string|love.FileData|nil, unknown
-    local callOk, data, readError = pcall(love.filesystem.read, "data", job.physicalPath)
-    if not callOk then
-      readError = data
-      data = nil
-    end
-    if data == nil then
-      local text = string.format(
-        "%s: selected source %s at %s could not be read: %s",
-        StorageErrors.MOD_ASSET_READ_FAILED,
-        job.sourceId,
-        job.path,
-        tostring(readError)
-      )
-      replyChannel:push({
-        token = token,
-        ok = false,
-        kind = "source",
+    local packageSource = type(job.physicalPath) == "string"
+    local residentSource = type(job.body) == "userdata" and job.method == 8
+    assert(
+      packageSource ~= residentSource
+        and (not packageSource or job.physicalPath ~= "")
+        and (not residentSource or (type(job.unsignedCrc32) == "number" and type(job.compressedSha256) == "string")),
+      "source preparation requires exactly one selected source representation"
+    )
+    local fileData ---@type love.Data
+    if residentSource then
+      local ok, result = pcall(ResidentCache.readBlob, {
         path = job.path,
         sourceId = job.sourceId,
         contentId = job.contentId,
-        code = StorageErrors.MOD_ASSET_READ_FAILED,
-        error = text,
+        size = job.size,
+        method = job.method,
+        body = job.body,
+        unsignedCrc32 = job.unsignedCrc32,
+        compressedSha256 = job.compressedSha256,
       })
-      return
+      if not ok then
+        local code = StorageErrors.CACHE_READ_FAILED
+        local text = tostring(result)
+        if Errors.is(result) then
+          local failure = result --[[@as Errors.Error]]
+          code = failure.code
+          text = Errors.format(failure)
+        end
+        replyChannel:push({
+          token = token,
+          ok = false,
+          kind = "source",
+          path = job.path,
+          sourceId = job.sourceId,
+          contentId = job.contentId,
+          code = code,
+          error = text,
+        })
+        return
+      end
+      fileData = result --[[@as love.Data]]
+    else
+      local readData = love.filesystem.read --[[@as fun(container: "data", path: string): love.FileData?]]
+      ---@type boolean, love.FileData?, unknown
+      local callOk, bytes, readError = pcall(readData, "data", job.physicalPath)
+      if not callOk then
+        readError = bytes
+        bytes = nil
+      end
+      if bytes == nil then
+        local text = string.format(
+          "%s: selected source %s at %s could not be read: %s",
+          StorageErrors.MOD_ASSET_READ_FAILED,
+          job.sourceId,
+          job.path,
+          tostring(readError)
+        )
+        replyChannel:push({
+          token = token,
+          ok = false,
+          kind = "source",
+          path = job.path,
+          sourceId = job.sourceId,
+          contentId = job.contentId,
+          code = StorageErrors.MOD_ASSET_READ_FAILED,
+          error = text,
+        })
+        return
+      end
+      fileData = bytes --[[@as love.FileData]]
     end
-    local fileData = data --[[@as love.Data]]
     local actual = fileData:getSize()
     if actual ~= job.size then
       fileData:release()
       local text = string.format(
         "%s: selected source %s at %s carries %d bytes but the manifest declares %d",
-        StorageErrors.MOD_ASSET_READ_FAILED,
+        packageSource and StorageErrors.MOD_ASSET_READ_FAILED or StorageErrors.CACHE_READ_FAILED,
         job.sourceId,
         job.path,
         actual,
@@ -278,7 +275,7 @@ function Worker.run(requestChannel, replyChannel)
         path = job.path,
         sourceId = job.sourceId,
         contentId = job.contentId,
-        code = StorageErrors.MOD_ASSET_READ_FAILED,
+        code = packageSource and StorageErrors.MOD_ASSET_READ_FAILED or StorageErrors.CACHE_READ_FAILED,
         error = text,
       })
       return

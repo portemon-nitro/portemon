@@ -15,12 +15,12 @@ local MOUNT_POINT = "g4-evidence-archive-test"
 -- Mounts `bytes` as a zip and runs `fn(basePath)`, always unmounting
 -- afterwards even when `fn` raises.
 local function withMounted(bytes, fn)
-  local fd = love.filesystem.newFileData(bytes, "evidence.zip")
-  love.filesystem.unmount(fd:getFilename())
-  local mounted = love.filesystem.mount(fd, MOUNT_POINT)
+  local archiveData = assert(love.filesystem.newFileData(bytes, "evidence.zip"))
+  local mounted = love.filesystem.mount(archiveData, MOUNT_POINT)
   Assert.isTrue(mounted, "could not mount produced archive bytes")
   local ok, err = pcall(fn, MOUNT_POINT)
-  love.filesystem.unmount(fd:getFilename())
+  love.filesystem.unmount(archiveData:getFilename())
+  archiveData:release()
   if not ok then
     error(err, 0)
   end

@@ -1,7 +1,7 @@
 -- Publishes startup visuals and title resources through the worker's staged artifact.
 
 local Errors = require("libs.errors.src.Errors")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 local Hashing = require("romdump.src.digest.Hashing")
 
@@ -97,7 +97,7 @@ function StartupCacheWriter.stageLoader(artifact, bundle, generationId)
         path = path,
       })
     end
-    files[path] = PngWriter.encode(atlas.width, atlas.height, atlas.pixels)
+    files[path] = RasterEncoder.encode(atlas.width, atlas.height, atlas.pixels)
     count = count + 1
   end
   assert(count == subjectCount, "one shared catalog stages one atlas per walking subject")

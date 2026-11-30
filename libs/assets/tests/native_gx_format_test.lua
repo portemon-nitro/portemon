@@ -1,29 +1,20 @@
--- The engine-owned native model bank holds one source model's ordered draw
--- list in a single compact file: each draw record keeps the DS display-list
--- command bytes the runtime GX decoder consumes, plus the normalized draw
--- state that is not already in the scene descriptor. These scenarios pin the
--- published contract (one file per source model, stable zero-based draw order,
--- bounded command spans, no ROM/source identity) and the loud rejection of a
--- malformed bank instead of a partially decoded one.
+-- G4GX v3 stores ordered prepared upload packets: exact float32 vertex streams,
+-- zero-based indices, index width and nine packer bounds/center values.
 
 local Assert = require("tests.support.Assert")
+local Float32 = require("libs.codec.src.Float32")
+local ffi = require("ffi")
+
+ffi.cdef("typedef union { double value; uint64_t bits; } G4GxTestF64Word;")
 
 local T = {}
-
 local FORMAT_MODULE = "libs.assets.src.model.NativeGxFormat"
+local BOUNDS = { "minX", "maxX", "minY", "maxY", "minZ", "maxZ", "centerX", "centerY", "centerZ" }
 
--- The bank format under test. Required lazily so a missing format reports the
--- missing behavior instead of a load error.
-local function nativeFormat()
+local function format()
   local ok, mod = pcall(require, FORMAT_MODULE)
-  Assert.isTrue(
-    ok and type(mod) == "table",
-    "the native model bank format is missing: a compiled source model must persist "
-      .. "one bounded binary of ordered draw command spans instead of expanded meshes"
-  )
-  Assert.equal(type(mod.encode), "function", "the native model bank format must expose encode(record)")
-  Assert.equal(type(mod.read), "function", "the native model bank format must expose read(bytes)")
-  return mod --[[@as table]]
+  Assert.isTrue(ok and type(mod) == "table", "the prepared native model bank format is missing")
+  return mod
 end
 
 local function u32(value)
@@ -35,242 +26,165 @@ local function u32(value)
   )
 end
 
--- One VTX_16 parameter word pair for model-unit { x, y, z } at 1.3.12 fixed
--- point, the parameter shape a DS display list carries.
-local function vtx16(x, y, z)
-  local function fx(value)
-    return math.floor(value * 4096) % 0x10000
+local function floats(values)
+  local out = {}
+  for _, value in ipairs(values) do
+    local bits = Float32.bits(value)
+    out[#out + 1] = string.char(
+      bits % 256,
+      math.floor(bits / 256) % 256,
+      math.floor(bits / 65536) % 256,
+      math.floor(bits / 16777216) % 256
+    )
   end
-  return u32(fx(x) + fx(y) * 0x10000) .. u32(fx(z))
+  return table.concat(out)
 end
 
--- BEGIN_VTXS(triangles), three positioned vertices, END_VTXS, packed in the
--- DS geometry FIFO's four-opcode groups with their parameters following.
-local function triangleCommands(vertices)
-  return string.char(0x40, 0x23, 0x23, 0x23)
-    .. u32(0)
-    .. vtx16(vertices[1][1], vertices[1][2], vertices[1][3])
-    .. vtx16(vertices[2][1], vertices[2][2], vertices[2][3])
-    .. vtx16(vertices[3][1], vertices[3][2], vertices[3][3])
-    .. string.char(0x41, 0, 0, 0)
-end
-
--- Published bytes cross as a string or as love Data; both satisfy the reader.
----@param value unknown
----@return string
-local function rawBytes(value)
-  if type(value) == "string" then
-    return value
+local function draw(x, indexWidth)
+  local vertices = {}
+  for row = 0, 2 do
+    vertices[#vertices + 1] = floats({ x + row, row, 0, 0, 0, 0, 0, 1, 1, 0.5, 0.25, 1, 1 })
   end
-  Assert.equal(type(value), "userdata", "the bank is published as bytes")
-  ---@cast value love.Data
-  return value:getString()
-end
-
-function T.one_bank_round_trips_ordered_draw_commands()
-  local Format = nativeFormat()
-  local first = triangleCommands({ { 0, 0, 0 }, { 2, 0, 0 }, { 0, 0, 6 } })
-  local second = triangleCommands({ { 0, 3, 0 }, { 2, 3, 0 }, { 0, 3, 6 } })
-  local matrix = { 8, 0, 0, 0, 0, 8, 0, 0, 0, 0, 8, 0, 1, 2, 3, 1 }
-
-  local encoded = rawBytes(Format.encode({
-    draws = {
-      {
-        commands = first,
-        nodeIndex = 0,
-        materialIndex = 0,
-        shapeIndex = 0,
-        transformMode = "static",
-        terrainBoundaryEligible = true,
-        seedColorSource = 1,
-        seedColor = { 12, 34, 56 },
-        seedNormal = { 0, 1, 0 },
-      },
-      {
-        commands = second,
-        nodeIndex = 1,
-        materialIndex = 2,
-        shapeIndex = 1,
-        transformMode = "billboard",
-        terrainBoundaryEligible = false,
-        segmentIndex = 2,
-        positionScale = 0.0625,
-        matrix = matrix,
-        seedColorSource = 2,
-        seedColor = { 1, 2, 3 },
-        seedNormal = { 0, 0.5, -1 },
-      },
-    },
-  }))
-
-  Assert.equal(encoded:sub(1, 4), "G4GX", "the published bank carries its own magic")
-  Assert.isNil(encoded:find("land_data", 1, true), "a published bank carries no source archive identity")
-  Assert.isNil(encoded:find("NARC", 1, true), "a published bank carries no container grammar")
-
-  local bank, err = Format.read(encoded)
-  Assert.isNil(err, "a well-formed bank reads without error")
-  Assert.notNil(bank, "a well-formed bank yields a reader")
-  Assert.equal(bank.drawCount, 2, "one bank keeps one record per draw of its source model")
-
-  local firstDraw, secondDraw = bank.draws[1], bank.draws[2]
-  Assert.notNil(firstDraw, "draw records are addressed by their zero-based draw index")
-  Assert.notNil(secondDraw, "draw records are addressed by their zero-based draw index")
-  Assert.equal(rawBytes(firstDraw.commands), first, "the first draw's command span is preserved byte for byte")
-  Assert.equal(rawBytes(secondDraw.commands), second, "the second draw's command span is preserved byte for byte")
-  Assert.equal(firstDraw.nodeIndex, 0, "draw record keeps its node binding")
-  Assert.equal(secondDraw.nodeIndex, 1, "draw record keeps its node binding")
-  Assert.equal(firstDraw.materialIndex, 0, "draw record keeps its material binding")
-  Assert.equal(secondDraw.materialIndex, 2, "draw record keeps its material binding")
-  Assert.equal(secondDraw.transformMode, "billboard", "draw record keeps its transform mode")
-  Assert.isTrue(firstDraw.terrainBoundaryEligible, "draw record keeps its terrain boundary eligibility")
-  Assert.isFalse(secondDraw.terrainBoundaryEligible, "draw record keeps its terrain boundary eligibility")
-
-  -- The resolved replay state a draw inherits: the geometry-engine color
-  -- source, color and normal, the pose segment, the baked pose-independent
-  -- matrix, and the source-to-runtime scale.
-  Assert.equal(firstDraw.seedColorSource, 1, "the inherited color source survives the round trip")
-  Assert.deepEqual(firstDraw.seedColor, { 12, 34, 56 }, "the inherited color survives the round trip")
-  Assert.deepEqual(firstDraw.seedNormal, { 0, 1, 0 }, "the inherited normal survives the round trip")
-  Assert.isNil(firstDraw.segmentIndex, "a static draw keeps no pose segment")
-  Assert.equal(secondDraw.seedColorSource, 2, "each draw keeps its own inherited color source")
-  Assert.deepEqual(secondDraw.seedColor, { 1, 2, 3 }, "each draw keeps its own inherited color")
-  Assert.deepEqual(secondDraw.seedNormal, { 0, 0.5, -1 }, "each draw keeps its own inherited normal")
-  Assert.equal(secondDraw.segmentIndex, 2, "the pose segment survives the round trip")
-  Assert.near(secondDraw.positionScale, 0.0625, 1e-9, "the position scale survives the round trip")
-  Assert.deepEqual(secondDraw.matrix, matrix, "the baked matrix survives the round trip")
-end
-
--- Several draws of one bank legitimately share one command stream (the
--- segments of one transform-preserving draw, a shape resubmitted under another
--- state). The bank stores and decodes that stream once.
-function T.repeated_command_streams_are_stored_and_decoded_once()
-  local Format = nativeFormat()
-  local shared = triangleCommands({ { 0, 0, 0 }, { 2, 0, 0 }, { 0, 0, 6 } })
-  local other = triangleCommands({ { 0, 3, 0 }, { 2, 3, 0 }, { 0, 3, 6 } })
-  local drawsFor = function(second)
-    return Format.encode({
-      draws = {
-        { commands = shared, nodeIndex = 0, materialIndex = 0, shapeIndex = 0 },
-        { commands = second, nodeIndex = 0, materialIndex = 1, shapeIndex = 0 },
-      },
-    })
+  local record = {
+    vertexData = table.concat(vertices),
+    indexData = indexWidth == 2 and string.char(0, 0, 1, 0, 2, 0) or u32(0) .. u32(1) .. u32(2),
+    vertexCount = 3,
+    indexCount = 3,
+    indexWidth = indexWidth,
+  }
+  for _, name in ipairs(BOUNDS) do
+    record[name] = 0
   end
-  local duplicated = drawsFor(shared)
-  local distinct = drawsFor(other)
-  Assert.equal(#duplicated + #shared, #distinct, "a bank stores one copy of a command stream two draws share")
-
-  local bank = assert(Format.read(duplicated))
-  Assert.equal(bank.drawCount, 2, "both draws still keep their own record")
-  Assert.equal(rawBytes(bank.draws[1].commands), shared, "the first draw reads its shared stream")
-  Assert.equal(rawBytes(bank.draws[2].commands), shared, "the second draw reads the same shared stream")
-  Assert.equal(bank.draws[1].materialIndex, 0, "sharing a stream never merges per-draw state")
-  Assert.equal(bank.draws[2].materialIndex, 1, "sharing a stream never merges per-draw state")
+  record.minX, record.maxX, record.centerX = x, x + 2, x + 1
+  record.maxY, record.centerY = 2, 1
+  return record
 end
 
----@param Format table
----@param bytes string
----@param label string
-local function assertRejected(Format, bytes, label)
-  local ok, bank, err = pcall(Format.read, bytes)
-  Assert.isTrue(not ok or bank == nil, "a malformed bank is rejected instead of partially decoded: " .. label)
-  Assert.isTrue(not ok or err ~= nil, "a rejected bank reports why: " .. label)
+local function rejected(Format, bytes, label)
+  local ok, result = pcall(Format.read, bytes)
+  Assert.isTrue(not ok or result == nil, "malformed prepared bank is rejected: " .. label)
 end
 
--- Runtime model replay borrows the draw command spans out of the caller's own
--- bank bytes: two draws that share one stored stream also share one parsed
--- span, distinct streams stay distinct, and every span addresses the source
--- buffer rather than a copied command string. The authoring reader keeps its
--- string payload for the tooling consumers that still expect it.
-function T.view_borrows_command_spans_from_the_source_bytes()
-  local Format = nativeFormat()
-  Assert.equal(type(Format.view), "function", "runtime model replay must borrow command spans instead of copying them")
-  local shared = triangleCommands({ { 0, 0, 0 }, { 2, 0, 0 }, { 0, 0, 6 } })
-  local other = triangleCommands({ { 0, 3, 0 }, { 2, 3, 0 }, { 0, 3, 6 } })
-  local encoded = rawBytes(Format.encode({
-    draws = {
-      { commands = shared, nodeIndex = 0, materialIndex = 0, shapeIndex = 0, transformMode = "static" },
-      { commands = shared, nodeIndex = 0, materialIndex = 1, shapeIndex = 0, transformMode = "static" },
-    },
-  }))
-  local source = assert(love.data.newByteData(encoded), "published bank bytes must be admissible as Data")
+local function f64bytes(value)
+  local word = ffi.new("G4GxTestF64Word") --[[@as NativeGxFormat.F64Word]]
+  word.value = value
+  local parts = ffi.cast("uint32_t *", word)
+  local lo, hi = tonumber(parts[0]), tonumber(parts[1])
+  return u32(lo) .. u32(hi)
+end
+
+local function replaceF32(source, offset, value)
+  return source:sub(1, offset) .. floats({ value }) .. source:sub(offset + 5)
+end
+
+function T.one_bank_round_trips_ordered_prepared_draws()
+  local Format = format()
+  local first, second = draw(0, 2), draw(10, 2)
+  local encoded = Format.encode({ draws = { first, second } })
+  Assert.equal(encoded:sub(1, 4), "G4GX", "prepared geometry keeps its magic")
+  Assert.isNil(encoded:find("land_data", 1, true), "prepared geometry carries no source archive identity")
+  local bank = assert(Format.read(encoded))
+  Assert.equal(bank.drawCount, 2, "draw order and count survive")
+  for index, expected in ipairs({ first, second }) do
+    local actual = bank.draws[index]
+    Assert.equal(actual.vertexData, expected.vertexData, "draw " .. index .. " keeps exact vertex bytes")
+    Assert.equal(actual.indexData, expected.indexData, "draw " .. index .. " keeps exact index bytes")
+    Assert.equal(actual.indexType, "uint16", "three-vertex draws use uint16 indices")
+    for _, name in ipairs(BOUNDS) do
+      Assert.equal(actual[name], expected[name], "draw " .. index .. " keeps " .. name)
+    end
+  end
+end
+
+function T.repeated_payloads_keep_distinct_ordered_records()
+  local Format = format()
+  local packet = draw(0, 2)
+  local encoded = Format.encode({ draws = { packet, packet } })
+  local bank = assert(Format.read(encoded))
+  Assert.equal(bank.drawCount, 2, "repeated prepared packets keep two selectable draws")
+  Assert.equal(bank.draws[1].vertexData, packet.vertexData, "the first packet is exact")
+  Assert.equal(bank.draws[2].vertexData, packet.vertexData, "the second packet is exact")
+  Assert.isTrue(bank.draws[1].vertexData == bank.draws[2].vertexData, "Lua interns equal immutable strings")
+end
+
+function T.view_borrows_vertex_and_index_spans_from_source_bytes()
+  local Format = format()
+  local packet = draw(0, 2)
+  local source = assert(love.data.newByteData(Format.encode({ draws = { packet } })))
   local bank = assert(Format.view(source))
-  Assert.equal(bank.drawCount, 2, "a borrowed bank keeps both draws")
-  local first, second = bank.draws[1], bank.draws[2]
-  Assert.notNil(first, "draw records stay addressable by their zero-based draw index")
-  Assert.notNil(second, "draw records stay addressable by their zero-based draw index")
-  Assert.isTrue(first.commands == second.commands, "two draws of one stored stream share one parsed span")
-  Assert.equal(first.materialIndex, 0, "borrowing a stream never merges per-draw state")
-  Assert.equal(second.materialIndex, 1, "borrowing a stream never merges per-draw state")
-
-  local BinaryView = require("libs.codec.src.BinaryView")
-  local ffi = require("ffi")
-  local whole = BinaryView.fromData(source, "bank")
-  local function assertBorrowed(span, expected, label)
-    Assert.equal(type(span.pointer), "function", label .. " is a bounded view, not a copied command string")
-    Assert.equal(span:toString(), expected, label .. " carries the same bytes")
-    local offset = ffi.cast("const char *", span:pointer()) - ffi.cast("const char *", whole:pointer())
-    Assert.isTrue(offset >= 0, label .. " addresses the source buffer instead of a copy")
-    Assert.isTrue(offset + span:length() <= source:getSize(), label .. " stays inside the source buffer")
+  local actual = bank.draws[1]
+  Assert.equal(type(actual.vertexData.pointer), "function", "vertices are a bounded borrowed span")
+  Assert.equal(type(actual.indexData.pointer), "function", "indices are a bounded borrowed span")
+  Assert.equal(actual.vertexData:toString(), packet.vertexData, "borrowed vertices are exact")
+  Assert.equal(actual.indexData:toString(), packet.indexData, "borrowed indices are exact")
+  local whole = ffi.cast("const char *", source:getFFIPointer())
+  for _, span in ipairs({ actual.vertexData, actual.indexData }) do
+    local offset = ffi.cast("const char *", span:pointer()) - whole
+    Assert.isTrue(offset >= 0 and offset + span:length() <= source:getSize(), "borrowed span stays inside source Data")
   end
-  assertBorrowed(first.commands, shared, "the shared command span")
-
-  local distinctSource = assert(love.data.newByteData(rawBytes(Format.encode({
-    draws = {
-      { commands = shared, nodeIndex = 0, materialIndex = 0, shapeIndex = 0 },
-      { commands = other, nodeIndex = 0, materialIndex = 1, shapeIndex = 0 },
-    },
-  }))))
-  local distinct = assert(Format.view(distinctSource))
-  Assert.isFalse(
-    distinct.draws[1].commands == distinct.draws[2].commands,
-    "distinct stored streams keep distinct spans"
-  )
-
-  -- Pose and binding metadata are unchanged by borrowing, and the authoring
-  -- reader still hands out copied command strings for its own consumers.
-  local matrix = { 8, 0, 0, 0, 0, 8, 0, 0, 0, 0, 8, 0, 1, 2, 3, 1 }
-  local posed = assert(Format.view(assert(love.data.newByteData(rawBytes(Format.encode({
-    draws = {
-      {
-        commands = shared,
-        nodeIndex = 1,
-        materialIndex = 2,
-        shapeIndex = 1,
-        transformMode = "billboard",
-        segmentIndex = 2,
-        positionScale = 0.0625,
-        matrix = matrix,
-      },
-    },
-  }))))))
-  local posedDraw = assert(posed.draws[1])
-  Assert.equal(posedDraw.transformMode, "billboard", "the borrowed draw keeps its transform mode")
-  Assert.equal(posedDraw.segmentIndex, 2, "the borrowed draw keeps its pose segment")
-  Assert.near(posedDraw.positionScale, 0.0625, 1e-9, "the borrowed draw keeps its position scale")
-  Assert.deepEqual(posedDraw.matrix, matrix, "the borrowed draw keeps its baked matrix")
-
-  local readBank = assert(Format.read(encoded))
-  Assert.equal(type(readBank.draws[1].commands), "string", "the authoring reader keeps its string payload")
-  Assert.equal(readBank.draws[1].commands, shared, "the authoring reader reads the same bytes")
 end
 
-function T.malformed_banks_are_rejected()
-  local Format = nativeFormat()
-  local valid = rawBytes(Format.encode({
-    draws = {
-      {
-        commands = triangleCommands({ { 0, 0, 0 }, { 2, 0, 0 }, { 0, 0, 6 } }),
-        nodeIndex = 0,
-        materialIndex = 0,
-        shapeIndex = 0,
-        transformMode = "static",
-      },
-    },
-  }))
+function T.malformed_prepared_banks_are_rejected()
+  local Format = format()
+  local valid = Format.encode({ draws = { draw(0, 2) } })
+  rejected(Format, "G4GX" .. string.char(2, 0) .. valid:sub(7), "old source-command version")
+  rejected(Format, valid:sub(1, #valid - 4), "truncated payload")
+  rejected(Format, valid:sub(1, 12) .. u32(99) .. valid:sub(17), "draw table beyond payload")
+  rejected(Format, valid:sub(1, 24) .. u32(3) .. valid:sub(29), "invalid index width")
+  rejected(Format, valid:sub(1, 28) .. u32(0xFFFFFFFF) .. valid:sub(33), "vertex offset beyond payload")
+  rejected(Format, valid .. "\0", "trailing bytes")
+  local badIndex = valid:sub(1, 16 + 92 + 3 * 52) .. string.char(3, 0, 0, 0, 1, 0, 2, 0)
+  rejected(Format, badIndex, "index outside vertex count")
+  local vertexEnd = 16 + 92 + 3 * 52
+  local indexOffset = vertexEnd + 4
+  local gapped = valid:sub(1, vertexEnd)
+    .. string.rep("\0", 4)
+    .. string.char(0, 0, 1, 0, 3, 0)
+    .. valid:sub(vertexEnd + 7)
+  gapped = gapped:sub(1, 8) .. u32(#gapped) .. gapped:sub(13)
+  gapped = gapped:sub(1, 32) .. u32(indexOffset) .. gapped:sub(37)
+  rejected(Format, gapped, "index validation reads the declared span rather than preceding padding")
+  local badBounds = draw(0, 2)
+  badBounds.minX = 0 / 0
+  Assert.isFalse(pcall(Format.encode, { draws = { badBounds } }), "non-finite bounds are rejected")
+end
 
-  assertRejected(Format, valid:sub(1, 4) .. string.char(9, 0) .. valid:sub(7), "unsupported version")
-  assertRejected(Format, valid:sub(1, #valid - 4), "truncated payload")
-  assertRejected(Format, valid:sub(1, 12) .. u32(99) .. valid:sub(17), "draw count beyond the payload")
+-- Prepared upload bytes are a mod-facing trust boundary. Framing and index
+-- checks do not make arbitrary float components or bounds meaningful: every
+-- component is finite, normalized colors and color-source enums stay in range,
+-- and the persisted AABB/center describe an ordered interval.
+function T.prepared_vertex_and_bounds_semantics_are_validated()
+  local Format = format()
+  local valid = Format.encode({ draws = { draw(0, 2) } })
+  local vertexOffset = Format.HEADER_SIZE + Format.DRAW_RECORD_SIZE
+  rejected(Format, replaceF32(valid, vertexOffset, 0 / 0), "non-finite position")
+  rejected(Format, replaceF32(valid, vertexOffset + 32, 2), "unnormalized red")
+  rejected(Format, replaceF32(valid, vertexOffset + 48, 3), "unknown color source")
+
+  local badVertex = draw(0, 2)
+  badVertex.vertexData = replaceF32(badVertex.vertexData, 48, -1)
+  Assert.isFalse(pcall(Format.encode, { draws = { badVertex } }), "the producer rejects invalid upload components")
+
+  local reversed = draw(0, 2)
+  reversed.minX, reversed.maxX, reversed.centerX = 3, 1, 2
+  Assert.isFalse(pcall(Format.encode, { draws = { reversed } }), "the producer rejects reversed bounds")
+  local boundsBase = Format.HEADER_SIZE + 20
+  local persistedReversed = valid:sub(1, boundsBase)
+    .. f64bytes(3)
+    .. f64bytes(1)
+    .. valid:sub(boundsBase + 17)
+  rejected(Format, persistedReversed, "the parser rejects reversed bounds")
+  local outside = draw(0, 2)
+  outside.centerX = 99
+  Assert.isFalse(pcall(Format.encode, { draws = { outside } }), "the center must stay inside the bounds")
+
+  local boundary = draw(0, 2)
+  boundary.minX, boundary.maxX, boundary.centerX = 1 / 3, 1, 2 / 3
+  local boundaryBytes = Format.encode({ draws = { boundary } })
+  local decoded = assert(Format.read(boundaryBytes))
+  Assert.equal(decoded.draws[1].minX, boundary.minX, "valid f64 bounds are preserved exactly")
+  Assert.equal(decoded.draws[1].maxX, boundary.maxX, "valid f64 upper bounds are preserved exactly")
+  Assert.equal(decoded.draws[1].centerX, boundary.centerX, "valid f64 center is preserved exactly")
 end
 
 return { tests = T }

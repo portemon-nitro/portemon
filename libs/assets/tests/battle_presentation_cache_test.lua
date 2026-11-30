@@ -11,7 +11,7 @@ local BattlePresentationCache = require("libs.assets.src.battle.BattlePresentati
 local BattlePresentationSchema = require("libs.assets.src.battle.BattlePresentationSchema")
 local ManifestFixture = require("tests.support.BattlePresentationManifestFixture")
 local MonCache = require("libs.assets.src.MonCache")
-local PngWriter = require("tests.support.PngEncoder")
+local RasterEncoder = require("tests.support.RasterEncoder")
 
 local T = {}
 
@@ -37,17 +37,17 @@ function T.canonical_paths_keep_global_and_scene_roots_apart()
   )
   Assert.equal(
     BattlePresentationCache.sceneImagePath("general/grass/day"),
-    "assets/generated/battle/scenes/general-grass-day.png",
+    "assets/generated/battle/scenes/general-grass-day.g4im",
     "scene images live beside the scene record name"
   )
   Assert.equal(
     BattlePresentationCache.sceneIntroImagePath("general/grass/day"),
-    "assets/generated/battle/scenes/general-grass-day-intro.png",
+    "assets/generated/battle/scenes/general-grass-day-intro.g4im",
     "unbaked intro images have a dedicated scene path"
   )
   Assert.equal(
     BattlePresentationCache.sceneTerrainSpritePath("general/grass/day", "foe"),
-    "assets/generated/battle/scenes/general-grass-day-terrain-foe.png",
+    "assets/generated/battle/scenes/general-grass-day-terrain-foe.g4im",
     "terrain OBJ images have side-specific scene paths"
   )
   Assert.equal(
@@ -62,7 +62,7 @@ function T.canonical_paths_keep_global_and_scene_roots_apart()
   )
   Assert.equal(
     BattlePresentationCache.evolutionGraphicsPath("main"),
-    "assets/generated/battle/evolution-main.png",
+    "assets/generated/battle/evolution-main.g4im",
     "evolution graphics use their semantic screen-layer path"
   )
 end
@@ -136,7 +136,7 @@ local validManifest = ManifestFixture.manifest
 
 local function stagePng(cache, path, width, height)
   local pixels = string.rep("\1\2\3\255", width * height)
-  cache:write(path, PngWriter.encode(width, height, pixels))
+  cache:write(path, RasterEncoder.encode(width, height, pixels))
 end
 
 function T.evolution_particles_load_only_from_the_leaf_record_and_check_texture_closure()
@@ -196,7 +196,7 @@ function T.evolution_graphics_load_only_from_the_leaf_record_and_check_all_scree
   local graphics = assert(BattlePresentationCache.loadEvolutionGraphics(cache))
   Assert.equal(
     graphics.main.image,
-    "assets/generated/battle/evolution-main.png",
+    "assets/generated/battle/evolution-main.g4im",
     "leaf loading returns the source-selected main BG raster"
   )
   Assert.equal(
@@ -280,7 +280,7 @@ local function stageMonPage(cache, selector)
   })
   cache:write(MonCache.pageMarkerPath("portraits", 0), "portrait-marker-0")
   local portraitPixels = string.rep("\1\2\3\255", 160 * 80)
-  cache:write(MonCache.pageImagePath("portraits", 0), PngWriter.encode(160, 80, portraitPixels))
+  cache:write(MonCache.pageImagePath("portraits", 0), RasterEncoder.encode(160, 80, portraitPixels))
   cache:write(MonCache.portraitIndexPagePath(0), string.rep("\0", 160 * 80))
   cache:write(MonCache.portraitPalettePagePath(0), string.rep("\0", 32))
 end
@@ -583,7 +583,7 @@ end
 function T.encounter_particle_textures_are_part_of_the_scene_readiness_closure()
   Assert.equal(
     BattlePresentationCache.sceneParticleTexturePath("general/grass/day", 2, 3),
-    "assets/generated/battle/scenes/general-grass-day-particles-2-3.png",
+    "assets/generated/battle/scenes/general-grass-day-particles-2-3.g4im",
     "particle textures have set- and id-specific scene paths"
   )
   local sceneKey = "general/grass/day"
@@ -683,7 +683,7 @@ function T.battle_ball_generic_burst_is_part_of_the_exact_readiness_closure()
           .. kind
           .. "-"
           .. texture.id
-          .. ".png",
+          .. ".g4im",
         sampler = texture.sampler,
         alphaUsage = texture.alphaUsage,
       }
@@ -744,9 +744,9 @@ function T.trainer_picture_frames_are_part_of_the_exact_readiness_closure()
   local manifest = ManifestFixture.coreManifest()
   local selector = "back:PKMN_TRAINER_ETHAN"
   local leafPrefix = "assets/generated/battle/trainer-pictures/back-PKMN_TRAINER_ETHAN"
-  local image0 = leafPrefix .. "-0.png"
-  local image1 = leafPrefix .. "-1.png"
-  local sequenceImage = leafPrefix .. "-sequence-1-frame-0.png"
+  local image0 = leafPrefix .. "-0.g4im"
+  local image1 = leafPrefix .. "-1.g4im"
+  local sequenceImage = leafPrefix .. "-sequence-1-frame-0.g4im"
   local frames = {
     {
       drawableKey = "trainer:" .. selector,
@@ -941,7 +941,7 @@ function T.fully_staged_demands_read_ready_and_breakages_do_not()
   )
   cache:write(
     BattlePresentationCache.sceneImagePath("general/grass/day"),
-    PngWriter.encode(256, 128, string.rep("\1\2\3\255", 256 * 128))
+    RasterEncoder.encode(256, 128, string.rep("\1\2\3\255", 256 * 128))
   )
   Assert.isFalse(BattlePresentationCache.isReady(cache, demand), "a wrongly sized scene image never reads as ready")
   cache:write(BattlePresentationCache.sceneImagePath("general/grass/day"), stagedScene)
@@ -1197,7 +1197,7 @@ function T.selective_leaf_records_stage_and_read_by_exact_selector()
   -- A later replacement that fails before its image and marker are
   -- complete never reads ready, while the previously staged image
   -- stays on disk.
-  local replacementImage = "assets/generated/battle/balls/POKE_BALL-1.png"
+  local replacementImage = "assets/generated/battle/balls/POKE_BALL-1.g4im"
   local replacement = {
     schema = "g4-battle-ball-v5",
     selector = "ball:POKE_BALL",

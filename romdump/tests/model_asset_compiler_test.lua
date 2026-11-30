@@ -6,8 +6,6 @@
 -- draw.
 
 local Assert = require("tests.support.Assert")
-local GxDisplayList = require("libs.nds.src.gx.GxDisplayList")
-local GxGeometryBuffer = require("libs.nds.src.gx.GxGeometryBuffer")
 local MeshCompiler = require("romdump.src.digest.model.MeshCompiler")
 local ModelAssetCompiler = require("romdump.src.digest.model.ModelAssetCompiler")
 local NBs = require("tests.support.NitroBuilder")
@@ -32,20 +30,6 @@ local function nativeFormat()
     "the native model bank format is missing: compiled source models cannot be read as one bounded draw bank"
   )
   return mod --[[@as table]]
-end
-
----@param value unknown
----@return string
-local function rawBytes(value)
-  if type(value) == "string" then
-    return value
-  end
-  if type(value) == "table" and type(value.data) == "string" then
-    return value.data
-  end
-  Assert.equal(type(value), "userdata", "compiled geometry travels as bytes")
-  ---@cast value love.Data
-  return value:getString()
 end
 
 local TEXEL = string.rep(string.char(0x11), 32)
@@ -169,16 +153,14 @@ function T.one_native_bank_per_source_model_with_stable_draw_indices()
   local Format = nativeFormat()
   local bank = assert(Format.read(banks[1].bytes))
   Assert.equal(bank.drawCount, 2, "the bank carries one draw record per compiled draw")
-  local sourceCommands = rawBytes(model.shapes[1].displayListBytes)
+  Assert.equal(bank.draws[1].vertexCount, 3, "the first prepared draw keeps its triangulated source geometry")
+  Assert.isTrue(bank.draws[2].vertexCount > 0, "the second prepared draw keeps its triangulated source geometry")
+  Assert.equal(bank.draws[2].indexCount % 3, 0, "prepared indices stay triangular")
+  Assert.equal(bank.draws[1].indexData, string.char(0, 0, 1, 0, 2, 0), "prepared indices stay zero-based uint16")
   Assert.equal(
-    rawBytes(bank.draws[1].commands),
-    sourceCommands,
-    "the bank preserves the source display-list command bytes instead of a triangulated copy"
-  )
-  Assert.equal(
-    rawBytes(bank.draws[2].commands),
-    sourceCommands,
-    "every draw record keeps the source command bytes, stored once per distinct stream"
+    bank.draws[1].vertexData:sub(1, 4),
+    bank.draws[2].vertexData:sub(1, 4),
+    "identical source state produces identical prepared positions"
   )
 end
 
@@ -281,45 +263,22 @@ function T.sequenced_shape_draws_record_the_carried_engine_state()
   local bank = assert(nativeFormat().read(banks[1].bytes))
   Assert.equal(bank.drawCount, 2, "the bank carries one record per submitted draw")
   local materialSeed = assert(MeshCompiler.materialState(model.materials[1]).seed)
+  local ffi = require("ffi")
   for index, draw in ipairs(bank.draws) do
-    Assert.equal(
-      draw.seedColorSource,
-      materialSeed.colorSource,
-      "draw " .. index .. " inherits the material's color source"
-    )
-    Assert.deepEqual(draw.seedColor, materialSeed.color, "draw " .. index .. " inherits the material's seeded color")
+    local floats = ffi.cast("float *", draw.vertexData --[[@as string]])
+    Assert.near(floats[8], materialSeed.color[1] / 255, 1e-9, "draw " .. index .. " inherits material red")
+    Assert.near(floats[9], materialSeed.color[2] / 255, 1e-9, "draw " .. index .. " inherits material green")
+    Assert.near(floats[10], materialSeed.color[3] / 255, 1e-9, "draw " .. index .. " inherits material blue")
+    Assert.equal(floats[12], materialSeed.colorSource, "draw " .. index .. " inherits the material color source")
   end
-  Assert.deepEqual(
-    bank.draws[2].seedNormal,
-    { 0, 1, 0 },
-    "the second draw inherits the geometry engine's carried normal instead of reporting a zero default"
-  )
 
-  -- Replaying the published seeds reproduces the carried state: both draws emit
-  -- the same seeded vertex color.
-  local arena = GxGeometryBuffer.new()
-  local scratch = GxDisplayList.newScratch()
-  local seen = {}
-  for index, draw in ipairs(bank.draws) do
-    local geom = assert(
-      GxDisplayList.decode(rawBytes(draw.commands), {
-        arena = arena,
-        scratch = scratch,
-        initialState = { color = draw.seedColor, normal = draw.seedNormal, colorSource = draw.seedColorSource },
-        matrix = draw.matrix,
-      }),
-      "draw " .. index .. " replays"
-    )
-    local attrib = geom.slice.arena.attrib[geom.slice.vertexOffset]
-    seen[index] = { r = attrib.r, g = attrib.g, b = attrib.b, colorSource = attrib.colorSource }
-  end
-  Assert.deepEqual(seen[1], {
-    r = materialSeed.color[1],
-    g = materialSeed.color[2],
-    b = materialSeed.color[3],
-    colorSource = materialSeed.colorSource,
-  }, "the first draw uses the material seed")
-  Assert.deepEqual(seen[2], seen[1], "the second draw reproduces the carried state")
+  -- Both submitted shapes inherit the same prepared engine state, so their
+  -- packed vertex colors are byte-identical.
+  Assert.equal(
+    bank.draws[1].vertexData:sub(33, 52),
+    bank.draws[2].vertexData:sub(33, 52),
+    "the second draw reproduces the carried state"
+  )
 end
 
 -- A shape that replaces the draw matrix with the identity lands its vertices in
@@ -328,7 +287,7 @@ end
 -- converts whatever the commands produced -- not whatever the draw seeded. The
 -- producer keeps the draw matrix in the bank either way, so the conversion
 -- cannot ride on that matrix.
-function T.runtime_replay_scales_positions_the_shape_matrix_commands_replace()
+function T.producer_scales_positions_the_shape_matrix_commands_replace()
   local verts = { { 1, 0, 0 }, { 3, 0, 0 }, { 3, 0, 2 }, { 1, 0, 2 } }
   local modelBytes = NsbmdFixture.buildStaticQuad({
     modelName = "matrix0",

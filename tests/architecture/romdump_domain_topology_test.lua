@@ -41,6 +41,8 @@ local DOMAINS = {
     "MaterialCompiler",
     "MeshCompiler",
     "ModelAssetCompiler",
+    "NativeGeometryCompiler",
+    "TerrainBoundaryConformer",
     "NsbcaClipCompiler",
     "NsbmaClipCompiler",
     "NsbmdDynamicModel",
@@ -231,7 +233,7 @@ local EXISTING_DOMAINS = {
   },
 }
 
-local ROOT_UTILITIES = { "Hashing", "Lz10", "Lz11", "PngEncoder" }
+local ROOT_UTILITIES = { "Hashing", "Lz10", "Lz11", "RasterEncoder" }
 
 local function pathExists(path)
   local handle = io.open(BASE .. "/" .. path, "r")

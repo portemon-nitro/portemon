@@ -8,6 +8,7 @@
 -- image/quad failure releases every image acquired so far before rethrowing,
 -- and release() is idempotent with draw-after-release a no-op.
 
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
@@ -24,11 +25,11 @@ local YesNoPromptRenderer = {}
 YesNoPromptRenderer.__index = YesNoPromptRenderer
 
 -- opts.cacheFs: version-scoped private cache holding the generated field-UI
--- class (prompt button PNGs); opts.manifest: the already-validated
+-- class (prompt button G4IM rasters); opts.manifest: the already-validated
 -- generated field-UI manifest the runtime loaded once;
 -- opts.graphics: injectable LÖVE graphics namespace so tests can record draw
 -- calls; LÖVE itself remains an allowed presentation-layer dependency (the
--- PNG bytes still enter through love.filesystem.newFileData).
+-- Generated raster bytes enter through the shared image adapter).
 
 -- Prompt button art samples point-filtered and clamped, matching the
 -- direct construction below, so pooled borrows draw identically.
@@ -156,7 +157,7 @@ function YesNoPromptRenderer:_acquire(cacheFs, manifest)
       )
     end
     data = assert(data)
-    local image = graphics.newImage(love.filesystem.newFileData(data, path))
+    local image = ImageDerivative.imageFromBytes(data, path, graphics)
     self._images[#self._images + 1] = image
     self._imageByAsset[assetId] = image
     image:setFilter("nearest", "nearest")

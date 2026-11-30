@@ -219,7 +219,7 @@ function T.dialogue_continue_cursor_manifest_has_the_source_contract(romFs, _)
   local image = assert(bundle.assets[asset.image], "the cursor atlas must have generated pixel payload")
   local imageWidth, imageHeight, pixels = PngReader.rgba(image)
 
-  Assert.equal(asset.image, "assets/generated/field/ui/dialogue-continue-cursor.png")
+  Assert.equal(asset.image, "assets/generated/field/ui/dialogue-continue-cursor.g4im")
   Assert.equal(imageWidth, 48)
   Assert.equal(imageHeight, frames.count * 16)
   Assert.isTrue(type(pixels) == "string" and #pixels > 0, "cursor pixel payload must be nonempty")
