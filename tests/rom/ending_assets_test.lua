@@ -13,7 +13,7 @@ local FakeCache = require("tests.support.FakeCache")
 local ResidentArtifactFixture = require("tests.support.ResidentArtifactFixture")
 local RomSuite = require("tests.rom.support.RomSuite")
 
-local PNG_MAGIC = "\137PNG\r\n\26\n"
+local G4IM_MAGIC = "G4IM"
 
 local function testEndingBundle(romFs)
   local bundle = assert(EndingAssetCompiler.compile(romFs))
@@ -134,15 +134,15 @@ local function testEndingBundle(romFs)
   end
   Assert.isTrue(cutsceneParams > 16, "the cutscenes place more than one sprite overall")
 
-  -- Every published image is a real PNG in the bundle's own asset root.
+  -- Every published image is a canonical G4IM raster in the bundle's own asset root.
   local images = 0
   for path, image in pairs(bundle.images) do
     images = images + 1
     Assert.isTrue(
-      path:match("^data/generated/ending/images/%x+%.png$") ~= nil,
+      path:match("^data/generated/ending/images/%x+%.g4im$") ~= nil,
       "a bundle image lives under the ending asset root: " .. tostring(path)
     )
-    Assert.equal(assert(image.data):sub(1, #PNG_MAGIC), PNG_MAGIC, "a bundle image is a PNG")
+    Assert.equal(assert(image.data):sub(1, #G4IM_MAGIC), G4IM_MAGIC, "a bundle image is a G4IM raster")
   end
   Assert.isTrue(
     images > 13,

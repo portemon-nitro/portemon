@@ -13,7 +13,7 @@ local function persist(stage, bundle)
   end
   for key, texture in pairs(bundle.textures) do
     -- 3D texture banks travel as their bytes; rasterized cinematic layers keep
-    -- the readable G4IM raster beside them under their own path.
+    -- the canonical G4IM raster beside them under their own path.
     if type(texture) == "table" then
       stage:write(FieldEffectAssetCache.imagePath(key), assert(texture.data, "compiled effect image is missing"))
     else

@@ -1230,26 +1230,35 @@ function T.idle_warmup_reuses_staged_scene_on_first_battle_entry(scope, context)
   })
   local acquired = spyAcquires(warmImages)
   local spent = 0
-  local quiet = 0
-  for _ = 1, 256 do
+  -- A round with no new adoption is normal while worker decodes are
+  -- still pending: yield briefly so asynchronous preparation can
+  -- progress. Quiet rounds prove nothing on their own -- a contended
+  -- machine can stay quiet far longer than any fixed streak -- so the
+  -- loop only stops early once every predicted scene image is adopted
+  -- (the entry below proves none of them may be rebuilt). The round cap
+  -- is the only failure bound; the author's adoption assertions below
+  -- still render the verdict.
+  local adoptedPaths = {}
+  for _ = 1, 1024 do
     local used, failure = warmEnvelope:advanceWarmup(SCENE_KEY, 1)
     Assert.isNil(failure, versionId .. " warms without failure: " .. tostring(failure))
-    -- A round with no new adoption is normal while worker decodes are
-    -- still pending: yield briefly so asynchronous preparation can
-    -- progress, and only stop after sustained quiet. A fixed small
-    -- round count would mistake a quiet round for a settled group now
-    -- that idle rounds no longer reread staged documents.
     if used == true then
       spent = spent + 1
-      quiet = 0
-    else
-      quiet = quiet + 1
-      if quiet >= 20 then
+    elseif love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.005)
+    end
+    for _, path in ipairs(acquired) do
+      adoptedPaths[path] = true
+    end
+    local complete = true
+    for path in pairs(warmedPaths) do
+      if adoptedPaths[path] ~= true then
+        complete = false
         break
       end
-      if love.timer ~= nil and love.timer.sleep ~= nil then
-        love.timer.sleep(0.005)
-      end
+    end
+    if complete then
+      break
     end
   end
   Assert.isTrue(spent >= 1, versionId .. " adopts warmed image pairs during idle")

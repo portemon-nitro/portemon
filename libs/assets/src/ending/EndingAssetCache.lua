@@ -48,7 +48,7 @@ end
 ---@return string
 function EndingAssetCache.imagePath(sha1)
   assert(type(sha1) == "string" and sha1:match("^%x+$") ~= nil, "an ending image is addressed by its content digest")
-  return DIR .. "/images/" .. sha1 .. ".png"
+  return DIR .. "/images/" .. sha1 .. ".g4im"
 end
 
 ---@param romSha1 string

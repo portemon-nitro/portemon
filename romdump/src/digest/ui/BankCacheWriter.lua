@@ -3,6 +3,7 @@
 
 local Errors = require("libs.errors.src.Errors")
 local BankAssetSchema = require("libs.assets.src.BankAssetSchema")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local BankCache = require("libs.assets.src.BankCache")
 
 local BankCacheWriter = {}
@@ -17,6 +18,15 @@ BankCacheWriter.ERROR = {
 ---@return boolean
 function BankCacheWriter.isReady(cacheFs, marker)
   return BankCache.isReady(cacheFs, marker)
+end
+
+local function isRaster(bytes)
+  if type(bytes) ~= "string" then
+    return false
+  end
+  return pcall(RasterImageFormat.read, bytes, function()
+    return ""
+  end)
 end
 
 local function validateBundle(bundle)
@@ -53,7 +63,7 @@ local function validateBundle(bundle)
       or path:sub(1, #BankCache.assetDir() + 1) ~= BankCache.assetDir() .. "/"
       or path:find("..", 1, true)
       or type(bytes) ~= "string"
-      or bytes:sub(1, 8) ~= "\137PNG\r\n\26\n"
+      or not isRaster(bytes)
       or not referenced[path]
     then
       Errors.raise(BankCacheWriter.ERROR.BUNDLE_INVALID, "bank bundle carries an invalid or unreferenced image", {

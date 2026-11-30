@@ -1237,17 +1237,8 @@ function HallOfFamePresentation:_silhouetteCopy(resources, path, color, key)
   if not okBytes or type(bytes) ~= "string" then
     return nil, "silhouette reads no published bytes: " .. tostring(path)
   end
-  local fileData
-  if type(cacheFs.newFileData) == "function" then
-    local okFd, fd = pcall(cacheFs.newFileData, cacheFs, bytes, path)
-    if not okFd then
-      return nil, "silhouette admits no file data: " .. tostring(path)
-    end
-    fileData = fd
-  else
-    fileData = love.filesystem.newFileData(bytes, path)
-  end
-  local okData, data = pcall(love.image.newImageData, fileData)
+  local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+  local okData, data = pcall(ImageDerivative.imageDataFromBytes, bytes, path)
   if not okData or data == nil then
     return nil, "silhouette reads no admitted pixels: " .. tostring(path)
   end
@@ -2299,17 +2290,12 @@ function HallOfFamePresentation:admitImages(resources, required)
         end
         bytes = data
       end
-      local fileData
-      if type(cacheFs.newFileData) == "function" then
-        local ok, fd = pcall(cacheFs.newFileData, cacheFs, bytes, path)
-        if not ok then
-          return false, "the League ending image admits no file data: " .. tostring(path)
-        end
-        fileData = fd
-      else
-        fileData = love.filesystem.newFileData(bytes, path)
+      local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+      local okData, decoded = pcall(ImageDerivative.imageDataFromBytes, bytes, path)
+      if not okData or decoded == nil then
+        return false, "the League ending image admits no pixels: " .. tostring(path)
       end
-      local ok, image = pcall(graphics.newImage, fileData)
+      local ok, image = pcall(graphics.newImage, decoded)
       if not ok or image == nil then
         return false, "the League ending image uploads no GPU art: " .. tostring(path)
       end
@@ -2846,7 +2832,7 @@ end
 ---@param self HallOfFamePresentation
 ---@param resources table<string, unknown>
 ---@param selector string
----@return { image: love.Image, path: string, entry: { pageId: integer, frames: table[], width: integer, height: integer }, fileData: love.FileData }? page image record, nil while pending
+---@return { image: love.Image, path: string, entry: { pageId: integer, frames: table[], width: integer, height: integer }, bytes: string }? page image record, nil while pending
 ---@return string? failure
 function HallOfFamePresentation:_admitPortraitPage(resources, selector)
   self._portraitPages = self._portraitPages or {}
@@ -2880,24 +2866,19 @@ function HallOfFamePresentation:_admitPortraitPage(resources, selector)
   if not ok or type(bytes) ~= "string" then
     return nil, nil
   end
-  local fileData
-  if type(cacheFs.newFileData) == "function" then
-    local okFd, fd = pcall(cacheFs.newFileData, cacheFs, bytes, path)
-    if not okFd then
-      return nil, "portrait page admits no file data: " .. tostring(path)
-    end
-    fileData = fd
-  else
-    fileData = love.filesystem.newFileData(bytes, path)
+  local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+  local okData, imageData = pcall(ImageDerivative.imageDataFromBytes, bytes, path)
+  if not okData or imageData == nil then
+    return nil, "portrait page admits no pixels: " .. tostring(path)
   end
-  local okImage, image = pcall(graphics.newImage, fileData)
+  local okImage, image = pcall(graphics.newImage, imageData)
   if not okImage or image == nil then
     return nil, "portrait page uploads no GPU art: " .. tostring(path)
   end
   if type(image.setFilter) == "function" then
     pcall(image.setFilter, image, "nearest", "nearest")
   end
-  local record = { image = image, path = path, entry = entry, fileData = fileData }
+  local record = { image = image, path = path, entry = entry, bytes = bytes }
   -- Pages are keyed by page path (not selector): co-resident selectors
   -- share one uploaded page instead of duplicating identical bytes.
   self._portraitPages[path] = record
@@ -2909,7 +2890,7 @@ end
 -- straight from the admitted page with a black ink instead.
 ---@param self HallOfFamePresentation
 ---@param resources table<string, unknown>
----@param pageRecord { image: love.Image, path: string, entry: { pageId: integer, frames: table[], width: integer, height: integer }, fileData: love.FileData } admitted page record
+---@param pageRecord { image: love.Image, path: string, entry: { pageId: integer, frames: table[], width: integer, height: integer }, bytes: string } admitted page record
 ---@param color {r: integer, g: integer, b: integer}
 ---@param key string cache identity
 ---@return { image: love.Image }? variant image record, nil while pending
@@ -2927,8 +2908,9 @@ function HallOfFamePresentation:_admitSilhouetteVariant(resources, pageRecord, c
   if type(love) ~= "table" or type(love.image) ~= "table" or type(love.image.newImageData) ~= "function" then
     return nil, "silhouettes need their host image namespace"
   end
-  local fileData = assert(pageRecord.fileData, "an admitted page carries its file data")
-  local ok, data = pcall(love.image.newImageData, fileData)
+  local stored = assert(pageRecord.bytes, "an admitted page carries its bytes")
+  local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
+  local ok, data = pcall(ImageDerivative.imageDataFromBytes, stored, pageRecord.path)
   if not ok or data == nil then
     return nil, "a silhouette reads no page pixels"
   end

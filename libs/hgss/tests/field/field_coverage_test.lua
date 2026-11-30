@@ -1745,7 +1745,15 @@ function T.a_completed_halo_still_owes_the_imminent_window()
 
   coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16)
   Assert.isTrue(coverage:hasPrefetchWork(), "a newly imminent window is owed even with no cell work left")
-  coverage:updatePrefetch(2)
+  -- The window assembles in measured slices: one budgeted advance may only
+  -- complete part of it, so poll the published window instead of assuming a
+  -- single slice finishes it.
+  for _ = 1, 400 do
+    if coverage._stagedAggregate ~= nil then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
   local staged = assert(coverage._stagedAggregate, "the imminent window assembles from the completed halo")
   Assert.equal(staged.anchorX, 3, "the staged window is the new frontier")
   Assert.isFalse(coverage:hasPrefetchWork(), "the staged window completes the frontier work")
@@ -1773,7 +1781,12 @@ function T.a_superseded_imminent_window_is_dropped_and_rebuilt()
     coverage:updatePrefetch(2)
   end
   coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16)
-  coverage:updatePrefetch(2)
+  for _ = 1, 400 do
+    if coverage._stagedAggregate ~= nil then
+      break
+    end
+    coverage:updatePrefetch(2)
+  end
   local staged = assert(coverage._stagedAggregate, "the east frontier window is staged")
   Assert.equal(staged.anchorX, 3, "the staged window is the east neighbor")
 
@@ -1781,8 +1794,18 @@ function T.a_superseded_imminent_window_is_dropped_and_rebuilt()
   -- candidate describes a frontier they are no longer heading for.
   coverage:setPrefetchFocus(2 * 32 + 1, 2 * 32 + 16)
   Assert.isTrue(coverage:hasPrefetchWork(), "a superseded window is not satisfied work")
-  coverage:updatePrefetch(2)
-  local rebuilt = assert(coverage._stagedAggregate, "the retained window is replaced")
+  -- Poll for the rebuilt window: the stale east window stays published until
+  -- the next slice drops it, so only the west anchor proves the replacement.
+  local rebuilt = nil
+  for _ = 1, 400 do
+    coverage:updatePrefetch(2)
+    local candidate = coverage._stagedAggregate
+    if candidate ~= nil and candidate.anchorX == 1 then
+      rebuilt = candidate
+      break
+    end
+  end
+  rebuilt = assert(rebuilt, "the retained window is replaced")
   Assert.equal(rebuilt.anchorX, 1, "the rebuilt window follows the reversal")
   Assert.isTrue(rebuilt ~= staged, "the superseded window is never kept")
   coverage:release()
@@ -2111,8 +2134,16 @@ function T.imminent_destination_window_is_staged_ahead_and_committed_unchanged()
 
   -- Standing near the east boundary of cell (2,2): the destination is (3,2).
   coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16)
-  coverage:updatePrefetch(1)
-  local staged = assert(coverage._stagedAggregate, "the imminent destination is staged")
+  local staged = nil
+  for _ = 1, 400 do
+    coverage:updatePrefetch(1)
+    local candidate = coverage._stagedAggregate
+    if candidate ~= nil and candidate.anchorX == 3 then
+      staged = candidate
+      break
+    end
+  end
+  staged = assert(staged, "the imminent destination is staged")
   Assert.equal(staged.anchorX, 3, "the staged window is the cell the player is walking into")
   Assert.equal(staged.anchorZ, 2, "the staged window keeps the other axis")
   local stagedRegion = staged.region
@@ -2143,8 +2174,16 @@ function T.a_stale_staged_destination_is_never_committed()
     coverage:updatePrefetch(2)
   end
   coverage:setPrefetchFocus(2 * 32 + 30, 2 * 32 + 16)
-  coverage:updatePrefetch(1)
-  local staged = assert(coverage._stagedAggregate, "the imminent destination is staged")
+  local staged = nil
+  for _ = 1, 400 do
+    coverage:updatePrefetch(1)
+    local candidate = coverage._stagedAggregate
+    if candidate ~= nil and candidate.anchorX == 3 then
+      staged = candidate
+      break
+    end
+  end
+  staged = assert(staged, "the imminent destination is staged")
   -- Replace one halo cell the staged window references with a different runtime.
   local replacedKey
   for cellKey, cell in pairs(staged.cells) do

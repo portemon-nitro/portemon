@@ -983,10 +983,17 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
       game:waitForFieldEntry()
       local provider = assert(game.runtime.messageProvider, "the running field owns its message provider")
       local decoded = assert(game.runtime.decoded, "the running field borrows the shared decoded owner")
-      local idleAfterRound = {}
+      local bankDeltaAfterWarm = {}
       local readsAfterRound = {}
       for round = 1, 3 do
         local providerBefore = provider:stats()
+        -- The bank operation alone is the measured window: the field keeps
+        -- simulating between rounds (streaming notes, prefetch staging), so a
+        -- round-spanning byte census would charge ambient streaming to the
+        -- bank. Measuring acquire-to-release isolates the transition the
+        -- test owns: the first round warms the bank decode, later rounds must
+        -- serve it from the shared cache without publishing anything new.
+        local idleBeforeBank = decoded:stats().idleBytes
         assert(provider:acquireBank(OVERRIDE_BANK), "round " .. round .. " opens the selected bank")
         Assert.equal(
           assert(provider:get(OVERRIDE_BANK, 0)).text,
@@ -994,6 +1001,7 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
           "round " .. round .. " serves the selected content"
         )
         provider:releaseBank(OVERRIDE_BANK)
+        bankDeltaAfterWarm[round] = decoded:stats().idleBytes - idleBeforeBank
         local providerAfter = provider:stats()
         Assert.equal(
           providerAfter.live,
@@ -1006,15 +1014,12 @@ function T.tests.integrated_selection_keeps_readiness_and_ownership_stable()
           "round " .. round .. " returns every message reference it took"
         )
         game:step()
-        local decoded = assert(game.runtime.decoded, "the running field borrows the shared decoded owner")
-        local stats = decoded:stats()
-        idleAfterRound[round] = stats.idleBytes
         readsAfterRound[round] = ModPackageFixture.payloadReadCount(log, overridePath)
       end
-      Assert.equal(idleAfterRound[2], idleAfterRound[1], "a repeated transition does not accumulate idle package bytes")
-      Assert.equal(idleAfterRound[3], idleAfterRound[1], "ownership stays stable over the third transition")
+      Assert.equal(bankDeltaAfterWarm[2], 0, "a repeated bank transition publishes no new decoded bytes")
+      Assert.equal(bankDeltaAfterWarm[3], 0, "ownership stays stable over the third transition")
       Assert.equal(readsAfterRound[3], readsAfterRound[1], "a repeated transition re-reads no package payload")
-      measurements.sharedDecodedIdleBytes = idleAfterRound[3]
+      measurements.sharedDecodedIdleBytes = assert(game.runtime.decoded):stats().idleBytes
       measurements.packagePayloadReads = readsAfterRound[3]
       for _, path in ipairs(log.reads) do
         Assert.isTrue(

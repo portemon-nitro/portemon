@@ -371,7 +371,7 @@ local function validLegendSceneDefinition(partCount)
   return { parts = parts }
 end
 
-local MONTAGE_TEXTURE = "assets/generated/field/effects/textures/0123456789abcdef.png"
+local MONTAGE_TEXTURE = "assets/generated/field/effects/textures/0123456789abcdef.g4im"
 
 local function validArceusDefinition()
   return {
@@ -644,7 +644,7 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
       if kind == "rocket_alarm_overlay" then
         return {
           overlay = {
-            texture = "assets/generated/field/effects/textures/0123456789abcdef.png",
+            texture = "assets/generated/field/effects/textures/0123456789abcdef.g4im",
             width = 256,
             height = 256,
           },
@@ -947,7 +947,7 @@ end
 
 -- The departure's two trainer sequences are required states of one sprite:
 -- a missing or malformed pickup sequence never passes the asset gate, and a
--- PNG referenced only by sequence 3 is still a hard readiness dependency.
+-- a G4IM raster referenced only by sequence 3 is still a hard readiness dependency.
 T.tests["rejects lance departure sequences missing or exclusive to sequence 3"] = function()
   local present = {
     ["mesh-a"] = true,
@@ -955,7 +955,7 @@ T.tests["rejects lance departure sequences missing or exclusive to sequence 3"] 
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local EXCLUSIVE = "assets/generated/field/effects/textures/aaaaaaaaaaaaaaaa.png"
+  local EXCLUSIVE = "assets/generated/field/effects/textures/aaaaaaaaaaaaaaaa.g4im"
   local function definitionWith(mutator)
     local definition = lanceDepartureDefinition()
     definition.trainerSequences[3].frames = { lanceDepartureFrame(EXCLUSIVE, 3) }
@@ -978,13 +978,13 @@ T.tests["rejects lance departure sequences missing or exclusive to sequence 3"] 
     definition.trainerSequences[3].frames[1].duration = -1
   end)), "an invalid pickup duration is not ready")
   Assert.isFalse(readyWith(definitionWith(function(definition)
-    definition.trainerSequences[3].frames[1].path = "assets/generated/field/effects/textures/zzz.png"
+    definition.trainerSequences[3].frames[1].path = "assets/generated/field/effects/textures/zzz.g4im"
   end)), "an invalid pickup path is not ready")
-  -- The exclusive PNG exists only for the valid case: without it the bundle
+  -- The exclusive raster exists only for the valid case: without it the bundle
   -- is not ready even though sequence 1 is complete.
   Assert.isFalse(
     readyWith(definitionWith(function() end)),
-    "a pickup PNG absent from the bundle is not ready"
+    "a pickup raster absent from the bundle is not ready"
   )
   local withExclusive = {}
   for key, value in pairs(present) do
@@ -1359,7 +1359,7 @@ local function surfCache(surfDefinition, mutateIndex)
       if kind == "rocket_alarm_overlay" then
         return {
           overlay = {
-            texture = "assets/generated/field/effects/textures/0123456789abcdef.png",
+            texture = "assets/generated/field/effects/textures/0123456789abcdef.g4im",
             width = 256,
             height = 256,
           },

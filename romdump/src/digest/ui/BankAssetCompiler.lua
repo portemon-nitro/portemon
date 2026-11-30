@@ -8,7 +8,7 @@
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
 local Lz10 = require("romdump.src.digest.Lz10")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local BankAssetSchema = require("libs.assets.src.BankAssetSchema")
 local BankCache = require("libs.assets.src.BankCache")
 local BankSources = require("romdump.src.config.BankSources")
@@ -328,10 +328,10 @@ function BankAssetCompiler.compile(romFs)
   local atlas, positions = packAtlas(frames)
 
   local assets = {}
-  local atlasPath = BankCache.assetDir() .. "/sprites.png"
-  assets[atlasPath] = PngWriter.encode(atlas.width, atlas.height, atlas.pixels)
-  local layerPath = BankCache.assetDir() .. "/keypad.png"
-  assets[layerPath] = PngWriter.encode(layer.width, layer.height, layer.pixels)
+  local atlasPath = BankCache.assetDir() .. "/sprites.g4im"
+  assets[atlasPath] = RasterEncoder.encode(atlas.width, atlas.height, atlas.pixels)
+  local layerPath = BankCache.assetDir() .. "/keypad.g4im"
+  assets[layerPath] = RasterEncoder.encode(layer.width, layer.height, layer.pixels)
 
   local function frame(role)
     local position = assert(positions[role], "the compiled frame exists: " .. role)

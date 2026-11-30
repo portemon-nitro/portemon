@@ -8,6 +8,7 @@
 
 local Assert = require("tests.support.Assert")
 local GameVersion = require("romdump.src.source.GameVersion")
+local ImageDerivative = require("libs.hgss.src.presentation.ImageDerivative")
 local CacheFs = require("libs.storage.src.CacheFs")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
@@ -63,8 +64,8 @@ end
 ---@return table love image
 local function realizedImage(scope, cacheFs, path)
   local bytes = assert(cacheFs:read(path), "cache carries " .. path)
-  local file = assert(love.filesystem.newFileData(bytes, path), "file data wraps " .. path)
-  return scope:own(love.graphics.newImage(file))
+  local data = assert(ImageDerivative.imageDataFromBytes(bytes, path), "image data wraps " .. path)
+  return scope:own(love.graphics.newImage(data))
 end
 
 ---@param scope table graphics ownership scope
@@ -304,10 +305,14 @@ local function tradeImageOwner(scope, cacheFs, model)
   local entries = {}
   for _, path in ipairs(ModelAsset.referencedPaths(model)) do
     local bytes = assert(cacheFs:read(path), "the published trade asset is readable: " .. path)
+    local packed = ResidentCache.pack(assert(love.data.newByteData(bytes)), path)
     entries[#entries + 1] = {
       path = path,
-      data = assert(love.data.newByteData(bytes)),
-      size = #bytes,
+      body = packed.body,
+      size = packed.size,
+      method = packed.method,
+      unsignedCrc32 = packed.unsignedCrc32,
+      compressedSha256 = packed.compressedSha256,
       sourceId = "base:trade-graphics",
       contentId = cacheFs.versionId .. " " .. path,
     }

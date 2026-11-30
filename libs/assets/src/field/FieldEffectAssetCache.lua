@@ -781,7 +781,7 @@ local function validOverlayDefinition(definition, _)
   end
   if
     type(overlay.texture) ~= "string"
-    or overlay.texture:match("^assets/generated/field/effects/textures/([0-9a-f]+)%.png$") == nil
+    or overlay.texture:match("^assets/generated/field/effects/textures/([0-9a-f]+)%.g4im$") == nil
   then
     return false
   end
@@ -871,7 +871,7 @@ local function validLanceDepartureDefinition(definition, kind)
   if #definition.clipIds == 0 or type(definition.trainerSequences) ~= "table" or type(definition.flyer) ~= "table" then
     return false
   end
-  local texturePath = "^assets/generated/field/effects/textures/([0-9a-f]+)%.png$"
+  local texturePath = "^assets/generated/field/effects/textures/([0-9a-f]+)%.g4im$"
   local function validFrame(image)
     return type(image) == "table"
       and type(image.path) == "string"
@@ -953,7 +953,7 @@ local function validArceusCinematicDefinition(definition, kind)
       return false
     end
   end
-  local texturePath = "^assets/generated/field/effects/textures/([0-9a-f]+)%.png$"
+  local texturePath = "^assets/generated/field/effects/textures/([0-9a-f]+)%.g4im$"
   for fileId, layer in pairs(definition.layers) do
     if not finiteNumber(fileId) or type(layer) ~= "table" or type(layer.path) ~= "string" then
       return false

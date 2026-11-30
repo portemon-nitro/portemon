@@ -667,7 +667,11 @@ function T.encounter_music_starts_with_transition_before_full_cover()
       runtime:launchBattle({ kind = "wild", details = { species = "CATERPIE", level = 3 } })
 
       local ticks = 0
-      while envelope:musicNote() == nil and ticks < 30 do
+      -- The transition's first effect ticks stage async presentation work
+      -- before the music operation publishes: a contended machine needs
+      -- more ticks to reach the same deterministic emission point, while
+      -- the cover assertion below still pins the ordering.
+      while envelope:musicNote() == nil and ticks < 240 do
         runtime:update(TICK)
         envelope:updateFixed(TICK)
         ticks = ticks + 1

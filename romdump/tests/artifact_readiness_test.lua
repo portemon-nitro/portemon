@@ -23,7 +23,8 @@ local MonCache = require("libs.assets.src.MonCache")
 local ItemCache = require("libs.assets.src.ItemCache")
 local AudioCache = require("libs.assets.src.audio.AudioCache")
 local PreparedArtifact = require("romdump.src.build.PreparedArtifact")
-local PngEncoder = require("romdump.src.digest.PngEncoder")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local HgssFieldEdgeColors = require("romdump.src.digest.field.HgssFieldEdgeColors")
 local HgssFieldFog = require("romdump.src.digest.field.HgssFieldFog")
 local ScriptCacheWriter = require("romdump.src.digest.script.ScriptCacheWriter")
@@ -1307,7 +1308,7 @@ local function publishEffectFamily(cache)
     },
     flyer = { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -32 },
   }
-  bundle.textures["a1a1a1"] = { data = PngEncoder.encode(8, 8, string.rep("\0", 8 * 8 * 4)) }
+  bundle.textures["a1a1a1"] = { data = RasterEncoder.encode(8, 8, string.rep("\0", 8 * 8 * 4)) }
   local ok, err = pcall(ResidentArtifactFixture.publish, cache, "field-effects", "global", function(artifact)
     return Writer.stage(artifact, bundle)
   end)
@@ -1799,7 +1800,14 @@ function T.damaged_mon_page_fails_controlled_audit_until_the_leaf_is_restored()
     ArtifactJobs.completeJobs = function(_)
       return limitedJobs
     end
-    local ok, available, reason = pcall(DerivedCacheAudit.isAvailable, cache, facts, identity, plans)
+    local ok, available, reason
+    do
+      -- The explicit audit reads installed resident bytes, so the staged
+      -- fixture is snapshotted into a resident view exactly like an install.
+      local view = GeneratedCacheFixture.fromCache(cache)
+      ok, available, reason = pcall(DerivedCacheAudit.isAvailable, view.reader, facts, identity, plans)
+      GeneratedCacheFixture.close(view)
+    end
     ArtifactJobs.completeJobs = realCompleteJobs
     assert(ok, "the controlled audit must run to a boolean verdict")
     return available, reason

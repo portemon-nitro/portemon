@@ -23,7 +23,7 @@ local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local Hashing = require("romdump.src.digest.Hashing")
 local LegendAppearanceCompiler = require("romdump.src.digest.field.LegendAppearanceCompiler")
-local PngWriter = require("romdump.src.digest.PngEncoder")
+local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local BuildingModelCompiler = require("romdump.src.digest.map.BuildingModelCompiler")
 local Errors = require("libs.errors.src.Errors")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
@@ -210,9 +210,9 @@ local function compileHideoutEffects(romFs, meshes, textures, memberHashes)
     member = overlay.screenMemberId,
     role = "alarm overlay",
   }, { backdrop = true })
-  local png = PngWriter.encode(image.width, image.height, image.pixels)
-  local sha1 = Hashing.sha1hex(png)
-  textures[sha1] = { data = png, width = image.width, height = image.height }
+  local raster = RasterEncoder.encode(image.width, image.height, image.pixels)
+  local sha1 = Hashing.sha1hex(raster)
+  textures[sha1] = { data = raster, width = image.width, height = image.height }
   definitions[overlay.key] = {
     overlay = {
       texture = FieldEffectAssetCache.imagePath(sha1),
@@ -1040,9 +1040,9 @@ local function compileMontageLayers(archive, fileIds, textures, memberHashes)
       assert(screenData),
       { asset = MONTAGE_ARCHIVE, member = fileId, role = "arceus montage" }
     )
-    local png = PngWriter.encode(image.width, image.height, image.pixels)
-    local sha1 = Hashing.sha1hex(png)
-    textures[sha1] = { data = png, width = image.width, height = image.height }
+    local raster = RasterEncoder.encode(image.width, image.height, image.pixels)
+    local sha1 = Hashing.sha1hex(raster)
+    textures[sha1] = { data = raster, width = image.width, height = image.height }
     layers[fileId] = { path = FieldEffectAssetCache.imagePath(sha1), width = image.width, height = image.height }
   end
   return layers
@@ -1104,9 +1104,9 @@ local function compileMontageSprite(archive, textures, memberHashes)
     1,
     { asset = MONTAGE_ARCHIVE, member = 205, role = "arceus sprite" }
   )
-  local png = PngWriter.encode(image.width, image.height, image.pixels)
-  local sha1 = Hashing.sha1hex(png)
-  textures[sha1] = { data = png, width = image.width, height = image.height }
+  local raster = RasterEncoder.encode(image.width, image.height, image.pixels)
+  local sha1 = Hashing.sha1hex(raster)
+  textures[sha1] = { data = raster, width = image.width, height = image.height }
   return { path = FieldEffectAssetCache.imagePath(sha1), width = image.width, height = image.height }
 end
 
@@ -1287,9 +1287,9 @@ local function compileLanceDeparture(romFs, meshes, textures, memberHashes)
   end
 
   local function publish(image, duration)
-    local png = PngWriter.encode(image.width, image.height, image.pixels)
-    local sha1 = Hashing.sha1hex(png)
-    textures[sha1] = { data = png, width = image.width, height = image.height }
+    local raster = RasterEncoder.encode(image.width, image.height, image.pixels)
+    local sha1 = Hashing.sha1hex(raster)
+    textures[sha1] = { data = raster, width = image.width, height = image.height }
     local offset = image.offset or image.origin
     return {
       path = FieldEffectAssetCache.imagePath(sha1),
