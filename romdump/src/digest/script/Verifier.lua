@@ -92,6 +92,28 @@ local BLOCKING_OPS = {
   frontier_intro_message = true,
   trainer_house_intro_message = true,
   tutor_choose_move = true,
+  trainer_message = true,
+  whiteout = true,
+  overworld_leave = true,
+  pokemon_center_heal = true,
+  pokemon_summary_screen = true,
+  open_learn_forget_move = true,
+  move_relearner_init = true,
+  move_tutor_init = true,
+  npc_trade_exec = true,
+  bank_transaction = true,
+  apricorn_tree_anim = true,
+  apricorn_box_select = true,
+  caught_all_unown_letters = true,
+  set_party_deoxys_form = true,
+  celebi_time_travel = true,
+  hall_of_fame_anim = true,
+  hof_credits = true,
+  lance_departure = true,
+  legend_wing = true,
+  sinjoh_unown_circle = true,
+  sinjoh_egg_cutscene = true,
+  gym_sinjoh_choose = true,
 }
 
 -- Operations that end the run phase: yield boundaries and stops.
@@ -113,6 +135,10 @@ local YIELD_OPS = {
   -- return TRUE (wait one frame) after their same-tick write/play.
   trainer_approach_step = true,
   trainer_encounter_music = true,
+  -- The clear-bell shimmer only yields (no task to wait on), and closing
+  -- the Pokemon picture window returns after its same-tick close.
+  legend_cutscene_bell_shimmer = true,
+  mon_picture_close = true,
   stop = true,
   fashion_title_word = true,
 }

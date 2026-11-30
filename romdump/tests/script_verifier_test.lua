@@ -769,4 +769,57 @@ function T.source_field_primitive_operands_must_survive_translation()
   end
 end
 
+-- Every semantic node below blocks its script on a native task (or yields
+-- the tick) at runtime, so a source instruction the catalog classifies as
+-- native-wait/yield and covered by one of them owns a run-phase boundary.
+-- Regression pin: each of these opcodes once marked whole retail scripts
+-- malformed because the verifier's boundary tables did not know their
+-- nodes (notably ScrCmd_WhiteOut across every trainer-defeat script and
+-- ScrCmd_TrainerMessage across the trainer-message scripts).
+function T.runtime_blocking_nodes_verify_as_run_phase_boundaries()
+  local cases = {
+    { op = 163, args = { { value = 1, width = 2 } } },
+    { op = 214, args = { { value = 1, width = 2 }, { value = 0, width = 2 } } },
+    { op = 219, args = {} },
+    { op = 279, args = {} },
+    { op = 352, args = { { value = 0, width = 1 }, { value = 1, width = 2 }, { value = 0, width = 2 } } },
+    { op = 394, args = { { value = 1, width = 2 } } },
+    { op = 436, args = {} },
+    { op = 453, args = {} },
+    { op = 467, args = { { value = 1, width = 2 } } },
+    { op = 468, args = { { value = 1, width = 2 }, { value = 1, width = 2 } } },
+    { op = 473, args = { { value = 1, width = 2 } } },
+    { op = 487, args = { { value = 1, width = 2 } } },
+    { op = 514, args = { { value = 1, width = 2 } } },
+    { op = 518, args = { { value = 25, width = 2 } } },
+    { op = 623, args = { { value = 1, width = 2 } } },
+    { op = 739, args = {} },
+    { op = 758, args = { { value = 1, width = 2 } } },
+    { op = 770, args = { { value = 1, width = 2 } } },
+    { op = 774, args = { { value = 1, width = 2 } } },
+    { op = 775, args = { { value = 1, width = 2 }, { value = 2, width = 2 } } },
+    { op = 793, args = { { value = 0, width = 2 }, { value = 100, width = 2 } } },
+    { op = 810, args = {} },
+    { op = 816, args = {} },
+    { op = 817, args = { { value = 1, width = 1 } } },
+    { op = 820, args = { { value = 1, width = 1 } } },
+  }
+  for _, case in ipairs(cases) do
+    local bytes = ScriptFixture.member({
+      scripts = {
+        {
+          offset = 0x20,
+          instructions = {
+            { op = case.op, args = case.args },
+            { op = 2, args = {} },
+          },
+        },
+      },
+    })
+    local _, report = verify(bytes)
+    Assert.isTrue(report.ok, "opcode " .. case.op .. " must verify: " .. firstProblem(report))
+    Assert.isTrue(report.complete, "opcode " .. case.op .. " must verify complete")
+  end
+end
+
 return { tests = T }
