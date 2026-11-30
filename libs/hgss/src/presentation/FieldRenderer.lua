@@ -337,11 +337,15 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination, tex
       and destination.height > 0,
     "transition destination is a positive live viewport"
   )
-  -- Native wipe rows, HBlank offsets, sprite anchors, and brightness stay
-  -- in 256x192 source units placed uniformly in the centre of the live
-  -- viewport; physical field pixels blit through the capture-to-destination
-  -- transform. Wipe spans touching a native edge extend to the viewport
-  -- edge so a wide viewport is covered the same way.
+  -- Native HBlank offsets, sprite anchors, name-window placement, and the
+  -- text band stay in 256x192 source units placed uniformly in the centre
+  -- of the live viewport; physical field pixels blit through the
+  -- capture-to-destination transform. Wipe spans touching a native edge
+  -- extend to the viewport edge so a wide viewport is covered the same
+  -- way. Full-field wipe scanlines instead cover the destination height
+  -- directly: the stencil is a coverage mask over the captured field, not
+  -- aspect-preserving sprite geometry, so a fully open wipe reveals every
+  -- destination row on viewports taller than the native aspect.
   local nativeScale = math.min(destination.width / NativeDisplay.WIDTH, destination.height / NativeDisplay.HEIGHT)
   local native = {
     x = destination.x + (destination.width - NativeDisplay.WIDTH * nativeScale) / 2,
@@ -365,6 +369,7 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination, tex
     graphics.setBlendMode("alpha", "alphamultiply")
     if wipe ~= nil then
       assert(type(wipe.rows) == "table" and #wipe.rows == NativeDisplay.HEIGHT, "source wipe has native scanlines")
+      local rowH = destination.height / NativeDisplay.HEIGHT
       graphics.stencil(function()
         for y, spans in ipairs(wipe.rows) do
           for _, span in ipairs(spans) do
@@ -372,7 +377,7 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination, tex
             assert(left >= 0 and right <= NativeDisplay.WIDTH and right >= left, "source wipe span is native bounded")
             if right > left then
               local x, width = nativeSpanX(left, right)
-              graphics.rectangle("fill", x, native.y + (y - 1) * nativeScale, width, nativeScale)
+              graphics.rectangle("fill", x, destination.y + (y - 1) * rowH, width, rowH)
             end
           end
         end

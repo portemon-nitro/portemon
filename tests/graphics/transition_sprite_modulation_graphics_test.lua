@@ -123,4 +123,82 @@ function T.wide_viewport_keeps_native_aspect_and_repeats_the_band(scope)
   Assert.near(fieldRed, 0.5, 0.03, "transparent band pixels show the BG0-darkened field")
 end
 
+-- A fully open ordinary wipe covers the whole destination whatever its
+-- shape: tall viewports keep no black bars above or below the centred
+-- native rectangle, closed wipes stay black everywhere, and partial wipes
+-- follow the open scanlines.
+function T.ordinary_wipe_covers_the_full_destination_on_any_viewport(scope)
+  local function fullRows()
+    local rows = {}
+    for _ = 1, 192 do
+      rows[#rows + 1] = { { 0, 256 } }
+    end
+    return rows
+  end
+  local function closedRows()
+    local rows = {}
+    for _ = 1, 192 do
+      rows[#rows + 1] = {}
+    end
+    return rows
+  end
+  local function halfRows()
+    local rows = {}
+    for y = 1, 192 do
+      rows[#rows + 1] = y <= 96 and { { 0, 256 } } or {}
+    end
+    return rows
+  end
+  local function drawTo(width, height, rows)
+    local world = scope:own(love.graphics.newCanvas(256, 192, { format = "rgba8", dpiscale = 1 }))
+    local target = scope:own(love.graphics.newCanvas(width, height, { format = "rgba8", dpiscale = 1 }))
+    local gxRenderer = GxRenderer.new()
+    scope:own(gxRenderer)
+    local renderer = FieldRenderer.new({ gxRenderer = gxRenderer, graphics = love.graphics })
+    love.graphics.push("all")
+    love.graphics.setCanvas(world)
+    love.graphics.clear(1, 1, 1, 1)
+    love.graphics.setCanvas({ target, stencil = true })
+    love.graphics.clear(0, 0, 0, 1)
+    renderer:drawTransition({ world = world }, {
+      wipe = { rows = rows, gatesBackgroundOnly = false },
+    }, { x = 0, y = 0, width = width, height = height })
+    love.graphics.setCanvas()
+    love.graphics.pop()
+    return scope:own(target:newImageData())
+  end
+  local tall = drawTo(256, 384, fullRows())
+  Assert.near(
+    tall:getPixel(128, 10),
+    1,
+    0.05,
+    "a fully open wipe reveals the field above the native rectangle"
+  )
+  Assert.near(
+    tall:getPixel(128, 200),
+    1,
+    0.05,
+    "a fully open wipe reveals the field inside the native rectangle"
+  )
+  Assert.near(
+    tall:getPixel(128, 373),
+    1,
+    0.05,
+    "a fully open wipe reveals the field below the native rectangle"
+  )
+  local shut = drawTo(256, 384, closedRows())
+  Assert.near(shut:getPixel(128, 10), 0, 0.05, "a fully closed wipe stays black above the native rectangle")
+  Assert.near(shut:getPixel(128, 200), 0, 0.05, "a fully closed wipe stays black inside the native rectangle")
+  Assert.near(shut:getPixel(128, 373), 0, 0.05, "a fully closed wipe stays black below the native rectangle")
+  local half = drawTo(256, 384, halfRows())
+  Assert.near(half:getPixel(128, 50), 1, 0.05, "a partial wipe reveals the field through its open scanlines")
+  Assert.near(half:getPixel(128, 330), 0, 0.05, "a partial wipe keeps its closed scanlines black")
+  local wide = drawTo(512, 192, fullRows())
+  Assert.near(wide:getPixel(10, 96), 1, 0.05, "a fully open wipe reveals the field at the wide left edge")
+  Assert.near(wide:getPixel(501, 96), 1, 0.05, "a fully open wipe reveals the field at the wide right edge")
+  local doubled = drawTo(512, 384, fullRows())
+  Assert.near(doubled:getPixel(256, 10), 1, 0.05, "a fully open wipe reveals the field on a doubled viewport")
+  Assert.near(doubled:getPixel(256, 373), 1, 0.05, "a fully open wipe covers the doubled bottom margin")
+end
+
 return GraphicsSmoke.suite(T)
