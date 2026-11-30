@@ -4111,15 +4111,11 @@ end
 -- to the foe's sBattleAnimScreenPositions entry plus 8 pixels in 16 frames.
 -- The motion starts on the third frame (modeFrames init, then spin init) and
 -- the arc state finishes on the 20th.
-local BALL_THROW_START_X, BALL_THROW_START_Y = -30, 160
-local BALL_THROW_ARC_HEIGHT, BALL_THROW_MOTION_TICKS = 64, 16
-local BALL_THROW_LEAD_TICKS, BALL_THROW_TICKS = 2, 20
+local BALL_THROW = { startX = -30, startY = 160, arcHeight = 64, motionTicks = 16, leadTicks = 2, ticks = 20 }
 -- CaptureStateDeflect: from the throw's end to (60, 180) in 10 frames and a
 -- 12 pixel arc, starting on the third frame after the state change, and
 -- ending with the ball's removal on the 15th.
-local BALL_DEFLECT_TARGET_X, BALL_DEFLECT_TARGET_Y = 60, 180
-local BALL_DEFLECT_ARC_HEIGHT, BALL_DEFLECT_MOTION_TICKS = 12, 10
-local BALL_DEFLECT_LEAD_TICKS, BALL_DEFLECT_TICKS = 3, 15
+local BALL_DEFLECT = { targetX = 60, targetY = 180, arcHeight = 12, motionTicks = 10, leadTicks = 3, ticks = 15 }
 -- CaptureStateDrop lowers the opened ball by 32 pixels over 10 frames.
 local BALL_DROP_PIXELS = 32
 -- gBattleAnimBattlerScreenPositions plus 8: foe slot -> ball target.
@@ -4204,31 +4200,31 @@ local function translateThrow(self, event)
     local throw = {
       kind = "ball-flight",
       selector = "ball:" .. ballKey,
-      startX = BALL_THROW_START_X,
-      startY = BALL_THROW_START_Y,
+      startX = BALL_THROW.startX,
+      startY = BALL_THROW.startY,
       targetX = target.x,
       targetY = target.y,
-      arcHeight = BALL_THROW_ARC_HEIGHT,
-      motionTicks = BALL_THROW_MOTION_TICKS,
-      leadTicks = BALL_THROW_LEAD_TICKS,
-      duration = BALL_THROW_TICKS,
+      arcHeight = BALL_THROW.arcHeight,
+      motionTicks = BALL_THROW.motionTicks,
+      leadTicks = BALL_THROW.leadTicks,
+      duration = BALL_THROW.ticks,
       hideAtEnd = false,
       requiresImage = "battle-ball:" .. ballKey .. ":0",
     }
     enqueue(self, throw)
     enqueue(self, { kind = "sound", cue = ballCue(BattleAudio.SINK_SOUNDS.ballBounce1), duration = 0 })
-    local landedX, landedY = ballArcPoint(throw, BALL_THROW_MOTION_TICKS)
+    local landedX, landedY = ballArcPoint(throw, BALL_THROW.motionTicks)
     enqueue(self, {
       kind = "ball-flight",
       selector = throw.selector,
       startX = landedX,
       startY = landedY,
-      targetX = BALL_DEFLECT_TARGET_X,
-      targetY = BALL_DEFLECT_TARGET_Y,
-      arcHeight = BALL_DEFLECT_ARC_HEIGHT,
-      motionTicks = BALL_DEFLECT_MOTION_TICKS,
-      leadTicks = BALL_DEFLECT_LEAD_TICKS,
-      duration = BALL_DEFLECT_TICKS,
+      targetX = BALL_DEFLECT.targetX,
+      targetY = BALL_DEFLECT.targetY,
+      arcHeight = BALL_DEFLECT.arcHeight,
+      motionTicks = BALL_DEFLECT.motionTicks,
+      leadTicks = BALL_DEFLECT.leadTicks,
+      duration = BALL_DEFLECT.ticks,
       hideAtEnd = true,
     })
     -- STATE_GET_POKEMON_BALL_BLOCKED/_NO_STEALING print each line, then
@@ -4252,14 +4248,14 @@ local function translateThrow(self, event)
     enqueue(self, {
       kind = "ball-flight",
       selector = "ball:" .. ballKey,
-      startX = BALL_THROW_START_X,
-      startY = BALL_THROW_START_Y,
+      startX = BALL_THROW.startX,
+      startY = BALL_THROW.startY,
       targetX = resting.x,
       targetY = resting.y,
-      arcHeight = BALL_THROW_ARC_HEIGHT,
-      motionTicks = BALL_THROW_MOTION_TICKS,
-      leadTicks = BALL_THROW_LEAD_TICKS,
-      duration = BALL_THROW_TICKS,
+      arcHeight = BALL_THROW.arcHeight,
+      motionTicks = BALL_THROW.motionTicks,
+      leadTicks = BALL_THROW.leadTicks,
+      duration = BALL_THROW.ticks,
       hideAtEnd = false,
       requiresImage = "battle-ball:" .. ballKey .. ":0",
     })

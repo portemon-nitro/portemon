@@ -1792,7 +1792,7 @@ function FieldSession:updateFixed(inputSnapshot)
   -- Like the actors' step begin: a still player's render pair settles before
   -- this tick can move it, so a scripted step keeps its arrival tick's pair
   -- and a tick that moves nothing renders in place.
-  if self.player.motion == "idle" then
+  if self.player.motion == "idle" and type(self.player.collapseRenderInterpolation) == "function" then
     self.player:collapseRenderInterpolation()
   end
   -- The pose clock treats a tick as locomoting when the player was locomoting

@@ -332,7 +332,6 @@ local function recallBallOf(presentation, combatant)
   local balls = type(presentation) == "table" and presentation.recallBalls or nil
   return type(balls) == "table" and balls[combatant] or nil
 end
-end
 
 ---@param battlers table displayed battler facts under inspection
 ---@param combatant integer
