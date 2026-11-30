@@ -19,8 +19,9 @@ local function fixture(messages)
     transitions = {
       routes = {
         ["trainer/red"] = {
-          role = "red-trainer-transition",
+          role = "rival-transition",
           resources = { "transition/red/character" },
+          task = { kind = "overlay115-gym-rival-intro", parameters = { endXFx32 = 876544 } },
           messages = messages,
         },
       },
@@ -79,7 +80,7 @@ local function fixture(messages)
     },
     effectFactory = function(route, resources, launchContext)
       launched = launchContext
-      Assert.equal(route.role, "red-trainer-transition", "selected source route reaches its effect")
+      Assert.equal(route.role, "rival-transition", "selected source route reaches its effect")
       Assert.equal(
         resources["transition/red/character"].path,
         "battle/transitions/red-character.lua",
@@ -135,6 +136,186 @@ function T.route_messages_expand_to_launch_text_before_the_effect_starts()
   context.rivalName = nil
   Assert.equal(pcall(missing.prepare, missing, context), false, "a route without its input fails preparation")
   Assert.equal(missing:status().phase, "failed", "the missing input is an observable preparation failure")
+end
+
+-- Rocket executives select the unsuffixed transition/trainer-name route
+-- while the manifest also stages the template entry under the same key.
+-- No staged task consumes launch name text for these routes (the factory
+-- dispatches task-less trainer transitions to Overlay117), so preparation
+-- must succeed without a trainer name and stage no message text.
+local ROCKET_CASES = {
+  { class = "ROCKET_PETREL", route = "trainer/petrel" },
+  { class = "ROCKET_PROTON", route = "trainer/proton" },
+  { class = "ROCKET_ARCHER", route = "trainer/archer" },
+  { class = "ROCKET_ARIANA", route = "trainer/ariana" },
+  { class = "ROCKET_BOSS", route = "trainer/rocket-boss" },
+}
+
+---@param routeMessages string[]? staged message demand under inspection
+---@param extra table<string, table<string, unknown>>? per-route overrides under inspection
+local function rocketFixture(routeMessages, extra)
+  local routes = {}
+  local classRoutes = {}
+  local musicRoles = {}
+  for _, case in ipairs(ROCKET_CASES) do
+    routes[case.route] = {
+      role = "trainer-transition",
+      resources = {},
+      messages = routeMessages,
+    }
+    if extra ~= nil and extra[case.route] ~= nil then
+      for key, value in pairs(extra[case.route]) do
+        routes[case.route][key] = value
+      end
+    end
+    classRoutes[case.class] = case.route
+    musicRoles[case.class] = "rocket"
+  end
+  local launched = nil
+  local manifest = {
+    transitions = {
+      routes = routes,
+      selection = {
+        trainerClassRoutes = classRoutes,
+        trainerClassMusicRoles = musicRoles,
+        trainerRules = {
+          specialBattle = {
+            preserveRoute = ROCKET_CASES[1].route,
+            defaultRoute = ROCKET_CASES[1].route,
+            defaultMusicRole = "rocket",
+            doublesRoute = ROCKET_CASES[1].route,
+            doublesMusicRole = "rocket",
+          },
+          preserveRoutes = { ROCKET_CASES[1].route },
+          unknownRoute = ROCKET_CASES[1].route,
+          unknownMusicRole = "rocket",
+          doublesRoute = ROCKET_CASES[1].route,
+          doublesMusicRole = "rocket",
+          alternateTransitionRoute = ROCKET_CASES[1].route,
+          alternateMusicRole = "rocket",
+        },
+        wildRules = {},
+        fallbackRoutes = {},
+      },
+    },
+    resources = {},
+    messages = {
+      entries = {
+        ["transition/trainer-name"] = {
+          tokens = { { kind = "glyph", text = "T:" }, { kind = "substitution" }, { kind = "eos" } },
+        },
+        ["transition/trainer-name/20"] = {
+          tokens = { { kind = "glyph", text = "FALKNER" }, { kind = "eos" } },
+        },
+      },
+      routes = {
+        ["transition/trainer-name"] = { template = "transition/trainer-name", inputs = { "trainerName" } },
+        ["transition/rival-name"] = { template = "transition/trainer-name", inputs = { "rivalName" } },
+      },
+    },
+  }
+  local transition = BattleEncounterTransition.new({
+    loadManifest = function()
+      return manifest
+    end,
+    cacheFs = {
+      loadLua = function()
+        error("rocket routes stage no resources")
+      end,
+    },
+    battleAssets = {
+      requestBattlePresentation = function()
+        return true
+      end,
+    },
+    audioOperations = { emit = function() end },
+    effectFactory = function(route, _, launchContext)
+      launched = launchContext
+      return {
+        start = function() end,
+        stepSourceTick = function()
+          return true
+        end,
+        frame = function()
+          return { role = route.role }
+        end,
+        dispose = function() end,
+      }
+    end,
+  })
+  return transition, function()
+    return launched
+  end
+end
+
+function T.rocket_executive_routes_prepare_without_a_trainer_name()
+  -- Stale compiled shape: the route still names the unsuffixed message.
+  local transition, state = rocketFixture({ "transition/trainer-name" })
+  for _, case in ipairs(ROCKET_CASES) do
+    Assert.equal(
+      transition:prepare({
+        kind = "trainer",
+        trainerClass = case.class,
+        doubleBattle = false,
+        specialBattle = false,
+        alternateTransition = false,
+        playerGender = "male",
+      }),
+      "ready",
+      case.class .. " prepares with no trainer name in its launch context"
+    )
+    transition:start()
+    Assert.isNil(state().messageText, case.class .. " stages no launch name text for its task-less route")
+    transition:dispose()
+    transition = (function()
+      local fresh, freshState = rocketFixture({ "transition/trainer-name" })
+      state = freshState
+      return fresh
+    end)()
+  end
+  -- Current compiled shape: task-less routes carry no message demand.
+  local bare, bareState = rocketFixture(nil)
+  Assert.equal(
+    bare:prepare({
+      kind = "trainer",
+      trainerClass = ROCKET_CASES[3].class,
+      doubleBattle = false,
+      specialBattle = false,
+      alternateTransition = false,
+      playerGender = "male",
+    }),
+    "ready",
+    "a rocket route without message demand prepares"
+  )
+  bare:start()
+  Assert.isNil(bareState().messageText, "a rocket route without message demand stages no message text")
+  bare:dispose()
+end
+
+function T.unsuffixed_trainer_name_expands_through_its_route_on_a_consuming_task()
+  local transition, state = rocketFixture({ "transition/trainer-name" }, {
+    [ROCKET_CASES[3].route] = { task = { kind = "overlay115-elite-intro", parameters = { shakeTicks = 9 } } },
+  })
+  Assert.equal(
+    transition:prepare({
+      kind = "trainer",
+      trainerClass = ROCKET_CASES[3].class,
+      doubleBattle = false,
+      specialBattle = false,
+      alternateTransition = false,
+      playerGender = "male",
+      trainerName = "ARCHER",
+    }),
+    "ready",
+    "a consuming task expands the unsuffixed trainer-name route"
+  )
+  transition:start()
+  Assert.deepEqual(
+    state().messageText,
+    { ["transition/trainer-name"] = "T:ARCHER" },
+    "the entry/route key collision resolves to the staged route template"
+  )
+  transition:dispose()
 end
 
 function T.selected_route_starts_music_at_effect_initialization_and_waits_for_native_done()

@@ -527,6 +527,23 @@ function T.global_catalog_compiles_without_per_effect_closures(romFs, versionId)
   end
   local rival = bundle.manifest.transitions.routes["trainer/rival-or-passerby"]
   Assert.deepEqual(rival.messages, { "transition/rival-name" }, versionId .. ": the rival intro prints the rival name")
+  -- Task-less Rocket executive routes print through no name window, so the
+  -- compiler stages no launch message demand for them even though they
+  -- share the unsuffixed transition/trainer-name route.
+  for _, routeKey in ipairs({
+    "trainer/petrel",
+    "trainer/proton",
+    "trainer/archer",
+    "trainer/ariana",
+    "trainer/rocket-boss",
+  }) do
+    local rocket =
+      assert(bundle.manifest.transitions.routes[routeKey], versionId .. ": " .. routeKey .. " is staged")
+    Assert.isNil(
+      rocket.messages,
+      versionId .. ": " .. routeKey .. " stages no launch name text without a name-window task"
+    )
+  end
   local arrowMiddle = bundle.manifest.hud.arrow.cells[4].objs
   Assert.equal(arrowMiddle[1].tile, 8, versionId .. ": arrow mapping-1 cell normalizes the first doubled tile index")
   Assert.equal(arrowMiddle[2].tile, 12, versionId .. ": arrow mapping-1 cell normalizes the second doubled tile index")
@@ -681,6 +698,32 @@ function T.leader_mid_battle_speeches_stage_and_resolve(romFs, versionId)
     Assert.notNil(bundle.manifest.messages.entries[key], versionId .. ": Falkner's TRMSG " .. kind .. " speech stages")
     local text = BattleStagedText.decode(bundle.manifest, key, {})
     Assert.isTrue(text:match("%a") ~= nil, versionId .. ": Falkner's TRMSG " .. kind .. " speech decodes to text")
+  end
+  -- The catalog display name and the staged transition name share one
+  -- normalization: both resolve the same source trainer-name record.
+  for _, case in ipairs({ { id = 20, route = "trainer/falkner" }, { id = 0xF4, route = "trainer/lance" } }) do
+    local trainer = assert(
+      HgssTrainerCatalog.trainer(catalog, case.id),
+      versionId .. ": trainer " .. case.id .. " is a compiled trainer"
+    )
+    local transition = assert(
+      bundle.manifest.transitions.routes[case.route],
+      versionId .. ": " .. case.route .. " is staged"
+    )
+    local entryKey =
+      assert(transition.messages, versionId .. ": " .. case.route .. " names its fixed trainer")[1]
+    local entry = assert(bundle.manifest.messages.entries[entryKey], versionId .. ": " .. entryKey .. " is staged")
+    local printed = {}
+    for _, token in ipairs(entry.tokens) do
+      if token.kind == "glyph" then
+        printed[#printed + 1] = token.text
+      end
+    end
+    Assert.equal(
+      table.concat(printed),
+      assert(trainer.nameReference, versionId .. ": trainer " .. case.id .. " names its display name").name,
+      versionId .. ": " .. case.route .. " prints the catalog display name"
+    )
   end
 end
 

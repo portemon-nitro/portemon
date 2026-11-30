@@ -41,9 +41,23 @@ BattleEncounterTransition.__index = BattleEncounterTransition
 ---@field audioOperations BattleEncounterTransition.AudioOperations typed battle audio operation sink
 ---@field effectFactory fun(route: table<string, unknown>, resources: table<string, unknown>, context: BattleEncounterSelector.Context): BattleEncounterTransition.Effect source family constructor
 
--- Expands one staged transition message to printable glyph text: a staged
--- entry prints as is, a message route substitutes its launch-context inputs
--- in order (StringExpandPlaceholders over the route template).
+-- Only the overlay-115 leader intros consume launch name text through
+-- their name window; task-less routes (Rocket executives, generic, Red and
+-- background transitions) never read messageText. The dispatch owner is
+-- TransitionFamilyFactory, which routes task-less trainer transitions to
+-- Overlay117: preparation must not fail such launches for missing names.
+---@param route table<string, unknown> selected semantic transition route
+---@return boolean true when the selected family prints launch name text
+local function routeConsumesNameMessage(route)
+  local task = route.task
+  return type(task) == "table" and (task.kind == "overlay115-gym-rival-intro" or task.kind == "overlay115-elite-intro")
+end
+
+-- Expands one staged transition message to printable glyph text: a message
+-- route substitutes its launch-context inputs in order (StringExpandPlaceholders
+-- over the route template), while a staged entry without a route prints as is.
+-- Routes win over same-key entries so the template entry staged beside an
+-- invocable route (transition/trainer-name) can never shadow it.
 ---@param messages table<string, unknown> manifest message sections
 ---@param key string semantic message key the route names
 ---@param context table<string, unknown> launch context carrying route inputs
@@ -52,12 +66,9 @@ local function expandMessage(messages, key, context)
   local entries = assert(messages.entries, "transition messages read staged entries")
   local routes = assert(messages.routes, "transition messages read staged routes")
   local substitutions = {}
-  local entry = entries[key]
-  if entry == nil then
-    local route = routes[key]
-    if type(route) ~= "table" then
-      Errors.raise("BATTLE_TRANSITION_MESSAGE_UNRESOLVED", "transition message is not staged", { message = key })
-    end
+  local route = routes[key]
+  local entry
+  if type(route) == "table" then
     entry = entries[route.template]
     for index, input in ipairs(route.inputs) do
       local value = context[input]
@@ -69,13 +80,20 @@ local function expandMessage(messages, key, context)
       end
       substitutions[index] = value
     end
+  else
+    entry = entries[key]
+    if entry == nil then
+      Errors.raise("BATTLE_TRANSITION_MESSAGE_UNRESOLVED", "transition message is not staged", { message = key })
+    end
   end
   if type(entry) ~= "table" or type(entry.tokens) ~= "table" then
     Errors.raise("BATTLE_TRANSITION_MESSAGE_UNRESOLVED", "transition message has no staged tokens", { message = key })
   end
+  ---@cast entry table<string, unknown>
+  local tokens = entry.tokens --[[@as table<integer, table<string, unknown>>]]
   local out = {}
   local substitution = 0
-  for _, token in ipairs(entry.tokens) do
+  for _, token in ipairs(tokens) do
     if token.kind == "eos" then
       break
     elseif token.kind == "glyph" then
@@ -159,7 +177,7 @@ function BattleEncounterTransition:prepare(context)
       end
       resources[resourceKey] = value
     end
-    if selection.route.messages ~= nil then
+    if selection.route.messages ~= nil and routeConsumesNameMessage(selection.route) then
       local text = {}
       for _, key in ipairs(selection.route.messages) do
         text[key] = expandMessage(assert(manifest.messages, "manifest carries staged messages"), key, context)

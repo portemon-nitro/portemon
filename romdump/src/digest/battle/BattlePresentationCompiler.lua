@@ -21,7 +21,6 @@ local TransitionCellNormalizer = require("romdump.src.digest.battle.TransitionCe
 local RasterEncoder = require("romdump.src.digest.RasterEncoder")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local UiMessageBank = require("romdump.src.digest.ui.UiMessageBank")
-local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokenizer")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 local BattlePresentationSources = require("romdump.src.config.BattlePresentationSources")
@@ -2195,6 +2194,18 @@ local function transitionRouteContext(sourceRoute)
   return context
 end
 
+-- Only the overlay-115 leader intros consume launch name text through
+-- their name window (see TransitionFamilyFactory's overlay115 dispatch):
+-- task-less routes such as the Rocket executives never read messageText,
+-- so staging message demand for them would fail preparation for a launch
+-- context that carries no name.
+---@param sourceRoute table<string, unknown> configured source selector route
+---@return boolean true when the selected route prints launch name text
+local function transitionRouteConsumesNameMessage(sourceRoute)
+  local task = sourceRoute.task
+  return type(task) == "table" and (task.kind == "overlay115-gym-rival-intro" or task.kind == "overlay115-elite-intro")
+end
+
 ---@param value unknown nested asset group value
 ---@param set table<string, true> collected strings
 local function collectStrings(value, set)
@@ -2252,9 +2263,11 @@ local function normalizeTransitionRoute(sourceRoute, selector, sourceResources)
     assetGroups = groups,
     trainer = sourceRoute.trainer ~= nil and { key = sourceRoute.trainer.key } or nil,
     task = sourceRoute.task,
-    messages = sourceRoute.trainerId ~= nil and { sourceRoute.messageRoute .. "/" .. sourceRoute.trainerId }
-      or sourceRoute.messageRoute ~= nil and { sourceRoute.messageRoute }
-      or nil,
+    messages = transitionRouteConsumesNameMessage(sourceRoute) and sourceRoute.trainerId ~= nil and {
+      sourceRoute.messageRoute .. "/" .. sourceRoute.trainerId,
+    } or transitionRouteConsumesNameMessage(sourceRoute) and sourceRoute.messageRoute ~= nil and {
+      sourceRoute.messageRoute,
+    } or nil,
   }
   return route, resourceSet, contextSet
 end
@@ -3114,29 +3127,20 @@ local function compileBattleMessages(romFs, staging)
           0
         )
       end
-      -- Trainer names are stored packed (one TRNAME substitution).
-      local nameGlyphs = {}
-      for _, nameToken in ipairs(nameTokens) do
-        if nameToken.kind == "eos" then
-          break
-        end
-        local glyphs = { nameToken }
-        if nameToken.kind == "substitution" and nameToken.control == FieldMessageText.TRNAME then
-          local unpacked, unpackFailure = FieldMessageTokenizer.trainerNameGlyphs(nameToken, charmap)
-          if unpacked == nil then
-            error(
-              Errors.new("BATTLE_TRANSITION_MESSAGE_INVALID", "transition trainer name does not unpack", {
-                trainerId = trainerId,
-                cause = unpackFailure and unpackFailure.message or "unknown unpack failure",
-              }),
-              0
-            )
-          end
-          glyphs = unpacked
-        end
-        for _, glyph in ipairs(glyphs) do
-          nameGlyphs[#nameGlyphs + 1] = glyph
-        end
+      -- Trainer names normalize through the shared producer helper, so a
+      -- transition name and the catalog display name share one validity
+      -- rule: glyphs print, anything else fails the compile.
+      local nameGlyphs, glyphFailure = FieldMessageTokenizer.trainerNameGlyphArray(nameTokens, charmap)
+      if nameGlyphs == nil then
+        local failure = assert(glyphFailure)
+        error(
+          Errors.new("BATTLE_TRANSITION_MESSAGE_INVALID", "transition trainer name is not a glyph sequence", {
+            trainerId = trainerId,
+            kind = failure.code,
+            cause = failure.message,
+          }),
+          0
+        )
       end
       local expanded = {}
       for _, token in ipairs(transitionNameTokens) do

@@ -19,7 +19,6 @@ local HgssObjectMovement = require("romdump.src.digest.field.HgssObjectMovement"
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
 local BattleDataSchema = require("libs.assets.src.battle.BattleDataSchema")
 local FieldMessageBank = require("romdump.src.digest.ui.FieldMessageBank")
-local FieldMessageText = require("libs.assets.src.field.FieldMessageText")
 local FieldMessageTokenizer = require("romdump.src.digest.ui.FieldMessageTokenizer")
 local charmap = require("romdump.src.catalog.hgss.charmap")
 local Hashing = require("romdump.src.digest.Hashing")
@@ -310,29 +309,21 @@ function TrainerCatalogCompiler.decodeNames(bankBytes)
     if tokens == nil then
       return nil, tokenErr
     end
+    local nameGlyphs, glyphErr = FieldMessageTokenizer.trainerNameGlyphArray(tokens, charmap)
+    if nameGlyphs == nil then
+      local failure = assert(glyphErr)
+      if failure.code == "TRAINER_NAME_INVALID" then
+        return nil,
+          Errors.new("TRAINER_NAME_INVALID", "trainer " .. trainerIndex .. " name carries a non-glyph token", {
+            trainer = trainerIndex,
+            kind = failure.context.kind,
+          })
+      end
+      return nil, failure
+    end
     local parts = {}
-    for _, token in ipairs(tokens) do
-      if token.kind == "eos" then
-        break
-      end
-      local glyphs = { token }
-      if token.kind == "substitution" and token.control == FieldMessageText.TRNAME then
-        local unpacked, unpackErr = FieldMessageTokenizer.trainerNameGlyphs(token, charmap)
-        if unpacked == nil then
-          return nil, unpackErr
-        end
-        glyphs = unpacked
-      end
-      for _, glyph in ipairs(glyphs) do
-        if glyph.kind ~= "glyph" then
-          return nil,
-            Errors.new("TRAINER_NAME_INVALID", "trainer " .. trainerIndex .. " name carries a non-glyph token", {
-              trainer = trainerIndex,
-              kind = glyph.kind,
-            })
-        end
-        parts[#parts + 1] = glyph.text
-      end
+    for _, glyph in ipairs(nameGlyphs) do
+      parts[#parts + 1] = glyph.text
     end
     names[trainerIndex] = table.concat(parts)
   end
