@@ -3814,6 +3814,59 @@ function T.reentering_a_fresh_view_of_the_active_map_replaces_its_entry()
   mgr:dispose()
 end
 
+-- A failed same-map replacement must not damage the live entry: removal
+-- overrides stage before suspension and commit only with the replacement,
+-- so a malformed snapshot, a bad RNG record, or a population failure all
+-- leave the active actors, their autonomy, and the recorded removals
+-- usable.
+function T.failed_same_map_replacement_keeps_the_live_entry_untouched()
+  local objects = {
+    object({ movementType = "wander_north_south" }),
+    object({ index = 1, objectEventId = 1 }),
+  }
+  local removal = { mapId = 61, objectEventId = 1 }
+  local mgr, eventState = manager(objects, { restoredObjects = { removed = { removal } } })
+  Assert.isNil(mgr:getById("map:61:object:1"), "the recorded removal skips construction")
+  local stale = assert(mgr:getById("map:61:object:0"))
+  local fresh = runtimeMap(objects, 61)
+
+  local malformedOk = pcall(function()
+    mgr:enterMap(fresh, eventState, { removed = { "malformed" } })
+  end)
+  Assert.isFalse(malformedOk, "a malformed removal snapshot fails the replacement")
+  Assert.isTrue(mgr:getById("map:61:object:0") == stale, "a malformed snapshot keeps the active actor")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "a malformed snapshot keeps the active autonomy")
+  Assert.isTrue(mgr.removedOverrides["61:1"] == true, "a malformed snapshot keeps the recorded removal")
+
+  local badRngOk = pcall(function()
+    mgr:enterMap(fresh, eventState, { removed = { removal }, rng = "bogus" })
+  end)
+  Assert.isFalse(badRngOk, "a malformed RNG snapshot fails the replacement")
+  Assert.isTrue(mgr:getById("map:61:object:0") == stale, "a bad RNG record keeps the active actor")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "a bad RNG record keeps the active autonomy")
+  Assert.isTrue(mgr.removedOverrides["61:1"] == true, "a bad RNG record keeps the recorded removal")
+
+  local otherRemoval = { mapId = 61, objectEventId = 0 }
+  local failingObjects = {
+    object({ movementType = "wander_north_south" }),
+    object({ index = 1, objectEventId = 1 }),
+    object({ index = 2, objectEventId = 2, facingDirection = "northwest" }),
+  }
+  local failing = runtimeMap(failingObjects, 61)
+  throwsCode("ACTOR_FACING_INVALID", function()
+    mgr:enterMap(failing, eventState, { removed = { otherRemoval } })
+  end)
+  Assert.isTrue(mgr:getById("map:61:object:0") == stale, "a failed population keeps the active actor")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "a failed population keeps the active autonomy")
+  Assert.isTrue(mgr.removedOverrides["61:1"] == true, "a failed population keeps the recorded removal")
+  Assert.isNil(mgr.removedOverrides["61:0"], "a failed population stages no override")
+
+  mgr:enterMap(runtimeMap(objects, 61), eventState, { removed = { removal } })
+  Assert.isNil(mgr:getById("map:61:object:1"), "the recorded removal survives the failed attempts")
+  Assert.notNil(mgr.autonomy:state("map:61:object:0"), "the replacement attaches its autonomy")
+  mgr:dispose()
+end
+
 function T.a_recomposed_view_of_a_held_neighbor_rebuilds_it_on_admission()
   local mgr, assets, current, neighbor = retainedPair()
   mgr:retainMaps({ current, neighbor })

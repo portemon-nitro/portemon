@@ -862,22 +862,20 @@ end
 -- The recorded logical removals for one map entry: the incoming snapshot
 -- is authoritative, so an explicit reset flows through like any save
 -- content. Malformed pairs fail loudly; unknown identities are rejected
--- at restore where the source events are indexed.
----@param self FieldActorManager
+-- at restore where the source events are indexed. Staging never touches
+-- the manager's override table: the caller commits the staged keys with
+-- the replacement entry, so a failed replacement cannot damage the live
+-- entry's removals.
 ---@param mapId integer
 ---@param snapshot table<string, unknown>?
----@return table<string, boolean>
-local function removedSetForSnapshot(self, mapId, snapshot)
-  for key in pairs(self.removedOverrides) do
-    local keyMap = tonumber(key:match("^([^:]+):"))
-    if keyMap == mapId then
-      self.removedOverrides[key] = nil
-    end
-  end
+---@return table<string, boolean> staged removal set for construction
+---@return string[] staged override keys to commit with the replacement
+local function stagedRemovalSet(mapId, snapshot)
   local set = {}
+  local keys = {}
   local removed = snapshot and snapshot.removed or nil
   if removed == nil then
-    return set
+    return set, keys
   end
   assert(type(removed) == "table", "removed overrides must be an array")
   for _, entry in ipairs(removed) do
@@ -894,10 +892,27 @@ local function removedSetForSnapshot(self, mapId, snapshot)
     if entry.mapId == mapId then
       local key = mapId .. ":" .. entry.objectEventId
       set[key] = true
-      self.removedOverrides[key] = true
+      keys[#keys + 1] = key
     end
   end
-  return set
+  return set, keys
+end
+
+-- Commits staged removal overrides with a replacement entry: clears the
+-- map's previous overrides, then records the staged keys.
+---@param self FieldActorManager
+---@param mapId integer
+---@param keys string[] staged override keys
+local function commitRemovalOverrides(self, mapId, keys)
+  for key in pairs(self.removedOverrides) do
+    local keyMap = tonumber(key:match("^([^:]+):"))
+    if keyMap == mapId then
+      self.removedOverrides[key] = nil
+    end
+  end
+  for _, key in ipairs(keys) do
+    self.removedOverrides[key] = true
+  end
 end
 
 ---@param self FieldActorManager
@@ -1045,7 +1060,7 @@ local function restorableSnapshot(self, entry, eventState, snapshot)
   end
   local kept = {}
   local dropped = false
-  local removed = removedSetForSnapshot(self, mapId, snapshot)
+  local removed = stagedRemovalSet(mapId, snapshot)
   for actorId, record in pairs(snapshot.actors) do
     local sourceEvent
     if record.mapId == mapId and record.objectEventId ~= nil then
@@ -1318,6 +1333,18 @@ function FieldActorManager:enterMap(runtimeMap, eventState, restoredObjects)
     end
     return
   end
+  -- Stage everything fallible before touching live state: a malformed
+  -- removal snapshot or RNG record fails here with the active entry,
+  -- its autonomy, and its removal overrides untouched.
+  local removed, overrideKeys = stagedRemovalSet(mapId, restoredObjects)
+  local rngRecord = nil
+  if restoredObjects and restoredObjects.rng then
+    local valid, rngError = pcall(ScriptRng.restore, restoredObjects.rng)
+    if not valid then
+      error(rngError, 0)
+    end
+    rngRecord = restoredObjects.rng
+  end
   local suspended = nil
   if existing then
     local actorIds = {}
@@ -1327,33 +1354,32 @@ function FieldActorManager:enterMap(runtimeMap, eventState, restoredObjects)
     suspended = self.autonomy:suspend(actorIds)
     existing.autonomySuspended = true
   end
-  -- Every failure below has already destroyed the replacement entry.
-  local function abandon(err)
+  -- One exception-safe boundary from suspension until publication: a
+  -- failed replacement destroys its partial entry and reinstates the
+  -- suspended autonomy before reporting. Prepared overrides and RNG
+  -- commit only with the replacement below.
+  local entry = nil
+  local ok, err = pcall(function()
+    entry = newEntry(runtimeMap)
+    populateEntry(self, entry, eventState, removed)
+    self:_restoreEntry(entry, eventState, restoredObjects)
+    bindEventState(self, eventState)
+  end)
+  if not ok then
+    if entry ~= nil then
+      destroyEntry(self, entry)
+    end
     if existing ~= nil then
       existing.autonomySuspended = nil
       self.autonomy:reinstate(assert(suspended))
     end
     error(err, 0)
   end
-  local entry = newEntry(runtimeMap)
-  local removed = removedSetForSnapshot(self, mapId, restoredObjects)
-  local populated, populateErr = pcall(populateEntry, self, entry, eventState, removed)
-  if not populated then
-    abandon(populateErr)
+  entry = assert(entry, "a successful replacement builds its entry")
+  if rngRecord ~= nil then
+    self.autonomy:restoreRng(rngRecord)
   end
-  local restored, restoreErr = pcall(self._restoreEntry, self, entry, eventState, restoredObjects)
-  if not restored then
-    destroyEntry(self, entry)
-    abandon(restoreErr)
-  end
-  local bound, bindErr = pcall(bindEventState, self, eventState)
-  if not bound then
-    destroyEntry(self, entry)
-    abandon(bindErr)
-  end
-  if restoredObjects and restoredObjects.rng then
-    self.autonomy:restoreRng(restoredObjects.rng)
-  end
+  commitRemovalOverrides(self, mapId, overrideKeys)
 
   local previous = self.currentMapId and self.maps[self.currentMapId] or nil
   self.maps[mapId] = entry
