@@ -566,6 +566,11 @@ function FieldSession.new(options)
     tick = 0,
     accumulator = 0,
     _boundaryMovementDirection = nil,
+    -- One buffered closed-HUD menu edge: a tap that lands mid-step waits
+    -- for the first safe idle boundary instead of dying with its tick. No
+    -- repeat action: the buffer holds at most one edge and dies on any
+    -- ownership claim, manual movement, reset, focus loss, or disposal.
+    _pendingMenuRequest = false,
     _trainerSightClaim = options.trainerSightClaim,
     _stepSounds = FieldStepSounds.new(),
   }, FieldSession)
@@ -623,6 +628,7 @@ end
 -- scripts without its transition scripts and marks no flypoint.
 ---@param mode FieldMapEntryMode? defaults to a warp entry
 function FieldSession:beginMapEntry(mode)
+  self._pendingMenuRequest = false
   if self.fieldMoves ~= nil then
     self.fieldMoves:clearTransient()
   end
@@ -659,6 +665,7 @@ end
 -- Releases the session-owned call before FieldRuntime disposes the shared
 -- phone host. The host's cancel operation releases the feature lease once.
 function FieldSession:dispose()
+  self._pendingMenuRequest = false
   self:_cancelFieldCall("field-session-disposed")
 end
 
@@ -694,6 +701,12 @@ end
 
 function FieldSession:onChildApplicationResume()
   self.childResumePending = true
+end
+
+-- Drops one buffered closed-HUD menu edge without opening: focus loss,
+-- geometry invalidation, and HUD capture cancellation share this seam.
+function FieldSession:cancelPendingMenu()
+  self._pendingMenuRequest = false
 end
 
 -- Marks the application battle lifetime: while active, player input never
@@ -1617,6 +1630,27 @@ function FieldSession:updateFixed(inputSnapshot)
   -- and changed-zone audio are owned by FieldAudioController:enterMap and
   -- FieldAudioController:enterZone respectively.
   inputSnapshot = inputSnapshot or self.input:snapshot()
+  -- A buffered menu edge survives only ordinary ticks: a transition,
+  -- entry, battle, foreground hold, or modal owner claiming this tick
+  -- discards it before any branch below can consume it.
+  if self._pendingMenuRequest == true then
+    local transition = self.transition
+    local entry = self.mapEntryController
+    local host = self.applicationHost
+    local dialogue = self.dialogue
+    local kurtBoxHost = self.kurtBoxHost
+    local ownerClaimed = self.battleActive == true
+      or self.foregroundHold == true
+      or self.fieldCallHandle ~= nil
+      or (transition ~= nil and (transition.locked == true or transition.completed ~= nil))
+      or (entry ~= nil and type(entry.isActive) == "function" and entry:isActive())
+      or (host ~= nil and type(host.isActive) == "function" and host:isActive())
+      or (dialogue ~= nil and type(dialogue.isModal) == "function" and dialogue:isModal())
+      or (kurtBoxHost ~= nil and type(kurtBoxHost.isBrowseActive) == "function" and kurtBoxHost:isBrowseActive())
+    if ownerClaimed then
+      self._pendingMenuRequest = false
+    end
+  end
   if self.overworld ~= nil then
     self.overworld:updateFixed()
   end
@@ -1914,7 +1948,26 @@ function FieldSession:updateFixed(inputSnapshot)
     self:_advanceTick()
     return
   end
-  if inputSnapshot.menuPressed and canOpenStartMenu(self) then
+  -- A closed-HUD menu tap that lands mid-step waits for the first safe
+  -- idle boundary instead of dying with its tick: buffer one edge while
+  -- the field is otherwise eligible but the avatar is still settling. The
+  -- buffer dies on any ineligible tick or fresh manual direction, and it
+  -- never fires while a direction is held: continued manual movement wins
+  -- over the stale tap. It never re-fires after opening.
+  local menuEdge = inputSnapshot.menuPressed == true
+  local menuOtherwiseEligible = not inputSuppressedThisTick
+    and self.transition.phase == FieldTransition.PHASES.idle
+    and self:isRoamingFree()
+  if menuEdge and menuOtherwiseEligible and self.player.motion ~= "idle" then
+    self._pendingMenuRequest = true
+  elseif inputSnapshot.pressedDirection ~= nil or not menuOtherwiseEligible then
+    self._pendingMenuRequest = false
+  end
+  local bufferedMenu = self._pendingMenuRequest == true
+    and inputSnapshot.pressedDirection == nil
+    and inputSnapshot.heldDirection == nil
+  if (menuEdge or bufferedMenu) and canOpenStartMenu(self) then
+    self._pendingMenuRequest = false
     if self.applicationHost:requestOpen(self.tick + 1) then
       self:_advanceTick()
       return

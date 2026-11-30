@@ -67,6 +67,7 @@ local BOOT_MAX_DURATION = 5
 ---@field launcherRenderer LauncherRenderer?|nil process-owned launcher painter
 ---@field _touchGamepad TouchGamepad?|nil Android-only borrowed virtual input source
 ---@field _safeRect { x: number, y: number, width: number, height: number }? latest published native safe rectangle
+---@field _lastTouchReconcile { settings: table<string, unknown>?, touchMode: string?, game: table<string, unknown>?, attached: table<string, unknown>?, singleTouch: boolean, reservations: string }? last reconciled touch facts beside the settled attachment
 ---@field _touchGamepadSuspended boolean host is temporarily nonpresentable
 ---@field _suspendedTouchIds table<unknown, boolean> touch lifetimes first seen while nonpresentable
 ---@field launcherAudio LauncherAudio?|nil process-owned launcher cue owner
@@ -910,8 +911,12 @@ function App._launchGameWithProvisioner(versionId, entry)
     error(gameOrError, 0)
   end
   App.setState(assert(gameOrError))
+  App._padGame = App.state
   if App._touchGamepad ~= nil then
     App._touchGamepad:setTarget(assert(gameOrError))
+    App._padGameAttached = App.state
+  else
+    App._padGameAttached = nil
   end
 end
 
@@ -931,6 +936,8 @@ function App._ensureLauncherResources()
   elseif App._touchGamepad ~= nil and love.system.getOS() ~= "Android" then
     App._touchGamepad:setTarget(nil)
     App._touchGamepad = nil
+    App._padGame = nil
+    App._padGameAttached = nil
     App._suspendedTouchIds = {}
   end
 end
@@ -939,6 +946,8 @@ function App._releaseLauncherResources()
   if App._touchGamepad ~= nil then
     App._touchGamepad:setTarget(nil)
     App._touchGamepad = nil
+    App._padGame = nil
+    App._padGameAttached = nil
     App._safeRect = nil
     App._touchGamepadSuspended = false
     App._suspendedTouchIds = {}
@@ -1637,6 +1646,10 @@ function App.setState(nextState)
     App._touchGamepad:setTarget(nil)
   end
   if previous ~= nextState then
+    App._padGame = nil
+    App._padGameAttached = nil
+  end
+  if previous ~= nextState then
     App.inputProfile:clear()
   end
   App.state = nextState
@@ -2270,9 +2283,122 @@ end
 function App._syncDrawableSize()
   local width, height, ratio, safe = sampleNativeFacts()
   App._publishDrawableSize(width, height, ratio, safe)
+  App._reconcileTouchMode()
+end
+
+-- Whether one pad topology names a supported single touch display: exactly
+-- one touch-capable surface. A missing or multi-surface topology is never a
+-- supported pad host.
+---@param topology table<string, unknown>?
+---@return boolean
+local function touchTopologyIsSingleTouch(topology)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return false
+  end
+  return #topology.surfaces == 1 and topology.surfaces[1].touch == true
+end
+
+-- The published reservation identity behind one pad topology read: the
+-- surface capabilities plus every occupied region. Two reads over the same
+-- enabled plan fingerprint identically; an enable flip changes the regions.
+---@param topology table<string, unknown>?
+---@return string
+local function touchReservationFingerprint(topology)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return "none"
+  end
+  local parts = {}
+  for _, surface in ipairs(topology.surfaces) do
+    parts[#parts + 1] = tostring(surface.id) .. ":" .. tostring(surface.touch == true)
+    local regions = surface.occupiedRegions
+    if type(regions) == "table" then
+      for _, region in ipairs(regions) do
+        parts[#parts + 1] = table.concat({
+          tostring(region.x),
+          tostring(region.y),
+          tostring(region.width),
+          tostring(region.height),
+        }, ",")
+      end
+    end
+    parts[#parts + 1] = ";"
+  end
+  return table.concat(parts, "|")
+end
+
+-- Adopts the committed touch preference before the next host input, update,
+-- or draw: attaching enables the pad with its reservations, detaching
+-- cancels held sources, suppresses their tails, and republishes zero
+-- reservations. Only this reconciliation changes the attachment, and only
+-- on change, so a bare geometry sync never flips the preference. Pure
+-- reconciles compare only the cheap committed snapshot identity, touch
+-- value, and game/attachment identities and return without reading the pad
+-- topology; the single topology read below runs only when one of those
+-- moved, and the republication runs only when the attachment actually
+-- flipped. Geometry-driven reservation moves already publish (with their
+-- cancel) through the existing size path.
+function App._reconcileTouchMode()
+  local pad = App._touchGamepad
+  if pad == nil then
+    return
+  end
+  -- Without the committed preference port the launch-time attachment
+  -- stands: only a real committed record can move the adapter.
+  local port = App.devicePreferences
+  if type(port) ~= "table" or type(port.current) ~= "function" then
+    return
+  end
+  -- The committed snapshot keeps a stable identity until the next commit,
+  -- so identity comparison is the cheap steady-state gate: no pad topology
+  -- allocation on an unchanged event, update, or draw.
+  local settings = port.current()
+  local touchMode = type(settings) == "table" and settings.touchMode or nil
+  local game = nil
+  if App._padGame ~= nil and App._padGame == App.state then
+    game = App.state
+  end
+  local last = App._lastTouchReconcile
+  if
+    last ~= nil
+    and last.settings == settings
+    and last.touchMode == touchMode
+    and last.game == game
+    and last.attached == App._padGameAttached
+  then
+    return
+  end
+  local topology = pad:topology()
+  local singleTouch = touchTopologyIsSingleTouch(topology)
+  local runningGame = nil
+  if touchMode == "pad" and singleTouch and game ~= nil then
+    runningGame = game
+  end
+  -- The record carries the settled pad facts beside the settled attachment:
+  -- single-touch support and the published reservation set.
+  local settledPadTopology = topology
+  if App._padGameAttached ~= runningGame then
+    App._padGameAttached = runningGame
+    pad:setTarget(runningGame)
+    -- Reservations changed without the drawable changing: republish through
+    -- the existing size path so the game reflows its usable bounds and the
+    -- field forgets captures owned by the old reservation set.
+    App._forceDisplayPublication = true
+    local width, height, ratio, safe = sampleNativeFacts()
+    App._publishDrawableSize(width, height, ratio, safe)
+    settledPadTopology = pad:topology()
+  end
+  App._lastTouchReconcile = {
+    settings = settings,
+    touchMode = touchMode,
+    game = game,
+    attached = App._padGameAttached,
+    singleTouch = touchTopologyIsSingleTouch(settledPadTopology),
+    reservations = touchReservationFingerprint(settledPadTopology),
+  }
 end
 
 function App.draw()
+  App._reconcileTouchMode()
   if App._touchGamepadSuspended then
     App._syncDrawableSize()
   end

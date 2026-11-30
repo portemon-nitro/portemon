@@ -288,6 +288,11 @@ function TouchGamepad.new(renderer)
     target = nil,
     child = nil,
     generation = 0,
+    -- The committed host preference gates the whole adapter: while
+    -- disabled the pad publishes no occupied regions, paints nothing, and
+    -- admits no new gesture. Detaching the target disables the same way so
+    -- tap mode and a missing game share one reservation-free end state.
+    enabled = true,
     facts = nil,
     plan = nil,
     captures = {},
@@ -350,6 +355,10 @@ function TouchGamepad:setTarget(gameOrNil)
     assert(type(gameOrNil.gamepadreleased) == "function", "touch gamepad target must be a Game")
   end
   self:cancel()
+  -- Attaching re-arms the adapter; detaching disarms it. The tap-mode
+  -- end state and a missing game therefore publish the same empty
+  -- reservations without depending on a resize.
+  self.enabled = gameOrNil ~= nil
   self.target = gameOrNil
   self.child = gameOrNil and gameOrNil.state or nil
   self.generation = self.generation + 1
@@ -396,6 +405,22 @@ end
 function TouchGamepad:topology()
   if self._topology == nil then
     return nil
+  end
+  if not self.enabled then
+    -- A disabled adapter keeps its real surface facts but contributes no
+    -- occupied regions, so the game reflows into the reclaimed space.
+    local surfaces = {}
+    for _, surface in ipairs(self._topology.surfaces) do
+      surfaces[#surfaces + 1] = {
+        id = surface.id,
+        rect = copyRectangle(surface.rect),
+        safeRect = copyRectangle(surface.safeRect),
+        touch = surface.touch,
+        role = surface.role,
+        occupiedRegions = {},
+      }
+    end
+    return ScreenTopology.new({ surfaces = surfaces })
   end
   return ScreenTopology.new({ surfaces = self._topology.surfaces })
 end
@@ -450,7 +475,7 @@ function TouchGamepad:touchpressed(id, x, y)
     end
     self.captures[id] = nil
   end
-  if self.target == nil or self.target.terminal or self.child == nil or self.plan == nil then
+  if not self.enabled or self.target == nil or self.target.terminal or self.child == nil or self.plan == nil then
     return false
   end
   local reserved = false
@@ -624,6 +649,9 @@ end
 
 function TouchGamepad:draw()
   self:sync()
+  if not self.enabled then
+    return
+  end
   if self.target == nil or self.target.terminal or self.child == nil or self.plan == nil then
     return
   end

@@ -117,6 +117,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field inputProfile table<string, function>? borrowed host input record for the badge resolver
 ---@field _inputGlyphs InputGlyphs? lazily leased badge resolver, released on dispose
 ---@field _inputGlyphImage love.Image? lazily leased badge atlas, released on dispose
+---@field _menuBadgeQuad { key: string, image: table<string, unknown>, quad: table<string, unknown> }? cached badge quad for the closed menu
 ---@field renderer FieldRenderer?
 ---@field windowRenderer FieldWindowRenderer? the one shared frame-strip atlas owner lent to dialogue rendering
 ---@field applicationFrameIndex integer? the snapshotted player-owned frame choice for application borders
@@ -1735,6 +1736,42 @@ end
 
 local NO_VIEW = {}
 
+-- The closed-field HUD reserves pointer-sized targets, never bare
+-- visuals: every target covers at least 44 host pixels per axis.
+local MIN_HUD_HIT = 44
+
+-- The compact closed-field menu label and its logical box metrics: a
+-- 6px margin from the usable corner and a 20px tall box holding the
+-- native label plus the optional badge.
+local MENU_LABEL = "MENU"
+local MENU_MARGIN = 6
+local MENU_BOX_HEIGHT = 20
+local MENU_LABEL_PAD = 8
+local MENU_BADGE_GAP = 4
+
+-- Grows one host span toward its minimum size inside its bounds, claiming
+-- free room on the low side first so a stack keeps its resting edges.
+---@param low number span start in host pixels
+---@param high number span end in host pixels (exclusive)
+---@param minSize number minimum host span
+---@param boundLow number lowest admissible start
+---@param boundHigh number highest admissible end
+---@return number start
+---@return number finish
+local function expandSpan(low, high, minSize, boundLow, boundHigh)
+  local start, finish = low, high
+  local need = minSize - (finish - start)
+  if need > 0 then
+    local growth = math.min(start - boundLow, need)
+    start = start - growth
+    need = need - growth
+  end
+  if need > 0 then
+    finish = finish + math.min(boundHigh - finish, need)
+  end
+  return start, finish
+end
+
 -- The closed-menu cluster's placement: the start menu surface at the scale
 -- the menu itself resolves to on this display, translated so the cluster's
 -- bottom-right corner rests on the actual screen's bottom-right corner,
@@ -1750,6 +1787,15 @@ local function shortcutPlacement(self, slideOffset, bounds)
     return nil
   end
   local scale = pane.placement.scale
+  local measurement = self._measureDisplay()
+  local ratio = type(measurement) == "table" and measurement.pixelRatio or 1
+  if type(ratio) ~= "number" or ratio ~= ratio or ratio <= 0 then
+    ratio = 1
+  end
+  -- The closed HUD never magnifies past two framebuffer pixels per
+  -- source pixel, whatever an overriding resolver fits: the cap applies
+  -- in host units here, not in a second layout pass.
+  scale = math.min(scale, math.max(1, math.floor(2 / ratio)))
   local cluster = StartMenuRenderer.shortcutBounds(self.uiManifest.startMenu)
   local origin = {
     x = bounds.x + bounds.width - (cluster.x + cluster.width - slideOffset) * scale,
@@ -1770,27 +1816,281 @@ local function shortcutPlacement(self, slideOffset, bounds)
   }
 end
 
+-- The closed-field menu target: a compact bottom-left box with the native
+-- label and, only when the semantic badge resolves for the observed
+-- family, the reserved badge space beside it. Pointer-only families get
+-- the label alone, never a misleading hint. The hit rect covers the
+-- pointer minimum; the missing badge section fails admission, while an
+-- unreadable atlas in a headless composition simply draws label-only.
+---@param self FieldPresentationResources
+---@param usable LayoutGeometry.Rect the usable world rect in host pixels
+---@param scale number host pixels per source pixel
+---@param profile table<string, unknown>? observed host input snapshot; nil draws label-only
+---@param origin { x: number, y: number } the placement origin mapping cluster-local zero
+---@return { visual: LayoutGeometry.Rect, visualLogical: LayoutGeometry.Rect, hit: LayoutGeometry.Rect, hint: table<string, integer>? }
+local function closedHudMenu(self, usable, scale, profile, origin)
+  local text = assert(self.textRenderer, "the closed menu needs its text renderer")
+  local hint = nil
+  if profile ~= nil then
+    local manifest = assert(self.uiManifest, "field presentation owns no field UI manifest")
+    assert(manifest.inputGlyphs, "field UI manifest carries no badge section")
+    local ok, glyphs = pcall(function()
+      return self:inputGlyphs()
+    end)
+    if ok and glyphs ~= nil then
+      hint = glyphs:resolve("x", profile)
+    end
+  end
+  local badgeWidth = (hint ~= nil and hint.width) or 0
+  local boxWidth = MENU_LABEL_PAD * 2
+    + text:textWidth(MENU_LABEL)
+    + (hint ~= nil and (MENU_BADGE_GAP + badgeWidth) or 0)
+  local visual = {
+    x = usable.x + MENU_MARGIN * scale,
+    y = usable.y + usable.height - MENU_MARGIN * scale - MENU_BOX_HEIGHT * scale,
+    width = boxWidth * scale,
+    height = MENU_BOX_HEIGHT * scale,
+  }
+  -- The draw transform maps the cluster placement's logical frame, whose
+  -- origin is the cluster-local zero: convert the host box back once so
+  -- drawing lands exactly on the hit box.
+  local visualLogical = {
+    x = (visual.x - origin.x) / scale,
+    y = (visual.y - origin.y) / scale,
+    width = visual.width / scale,
+    height = visual.height / scale,
+  }
+  local hitLeft, hitRight =
+    expandSpan(visual.x, visual.x + visual.width, MIN_HUD_HIT, usable.x, usable.x + usable.width)
+  local hitTop, hitBottom =
+    expandSpan(visual.y, visual.y + visual.height, MIN_HUD_HIT, usable.y, usable.y + usable.height)
+  return {
+    visual = visual,
+    visualLogical = visualLogical,
+    hit = { x = hitLeft, y = hitTop, width = hitRight - hitLeft, height = hitBottom - hitTop },
+    hint = hint,
+  }
+end
+
+-- One closed-field HUD geometry snapshot: the capped-scale placement for
+-- drawing plus host hit rects for every visible target. Draw and hit
+-- mapping consume the same value, so a painted control answers exactly
+-- where it paints. Hit rects cover at least 44 host pixels per axis,
+-- expand into free room low-side first, chain top-down without overlap,
+-- and clip to the usable bounds; when room runs out the survivors stay
+-- valid and disjoint instead of turning invisible.
+---@class ClosedHudPlanSlot
+---@field visual LayoutGeometry.Rect
+---@field hit LayoutGeometry.Rect
+
+---@class ClosedHudPlanMenu
+---@field visual LayoutGeometry.Rect
+---@field visualLogical LayoutGeometry.Rect
+---@field hit LayoutGeometry.Rect
+---@field hint table<string, integer>?
+
+---@class ClosedHudPlan
+---@field placement table<string, unknown>
+---@field scale number
+---@field usable LayoutGeometry.Rect
+---@field menu ClosedHudPlanMenu?
+---@field slots table<integer, ClosedHudPlanSlot>
+---@field shoes ClosedHudPlanSlot?
+
+---@param self FieldPresentationResources
+---@param usable LayoutGeometry.Rect the usable world rect in host pixels
+---@param slideOffset integer logical displacement toward the right edge
+---@param registeredCount integer how many slots hold a registered item
+---@param shoesVisible boolean whether the Running Shoes button shows
+---@param menuProfile table<string, unknown>? observed host input snapshot; nil omits the menu
+---@return ClosedHudPlan? plan
+local function closedHudPlan(self, usable, slideOffset, registeredCount, shoesVisible, menuProfile)
+  local placement = shortcutPlacement(self, slideOffset, usable)
+  if placement == nil then
+    return nil
+  end
+  local scale = placement.scale
+  local origin = assert(placement.origin, "the closed-HUD placement carries its origin")
+  local plan = {
+    placement = placement,
+    scale = scale,
+    usable = { x = usable.x, y = usable.y, width = usable.width, height = usable.height },
+    menu = nil,
+    slots = {},
+    shoes = nil,
+  }
+  if menuProfile ~= nil then
+    plan.menu = closedHudMenu(self, usable, scale, menuProfile, origin)
+  end
+  local startMenu = assert(self.uiManifest.startMenu, "the field UI manifest carries no start menu section")
+  local tabs = assert(startMenu.registeredItems, "the start menu must carry its registered-item tabs")
+  local farRight = usable.x + usable.width
+  local farBottom = usable.y + usable.height
+  -- The next visible control's top bounds this one; the menu only narrows
+  -- the horizontal span while their rows intersect.
+  local visualTops = {}
+  for slot = 1, registeredCount do
+    local tab = assert(tabs[slot], "the start menu carries its registered-item tab")
+    local button = assert(tab.button, "the registered-item tab carries its button")
+    local anchor = assert(button.anchor, "the registered-item button carries its anchor")
+    local visual = assert(button.visual, "the registered-item button carries its visual")
+    local offset = assert(visual.offset, "the registered-item visual carries its offset")
+    assert(visual.rect, "the registered-item visual carries its rect")
+    visualTops[slot] = origin.y + (anchor.y + offset.y) * scale
+  end
+  local shoesTop = nil
+  if shoesVisible then
+    local shoesSection = assert(startMenu.runningShoes, "the start menu carries its running-shoes section")
+    local shoesHit = assert(shoesSection.hitRect, "the running-shoes section carries its hit rect")
+    shoesTop = origin.y + shoesHit.y * scale
+  end
+  local previousBottom = usable.y
+  for slot = 1, registeredCount do
+    local tab = assert(tabs[slot], "the start menu carries its registered-item tab")
+    local button = assert(tab.button, "the registered-item tab carries its button")
+    local anchor = assert(button.anchor, "the registered-item button carries its anchor")
+    local visual = assert(button.visual, "the registered-item button carries its visual")
+    local offset = assert(visual.offset, "the registered-item visual carries its offset")
+    local rect = assert(visual.rect, "the registered-item visual carries its rect")
+    local visualLeft = origin.x + (anchor.x + offset.x) * scale
+    local visualTop = assert(visualTops[slot], "the cluster tab carries its top")
+    local visualWidth = rect.width * scale
+    local visualHeight = rect.height * scale
+    local nextTop = farBottom
+    if slot < registeredCount then
+      nextTop = visualTops[slot + 1]
+    elseif shoesTop ~= nil then
+      nextTop = shoesTop
+    end
+    local boundLeft = usable.x
+    local menu = plan.menu
+    if menu ~= nil and visualTop < menu.hit.y + menu.hit.height and visualTop + visualHeight > menu.hit.y then
+      boundLeft = math.max(boundLeft, menu.hit.x + menu.hit.width)
+    end
+    local hitLeft, hitRight = expandSpan(visualLeft, visualLeft + visualWidth, MIN_HUD_HIT, boundLeft, farRight)
+    local hitTop, hitBottom = expandSpan(visualTop, visualTop + visualHeight, MIN_HUD_HIT, previousBottom, nextTop)
+    plan.slots[slot] = {
+      visual = { x = visualLeft, y = visualTop, width = visualWidth, height = visualHeight },
+      hit = { x = hitLeft, y = hitTop, width = hitRight - hitLeft, height = hitBottom - hitTop },
+    }
+    previousBottom = hitBottom
+  end
+  if shoesVisible then
+    local shoesSection = assert(startMenu.runningShoes, "the start menu carries its running-shoes section")
+    local shoesRect = assert(shoesSection.hitRect, "the running-shoes section carries its hit rect")
+    local visualLeft = origin.x + shoesRect.x * scale
+    local visualTop = origin.y + shoesRect.y * scale
+    local visualWidth = shoesRect.width * scale
+    local visualHeight = shoesRect.height * scale
+    local boundLeft = usable.x
+    local menu = plan.menu
+    if menu ~= nil and visualTop < menu.hit.y + menu.hit.height and visualTop + visualHeight > menu.hit.y then
+      boundLeft = math.max(boundLeft, menu.hit.x + menu.hit.width)
+    end
+    local hitLeft, hitRight = expandSpan(visualLeft, visualLeft + visualWidth, MIN_HUD_HIT, boundLeft, farRight)
+    local hitTop, hitBottom = expandSpan(visualTop, visualTop + visualHeight, MIN_HUD_HIT, previousBottom, farBottom)
+    plan.shoes = {
+      visual = { x = visualLeft, y = visualTop, width = visualWidth, height = visualHeight },
+      hit = { x = hitLeft, y = hitTop, width = hitRight - hitLeft, height = hitBottom - hitTop },
+    }
+  end
+  return plan
+end
+
+-- The closed-field menu target: a compact bottom-left box with the native
+-- label and, only when the semantic badge resolves for the observed
+-- family, the reserved badge space beside it. Pointer-only families get
+-- the label alone, never a misleading hint.
+---@param self FieldPresentationResources
+---@param usable LayoutGeometry.Rect the usable world rect in host pixels
+---@param profile table<string, unknown>? observed host input snapshot; nil draws label-only
+---@return { visual: LayoutGeometry.Rect, visualLogical: LayoutGeometry.Rect, hit: LayoutGeometry.Rect, hint: table<string, integer>? }? the menu record, nil when the cluster has no placement
+function FieldPresentationResources:closedHudMenuRect(usable, profile)
+  local placement = shortcutPlacement(self, 0, usable)
+  if placement == nil then
+    return nil
+  end
+  local origin = assert(placement.origin, "the closed-HUD placement carries its origin")
+  return closedHudMenu(self, usable, placement.scale, profile, origin)
+end
+
+---@param usable LayoutGeometry.Rect the usable world rect in host pixels
+---@param profile table<string, unknown>? observed host input snapshot; nil draws label-only
+---@return { menu: ClosedHudPlanMenu, placement: LayoutGeometry.Placement }? shared menu plan and placement, nil when the cluster has no placement
+function FieldPresentationResources:closedHudMenuPlan(usable, profile)
+  local placement = shortcutPlacement(self, 0, usable)
+  if placement == nil then
+    return nil
+  end
+  local origin = assert(placement.origin, "the closed-HUD placement carries its origin")
+  local menu = closedHudMenu(self, usable, placement.scale, profile, origin)
+  return { menu = menu, placement = placement }
+end
+
 -- Draws the Running Shoes toggle and registered-item tabs over the field
 -- while it is free: the cluster keeps its start menu layout at the
 -- bottom-right corner and slides off the right edge by the slide offset.
+-- The shared plan paints the visuals; hit mapping reads the same value.
 ---@param shortcuts FieldShortcuts
 ---@param slideOffset integer logical displacement toward the right edge
 ---@param bounds LayoutGeometry.Rect actual host screen bounds
 function FieldPresentationResources:drawFieldShortcuts(shortcuts, slideOffset, bounds)
-  local placement = shortcutPlacement(self, slideOffset, bounds)
-  if placement == nil then
+  local plan = closedHudPlan(self, bounds, slideOffset, #shortcuts.registeredItems, shortcuts.runningShoes ~= nil, nil)
+  if plan == nil then
     return
   end
   assert(self.startMenuRenderer, "start menu renderer is unavailable"):drawShortcuts(
     shortcuts,
-    placement,
+    plan.placement,
     assert(self.itemIconProvider, "the shortcuts borrow the shared item icon provider")
   )
 end
 
+-- Draws the compact closed-field menu button from its plan record: the
+-- player-owned pixel-art frame, the high-contrast label, and the
+-- family-truthful badge only when the plan reserved its space.
+---@param menu { visualLogical: LayoutGeometry.Rect, hint: table<string, integer>? } the menu plan record
+---@param placement LayoutGeometry.Placement the closed-HUD placement
+function FieldPresentationResources:drawClosedHudMenu(menu, placement)
+  local graphics = assert(love and love.graphics, "the closed menu needs its host graphics namespace")
+  local text = assert(self.textRenderer, "the closed menu needs its text renderer")
+  local windowRenderer = assert(self.windowRenderer, "the closed menu needs the shared window renderer")
+  local logical = assert(menu.visualLogical, "the menu plan carries its logical box")
+  local palette = FieldTextRenderer.dialoguePalette(assert(text.fontDef, "menu text requires the field font"))
+  graphics.push("all")
+  LogicalSurface.draw(graphics, placement, function()
+    graphics.setColor(1, 1, 1, 1)
+    windowRenderer:drawWindow(logical, assert(self.applicationFrameIndex), text:windowBackgroundColor())
+    local labelY = logical.y + (logical.height - 16) / 2
+    if menu.hint ~= nil then
+      text:drawTextWithPalette(MENU_LABEL, logical.x + MENU_LABEL_PAD, labelY, palette)
+      local badgeX = logical.x + logical.width - MENU_LABEL_PAD - menu.hint.width
+      local badgeY = logical.y + (logical.height - menu.hint.height) / 2
+      local image = assert(self._inputGlyphImage, "a reserved badge needs its leased atlas")
+      local quadKey = string.format("%d:%d:%d:%d", menu.hint.x, menu.hint.y, menu.hint.width, menu.hint.height)
+      local cached = self._menuBadgeQuad
+      if cached == nil or cached.key ~= quadKey or cached.image ~= image then
+        local imageWidth, imageHeight = image:getWidth(), image:getHeight()
+        cached = {
+          key = quadKey,
+          image = image,
+          quad = graphics.newQuad(menu.hint.x, menu.hint.y, menu.hint.width, menu.hint.height, imageWidth, imageHeight),
+        }
+        self._menuBadgeQuad = cached
+      end
+      graphics.draw(image, cached.quad, badgeX, badgeY)
+    else
+      local labelWidth = text:textWidth(MENU_LABEL)
+      text:drawTextWithPalette(MENU_LABEL, logical.x + (logical.width - labelWidth) / 2, labelY, palette)
+    end
+  end)
+  graphics.pop()
+end
+
 -- The closed-menu shortcut under a host point: the Running Shoes button
 -- while it shows, or the registered slot whose tab lies there among the first
--- `registeredCount` tabs; nil when the point misses them all.
+-- `registeredCount` tabs; nil when the point misses them all. The shared
+-- plan answers, so hit testing matches the painted cluster exactly.
 ---@param registeredCount integer how many slots hold a registered item
 ---@param shoesVisible boolean whether the Running Shoes button shows
 ---@param slideOffset integer logical displacement toward the right edge
@@ -1799,40 +2099,21 @@ end
 ---@param y number host y
 ---@return integer|"running_shoes"|nil
 function FieldPresentationResources:shortcutAt(registeredCount, shoesVisible, slideOffset, bounds, x, y)
-  local placement = shortcutPlacement(self, slideOffset, bounds)
-  if
-    placement == nil
-    or x < bounds.x
-    or y < bounds.y
-    or x >= bounds.x + bounds.width
-    or y >= bounds.y + bounds.height
-  then
+  if x < bounds.x or y < bounds.y or x >= bounds.x + bounds.width or y >= bounds.y + bounds.height then
     return nil
   end
-  local logicalX = (x - placement.origin.x) / placement.scale
-  local logicalY = (y - placement.origin.y) / placement.scale
-  local shoesRect = self.uiManifest.startMenu.runningShoes.hitRect
-  if
-    shoesVisible
-    and logicalX >= shoesRect.x
-    and logicalY >= shoesRect.y
-    and logicalX < shoesRect.x + shoesRect.width
-    and logicalY < shoesRect.y + shoesRect.height
-  then
+  local plan = closedHudPlan(self, bounds, slideOffset, registeredCount, shoesVisible, nil)
+  if plan == nil then
+    return nil
+  end
+  local function inside(hit)
+    return x >= hit.x and y >= hit.y and x < hit.x + hit.width and y < hit.y + hit.height
+  end
+  if plan.shoes ~= nil and inside(plan.shoes.hit) then
     return "running_shoes"
   end
-  local tabs = self.uiManifest.startMenu.registeredItems
-  for slot = 1, registeredCount do
-    local tab = tabs[slot]
-    local visual = tab.button.visual
-    local left = tab.button.anchor.x + visual.offset.x
-    local top = tab.button.anchor.y + visual.offset.y
-    if
-      logicalX >= left
-      and logicalY >= top
-      and logicalX < left + visual.rect.width
-      and logicalY < top + visual.rect.height
-    then
+  for slot, entry in ipairs(plan.slots) do
+    if inside(entry.hit) then
       return slot
     end
   end
@@ -2017,6 +2298,7 @@ function FieldPresentationResources:dispose()
     self._inputGlyphImage = nil
   end
   self._inputGlyphs = nil
+  self._menuBadgeQuad = nil
   self.presenters = nil
   if self._shortcutLayout ~= nil then
     self._shortcutLayout:dispose()

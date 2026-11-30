@@ -95,6 +95,9 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field _entryAccumulator number source-frame time held for the covered-entry reveal
 ---@field _incomingCallStartTick integer? field fixed tick when the current ring first published a caller
 ---@field _shortcutTabPresses table<string, integer|"running_shoes"> the closed-menu shortcut each pressed pointer holds
+---@field _menuPresses table<string, integer> the closed-menu button press each pointer holds, by plan revision
+---@field _suppressedHudPointers table<string, boolean> invalidated HUD pointers consumed until their physical release
+---@field _closedHudRevision integer the closed-HUD plan revision owned by the current captures
 ---@field development boolean product mode (default) hides the developer overlay; dev mode shows it only after the F3 toggle and unbound keys stay inert
 ---@field _developmentOverlayVisible boolean dev-only overlay visibility, always false at construction
 ---@field _fpsElapsed number active-overlay seconds accumulated toward the current fps sample
@@ -183,6 +186,9 @@ function FieldState.new(game, options)
     _entryAccumulator = 0,
     _incomingCallStartTick = nil,
     _shortcutTabPresses = {},
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _closedHudRevision = 0,
     _starterUiSuspended = false,
     _developmentOverlayVisible = false,
     _fpsElapsed = 0,
@@ -1664,6 +1670,7 @@ function FieldState:resize(width, height)
   end
   -- Atomic display changes cancel held pointer capture so a stale
   -- release can never activate after remeasure, in either owner.
+  self:_cancelHudCaptures()
   if self.battleEnvelope ~= nil then
     self.battleEnvelope:cancelPointerCapture()
   end
@@ -2308,16 +2315,21 @@ function FieldState:draw()
   local resources = assert(self.presentationResources, "field presentation resources are unavailable")
   local width = self.runtime.viewport.width
   local height = self.runtime.viewport.height
+  -- The draw's settled topology: read once for the geometry sync below and
+  -- reused by the closed-HUD capability checks, so one draw polls the
+  -- injected provider at most once and paints settled facts until the next
+  -- explicit resize.
+  local settledTopology = nil
   if self._pollPresentationTopology then
     local provider = assert(self.topologyProvider, "field presentation needs its topology provider")
-    local topology = provider(width, height)
+    settledTopology = provider(width, height)
     local integerWidth = width --[[@as integer]]
     local integerHeight = height --[[@as integer]]
-    if self:_geometrySignature(integerWidth, integerHeight, topology) ~= self._lastGeometrySignature then
+    if self:_geometrySignature(integerWidth, integerHeight, settledTopology) ~= self._lastGeometrySignature then
       -- Injected providers remain polling-enabled so same-size structural
       -- topology changes still reach the runtime geometry owner.
-      self.runtime:resizePresentation(integerWidth, integerHeight, topology)
-      self:_recordGeometrySignature(width, height, topology)
+      self.runtime:resizePresentation(integerWidth, integerHeight, settledTopology)
+      self:_recordGeometrySignature(width, height, settledTopology)
     end
   end
   if self._celebiRenderer ~= nil or self._celebiBlur ~= nil then
@@ -2555,12 +2567,32 @@ function FieldState:draw()
     resources:drawMapNameBanner(banner, self.runtime.viewport.worldViewport)
   end
   -- The closed-menu shortcut cluster shares the banner's layer: it slides
-  -- off the bottom-right corner while the start menu is open.
+  -- off the bottom-right corner while the start menu is open. The
+  -- committed visibility gates the paint exactly like the hit test.
   local shortcutSlide = self.runtime.shortcutSlide
-  if shortcutSlide ~= nil and overworldPresent and not shortcutSlide:isHidden() then
+  if
+    shortcutSlide ~= nil
+    and overworldPresent
+    and not shortcutSlide:isHidden()
+    and self:_closedHudVisible(settledTopology)
+  then
     local shortcuts = self.runtime:fieldShortcuts()
     if shortcuts.runningShoes ~= nil or #shortcuts.registeredItems > 0 then
       resources:drawFieldShortcuts(shortcuts, shortcutSlide:offset(), self.runtime.viewport.worldViewport)
+    end
+  end
+  -- The single-screen menu button rides the same layer whenever its hard
+  -- owners clear, including over an open overlay whose chrome the tap
+  -- must not fall through. Draw and hit testing share the one menu plan.
+  if overworldPresent then
+    local menuPlan = self:_closedHudMenuPlan(settledTopology)
+    if
+      menuPlan ~= nil
+      and menuPlan.menu ~= nil
+      and menuPlan.placement ~= nil
+      and type(resources.drawClosedHudMenu) == "function"
+    then
+      resources:drawClosedHudMenu(menuPlan.menu, menuPlan.placement)
     end
   end
   -- The source Pokémon picture window (opcodes 452/453) owns the species
@@ -3149,7 +3181,7 @@ function FieldState:focus(focused)
       self.battleEnvelope:cancelPointerCapture()
     end
     self.runtime.input:clearAll()
-    self._shortcutTabPresses = {}
+    self:_cancelHudCaptures()
     local host = self.runtime.applicationHost
     if host ~= nil and type(host.cancelPointerCapture) == "function" then
       host:cancelPointerCapture()
@@ -3272,37 +3304,539 @@ function FieldState:gamepadaxis(joystick, axis, value)
   self.runtime.input:setStickAxis(source, axis == "leftx" and "x" or "y", value)
 end
 
--- A press on the visible closed-menu shortcuts never reaches the field's own
--- pointer handling: the Running Shoes button flips the auto-run lock on the
--- fresh touch, like retail, and a registered-item tab is that slot's button,
--- held by the pointer until it lifts, exactly like the shortcut key.
+-- The committed installation-wide device record behind the closed HUD.
+-- A missing port predates the preference UI: legacy behavior applies.
+---@return table<string, unknown>?
+local function hudCommittedSettings(self)
+  local runtime = self.runtime
+  local port = runtime ~= nil and runtime.devicePreferences or nil
+  if type(port) ~= "table" or type(port.current) ~= "function" then
+    return nil
+  end
+  local ok, settings = pcall(port.current)
+  if not ok or type(settings) ~= "table" then
+    return nil
+  end
+  return settings
+end
+
+-- The borrowed host input snapshot behind AUTO visibility and the menu
+-- badge. Missing ports read as an unobserved host, never as a held one.
+---@return table<string, unknown>?
+local function hudObservedProfile(self)
+  local runtime = self.runtime
+  local port = runtime ~= nil and runtime.inputProfile or nil
+  if type(port) ~= "table" or type(port.current) ~= "function" then
+    return nil
+  end
+  local ok, snapshot = pcall(port.current)
+  if not ok or type(snapshot) ~= "table" then
+    return nil
+  end
+  return snapshot
+end
+
+---@param topology table<string, unknown>?
+---@return boolean
+local function hudTopologyIsSingle(topology)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return true
+  end
+  local count = 0
+  for _, surface in ipairs(topology.surfaces) do
+    count = count + 1
+    if surface.role == "auxiliary" then
+      return false
+    end
+  end
+  return count == 1
+end
+
+---@param topology table<string, unknown>?
+---@return boolean
+local function hudTopologyIsTouch(topology)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return true
+  end
+  for _, surface in ipairs(topology.surfaces) do
+    if surface.role ~= "auxiliary" and surface.touch == true then
+      return true
+    end
+  end
+  return false
+end
+
+---@param rect { x: number, y: number, width: number, height: number }
+---@param x number
+---@param y number
+---@return boolean
+local function hudContains(rect, x, y)
+  return x >= rect.x and y >= rect.y and x < rect.x + rect.width and y < rect.y + rect.height
+end
+
+-- The per-gesture HUD capture tables, materialized on demand so state
+-- doubles that predate the menu affordance keep working: the menu each
+-- pressed pointer holds, the shortcut each pressed pointer holds, and
+-- the invalidated pointers consumed until their physical release.
+---@return table<string, integer> menuPresses
+---@return table<string, integer|"running_shoes"> tabPresses
+---@return table<string, boolean> suppressed
+local function hudCaptures(self)
+  local menuPresses = self._menuPresses
+  if menuPresses == nil then
+    menuPresses = {}
+    self._menuPresses = menuPresses
+  end
+  local tabPresses = self._shortcutTabPresses
+  if tabPresses == nil then
+    tabPresses = {}
+    self._shortcutTabPresses = tabPresses
+  end
+  local suppressed = self._suppressedHudPointers
+  if suppressed == nil then
+    suppressed = {}
+    self._suppressedHudPointers = suppressed
+  end
+  return menuPresses, tabPresses, suppressed
+end
+
+-- The usable world rect in host pixels: the presented world viewport, or
+-- the drawable itself for headless compositions without a viewport.
+---@return { x: number, y: number, width: number, height: number }?
+function FieldState:_hudUsableBounds()
+  local runtime = self.runtime
+  local viewport = runtime ~= nil and runtime.viewport or nil
+  local bounds = viewport ~= nil and viewport.worldViewport or nil
+  if
+    type(bounds) == "table"
+    and type(bounds.x) == "number"
+    and type(bounds.y) == "number"
+    and type(bounds.width) == "number"
+    and type(bounds.height) == "number"
+    and bounds.width > 0
+    and bounds.height > 0
+  then
+    return bounds
+  end
+  local graphics = love ~= nil and love.graphics or nil
+  if graphics == nil or type(graphics.getDimensions) ~= "function" then
+    return nil
+  end
+  local width, height = graphics.getDimensions()
+  if type(width) ~= "number" or type(height) ~= "number" or width <= 0 or height <= 0 then
+    return nil
+  end
+  return { x = 0, y = 0, width = width, height = height }
+end
+
+-- The live host topology behind single-display and touch-capability
+-- checks: the injected provider over the usable size, else the runtime's
+-- retained screen topology. Nil when neither exists.
+---@return table<string, unknown>?
+function FieldState:_hudTopology()
+  local provider = self.topologyProvider
+  if type(provider) == "function" then
+    local usable = self:_hudUsableBounds()
+    local width = usable ~= nil and usable.width or 0
+    local height = usable ~= nil and usable.height or 0
+    if width > 0 and height > 0 then
+      return provider(width, height)
+    end
+    return nil
+  end
+  local runtime = self.runtime
+  local topology = runtime ~= nil and runtime.screenTopology or nil
+  if type(topology) == "table" then
+    return topology
+  end
+  return nil
+end
+
+-- Whether the closed-field shortcuts show: an explicit choice always wins;
+-- AUTO shows them only on a single touch-capable display with neither an
+-- observed keyboard nor a connected physical pad. Without a committed
+-- record the legacy cluster stays visible. A draw passes its settled
+-- topology so the checks reuse it instead of re-polling the provider;
+-- pointer paths pass none and keep the live poll.
+---@param drawTopology table<string, unknown>? the draw's settled topology, when called from draw
+---@return boolean
+function FieldState:_closedHudVisible(drawTopology)
+  local settings = hudCommittedSettings(self)
+  if settings == nil then
+    return true
+  end
+  if not hudTopologyIsSingle(drawTopology or self:_hudTopology()) then
+    return false
+  end
+  local mode = settings.shortcuts
+  if mode == "on" then
+    return true
+  end
+  if mode == "off" then
+    return false
+  end
+  if not hudTopologyIsTouch(drawTopology or self:_hudTopology()) then
+    return false
+  end
+  local profile = hudObservedProfile(self)
+  if profile == nil then
+    return true
+  end
+  return profile.keyboardPresent ~= true and profile.physicalGamepadPresent ~= true
+end
+
+-- Whether a soft overlay owns the screen: the Start Menu or a child
+-- application, a companion screen, or a naming/starter modal. HUD chrome
+-- taps over these never toggle or leak; they stay owned by the HUD.
+---@return boolean
+function FieldState:_hudOverlayOpen()
+  local runtime = self.runtime
+  if runtime == nil then
+    return false
+  end
+  local overlayHosts = {
+    runtime.applicationHost,
+    runtime.pcApplicationHost,
+    runtime.martHost,
+    runtime.kurtBoxHost,
+  }
+  for _, host in ipairs(overlayHosts) do
+    if host ~= nil and type(host.isActive) == "function" and host:isActive() then
+      return true
+    end
+  end
+  local naming = runtime.monNaming
+  if naming ~= nil and type(naming.isActive) == "function" and naming:isActive() then
+    return true
+  end
+  local starter = runtime.starterChoice
+  if starter ~= nil and type(starter.isActive) == "function" and starter:isActive() then
+    return true
+  end
+  return false
+end
+
+-- Whether the closed HUD may act right now, from the actual session,
+-- transition, modal, battle, entry, and presentation owners -- never the
+-- roaming guard alone. A missing owner cannot hold the field, so headless
+-- compositions without that owner stay admissible.
+---@return boolean
+function FieldState:_closedHudAvailable()
+  if not self:_hudMenuOwnersClear() then
+    return false
+  end
+  if self:_hudOverlayOpen() then
+    return false
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return false
+  end
+  local slide = runtime.shortcutSlide
+  if slide ~= nil and slide:isHidden() then
+    return false
+  end
+  return true
+end
+
+-- Whether the hard field owners leave the menu button admissible: entry,
+-- starter, battle, session roaming, transition, destination, and overworld.
+-- Soft overlays and the shortcut slide never hide the menu affordance;
+-- a tap there while an overlay owns the screen stays owned by the HUD.
+---@return boolean
+function FieldState:_hudMenuOwnersClear()
+  if self:_entryCoverActive() then
+    return false
+  end
+  if self:_starterPresentationHolding() then
+    return false
+  end
+  local envelope = self.battleEnvelope
+  if envelope ~= nil and type(envelope.ownsInput) == "function" and envelope:ownsInput() then
+    return false
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return false
+  end
+  local session = runtime.session
+  if session ~= nil then
+    if type(session.isRoamingFree) ~= "function" or not session:isRoamingFree() then
+      return false
+    end
+  end
+  local transition = runtime.transition
+  if transition ~= nil then
+    local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
+    if transition.phase ~= FieldTransition.PHASES.idle then
+      return false
+    end
+  end
+  if type(runtime.destinationWorldPresentable) == "function" and not runtime:destinationWorldPresentable() then
+    return false
+  end
+  local overworld = runtime.overworld
+  if overworld ~= nil and type(overworld.isPresent) == "function" and not overworld:isPresent() then
+    return false
+  end
+  return true
+end
+
+-- The closed-menu button geometry: the shared plan through real
+-- presentation resources, or the scale-1 bottom-left box for headless
+-- compositions whose resources stub only the shortcut seam. Nil unless the
+-- button is admissible: single display with the hard owners clear. Draw
+-- and hit testing share this one record.
+---@param drawTopology table<string, unknown>? the draw's settled topology, when called from draw
+---@return { menu: table<string, unknown>, placement: table<string, unknown>? }?
+function FieldState:_closedHudMenuPlan(drawTopology)
+  if not hudTopologyIsSingle(drawTopology or self:_hudTopology()) then
+    return nil
+  end
+  if not self:_hudMenuOwnersClear() then
+    return nil
+  end
+  local usable = self:_hudUsableBounds()
+  if usable == nil then
+    return nil
+  end
+  local profile = hudObservedProfile(self)
+  local resources = self.presentationResources
+  if resources ~= nil and type(resources.closedHudMenuPlan) == "function" then
+    return resources:closedHudMenuPlan(usable, profile)
+  end
+  return {
+    menu = {
+      hit = {
+        x = usable.x + 6,
+        y = usable.y + usable.height - 50,
+        width = 52,
+        height = 44,
+      },
+    },
+  }
+end
+
+-- The closed-HUD target under a host point: the menu first, then the
+-- committed shortcut cluster through the shared seam. Nil while hidden,
+-- held, or missed.
+---@param x number host x
+---@param y number host y
+---@return "menu"|integer|"running_shoes"|nil
+function FieldState:_hitClosedHud(x, y)
+  local plan = self:_closedHudMenuPlan()
+  local menu = plan ~= nil and plan.menu or nil
+  if menu ~= nil and hudContains(menu.hit, x, y) then
+    return "menu"
+  end
+  if not self:_closedHudVisible() or not self:_closedHudAvailable() then
+    return nil
+  end
+  local usable = self:_hudUsableBounds()
+  if usable == nil then
+    return nil
+  end
+  local runtime = self.runtime
+  if runtime == nil or type(runtime.fieldShortcuts) ~= "function" then
+    return nil
+  end
+  local slide = runtime.shortcutSlide
+  if slide == nil or slide:isHidden() then
+    return nil
+  end
+  local resources = self.presentationResources
+  if resources == nil or type(resources.shortcutAt) ~= "function" then
+    return nil
+  end
+  local shortcuts = runtime:fieldShortcuts()
+  return resources:shortcutAt(#shortcuts.registeredItems, shortcuts.runningShoes ~= nil, slide:offset(), usable, x, y)
+end
+
+-- A press on the closed HUD never reaches the field pointer: the menu
+-- sends one semantic edge through the existing session gate, the Running
+-- Shoes button flips the auto-run lock, and a registered-item tab holds
+-- its slot until it lifts. The gesture stays consumed even when the
+-- session later blocks the edge.
 ---@param source string the pointer identity
 ---@param x number host x
 ---@param y number host y
 ---@return boolean consumed
-function FieldState:_pressShortcutTab(source, x, y)
-  local slide = self.runtime.shortcutSlide
-  if slide == nil or slide:isHidden() then
-    return false
-  end
-  local shortcuts = self.runtime:fieldShortcuts()
-  local target = self.presentationResources:shortcutAt(
-    #shortcuts.registeredItems,
-    shortcuts.runningShoes ~= nil,
-    slide:offset(),
-    self.runtime.viewport.worldViewport,
-    x,
-    y
-  )
+function FieldState:_pressClosedHud(source, x, y)
+  local target = self:_hitClosedHud(x, y)
   if target == nil then
     return false
   end
-  if target == "running_shoes" then
-    self.runtime:toggleRunningShoesLock()
-  else
-    self.runtime.input:pressRegisteredSlot(target --[[@as integer]], source)
+  local menuPresses, tabPresses, suppressed = hudCaptures(self)
+  local input = self.runtime ~= nil and self.runtime.input or nil
+  if target == "menu" then
+    -- Over an open overlay the tap stays owned by HUD chrome: no toggle
+    -- edge and no fallthrough into the application beneath it. The input's
+    -- UI lane names the same ownership for compositions that cannot see
+    -- the overlay hosts.
+    local uiHeld = input ~= nil and input.uiActive == true
+    if not self:_hudOverlayOpen() and not uiHeld then
+      if input ~= nil and type(input.pressMenu) == "function" then
+        input:pressMenu(source)
+      end
+    end
+    menuPresses[source] = self._closedHudRevision or 0
+    suppressed[source] = nil
+    return true
   end
-  self._shortcutTabPresses[source] = target
+  if target == "running_shoes" then
+    if type(self.runtime.toggleRunningShoesLock) == "function" then
+      self.runtime:toggleRunningShoesLock()
+    end
+  elseif input ~= nil and type(input.pressRegisteredSlot) == "function" then
+    input:pressRegisteredSlot(target --[[@as integer]], source)
+  end
+  assert(target == "running_shoes" or type(target) == "number", "a captured HUD tab holds its slot or shoes")
+  tabPresses[source] = target --[[@as integer|"running_shoes"]]
+  suppressed[source] = nil
+  return true
+end
+
+-- A captured HUD gesture owns its pointer until release: moves never leak
+-- into the field pointer lane. Suppressed tails of invalidated gestures
+-- stay consumed without touching the field.
+---@param source string the pointer identity
+---@return boolean consumed
+function FieldState:_moveClosedHud(source)
+  local menuPresses, tabPresses, suppressed = hudCaptures(self)
+  if menuPresses[source] ~= nil or tabPresses[source] ~= nil then
+    return true
+  end
+  return suppressed[source] == true
+end
+
+-- Lifts a captured HUD gesture: the menu releases its own semantic edge,
+-- a held registered slot releases, and the shoes toggle already happened
+-- on the press. Invalidated tails stay consumed until their release.
+---@param source string the pointer identity
+---@return boolean consumed
+function FieldState:_releaseClosedHud(source)
+  local menuPresses, _, suppressed = hudCaptures(self)
+  if menuPresses[source] ~= nil then
+    menuPresses[source] = nil
+    local input = self.runtime ~= nil and self.runtime.input or nil
+    if input ~= nil and type(input.releaseMenu) == "function" then
+      input:releaseMenu(source)
+    end
+    return true
+  end
+  if self:_releaseShortcutTab(source) then
+    return true
+  end
+  if suppressed[source] then
+    suppressed[source] = nil
+    return true
+  end
+  return false
+end
+
+-- Forgets every held HUD gesture: releases held semantic sources and
+-- suppresses their tails until the physical release, so a stale release
+-- can never activate after remeasure, ownership change, or blur. The
+-- pending session menu edge drops with the same invalidation.
+function FieldState:_cancelHudCaptures()
+  self._closedHudRevision = (self._closedHudRevision or 0) + 1
+  local menuPresses, tabPresses, suppressed = hudCaptures(self)
+  local runtime = self.runtime
+  local input = runtime ~= nil and runtime.input or nil
+  for source in pairs(menuPresses) do
+    menuPresses[source] = nil
+    suppressed[source] = true
+    if input ~= nil and type(input.releaseMenu) == "function" then
+      input:releaseMenu(source)
+    end
+  end
+  for source, target in pairs(tabPresses) do
+    tabPresses[source] = nil
+    suppressed[source] = true
+    if target ~= "running_shoes" and input ~= nil and type(input.releaseRegisteredSlot) == "function" then
+      input:releaseRegisteredSlot(target --[[@as integer]], source)
+    end
+  end
+  local session = runtime ~= nil and runtime.session or nil
+  if session ~= nil and type(session.cancelPendingMenu) == "function" then
+    session:cancelPendingMenu()
+  end
+end
+
+-- Whether a non-HUD pointer may become world input: false under any overlay, modal, script, transition, battle,
+-- entry, or visual hold, and for touch on a world surface that cannot be
+-- touched. Mouse remains usable on desktop hosts.
+---@param forTouch boolean? true when the asking pointer is a real touch
+---@return boolean
+function FieldState:_acceptsWorldPointer(forTouch)
+  if self:_entryCoverActive() then
+    return false
+  end
+  if self:_starterPresentationHolding() then
+    return false
+  end
+  local envelope = self.battleEnvelope
+  if envelope ~= nil and type(envelope.ownsInput) == "function" and envelope:ownsInput() then
+    return false
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return false
+  end
+  local overlayHosts = {
+    runtime.applicationHost,
+    runtime.pcApplicationHost,
+    runtime.martHost,
+    runtime.kurtBoxHost,
+  }
+  for _, host in ipairs(overlayHosts) do
+    if host ~= nil and type(host.isActive) == "function" and host:isActive() then
+      return false
+    end
+  end
+  local naming = runtime.monNaming
+  if naming ~= nil and type(naming.isActive) == "function" and naming:isActive() then
+    return false
+  end
+  local starter = runtime.starterChoice
+  if starter ~= nil and type(starter.isActive) == "function" and starter:isActive() then
+    return false
+  end
+  local dialogue = runtime.dialogue
+  if dialogue ~= nil and type(dialogue.isModal) == "function" and dialogue:isModal() then
+    return false
+  end
+  local signpost = runtime.signpost
+  if signpost ~= nil and type(signpost.isModal) == "function" and signpost:isModal() then
+    return false
+  end
+  local menuHost = runtime.menuHost
+  if menuHost ~= nil and type(menuHost.isModal) == "function" and menuHost:isModal() then
+    return false
+  end
+  local session = runtime.session
+  if session ~= nil then
+    if type(session.isRoamingFree) ~= "function" or not session:isRoamingFree() then
+      return false
+    end
+  end
+  local transition = runtime.transition
+  if transition ~= nil then
+    local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
+    if transition.phase ~= FieldTransition.PHASES.idle then
+      return false
+    end
+  end
+  if type(runtime.destinationWorldPresentable) == "function" and not runtime:destinationWorldPresentable() then
+    return false
+  end
+  local overworld = runtime.overworld
+  if overworld ~= nil and type(overworld.isPresent) == "function" and not overworld:isPresent() then
+    return false
+  end
+  if forTouch == true and not hudTopologyIsTouch(self:_hudTopology()) then
+    return false
+  end
   return true
 end
 
@@ -3311,13 +3845,17 @@ end
 ---@param source string the pointer identity
 ---@return boolean consumed
 function FieldState:_releaseShortcutTab(source)
-  local target = self._shortcutTabPresses[source]
+  local _, tabPresses = hudCaptures(self)
+  local target = tabPresses[source]
   if target == nil then
     return false
   end
   self._shortcutTabPresses[source] = nil
   if target ~= "running_shoes" then
-    self.runtime.input:releaseRegisteredSlot(target --[[@as integer]], source)
+    local input = self.runtime ~= nil and self.runtime.input or nil
+    if input ~= nil and type(input.releaseRegisteredSlot) == "function" then
+      input:releaseRegisteredSlot(target --[[@as integer]], source)
+    end
   end
   return true
 end
@@ -3336,7 +3874,7 @@ function FieldState:mousepressed(x, y, button, _, _)
     if self:_routeBattlePointer("pointer_down", "mouse:1", x, y) then
       return
     end
-    if self:_pressShortcutTab("mouse:1", x, y) then
+    if self:_pressClosedHud("mouse:1", x, y) then
       return
     end
     self.runtime.input:pointerDown("mouse:1", x, y)
@@ -3357,6 +3895,9 @@ function FieldState:mousemoved(x, y, _, _, istouch)
     if self:_routeBattlePointer("pointer_move", "mouse:1", x, y) then
       return
     end
+    if self:_moveClosedHud("mouse:1") then
+      return
+    end
     self.runtime.input:pointerMove("mouse:1", x, y)
   end
 end
@@ -3369,7 +3910,7 @@ function FieldState:mousereleased(x, y, button, _, _)
     if self:_routeBattlePointer("pointer_up", "mouse:1", x, y) then
       return
     end
-    if self:_releaseShortcutTab("mouse:1") then
+    if self:_releaseClosedHud("mouse:1") then
       return
     end
     self.runtime.input:pointerUp("mouse:1", x, y)
@@ -3405,7 +3946,7 @@ function FieldState:touchpressed(id, x, y)
   if self:_routeBattlePointer("pointer_down", "touch:" .. tostring(id), x, y) then
     return
   end
-  if self:_pressShortcutTab("touch:" .. tostring(id), x, y) then
+  if self:_pressClosedHud("touch:" .. tostring(id), x, y) then
     return
   end
   self.runtime.input:pointerDown("touch:" .. tostring(id), x, y)
@@ -3424,6 +3965,9 @@ function FieldState:touchmoved(id, x, y)
   if self:_routeBattlePointer("pointer_move", "touch:" .. tostring(id), x, y) then
     return
   end
+  if self:_moveClosedHud("touch:" .. tostring(id)) then
+    return
+  end
   self.runtime.input:pointerMove("touch:" .. tostring(id), x, y)
 end
 
@@ -3434,7 +3978,7 @@ function FieldState:touchreleased(id, x, y)
   if self:_routeBattlePointer("pointer_up", "touch:" .. tostring(id), x, y) then
     return
   end
-  if self:_releaseShortcutTab("touch:" .. tostring(id)) then
+  if self:_releaseClosedHud("touch:" .. tostring(id)) then
     return
   end
   self.runtime.input:pointerUp("touch:" .. tostring(id), x, y)

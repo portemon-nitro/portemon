@@ -64,6 +64,24 @@ local function inactivePlan()
   }
 end
 
+-- The closed-field HUD shares the menu's own resolvers, so its art never
+-- magnifies past two framebuffer pixels per source pixel: the preferred
+-- scale caps the physical fit at 2x. At a unit framebuffer ratio the cap
+-- is 2 and every currently covered fit resolves unchanged.
+---@param context ApplicationLayout.Context
+---@return integer? physical cap for the fixed fit, nil when the ratio is unreadable
+local function physicalCap(context)
+  local measurement = context.measurement
+  if type(measurement) ~= "table" then
+    return nil
+  end
+  local ratio = measurement.pixelRatio
+  if type(ratio) ~= "number" or ratio ~= ratio or ratio <= 0 then
+    return nil
+  end
+  return math.max(1, math.floor(2 / ratio))
+end
+
 -- Fullscreen Start Menu for the dualDisplay and nativeLike cases: one
 -- canonical interactive body pane over the owned target region. A target
 -- the pane genuinely covers stays unframed; an underfilled target refits
@@ -72,7 +90,8 @@ end
 ---@param view table<string, unknown>
 ---@return ApplicationPlan
 function StartMenuInterface.fullscreen(context, view)
-  local geometry = ApplicationLayout.coverOrFrame(context, NATIVE, { maxOverdraw = ZERO_CROP })
+  local geometry =
+    ApplicationLayout.coverOrFrame(context, NATIVE, { maxOverdraw = ZERO_CROP, preferredScale = physicalCap(context) })
   local placement = geometry.placements[NATIVE.id]
   if placement == nil then
     return inactivePlan()
@@ -96,7 +115,7 @@ end
 ---@param view table<string, unknown>
 ---@return ApplicationPlan
 function StartMenuInterface.framed(context, view)
-  local geometry = ApplicationLayout.framed(context, NATIVE, {})
+  local geometry = ApplicationLayout.framed(context, NATIVE, { preferredScale = physicalCap(context) })
   if geometry == nil then
     return context.nativeLikeInterface(context, view)
   end
