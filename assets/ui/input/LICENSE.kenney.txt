@@ -1,0 +1,10 @@
+Input Prompts Pixel (1-bit) by Kenney (https://kenney.nl/assets/input-prompts-pixel-1-bit).
+
+To the extent possible under law, Kenney has waived all copyright and
+related or neighboring rights to this work under the Creative Commons
+CC0 1.0 Universal public domain dedication
+(https://creativecommons.org/publicdomain/zero/1.0/).
+
+The packed mask atlas beside this file (tilemap_white_packed.png) is the
+third-party CC0 source the field-UI badge producer reads; no other art
+from the pack is used.

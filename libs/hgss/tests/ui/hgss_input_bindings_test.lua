@@ -145,4 +145,18 @@ function T.tests.menu_copies_stay_independent_of_the_shared_authority()
   Assert.isNil(second["m"], "later copies never see an earlier copy mutation")
 end
 
+function T.tests.gamepad_tokens_stay_outside_the_keyboard_authority()
+  Assert.isTrue(BINDINGS_REQUIRE_OK, "the shared binding authority exists for field, naming, and menu")
+  -- Normalized gamepad tokens arrive from the host input record; the shared
+  -- keyboard authority never claims them, so hint artwork always resolves
+  -- through the family-aware lookup instead of these alias sets.
+  for _, token in ipairs({ "a", "b", "x", "y", "up", "down", "left", "right" }) do
+    Assert.isFalse(HgssInputBindings.isActionKey(token), token .. " is a host token, not a keyboard alias")
+    Assert.isFalse(HgssInputBindings.isCancelKey(token), token .. " is a host token, not a keyboard alias")
+    Assert.isFalse(HgssInputBindings.isMenuKey(token), token .. " is a host token, not a keyboard alias")
+  end
+  local action = HgssInputBindings.actionKeys()
+  Assert.isNil(action["a"], "the action copy never advertises a gamepad token")
+end
+
 return T

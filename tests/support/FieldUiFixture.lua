@@ -628,7 +628,9 @@ function FieldUiFixture.manifest()
         width = 48,
         height = 32,
       },
+      [FieldUiAssetCache.ASSET.INPUT_GLYPHS] = FieldUiFixture.badgeAsset(),
     },
+    inputGlyphs = FieldUiFixture.badgeSection(),
     dialogueFrames = {
       count = FieldUiFixture.FRAME_COUNT,
       frameTiles = {
@@ -1289,6 +1291,32 @@ end
 -- naming contract without restating it.
 ---@param manifest table
 ---@return table manifest
+-- The required badge atlas fixture: the semantic face, symbol, and
+-- keyboard rects over one 128x64 atlas. Fixture manifests that predate the
+-- badge contract extend with this instead of drifting behind it.
+function FieldUiFixture.badgeAsset()
+  return { image = "assets/generated/field/ui/input-glyphs.png", width = 128, height = 64 }
+end
+
+function FieldUiFixture.badgeSection()
+  return {
+    asset = FieldUiAssetCache.ASSET.INPUT_GLYPHS,
+    glyphs = {
+      a = { x = 0, y = 0, width = 16, height = 16 },
+      b = { x = 16, y = 0, width = 16, height = 16 },
+      x = { x = 32, y = 0, width = 16, height = 16 },
+      y = { x = 48, y = 0, width = 16, height = 16 },
+      psCross = { x = 64, y = 0, width = 16, height = 16 },
+      psCircle = { x = 80, y = 0, width = 16, height = 16 },
+      psSquare = { x = 96, y = 0, width = 16, height = 16 },
+      psTriangle = { x = 112, y = 0, width = 16, height = 16 },
+      keyTab = { x = 0, y = 16, width = 48, height = 16 },
+      keyEscape = { x = 48, y = 16, width = 16, height = 16 },
+      keyReturn = { x = 64, y = 16, width = 32, height = 32 },
+    },
+  }
+end
+
 function FieldUiFixture.addNamingSemantics(manifest)
   local semantics = FieldUiFixture.namingSemanticsManifest()
   for id, entry in pairs(semantics.assets) do

@@ -3,6 +3,31 @@
 local PixelScale = require("libs.ui.src.PixelScale")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
+-- Reports admitted synthetic presses and declined pointer gestures to the
+-- host input record. The lookup stays lazy so the pad never owns the host
+-- lifetime and unit construction without the product shell keeps working.
+local function hostInputProfile()
+  local ok, hostApp = pcall(require, "app.src.App")
+  if ok and type(hostApp) == "table" then
+    return hostApp.inputProfile
+  end
+  return nil
+end
+
+local function noteVirtualUse()
+  local profile = hostInputProfile()
+  if profile ~= nil then
+    profile:observeVirtual()
+  end
+end
+
+local function notePointerUse()
+  local profile = hostInputProfile()
+  if profile ~= nil then
+    profile:observePointer()
+  end
+end
+
 local TouchGamepad = {}
 TouchGamepad.__index = TouchGamepad
 
@@ -302,6 +327,7 @@ function TouchGamepad:_press(token)
   self.counts[token] = count + 1
   if count == 0 then
     self:_dispatch("gamepadpressed", token)
+    noteVirtualUse()
   end
 end
 
@@ -435,6 +461,7 @@ function TouchGamepad:touchpressed(id, x, y)
     end
   end
   if not reserved then
+    notePointerUse()
     return false
   end
   capture = { kind = "blank" }

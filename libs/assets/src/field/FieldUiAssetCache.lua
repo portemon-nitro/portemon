@@ -1,10 +1,11 @@
 -- Readiness, paths, and strict validation for the generated HGSS field-UI
 -- class: one manifest (`ui.lua`) carrying the semantic surfaces and the
--- strict metadata sections, binary assets (G4IM atlases) under the UI asset
--- root, and a completion marker written last with the ROM SHA-1 and producer
--- dependency hash. The manifest is the single mod-facing contract for
--- dialogue frames, signposts, the Start Menu, the Trainer Card, the normal
--- naming chrome, and the two-row choice prompt; it never
+-- strict metadata sections, binary assets (G4IM atlases and the badge PNG)
+-- under the UI asset root, and a completion marker written last with the
+-- ROM SHA-1 and producer dependency hash. The manifest is the single
+-- mod-facing contract for the input-glyph badges, dialogue frames,
+-- signposts, the Start Menu, the Trainer Card, the normal naming chrome,
+-- and the two-row choice prompt; it never
 -- carries NARC/member ids. A UI class is ready only when the marker matches
 -- exactly and every indexed file exists. Paths are cache-relative; all IO
 -- goes through a CacheFs.
@@ -133,6 +134,7 @@ FieldUiAssetCache.ASSET = {
   YES_NO_PROMPT_YES_SELECTED = "hgss.yes_no_prompt.yes_selected",
   YES_NO_PROMPT_NO_NORMAL = "hgss.yes_no_prompt.no_normal",
   YES_NO_PROMPT_NO_SELECTED = "hgss.yes_no_prompt.no_selected",
+  INPUT_GLYPHS = "hgss.input_glyphs",
   OPTIONS_CHROME = "hgss.options.chrome",
   OPTIONS_HEADER_BACKGROUND = "hgss.options.header_background",
   OPTIONS_FOOTER_BACKGROUND = "hgss.options.footer_background",
@@ -387,6 +389,104 @@ end
 -- home-row variants, the stepping entry slots with normal/selected
 -- visuals, and the anchored male/female player subjects. Every sprite
 -- record draws at anchor plus the generated frame offset.
+-- The independent badge section: the semantic face, symbol, and keyboard
+-- rects over the one badge atlas. Face badges keep the native 16x16
+-- geometry; every rect stays bounded, non-empty, and disjoint. The section
+-- names its atlas through the shared asset index and carries no source
+-- archive or member identities.
+local INPUT_GLYPH_FACES = { "a", "b", "x", "y", "psCross", "psCircle", "psSquare", "psTriangle" }
+local INPUT_GLYPH_REQUIRED = {
+  "a",
+  "b",
+  "x",
+  "y",
+  "psCross",
+  "psCircle",
+  "psSquare",
+  "psTriangle",
+  "keyTab",
+  "keyEscape",
+  "keyReturn",
+}
+
+local function checkInputGlyphs(s, atlases)
+  if type(s.asset) ~= "string" or atlases[s.asset] == nil then
+    reject("inputGlyphs.asset must reference an indexed asset", { asset = s.asset })
+  end
+  if type(s.glyphs) ~= "table" then
+    reject("inputGlyphs.glyphs must be a table", {})
+  end
+  for _, key in ipairs(INPUT_GLYPH_REQUIRED) do
+    if type(s.glyphs[key]) ~= "table" then
+      reject("inputGlyphs.glyphs must carry " .. key, { glyph = key })
+    end
+  end
+  local rects = {}
+  for key, rect in pairs(s.glyphs) do
+    checkAtlasRect(rect, atlases, s.asset, "inputGlyphs glyph " .. tostring(key))
+    rects[#rects + 1] = { key = key, rect = rect }
+  end
+  for _, entry in ipairs(rects) do
+    local face = false
+    for _, faceKey in ipairs(INPUT_GLYPH_FACES) do
+      if entry.key == faceKey then
+        face = true
+        break
+      end
+    end
+    if face and (entry.rect.width ~= 16 or entry.rect.height ~= 16) then
+      reject("inputGlyphs face badge " .. entry.key .. " must keep the native 16x16 geometry", {
+        glyph = entry.key,
+        width = entry.rect.width,
+        height = entry.rect.height,
+      })
+    end
+  end
+  for i = 1, #rects do
+    for j = i + 1, #rects do
+      local a, b = rects[i].rect, rects[j].rect
+      if a.x < b.x + b.width and b.x < a.x + a.width and a.y < b.y + b.height and b.y < a.y + a.height then
+        reject("inputGlyphs glyphs " .. rects[i].key .. " and " .. rects[j].key .. " overlap", {
+          first = rects[i].key,
+          second = rects[j].key,
+        })
+      end
+    end
+  end
+  local forbidden = {
+    member = true,
+    memberId = true,
+    narc = true,
+    narcId = true,
+    alias = true,
+    fileId = true,
+    bgId = true,
+    tileStart = true,
+    plttSlot = true,
+    paletteSlot = true,
+    sourcePath = true,
+  }
+  local function scan(value)
+    if type(value) ~= "table" then
+      return nil
+    end
+    for key, nested in pairs(value) do
+      if type(key) == "string" and forbidden[key] then
+        return key
+      end
+      local leaked = scan(nested)
+      if leaked ~= nil then
+        return leaked
+      end
+    end
+    return nil
+  end
+  local leaked = scan(s)
+  if leaked ~= nil then
+    reject("the badge section leaks source detail", { field = leaked })
+  end
+end
+
 local function checkYesNoPrompt(s, atlases)
   if type(s.shapes) ~= "table" then
     reject("yesNoPrompt.shapes must be a table", {})
@@ -824,6 +924,7 @@ local function checkManifest(manifest)
     end
     atlases[key] = { width = entry.width, height = entry.height }
   end
+  checkInputGlyphs(demandSection(manifest, "inputGlyphs"), atlases)
   checkDialogueFrames(demandSection(manifest, "dialogueFrames"), atlases)
   checkSignposts(demandSection(manifest, "signposts"), atlases)
   StartMenuValidation.validate(

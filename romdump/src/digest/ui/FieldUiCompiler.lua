@@ -3,7 +3,9 @@
 -- record, icon table, contexts, chrome, and the seven interactive position
 -- records) and cursor, the twenty user dialogue frames, the corpus
 -- signpost frame and wayfinding graphics, the Trainer Card front, the
--- compact two-row choice prompt buttons, and the
+-- compact two-row choice prompt buttons, the independent input-glyph atlas
+-- (native A/B badges, fallback X/Y and PlayStation symbols, bound
+-- keyboard keys), and the
 -- normal naming screen chrome (one opaque base, the three transparent page
 -- overlays, static controls/slots, full generated subject/cursor animations
 -- with entry-29 pulse masks) — as canonical G4IM atlases and the strict
@@ -23,6 +25,7 @@ local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local G2dRasterizer = require("romdump.src.digest.ui.G2dRasterizer")
 local FieldUiAssetCache = require("libs.assets.src.field.FieldUiAssetCache")
 local OptionsAssetCompiler = require("romdump.src.digest.ui.OptionsAssetCompiler")
+local InputGlyphCompiler = require("romdump.src.digest.ui.InputGlyphCompiler")
 local manifestConfig = require("romdump.src.config.FieldUiAssets")
 
 local FieldUiCompiler = {}
@@ -2261,12 +2264,38 @@ local function compileOptions(romFs, deps, assets, manifestAssets)
   return bundle.section
 end
 
+local function compileInputGlyphs(romFs, deps, assets, manifestAssets)
+  local bundle, err = InputGlyphCompiler.compile(romFs)
+  if bundle == nil then
+    assert(err ~= nil, "a failed badge compile carries its failure")
+    error(err, 0)
+  end
+  for path, bytes in pairs(assert(bundle.files, "a badge compile publishes its files")) do
+    if assets[path] ~= nil then
+      Errors.raise(
+        FieldUiCompiler.ERROR.SOURCE_INVALID,
+        "the badge compiler publishes a duplicate output path",
+        { path = path }
+      )
+    end
+    assets[path] = bytes
+  end
+  for _, dep in ipairs(assert(bundle.dependencies, "a badge compile publishes its dependencies")) do
+    deps[#deps + 1] = dep
+  end
+  local staged = assert(bundle.asset, "a badge compile publishes its staged asset")
+  manifestAssets[FieldUiAssetCache.ASSET.INPUT_GLYPHS] =
+    { image = staged.image, width = staged.width, height = staged.height }
+  return assert(bundle.section, "a badge compile publishes its semantic section")
+end
+
 local function compileAll(romFs, sha1hex, hashLua)
   local assets = {}
   local manifestAssets = {}
   local deps = {
     { name = "assetContract", sha1 = FieldUiAssetCache.FORMAT .. ":" .. FieldUiAssetCache.SCHEMA },
   }
+  local inputGlyphs = compileInputGlyphs(romFs, deps, assets, manifestAssets)
   local startMenu = compileStartMenu(romFs, sha1hex, deps, assets, manifestAssets)
   local dialogueFrames = compileDialogueFrames(romFs, sha1hex, deps, assets, manifestAssets)
   local signposts = compileSignposts(romFs, sha1hex, deps, assets, manifestAssets)
@@ -2279,6 +2308,7 @@ local function compileAll(romFs, sha1hex, hashLua)
     schema = FieldUiAssetCache.SCHEMA,
     reference = { width = 256, height = 192 },
     assets = manifestAssets,
+    inputGlyphs = inputGlyphs,
     dialogueFrames = dialogueFrames,
     signposts = signposts,
     startMenu = startMenu,

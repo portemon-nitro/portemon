@@ -19,6 +19,7 @@ local GameSelectState = require("app.src.launcher.GameSelectState")
 local LauncherAudio = require("app.src.launcher.LauncherAudio")
 local LauncherRenderer = require("app.src.launcher.LauncherRenderer")
 local TouchGamepad = require("app.src.input.TouchGamepad")
+local InputProfile = require("app.src.input.InputProfile")
 local NativeRomPicker = require("app.src.launcher.NativeRomPicker")
 local GameSaveStore = require("libs.hgss.src.save.GameSaveStore")
 local Errors = require("libs.errors.src.Errors")
@@ -77,12 +78,19 @@ local BOOT_MAX_DURATION = 5
 ---@field startupAudioError string?|nil non-gating audio diagnostic
 ---@field _assetRuntime AppAssetRuntime?|nil one selected-epoch CPU runtime shared by every composition
 ---@field devicePreferences table<string, function>?|nil process-owned installation-wide device port, retained across saves and versions
+---@field inputProfile InputProfile process-owned physical gamepad normalization and active-input record
 ---@field _swallowedPointers table<string, boolean> pointer releases owned by startup during a transfer
 ---@field _bootSwallowedInputs table<string, boolean> held initiating boot inputs consumed before a route
 ---@field drawableWidth number?
 ---@field drawableHeight number?
 ---@field pixelRatio number?
 local App = {}
+
+-- The host input record exists alongside the module so physical ingress
+-- and the synthetic pad observe one record from the first event on; the
+-- committed device layout port arrives in App.load and only steers the
+-- effective letter mapping from then on.
+App.inputProfile = InputProfile.new({})
 
 ---@class AppOptions
 ---@field test boolean?
@@ -882,6 +890,7 @@ function App._launchGameWithProvisioner(versionId, entry)
     startupPairIndex = selectedPairIndex(),
     entry = entry,
     devicePreferences = App.devicePreferences,
+    inputProfile = App.inputProfile,
     onExit = function(result)
       if result and result.kind == "main_menu" then
         App._restoreMenuWithProvisioner(versionId)
@@ -1603,6 +1612,7 @@ function App.load(opts)
     end
   end
   App.devicePreferences = DevicePreferences.new({ storage = SaveFs.global(), setGain = setGain })
+  App.inputProfile:setDevicePreferences(App.devicePreferences)
   App._ensureLauncherResources()
   App._syncDrawableSize()
   App._displayContext = App._launcherDisplayContext()
@@ -1625,6 +1635,9 @@ function App.setState(nextState)
   local previous = App.state
   if previous ~= nextState and App._touchGamepad ~= nil then
     App._touchGamepad:setTarget(nil)
+  end
+  if previous ~= nextState then
+    App.inputProfile:clear()
   end
   App.state = nextState
   if previous and previous.dispose then
@@ -2324,6 +2337,9 @@ function App.keypressed(key, scancode, isrepeat)
   if App._touchGamepadSuspended then
     return
   end
+  if not isrepeat then
+    App.inputProfile:observeKeyboard(key, isrepeat)
+  end
   local identity = "key:" .. key
   if App._bootSwallowedInputs[identity] then
     return
@@ -2369,8 +2385,12 @@ function App.gamepadpressed(joystick, button)
   if App._interruptOpening(identity) then
     return
   end
+  local translated = App.inputProfile:normalizePressed(joystick, button)
+  if translated == nil then
+    return
+  end
   if App.state and App.state.gamepadpressed then
-    App.state:gamepadpressed(joystick, button)
+    App.state:gamepadpressed(joystick, translated)
     if App._touchGamepad ~= nil then
       App._touchGamepad:sync()
     end
@@ -2383,8 +2403,12 @@ function App.gamepadreleased(joystick, button)
     releaseBootInput(identity)
     return
   end
+  local translated = App.inputProfile:normalizeReleased(joystick, button)
+  if translated == nil then
+    return
+  end
   if App.state and App.state.gamepadreleased then
-    App.state:gamepadreleased(joystick, button)
+    App.state:gamepadreleased(joystick, translated)
     if App._touchGamepad ~= nil then
       App._touchGamepad:sync()
     end
@@ -2392,12 +2416,21 @@ function App.gamepadreleased(joystick, button)
 end
 
 function App.gamepadaxis(joystick, axis, value)
+  App.inputProfile:observeAxis(joystick, axis, value)
   if App.state and App.state.gamepadaxis then
     App.state:gamepadaxis(joystick, axis, value)
     if App._touchGamepad ~= nil then
       App._touchGamepad:sync()
     end
   end
+end
+
+function App.joystickadded(joystick)
+  App.inputProfile:onAdded(joystick)
+end
+
+function App.joystickremoved(joystick)
+  App.inputProfile:onRemoved(joystick)
 end
 
 function App.mousepressed(x, y, button, istouch, presses)
@@ -2408,6 +2441,7 @@ function App.mousepressed(x, y, button, istouch, presses)
   if App._touchGamepadSuspended then
     return
   end
+  App.inputProfile:observePointer()
   local pointerId = "mouse:" .. tostring(button)
   if App._bootSwallowedInputs[pointerId] then
     return
@@ -2500,6 +2534,7 @@ function App.touchpressed(id, x, y, dx, dy, pressure)
   if App._touchGamepad ~= nil and App._touchGamepad:touchpressed(id, x, y) then
     return
   end
+  App.inputProfile:observePointer()
   if pointerInSafe(x, y) and App._interruptOpening(pointerId) then
     return
   end
@@ -2585,6 +2620,7 @@ function App.focus(focused)
     if App._touchGamepad ~= nil then
       App._touchGamepad:cancel()
     end
+    App.inputProfile:clear()
     App._swallowedPointers = {}
     App._bootSwallowedInputs = {}
     App._realTouches = {}

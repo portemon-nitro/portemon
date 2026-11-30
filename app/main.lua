@@ -97,6 +97,18 @@ function love.gamepadaxis(joystick, axis, value)
   end
 end
 
+function love.joystickadded(joystick)
+  if App then
+    App.joystickadded(joystick)
+  end
+end
+
+function love.joystickremoved(joystick)
+  if App then
+    App.joystickremoved(joystick)
+  end
+end
+
 function love.mousepressed(x, y, button, istouch, presses)
   if App then
     App.mousepressed(x, y, button, istouch, presses)

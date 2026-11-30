@@ -55,6 +55,7 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field saveStore table<string, unknown>? global GameSaveStore
 ---@field audioOutput table<string, unknown>? audio-output host namespace for deterministic runtime audio
 ---@field devicePreferences table<string, function>? borrowed installation-wide device port for the Options factory
+---@field inputProfile table<string, function>? borrowed host input record for the field presentation
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
 ---@field derivedAssets table<string, function>? semantic derived-asset host
 ---@field martStockResolver (fun(descriptor: table<string, unknown>, context: table<string, unknown>, catalog: table<string, unknown>): table<string, unknown>)? game-root provider for live script mart stock
@@ -147,6 +148,7 @@ function FieldState.new(game, options)
     saveStore = options.saveStore,
     audioOutput = options.audioOutput,
     devicePreferences = options.devicePreferences,
+    inputProfile = options.inputProfile,
     derivedAssets = options.derivedAssets,
     martStockResolver = options.martStockResolver,
     displayContext = displayContext,
@@ -3180,10 +3182,11 @@ function FieldState:focus(focused)
   end
 end
 
--- Gamepad Action is the south face button ("a"), Cancel the east face
--- button ("b"), and Menu the west face button ("x"), mapped alongside the
--- keyboard bindings. The physical source identity includes the joystick id
--- so two pads cannot alias one button.
+-- Gamepad Action is the normalized "a" token, Cancel "b", and Menu "x",
+-- mapped alongside the keyboard bindings. The host input record already
+-- translated printed face letters to these semantic tokens, so the field
+-- never interprets raw positions here. The physical source identity
+-- includes the joystick id so two pads cannot alias one button.
 ---@param joystick love.Joystick
 ---@param button string
 function FieldState:gamepadpressed(joystick, button)

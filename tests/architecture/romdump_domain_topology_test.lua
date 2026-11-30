@@ -148,6 +148,7 @@ local DOMAINS = {
     "OptionsAssetCompiler",
     "G2dDecoder",
     "G2dRasterizer",
+    "InputGlyphCompiler",
     "PartyAssetCompiler",
     "PartyCacheWriter",
     "PcAssetCompiler",

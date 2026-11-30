@@ -547,6 +547,7 @@ end
 ---@field dayNight (fun(): string)? deterministic day/night source for the field-music policy
 ---@field audioOutput table<string, unknown>? { audio: table<string, unknown>, sound: table<string, unknown> } audio-output host namespaces for the LÖVE sink (defaults to love.audio + love.sound)
 ---@field devicePreferences table<string, function>? borrowed installation-wide device port (never serialized)
+---@field inputProfile table<string, function>? borrowed host input record (never serialized)
 ---@field derivedAssets table<string, function>? semantic derived-asset host
 ---@field cacheFs table<string, unknown> selected epoch's installed generated view
 ---@field assetRuntime { cacheFs: table<string, unknown>, decoded: table<string, unknown>, preparationQueue: table<string, unknown> } borrowed selected CPU runtime
@@ -2717,6 +2718,7 @@ function FieldRuntime.new(game, options)
     dayNight = options.dayNight,
     audioOutput = options.audioOutput,
     devicePreferences = options.devicePreferences,
+    inputProfile = options.inputProfile,
     derivedAssets = options.derivedAssets,
     cacheFs = options.cacheFs,
     saveStore = options.saveStore,

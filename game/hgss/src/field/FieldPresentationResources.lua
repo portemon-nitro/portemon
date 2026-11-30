@@ -49,6 +49,7 @@ local PartyScreenRenderer = require("libs.hgss.src.ui.PartyScreenRenderer")
 local PartyCache = require("libs.assets.src.PartyCache")
 local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
 local ItemIconAssetProvider = require("libs.hgss.src.presentation.ItemIconAssetProvider")
+local InputGlyphs = require("libs.hgss.src.ui.InputGlyphs")
 local FollowingMonTransitionRenderer = require("libs.hgss.src.presentation.FollowingMonTransitionRenderer")
 local PokemonCenterHealRenderer = require("libs.hgss.src.presentation.PokemonCenterHealRenderer")
 local NamingScreenRenderer = require("libs.hgss.src.ui.NamingScreenRenderer")
@@ -91,6 +92,7 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field messageProvider table<string, unknown>? the borrowed field message provider
 ---@field audio table<string, unknown>? the borrowed field audio owner
 ---@field uiManifest table<string, unknown>
+---@field inputProfile table<string, function>? borrowed host input record for the badge resolver
 ---@field playerData table<string, unknown> the validated profile/options authority
 ---@field windowStyles FieldWindowStyles
 ---@field fieldEntryManifest FieldEntryAssetCache.Manifest? the compiled map-name banner skins, palettes, and eligibility
@@ -112,6 +114,9 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@class FieldPresentationResources
 ---@field cacheFs CacheFs generated asset filesystem
 ---@field uiManifest table<string, unknown> validated field UI manifest
+---@field inputProfile table<string, function>? borrowed host input record for the badge resolver
+---@field _inputGlyphs InputGlyphs? lazily leased badge resolver, released on dispose
+---@field _inputGlyphImage love.Image? lazily leased badge atlas, released on dispose
 ---@field renderer FieldRenderer?
 ---@field windowRenderer FieldWindowRenderer? the one shared frame-strip atlas owner lent to dialogue rendering
 ---@field applicationFrameIndex integer? the snapshotted player-owned frame choice for application borders
@@ -562,7 +567,11 @@ end
 ---@param runtime FieldPresentationResourcesRuntime
 ---@return FieldPresentationResources
 function FieldPresentationResources.new(runtime)
-  local self = setmetatable({ cacheFs = runtime.cacheFs, uiManifest = runtime.uiManifest }, FieldPresentationResources)
+  local self = setmetatable({
+    cacheFs = runtime.cacheFs,
+    uiManifest = runtime.uiManifest,
+    inputProfile = runtime.inputProfile,
+  }, FieldPresentationResources)
   local ok, err = pcall(function()
     self.renderer = FieldRenderer.new({
       clearColor = { 0, 0, 0, 1 },
@@ -1880,6 +1889,31 @@ end
 -- construction preserves the current selection and at most one preview image
 -- is retained for the field lifetime. A missing generated G4IM raster is a terminal
 -- cache-integrity error named by its path; it never degrades to a substitute.
+-- Borrows the one independent badge atlas for the field lifetime and its
+-- semantic resolver. The lease materializes on first demand so headless
+-- composition without badge art keeps working; a missing required section
+-- or unreadable atlas fails at admission, never as a substitute hint. One
+-- shared GPU image for the lifetime, released exactly once on dispose, with
+-- nearest filtering at integer physical scale and no per-frame allocation.
+---@return InputGlyphs
+function FieldPresentationResources:inputGlyphs()
+  if self._inputGlyphs ~= nil then
+    return self._inputGlyphs
+  end
+  local manifest = assert(self.uiManifest, "field presentation owns no field UI manifest")
+  local section = assert(manifest.inputGlyphs, "field UI manifest carries no badge section")
+  local assets = assert(manifest.assets, "field UI manifest carries no asset index")
+  local record = assert(assets[section.asset], "the badge section resolves through the asset index")
+  local path = assert(record.image, "badge asset " .. tostring(section.asset) .. " names no image")
+  local bytes = assert(self.cacheFs:read(path), "missing generated badge image " .. path)
+  local graphics = assert(love and love.graphics, "the badge atlas needs its graphics namespace")
+  local leased = ImageDerivative.imageFromBytes(bytes, path, graphics)
+  leased:setFilter("nearest", "nearest")
+  self._inputGlyphImage = leased
+  self._inputGlyphs = InputGlyphs.new(section, leased)
+  return self._inputGlyphs
+end
+
 ---@param imageKey string
 ---@return love.Image
 function FieldPresentationResources:_previewImageFor(imageKey)
@@ -1978,6 +2012,11 @@ function FieldPresentationResources:drawMonPicture(status, referenceFrame, field
 end
 
 function FieldPresentationResources:dispose()
+  if self._inputGlyphImage ~= nil then
+    self._inputGlyphImage:release()
+    self._inputGlyphImage = nil
+  end
+  self._inputGlyphs = nil
   self.presenters = nil
   if self._shortcutLayout ~= nil then
     self._shortcutLayout:dispose()
