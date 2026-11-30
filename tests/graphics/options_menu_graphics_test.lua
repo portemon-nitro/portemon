@@ -427,29 +427,35 @@ local function headlessSourceView(overrides, navigateToQuit)
     end
   end
   local port = {
-    read = function()
-      return 80
+    current = function()
+      return {
+        schema = "portemon-device-preferences-v1",
+        volumePercent = 80,
+        touchMode = "tap",
+        shortcuts = "auto",
+        vibration = false,
+        gamepadLayout = "auto",
+      }
     end,
-    preview = function(_) end,
+    previewVolume = function(_) end,
     commit = function(_) end,
     restore = function() end,
   }
   local state = ScreenState.new({
     playerOptions = playerOptions,
-    volume = 80,
     preparePlayerOptions = function()
       return {
         apply = function() end,
         rollback = function() end,
       }
     end,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(_) end,
     effect = function(_) end,
     semantic = FieldUiFixture.optionsSourceSemantic(),
   })
   if navigateToQuit then
-    for _ = 1, 7 do
+    for _ = 1, 11 do
       state:updateFixed({ { type = "navigate", direction = "down" } })
     end
     state:updateFixed({ { type = "navigate", direction = "right" } })
@@ -809,11 +815,18 @@ function T.tests.failed_open_returns_the_pooled_renderer_for_a_fresh_open(scope)
       },
     },
     playerDataContext = { frameIndexes = frameIndexes },
-    audioPreferences = {
-      read = function()
-        return 80
+    devicePreferences = {
+      current = function()
+        return {
+          schema = "portemon-device-preferences-v1",
+          volumePercent = 80,
+          touchMode = "tap",
+          shortcuts = "auto",
+          vibration = false,
+          gamepadLayout = "auto",
+        }
       end,
-      preview = function(_) end,
+      previewVolume = function(_) end,
       commit = function(_) end,
       restore = function() end,
     },
@@ -984,15 +997,21 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     "BATTLE STYLE",
     "SOUND",
     "FRAME",
-    "VOLUME",
     "BATTLE SPEED",
+  }
+  local clippedLabels = {
+    "TOUCH",
+    "SHORTCUTS",
+    "VIBRATION",
+    "GAMEPAD",
+    "VOLUME",
   }
   for _, case in ipairs({ "dualDisplay", "nativeLike", "wide", "tall" }) do
     local context = contextFor(case, measurements)
     local top = headlessSourceView()
     local topPlan = resolvers[case](context, top)
     local content = assert(topPlan.content, case .. " publishes its list")
-    Assert.equal(#content.rows, 7, case .. " lays out all seven settings")
+    Assert.equal(#content.rows, 11, case .. " lays out all eleven settings")
     Assert.equal(content.footer.y, 168, case .. " pins its footer")
     text.draws = {}
     window.draws = 0
@@ -1003,12 +1022,11 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     Assert.equal(title.y, 5, case .. " keeps the title header row")
     for _, label in ipairs(expectedLabels) do
       local drawn = findPlacedLine(text.draws, label)
-      if label == "FRAME" then
-        Assert.isNil(drawn, case .. " clips the frame row at the top")
-      else
-        Assert.notNil(drawn, case .. " paints " .. label)
-        Assert.isTrue(drawn.x >= 12 and drawn.x <= 112, case .. " keeps " .. label .. " in its band")
-      end
+      Assert.notNil(drawn, case .. " paints " .. label)
+      Assert.isTrue(drawn.x >= 12 and drawn.x <= 112, case .. " keeps " .. label .. " in its band")
+    end
+    for _, label in ipairs(clippedLabels) do
+      Assert.isNil(findPlacedLine(text.draws, label), case .. " clips " .. label .. " below the top")
     end
     local confirm = findPlacedLine(text.draws, "CONFIRM")
     local quit = findPlacedLine(text.draws, "QUIT")
@@ -1019,15 +1037,15 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     for _, draw in ipairs(text.draws) do
       Assert.isNil(draw.line:find("{", 1, true), case .. " paints no diagnostic marker")
     end
-    Assert.equal(window.draws, 0, case .. " hides the sample at the top")
-    local bottom = headlessSourceView()
-    bottom.focusId = "textFrame"
-    bottom.scrollOffset = 72
-    bottom.error = "SAVE_WRITE_FAILED: disk is full"
-    local bottomPlan = resolvers[case](contextFor(case, measurements), bottom)
+    Assert.equal(window.draws, 1, case .. " paints the sample with its partially revealed row")
+    local middle = headlessSourceView()
+    middle.focusId = "textFrame"
+    middle.scrollOffset = 48
+    middle.error = "SAVE_WRITE_FAILED: disk is full"
+    local middlePlan = resolvers[case](contextFor(case, measurements), middle)
     text.draws = {}
     window.draws = 0
-    drawPlan(scope, renderer, bottom, bottomPlan, measurements[case].width, measurements[case].height)
+    drawPlan(scope, renderer, middle, middlePlan, measurements[case].width, measurements[case].height)
     local frameLabel = findPlacedLine(text.draws, "FRAME")
     Assert.notNil(frameLabel, case .. " paints its frame row when revealed")
     local value = findPlacedLine(text.draws, "TYPE 1")
@@ -1036,12 +1054,25 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     Assert.equal(window.draws, 1, case .. " paints the revealed sample exactly once")
     Assert.deepEqual(
       { x = window.lastBox.x, y = window.lastBox.y, width = window.lastBox.width, height = window.lastBox.height },
-      { x = 16, y = 176, width = 216, height = 32 },
+      { x = 16, y = 152, width = 216, height = 32 },
       case .. " nests the revealed sample in its row"
     )
     local failed = findPlacedLine(text.draws, "APPLY FAILED")
     Assert.notNil(failed, case .. " keeps its failure note on the corrected screen")
     Assert.isTrue(failed.x >= 116 and failed.x + #failed.line * 8 <= 248, case .. " bounds its failure note")
+    local bottom = headlessSourceView()
+    bottom.focusId = "volume"
+    bottom.scrollOffset = 168
+    local bottomPlan = resolvers[case](contextFor(case, measurements), bottom)
+    text.draws = {}
+    window.draws = 0
+    drawPlan(scope, renderer, bottom, bottomPlan, measurements[case].width, measurements[case].height)
+    local volumeLabel = findPlacedLine(text.draws, "VOLUME")
+    Assert.notNil(volumeLabel, case .. " paints its volume row when revealed")
+    local percent = findPlacedLine(text.draws, "80%")
+    Assert.notNil(percent, case .. " paints its volume value when revealed")
+    local deviceLabel = findPlacedLine(text.draws, "TOUCH")
+    Assert.notNil(deviceLabel, case .. " paints its device rows when revealed")
   end
   renderer:dispose()
 end
@@ -1244,12 +1275,12 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
       "the narrow second row keeps its own plate above the spill at offset " .. offset
     )
     Assert.deepEqual(
-      at(data, placement, 120, 146 - shift),
+      at(data, placement, 120, 117 - shift),
       { evenR, evenG, evenB, 255 },
       "the slider band top keeps its plate below the wide spill at offset " .. offset
     )
     Assert.deepEqual(
-      at(data, placement, 200, 146 - shift),
+      at(data, placement, 200, 117 - shift),
       { evenR, evenG, evenB, 255 },
       "the slider band keeps its plate clear of the neighbor faces at offset " .. offset
     )
@@ -1260,6 +1291,7 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
   -- remain anywhere near the stop.
   for _, stop in ipairs({ { index = 1 }, { index = 51 }, { index = 101 } }) do
     local view = headlessSourceView()
+    view.scrollOffset = 168
     for _, row in ipairs(view.rows) do
       if row.id == "volume" then
         row.valueIndex = stop.index
@@ -1296,17 +1328,17 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
     )
     Assert.deepEqual(
       at(data, placement, stopX, railY + 2),
-      { evenR, evenG, evenB, 255 },
+      { oddR, oddG, oddB, 255 },
       "the plate stays clear below the rail once the tip stops in the bar at volume stop " .. stop.index
     )
     Assert.deepEqual(
       at(data, placement, stopX - 12, railY - 5),
-      { evenR, evenG, evenB, 255 },
+      { oddR, oddG, oddB, 255 },
       "the plate stays clear beside the half-size thumb at volume stop " .. stop.index
     )
     Assert.deepEqual(
       at(data, placement, stopX - 20, railY - 8),
-      { evenR, evenG, evenB, 255 },
+      { oddR, oddG, oddB, 255 },
       "the plate stays clear beside the thumb at volume stop " .. stop.index
     )
     local white, whiteAt = false, ""
@@ -1333,7 +1365,7 @@ function T.tests.options_composition_gate_uses_real_window_and_source_art(scope)
   for _, case in ipairs({ "nativeLike", "wide" }) do
     local view = headlessSourceView()
     view.focusId = "confirm"
-    view.scrollOffset = 72
+    view.scrollOffset = 48
     local plan = planFor(view, case)
     local placement = assert(plan.panes[1].placement, case .. " places its pane")
     local canvas = drawPlan(scope, renderer, view, plan, measurements[case].width, measurements[case].height)

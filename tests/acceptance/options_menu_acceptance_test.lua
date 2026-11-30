@@ -1,5 +1,5 @@
 -- The one real Options journey through the production field composition:
--- the Start Menu unlock, the seven-setting child, an abandoned draft that
+-- the Start Menu unlock, the eleven-setting child, an abandoned draft that
 -- changes nothing durable, a confirmed draft across both persistence
 -- scopes, ordinary Save/reload durability, and the battle-launch consumer
 -- wiring through one real deterministic trainer battle under Scene Off,
@@ -187,11 +187,11 @@ local function pressKey(game, state, key)
   state:keyreleased(key)
 end
 
--- In-memory volume backing behind the production AudioPreferences shape so
--- the suite exercises the real commit/restore path without touching the
--- global preference file. The backing is shared per boot journey so a
--- runtime replacement re-reads the committed record, proving the commit
--- durably published instead of living in the old port object.
+-- In-memory installation settings behind the production DevicePreferences
+-- shape so the suite exercises the real commit/restore path without
+-- touching the global preference file. The backing is shared per boot
+-- journey so a runtime replacement re-reads the committed record, proving
+-- the commit durably published instead of living in the old port object.
 local volumeFiles = {}
 
 local function isolatedVolumeStorage()
@@ -212,16 +212,16 @@ local function isolatedVolumeStorage()
   return storage
 end
 
-local function installVolumePort(game)
-  local AudioPreferences = require("app.src.AudioPreferences")
+local function installDevicePort(game)
+  local DevicePreferences = require("app.src.DevicePreferences")
   local gains = {}
-  local port = AudioPreferences.new({
+  local port = DevicePreferences.new({
     storage = isolatedVolumeStorage(),
     setGain = function(gain)
       gains[#gains + 1] = gain
     end,
   })
-  game.runtime.audioPreferences = port
+  game.runtime.devicePreferences = port
   return port, gains
 end
 
@@ -243,12 +243,12 @@ local function loadStoredRuntime(game)
   game.runtimeDisposed = false
   game.disposeErr = nil
   game.saveStatus = runtime.saveStatus
-  return installVolumePort(game)
+  return installDevicePort(game)
 end
 function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives_save_reload()
   withGame(function(game)
     local state = hostCallbacks(game)
-    local port = installVolumePort(game)
+    local port = installDevicePort(game)
     local view = openOptions(game, state)
     Assert.deepEqual(rowIds(view), {
       "textSpeed",
@@ -256,9 +256,13 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
       "battleStyle",
       "battleSpeed",
       "soundMode",
-      "volume",
       "textFrame",
-    }, "the menu carries exactly the seven settings in order, frame last")
+      "touchMode",
+      "shortcuts",
+      "vibration",
+      "gamepadLayout",
+      "volume",
+    }, "the menu carries exactly the eleven settings in order, volume last")
     Assert.isTrue(view.footer ~= nil and view.footer.confirm ~= nil, "the footer carries confirm")
     Assert.isTrue(view.footer.quit ~= nil, "the footer carries quit")
     Assert.equal(view.focusId, "textSpeed", "the menu opens focused on the first row")
@@ -272,12 +276,12 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
     state:wheelmoved(0, -1)
     game:step()
     Assert.equal(optionsView(game).scrollOffset, 72, "genuine wheel travel settles the list fully revealed")
-    for _ = 1, 6 do
+    for _ = 1, 5 do
       pressKey(game, state, "s")
     end
     local framed = optionsView(game)
-    Assert.equal(framed.focusId, "textFrame", "six downs reach the closing frame")
-    Assert.equal(framed.scrollOffset, 72, "the frame rests fully revealed")
+    Assert.equal(framed.focusId, "textFrame", "five downs reach the frame row")
+    Assert.equal(framed.scrollOffset, 48, "the frame rests fully revealed")
     Assert.equal(
       framed.preview.textFrame,
       game.runtime.playerData.options.textFrame,
@@ -285,16 +289,16 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
     )
     local wheeledPlan = assert(framed.presentation, "the presented options expose their plan")
     local wheeledContent = assert(wheeledPlan.content, "the plan carries its list")
-    Assert.equal(#wheeledContent.rows, 7, "the revealed list keeps all seven rows")
-    Assert.isTrue(wheeledContent.rows[7].previewRect ~= nil, "the revealed frame carries its sample window")
-    for _ = 1, 6 do
+    Assert.equal(#wheeledContent.rows, 11, "the revealed list keeps all eleven rows")
+    Assert.isTrue(wheeledContent.rows[6].previewRect ~= nil, "the revealed frame carries its sample window")
+    for _ = 1, 5 do
       pressKey(game, state, "w")
     end
     Assert.equal(optionsView(game).focusId, "textSpeed", "six ups return to the first row")
     Assert.equal(optionsView(game).scrollOffset, 0, "returning to the top restores the offset")
     -- An abandoned draft changes nothing durable: edit, Quit, reopen.
     local committedSpeed = game.runtime.playerData.options.textSpeed
-    local committedVolume = port:read()
+    local committedVolume = port.current().volumePercent
     pressKey(game, state, "a")
     optionsView(game)
     cancel(game)
@@ -306,7 +310,11 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
       committedSpeed,
       "quit leaves the live player record untouched"
     )
-    Assert.equal(port:read(), committedVolume, "quit leaves the committed volume untouched")
+    Assert.equal(
+      port.current().volumePercent,
+      committedVolume,
+      "quit leaves the committed volume untouched"
+    )
     closeStartMenu(game)
     -- The committed draft keeps Shift, turns Scene Off, doubles the
     -- presentation speed, and raises text speed and volume.
@@ -319,9 +327,12 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
     pressKey(game, state, "d")
     pressKey(game, state, "s")
     pressKey(game, state, "s")
-    pressKey(game, state, "d")
-    pressKey(game, state, "d")
     pressKey(game, state, "s")
+    pressKey(game, state, "s")
+    pressKey(game, state, "s")
+    pressKey(game, state, "s")
+    pressKey(game, state, "s")
+    pressKey(game, state, "d")
     pressKey(game, state, "d")
     pressKey(game, state, "s")
     Assert.equal(optionsView(game).focusId, "confirm", "the edited rows reach the footer confirm")
@@ -337,7 +348,11 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
     Assert.equal(game.runtime.playerData.options.battleScene, false, "the confirmed record carries Scene Off")
     Assert.equal(game.runtime.playerData.options.battleStyle, "shift", "the confirmed record keeps Shift")
     Assert.equal(game.runtime.playerData.options.battleSpeed, 2, "the confirmed record carries double speed")
-    Assert.equal(port:read(), 82, "the confirmed volume publishes through the app-wide port")
+    Assert.equal(
+      port.current().volumePercent,
+      82,
+      "the confirmed volume publishes through the installation-wide port"
+    )
     game:setWorldState({ flag = FLAG_GOT_SAVE })
     closeStartMenu(game)
     openStartMenu(game)
@@ -361,7 +376,11 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
       "the ordinary save retains Scene Off across reload"
     )
     Assert.equal(game.runtime.playerData.options.battleSpeed, 2, "the ordinary save retains double speed across reload")
-    Assert.equal(reloadedPort:read(), 82, "the app-wide volume carries across the save boundary")
+    Assert.equal(
+      reloadedPort.current().volumePercent,
+      82,
+      "the installation-wide volume carries across the save boundary"
+    )
     -- The live values wire into real battles: double speed steps two
     -- quanta per tick, and the trainer fight offers the Shift exchange
     -- while Scene Off omits the optional move program.

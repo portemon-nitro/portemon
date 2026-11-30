@@ -7,7 +7,7 @@ local RomArchive = require("romdump.src.source.RomArchive")
 local RomIconRecovery = require("romdump.src.source.RomIconRecovery")
 local DerivedCacheState = require("romdump.src.DerivedCacheState")
 local CacheService = require("app.src.CacheService")
-local AudioPreferences = require("app.src.AudioPreferences")
+local DevicePreferences = require("app.src.DevicePreferences")
 local HgssGame = require("game.hgss.src.HgssGame")
 local MainMenuComposition = require("app.src.mainmenu.MainMenuComposition")
 local SaveEditorState = require("app.src.saveeditor.SaveEditorState")
@@ -76,7 +76,7 @@ local BOOT_MAX_DURATION = 5
 ---@field startupAudioSession StartupAudioSession?|nil optional selected-version title/menu audio owner
 ---@field startupAudioError string?|nil non-gating audio diagnostic
 ---@field _assetRuntime AppAssetRuntime?|nil one selected-epoch CPU runtime shared by every composition
----@field audioPreferences table<string, function>?|nil process-owned app-wide volume port, retained across saves and versions
+---@field devicePreferences table<string, function>?|nil process-owned installation-wide device port, retained across saves and versions
 ---@field _swallowedPointers table<string, boolean> pointer releases owned by startup during a transfer
 ---@field _bootSwallowedInputs table<string, boolean> held initiating boot inputs consumed before a route
 ---@field drawableWidth number?
@@ -881,7 +881,7 @@ function App._launchGameWithProvisioner(versionId, entry)
     assetRuntime = runtime,
     startupPairIndex = selectedPairIndex(),
     entry = entry,
-    audioPreferences = App.audioPreferences,
+    devicePreferences = App.devicePreferences,
     onExit = function(result)
       if result and result.kind == "main_menu" then
         App._restoreMenuWithProvisioner(versionId)
@@ -1602,7 +1602,7 @@ function App.load(opts)
       host.setVolume(gain)
     end
   end
-  App.audioPreferences = AudioPreferences.new({ storage = SaveFs.global(), setGain = setGain })
+  App.devicePreferences = DevicePreferences.new({ storage = SaveFs.global(), setGain = setGain })
   App._ensureLauncherResources()
   App._syncDrawableSize()
   App._displayContext = App._launcherDisplayContext()

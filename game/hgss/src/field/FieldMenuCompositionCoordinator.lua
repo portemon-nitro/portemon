@@ -162,11 +162,12 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
   end
   local function optionsFactory()
     -- The options factory stages one detached draft over the live record:
-    -- validation runs at Confirm through this coordinator, the app-wide
-    -- volume travels through the borrowed port, channel previews reach the
-    -- live sink, and the menu-local sample prints through its own dialogue
-    -- printer. A real volume port is required here; headless runtimes that
-    -- omit it cannot open the menu. The per-open presentation port resolves
+    -- validation runs at Confirm through this coordinator, the
+    -- installation-wide settings travel through the borrowed device port,
+    -- channel previews reach the live sink, and the menu-local sample
+    -- prints through its own dialogue printer. A real device port is
+    -- required here; headless runtimes that omit it cannot open the menu.
+    -- The per-open presentation port resolves
     -- only in presented mode; headless composition stays non-rendering but
     -- fully semantic.
     local coordinator = self
@@ -182,8 +183,8 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
     local canonicalOptions, invalid = PlayerData.validateOptions(liveOptions, validationContext)
     assert(canonicalOptions ~= nil, "the options application requires valid live player options: " .. tostring(invalid))
     assert(type(canonicalOptions) == "table")
-    local audioPreferences =
-      assert(runtime.audioPreferences, "the options application requires the app-wide volume port")
+    local devicePreferences =
+      assert(runtime.devicePreferences, "the options application requires the installation-wide device port")
     local uiManifest = assert(runtime.uiManifest, "the options application requires the field-UI manifest")
     local function measureDisplay()
       return runtime.presentationDisplay
@@ -253,9 +254,8 @@ function FieldMenuCompositionCoordinator:applicationDescriptors()
       end
       screen = OptionsScreenState.new({
         playerOptions = canonicalOptions,
-        volume = audioPreferences.read(),
+        devicePreferences = devicePreferences,
         preparePlayerOptions = prepare,
-        audioPreferences = audioPreferences,
         applyChannelMode = channelPreview,
         effect = playSequence,
         semantic = assert(uiManifest.options, "the options application requires the generated options section"),

@@ -1,4 +1,4 @@
--- The one private Options catalogue for the seven setting rows: their fixed
+-- The one private Options catalogue for the eleven setting rows: their fixed
 -- order, kinds, ordered semantic stops, and per-stop display labels. This
 -- module is pure data and pure resolvers: it stores no draft, focus, scroll,
 -- resources, or selection state, and it is imported only by the Options
@@ -15,8 +15,12 @@ OptionsRows.ROW_IDS = {
   "battleStyle",
   "battleSpeed",
   "soundMode",
-  "volume",
   "textFrame",
+  "touchMode",
+  "shortcuts",
+  "vibration",
+  "gamepadLayout",
+  "volume",
 }
 
 local KINDS = {
@@ -25,6 +29,10 @@ local KINDS = {
   battleStyle = "choice",
   soundMode = "choice",
   textFrame = "cycle",
+  touchMode = "choice",
+  shortcuts = "choice",
+  vibration = "choice",
+  gamepadLayout = "choice",
   volume = "slider",
   battleSpeed = "slider",
 }
@@ -34,20 +42,30 @@ local DISCRETE_VALUES = {
   battleScene = { true, false },
   battleStyle = { "shift", "set" },
   soundMode = { "stereo", "mono" },
+  touchMode = { "tap", "pad" },
+  shortcuts = { "auto", "on", "off" },
+  vibration = { false, true },
+  gamepadLayout = { "auto", "nds", "xbox" },
 }
 
 local SPEED_STOPS = { 1, 2, 4 }
 local FRAME_COUNT = 20
 local VOLUME_COUNT = 101
 
--- Native control art per discrete row. Text Speed and Battle Scene wear the
--- narrow pill, Battle Style and Sound wear the wide pill; the two-stop
--- Battle Scene is the narrow exception, never inferred from the stop count.
+-- Native control art per discrete row. Text Speed, Battle Scene, and the
+-- three-stop Shortcuts/Gamepad rows wear the narrow pill; Battle Style,
+-- Sound, and the two-stop Touch/Vibration rows wear the wide pill. The
+-- two-stop Battle Scene is the narrow exception, never inferred from the
+-- stop count.
 local CHROME = {
   textSpeed = "small",
   battleScene = "small",
   battleStyle = "wide",
   soundMode = "wide",
+  touchMode = "wide",
+  shortcuts = "small",
+  vibration = "wide",
+  gamepadLayout = "small",
 }
 
 ---@param rowId string
@@ -68,16 +86,14 @@ end
 ---@return integer the published value stop count
 function OptionsRows.valueCount(rowId)
   checkRow(rowId)
-  if rowId == "textSpeed" then
-    return #DISCRETE_VALUES.textSpeed
-  elseif rowId == "textFrame" then
+  if rowId == "textFrame" then
     return FRAME_COUNT
   elseif rowId == "volume" then
     return VOLUME_COUNT
   elseif rowId == "battleSpeed" then
     return #SPEED_STOPS
   end
-  return 2
+  return #assert(DISCRETE_VALUES[rowId], "discrete rows carry their values")
 end
 
 ---@param rowId string
@@ -188,6 +204,20 @@ function OptionsRows.choiceLabels(rowId, labels)
     group = labels ~= nil and labels.battleStyleValues or nil
     keys = { { "shift" }, { "set" } }
     fallbacks = { "SHIFT", "SET" }
+  elseif rowId == "touchMode" then
+    -- Installation-wide rows carry plain authored labels: no generated
+    -- source records exist for them by design.
+    keys = { {}, {} }
+    fallbacks = { "TAP", "PAD" }
+  elseif rowId == "shortcuts" then
+    keys = { {}, {}, {} }
+    fallbacks = { "AUTO", "ON", "OFF" }
+  elseif rowId == "vibration" then
+    keys = { {}, {} }
+    fallbacks = { "OFF", "ON" }
+  elseif rowId == "gamepadLayout" then
+    keys = { {}, {}, {} }
+    fallbacks = { "AUTO", "NDS", "XBOX" }
   else
     assert(rowId == "soundMode", "unknown discrete options row " .. tostring(rowId))
     group = labels ~= nil and labels.soundModeValues or nil
@@ -228,6 +258,20 @@ function OptionsRows.choicePresentation(rowId, labels)
     group = labels ~= nil and labels.battleStyleValues or nil
     keys = { { "shift" }, { "set" } }
     fallbacks = { "SHIFT", "SET" }
+  elseif rowId == "touchMode" then
+    -- Installation-wide rows carry plain authored labels: no generated
+    -- source records exist for them by design.
+    keys = { {}, {} }
+    fallbacks = { "TAP", "PAD" }
+  elseif rowId == "shortcuts" then
+    keys = { {}, {}, {} }
+    fallbacks = { "AUTO", "ON", "OFF" }
+  elseif rowId == "vibration" then
+    keys = { {}, {} }
+    fallbacks = { "OFF", "ON" }
+  elseif rowId == "gamepadLayout" then
+    keys = { {}, {}, {} }
+    fallbacks = { "AUTO", "NDS", "XBOX" }
   else
     assert(rowId == "soundMode", "unknown discrete options row " .. tostring(rowId))
     group = labels ~= nil and labels.soundModeValues or nil

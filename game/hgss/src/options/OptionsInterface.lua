@@ -1,5 +1,5 @@
 -- Shared geometry and input mapping for the scrolling Options menu. This
--- module places the seven setting rows, the fixed footer, and the preview
+-- module places the eleven setting rows, the fixed footer, and the preview
 -- region inside one published layout per display case and maps one logical
 -- event batch to the semantic actions the screen state owns. It retains no
 -- draft, resources, or selection history: every resolver is a pure function
@@ -106,31 +106,23 @@ local KNOB_EXTENT = 16
 ---@field control "value"|"left"|"right"|"thumb"|"footer"
 ---@field index integer?
 
--- The deterministic focus graph: rows walk in their fixed order, the two
--- footer actions sit past the last row, and footer left/right clamp.
--- Row left/right never moves focus; only up/down and footer left/right do.
-local FOCUS_DOWN = {
-  textSpeed = "battleScene",
-  battleScene = "battleStyle",
-  battleStyle = "battleSpeed",
-  battleSpeed = "soundMode",
-  soundMode = "volume",
-  volume = "textFrame",
-  textFrame = "confirm",
-  confirm = "textSpeed",
-  quit = "textSpeed",
-}
-local FOCUS_UP = {
-  textSpeed = "quit",
-  battleScene = "textSpeed",
-  battleStyle = "battleScene",
-  battleSpeed = "battleStyle",
-  soundMode = "battleSpeed",
-  volume = "soundMode",
-  textFrame = "volume",
-  confirm = "textFrame",
-  quit = "textFrame",
-}
+-- The deterministic focus graph: rows walk the catalogue order, the two
+-- footer actions sit past the last row, and footer left/right clamp. Row
+-- left/right never moves focus; only up/down and footer left/right do.
+-- Derived from the row order so the catalogue stays the single authority.
+local FOCUS_DOWN = {}
+local FOCUS_UP = {}
+do
+  local ids = OptionsInterface.ROW_IDS
+  for position, rowId in ipairs(ids) do
+    FOCUS_DOWN[rowId] = ids[position + 1] or "confirm"
+    FOCUS_UP[rowId] = ids[position - 1] or "quit"
+  end
+  FOCUS_DOWN.confirm = ids[1]
+  FOCUS_DOWN.quit = ids[1]
+  FOCUS_UP.confirm = ids[#ids]
+  FOCUS_UP.quit = ids[#ids]
+end
 
 ---@param currentId string
 ---@param direction string "up"|"down"|"left"|"right"
@@ -154,8 +146,8 @@ function OptionsInterface.focusNext(currentId, direction)
   error("unknown options focus direction " .. tostring(direction), 0)
 end
 
--- The one variable-height content list: six 24px setting rows plus the
--- closing 72px frame item (24px selector band, 32px sample window inset
+-- The one variable-height content list: ten 24px setting rows plus the
+-- 72px frame item (24px selector band, 32px sample window inset
 -- 32px below the item top, 8px bottom margin). Cumulative content offsets
 -- are the single source of row geometry; nothing recomputes y from an
 -- index.
@@ -241,6 +233,22 @@ local CHOICE_GEOMETRY = {
     anchors = { 112, 192 },
     hits = { { 112, 168 }, { 192, 248 } },
   },
+  touchMode = {
+    anchors = { 112, 192 },
+    hits = { { 112, 168 }, { 192, 248 } },
+  },
+  shortcuts = {
+    anchors = { 112, 160, 208 },
+    hits = { { 112, 152 }, { 160, 201 }, { 208, 249 } },
+  },
+  vibration = {
+    anchors = { 112, 192 },
+    hits = { { 112, 168 }, { 192, 248 } },
+  },
+  gamepadLayout = {
+    anchors = { 112, 160, 208 },
+    hits = { { 112, 152 }, { 160, 201 }, { 208, 249 } },
+  },
 }
 
 -- Lays one row's concrete control geometry inside the 256-wide logical
@@ -315,7 +323,7 @@ end
 -- Builds the row rectangles and footer placement for one 256x192 logical
 -- body: a fixed header, the scrolling list region, and a footer pinned
 -- below the list. Rows stack cumulatively from content y=0; only the
--- closing frame row carries a child sample rect inset 32px below its own
+-- 72px frame item carries a child sample rect inset 32px below its own
 -- top.
 ---@param listY integer list top within the body
 ---@param listHeight integer visible list height within the body

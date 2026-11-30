@@ -1,7 +1,7 @@
 -- One open Options menu: the detached draft beside the committed
 -- baseline, the deterministic focus/scroll/gesture ownership, the local
 -- text/frame preview, and the two-scope confirmation lifetime. The screen
--- borrows the volume port, the channel-mode collaborator, the player-options
+-- borrows the device port, the channel-mode collaborator, the player-options
 -- preparation closure, the generated semantic labels, and the per-open
 -- presentation port; it owns its preview printer restarts, its pointer
 -- capture, and exactly one terminal result. Draw and status snapshots
@@ -58,7 +58,7 @@ end
 
 ---@class OptionsScreenState
 ---@field _preparePlayerOptions fun(values: OptionsScreenState.PlayerOptions): { apply: fun(), rollback: fun() }? the player-options one-attempt factory
----@field _audio OptionsScreenState.VolumePort the borrowed app-wide volume port
+---@field _device OptionsScreenState.DevicePort the borrowed installation-wide device port
 ---@field _applyChannelMode fun(mode: string) the live sink channel preview/restore collaborator
 ---@field _effect fun(sequence: string) the source UI sound boundary
 ---@field _semantic OptionsScreenState.Semantic? generated labels/metrics ({ labels = ... })
@@ -67,9 +67,10 @@ end
 ---@field _previewPrinter FieldDialogueController? a separate dialogue printer for the menu-local sample
 ---@field _session ApplicationPresentation? the per-open presentation session (absent headless)
 ---@field _baseline OptionsScreenState.PlayerOptions the committed six player fields
----@field _baselineVolume integer the committed app-wide percent
+---@field _baselineDevice OptionsScreenState.DeviceDraft the committed installation-wide settings
 ---@field _baselineChannel string the committed channel mode
 ---@field _draft OptionsScreenState.Draft the detached editable copy beside the baseline
+---@field _deviceDraft OptionsScreenState.DeviceDraft the detached installation-wide draft beside the baseline
 ---@field _legacyNote boolean whether the draft carries the slow-to-mid migration note
 ---@field _disposed boolean
 ---@field _pressVisual table<string, unknown>? one visible arrow/footer press in source ticks
@@ -100,11 +101,16 @@ OptionsScreenState.__index = OptionsScreenState
 ---@field soundMode string
 ---@field textFrame integer
 ---@field battleSpeed integer
----@field volume integer
----@class OptionsScreenState.VolumePort
----@field read fun(): integer
----@field preview fun(volume: integer)
----@field commit fun(volume: integer)
+---@class OptionsScreenState.DeviceDraft
+---@field volumePercent integer
+---@field touchMode string
+---@field shortcuts string
+---@field vibration boolean
+---@field gamepadLayout string
+---@class OptionsScreenState.DevicePort
+---@field current fun(): table<string, unknown>
+---@field previewVolume fun(percent: integer)
+---@field commit fun(candidate: table<string, unknown>)
 ---@field restore fun()
 ---@class OptionsScreenState.Semantic
 ---@field labels table<string, unknown>?
@@ -129,21 +135,49 @@ local function copyOptions(options)
   }
 end
 
+---@param settings table<string, unknown>? committed or candidate installation-wide settings
+---@return OptionsScreenState.DeviceDraft copy without the store-owned schema
+local function copyDevice(settings)
+  assert(type(settings) == "table", "the options screen requires its committed device settings")
+  assert(type(settings.vibration) == "boolean", "device drafts carry their vibration")
+  return {
+    volumePercent = assert(settings.volumePercent, "device drafts carry their volume"),
+    touchMode = assert(settings.touchMode, "device drafts carry their touch mode"),
+    shortcuts = assert(settings.shortcuts, "device drafts carry their shortcuts"),
+    vibration = settings.vibration,
+    gamepadLayout = assert(settings.gamepadLayout, "device drafts carry their controller family"),
+  }
+end
+
+---@param rowId string
+---@return boolean whether the row edits installation-wide settings instead of player options
+local function isDeviceRow(rowId)
+  return rowId == "volume"
+    or rowId == "touchMode"
+    or rowId == "shortcuts"
+    or rowId == "vibration"
+    or rowId == "gamepadLayout"
+end
+
 ---@param rowId string
 ---@param draft OptionsScreenState.Draft
+---@param deviceDraft OptionsScreenState.DeviceDraft
 ---@return unknown value
-local function draftValue(rowId, draft)
+local function draftValue(rowId, draft, deviceDraft)
   if rowId == "volume" then
-    return draft.volume
+    return deviceDraft.volumePercent
+  elseif isDeviceRow(rowId) then
+    return deviceDraft[rowId]
   end
   return draft[rowId]
 end
 
 ---@param rowId string
 ---@param draft OptionsScreenState.Draft
+---@param deviceDraft OptionsScreenState.DeviceDraft
 ---@return integer index
-local function draftIndex(rowId, draft)
-  return OptionsRows.indexFor(rowId, draftValue(rowId, draft))
+local function draftIndex(rowId, draft, deviceDraft)
+  return OptionsRows.indexFor(rowId, draftValue(rowId, draft, deviceDraft))
 end
 
 ---@param rowId string
@@ -172,9 +206,8 @@ end
 
 ---@class OptionsScreenState.Options
 ---@field playerOptions OptionsScreenState.PlayerOptions the six committed player fields
----@field volume integer the committed app-wide percent
+---@field devicePreferences OptionsScreenState.DevicePort the borrowed installation-wide device port
 ---@field preparePlayerOptions fun(values: OptionsScreenState.PlayerOptions): { apply: fun(), rollback: fun() }? the player-options one-attempt factory
----@field audioPreferences OptionsScreenState.VolumePort the borrowed app-wide volume port
 ---@field applyChannelMode fun(mode: string) the live sink channel preview/restore collaborator
 ---@field effect fun(sequence: string) the source UI sound boundary
 ---@field semantic OptionsScreenState.Semantic? generated labels/metrics ({ labels = ... })
@@ -188,25 +221,26 @@ end
 function OptionsScreenState.new(opts)
   assert(type(opts) == "table", "the options screen requires options")
   local committed = assert(opts.playerOptions, "the options screen requires the committed player options")
-  local volume = assert(opts.volume, "the options screen requires the committed volume")
-  assert(type(volume) == "number" and volume % 1 == 0 and volume >= 0 and volume <= 100, "volume stays 0..100")
   local prepare = assert(opts.preparePlayerOptions, "the options screen requires its player-options preparation")
   assert(type(prepare) == "function", "the options screen requires its player-options preparation")
-  local audio = assert(opts.audioPreferences, "the options screen requires its volume port")
+  local device = assert(opts.devicePreferences, "the options screen requires its device port")
   assert(
-    type(audio.read) == "function"
-      and type(audio.preview) == "function"
-      and type(audio.commit) == "function"
-      and type(audio.restore) == "function",
-    "the volume port carries read/preview/commit/restore"
+    type(device.current) == "function"
+      and type(device.previewVolume) == "function"
+      and type(device.commit) == "function"
+      and type(device.restore) == "function",
+    "the device port carries current/previewVolume/commit/restore"
   )
   local applyChannelMode = assert(opts.applyChannelMode, "the options screen requires its channel collaborator")
   assert(type(applyChannelMode) == "function", "the channel collaborator is a function")
   local effect = assert(opts.effect, "the options screen requires its sound boundary")
   assert(type(effect) == "function", "the sound boundary is a function")
+  -- The device snapshot is read once per open: later host commits never
+  -- leak into this draft, and draft edits never mutate the snapshot.
+  local committedDevice = copyDevice(device.current())
   local self = setmetatable({
     _preparePlayerOptions = prepare,
-    _audio = audio,
+    _device = device,
     _applyChannelMode = applyChannelMode,
     _effect = effect,
     _semantic = opts.semantic,
@@ -227,10 +261,10 @@ function OptionsScreenState.new(opts)
     _previewOpen = false,
   }, OptionsScreenState)
   self._baseline = copyOptions(committed)
-  self._baselineVolume = volume
+  self._baselineDevice = copyDevice(committedDevice)
   self._baselineChannel = committed.soundMode
   self._draft = copyOptions(committed)
-  self._draft.volume = volume
+  self._deviceDraft = copyDevice(committedDevice)
   self._legacyNote = false
   if committed.textSpeed == "slow" then
     self._draft.textSpeed = "mid"
@@ -398,10 +432,10 @@ function OptionsScreenState:_view()
       kind = OptionsInterface.rowKind(rowId),
       label = self:_rowLabel(rowId),
       sourceLabel = sourceLabel,
-      value = draftValue(rowId, self._draft),
-      valueLabel = self:_valueLabel(rowId, self._draft),
+      value = draftValue(rowId, self._draft, self._deviceDraft),
+      valueLabel = self:_valueLabel(rowId, self._draft, self._deviceDraft),
       valueSource = valueSource,
-      valueIndex = draftIndex(rowId, self._draft),
+      valueIndex = draftIndex(rowId, self._draft, self._deviceDraft),
       valueCount = OptionsInterface.valueCount(rowId),
       choiceLabels = OptionsRows.choiceLabels(rowId, self:_labels()),
       choiceDisplay = OptionsRows.choicePresentation(rowId, self:_labels()),
@@ -472,6 +506,10 @@ local function fallbackRowLabel(rowId)
     battleStyle = "BATTLE STYLE",
     soundMode = "SOUND",
     textFrame = "FRAME",
+    touchMode = "TOUCH",
+    shortcuts = "SHORTCUTS",
+    vibration = "VIBRATION",
+    gamepadLayout = "GAMEPAD",
     volume = "VOLUME",
     battleSpeed = "BATTLE SPEED",
   }
@@ -517,11 +555,15 @@ end
 
 ---@param rowId string
 ---@param draft OptionsScreenState.Draft
+---@param deviceDraft OptionsScreenState.DeviceDraft
 ---@return string
-function OptionsScreenState:_valueLabel(rowId, draft)
+function OptionsScreenState:_valueLabel(rowId, draft, deviceDraft)
   if OptionsRows.rowKind(rowId) == "choice" then
     local ordered = assert(OptionsRows.choiceLabels(rowId, self:_labels()), "choice rows label every stop")
-    return assert(ordered[OptionsRows.indexFor(rowId, draftValue(rowId, draft))], "choice stops stay labeled")
+    return assert(
+      ordered[OptionsRows.indexFor(rowId, draftValue(rowId, draft, deviceDraft))],
+      "choice stops stay labeled"
+    )
   end
   local labels = self:_labels()
   if rowId == "textFrame" then
@@ -534,7 +576,7 @@ function OptionsScreenState:_valueLabel(rowId, draft)
     end
     return "TYPE " .. (frame + 1)
   elseif rowId == "volume" then
-    return tostring(assert(draft.volume, "volume drafts carry their percent")) .. "%"
+    return tostring(assert(deviceDraft.volumePercent, "volume drafts carry their percent")) .. "%"
   end
   assert(rowId == "battleSpeed", "unknown options row " .. tostring(rowId))
   return tostring(assert(draft.battleSpeed, "speed drafts carry their stop")) .. "x"
@@ -552,7 +594,14 @@ function OptionsScreenState:_draftDirty()
       return true
     end
   end
-  return draft.volume ~= self._baselineVolume
+  local deviceBaseline = self._baselineDevice
+  local deviceDraft = self._deviceDraft
+  for _, key in ipairs({ "volumePercent", "touchMode", "shortcuts", "vibration", "gamepadLayout" }) do
+    if deviceDraft[key] ~= deviceBaseline[key] then
+      return true
+    end
+  end
+  return false
 end
 
 -- The presentation snapshot: the semantic view plus the session plan
@@ -606,7 +655,8 @@ end
 
 -- Applies one validated row value to the draft with its reversible
 -- preview: volume and channel mode reach the running audio immediately,
--- frame and text stay local until Confirm.
+-- other installation-wide choices and frame/text stay local until
+-- Confirm.
 ---@param rowId string
 ---@param value unknown
 ---@param silent boolean? skip navigation feedback (pointer drags)
@@ -616,11 +666,21 @@ function OptionsScreenState:_editRow(rowId, value, silent)
   end
   if rowId == "volume" then
     assert(type(value) == "number" and value % 1 == 0 and value >= 0 and value <= 100, "volume stays 0..100")
-    if value == self._draft.volume then
+    if value == self._deviceDraft.volumePercent then
       return
     end
-    self._draft.volume = value
-    self._audio.preview(value)
+    self._deviceDraft.volumePercent = value
+    self._device.previewVolume(value)
+    return
+  end
+  if isDeviceRow(rowId) then
+    if value == self._deviceDraft[rowId] then
+      return
+    end
+    self._deviceDraft[rowId] = value
+    if not silent then
+      self._effect(SELECT_SOUND)
+    end
     return
   end
   if rowId == "battleSpeed" then
@@ -686,7 +746,7 @@ end
 ---@param rowId string
 ---@param direction string "left"|"right"
 function OptionsScreenState:_stepRow(rowId, direction)
-  local index = draftIndex(rowId, self._draft)
+  local index = draftIndex(rowId, self._draft, self._deviceDraft)
   local candidate = index
   if direction == "left" then
     candidate = index - 1
@@ -708,8 +768,8 @@ function OptionsScreenState:_stepRow(rowId, direction)
 end
 
 -- Keeps the focused row fully visible: scrolling never edits values or
--- moves focus, it only reveals the focused interval. Focusing the closing
--- frame reveals its whole 72px item, sample window included.
+-- moves focus, it only reveals the focused interval. Focusing the 72px
+-- frame item reveals the whole item, sample window included.
 function OptionsScreenState:_ensureVisible()
   if not OptionsInterface.isRow(self._focusId) then
     return
@@ -763,10 +823,11 @@ function OptionsScreenState:_moveFocus(direction)
 end
 
 -- The fixed confirmation order: prepare the reversible six-field
--- attempt, run its player application, then publish the app-wide volume
--- as the final durable step. Either failure restores the committed
--- player state, reapplies the still-open draft channel preview, and
--- leaves the menu open with its draft. Success settles before feedback.
+-- attempt, run its player application, then publish the whole
+-- installation-wide device record as the final durable step. Either
+-- failure restores the committed player state, reapplies the still-open
+-- draft channel preview, and leaves the menu open with its draft.
+-- Success settles before feedback.
 function OptionsScreenState:_confirm()
   if self._phase ~= "open" or self._preparing then
     return
@@ -785,11 +846,14 @@ function OptionsScreenState:_confirm()
     self._error = tostring(applyErr)
     return
   end
-  local published, volumeErr = pcall(self._audio.commit, self._draft.volume)
+  local deviceCandidate = copyDevice(self._deviceDraft)
+  local published, deviceErr = pcall(function()
+    return self._device.commit(deviceCandidate)
+  end)
   if not published then
-    rollbackOrRaise(transaction, volumeErr)
+    rollbackOrRaise(transaction, deviceErr)
     self._applyChannelMode(self._draft.soundMode)
-    self._error = tostring(volumeErr)
+    self._error = tostring(deviceErr)
     return
   end
   self._committed = true
@@ -807,8 +871,8 @@ function OptionsScreenState:_confirm()
 end
 
 -- Every uncommitted terminal path restores the committed baseline: the
--- app-wide gain returns and the live channel mode returns, while the
--- player record is never touched.
+-- committed gain returns and the live channel mode returns, while the
+-- player record and the device record are never touched.
 function OptionsScreenState:_quit()
   if self._phase ~= "open" then
     return
@@ -816,7 +880,7 @@ function OptionsScreenState:_quit()
   self._capture = nil
   self._pressVisual = nil
   self._pendingFooterAction = nil
-  self._audio.restore()
+  self._device.restore()
   self._applyChannelMode(self._baselineChannel)
   self._effect(CANCEL_SOUND)
   self._phase = "closed"
@@ -1125,7 +1189,7 @@ function OptionsScreenState:_pointerEvent(kind, event)
       self:_applyEvent({ type = "activate", id = hit.target })
     end
   elseif hit.control == "left" then
-    local index = draftIndex(hit.target, self._draft)
+    local index = draftIndex(hit.target, self._draft, self._deviceDraft)
     self:_applyEvent({ type = "direct-select", row = hit.target, index = index - 1 })
     if self:_animationSection() ~= nil then
       local visual = self._pressVisual
@@ -1145,7 +1209,7 @@ function OptionsScreenState:_pointerEvent(kind, event)
       self._pressVisual = nil
     end
   elseif hit.control == "right" then
-    local index = draftIndex(hit.target, self._draft)
+    local index = draftIndex(hit.target, self._draft, self._deviceDraft)
     self:_applyEvent({ type = "direct-select", row = hit.target, index = index + 1 })
     if self:_animationSection() ~= nil then
       local visual = self._pressVisual
@@ -1240,8 +1304,8 @@ function OptionsScreenState:cancelPointerCapture()
 end
 
 -- Releases the session and the per-open port exactly once. An
--- uncommitted disposal restores audio before borrowed audio owners are
--- released; a committed disposal never rolls settings back.
+-- uncommitted disposal restores the committed gain before borrowed audio
+-- owners are released; a committed disposal never rolls settings back.
 function OptionsScreenState:dispose()
   if self._disposed then
     return
@@ -1252,7 +1316,7 @@ function OptionsScreenState:dispose()
   self._pendingFooterAction = nil
   if not self._committed and self._phase ~= "closed" then
     pcall(function()
-      self._audio.restore()
+      self._device.restore()
     end)
     pcall(function()
       self._applyChannelMode(self._baselineChannel)
