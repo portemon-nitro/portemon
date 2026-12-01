@@ -292,7 +292,7 @@ local function compositionRuntime()
       },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = { effects = {} },
+    fieldEffectAssets = { effects = { flash_darkness = { model = { batches = {}, materials = {} } } } },
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },

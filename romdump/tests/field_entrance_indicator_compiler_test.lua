@@ -234,6 +234,28 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   package.loaded["romdump.src.config.FieldEffects"] = {
     archive = { alias = "field_static_models" },
     animationArchive = { alias = "field_static_models" },
+    scriptMoveEffects = {
+      archive = { alias = "script_field_move_models" },
+      models = {
+        cut = { modelMemberId = 3, animationMembers = { 0, 1, 2 } },
+        rock_smash = { modelMemberId = 8, animationMembers = { 4, 5, 6, 7 } },
+        headbutt = { modelMemberId = 19, animationMembers = { 17, 18 } },
+        sweet_scent = { modelMemberId = 23, animationMembers = { 21, 22, 20 } },
+        waterfall_splash = { modelMemberId = 14, animationMembers = { 12, 13 } },
+        waterfall_loop = { modelMemberId = 11, animationMembers = { 9, 10 } },
+        whirlpool = { modelMemberId = 16, animationMembers = { 15 } },
+        rock_climb_attachment = {
+          archive = { alias = "field_static_models", path = "a/1/0/3" },
+          modelMemberId = 0x57,
+          animationMembers = {},
+        },
+        fly_with_follower = {
+          archive = { alias = "field_static_models", path = "a/1/0/3" },
+          modelMemberId = 0x83,
+          animationMembers = { 0xA7, 0xA5 },
+        },
+      },
+    },
     effects = {
       warp_entrance = { renderer = 3, modelMembers = { 85 }, animationMembers = {} },
       tall_grass = {
@@ -268,6 +290,7 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
           yawDegrees = { north = 180, south = 0, west = 270, east = 90 },
         },
       },
+      flash_darkness = { modelMembers = { 0x6A }, animationMembers = {} },
       follower_transition = {
         modelMembers = { 129, 104 },
         animationMembers = { 164 },
@@ -479,6 +502,31 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   package.loaded["romdump.src.digest.field.FieldEntranceIndicatorCompiler"] = nil
 
   Assert.isTrue(ok, tostring(result))
+  Assert.notNil(result.effects.script_move_effects, "source script move models compile into the field-effect bundle")
+  Assert.notNil(
+    result.effects.script_move_effects.modelByMove.sweet_scent,
+    "the Sweet Scent follower prelude consumes its source model"
+  )
+  Assert.notNil(result.effects.script_move_effects.modelByMove.waterfall_splash)
+  Assert.notNil(result.effects.script_move_effects.modelByMove.waterfall_loop)
+  Assert.notNil(result.effects.script_move_effects.modelByMove.whirlpool)
+  Assert.notNil(result.effects.script_move_effects.modelByMove.rock_climb_attachment)
+  Assert.notNil(result.effects.script_move_effects.modelByMove.fly_with_follower)
+  Assert.equal(
+    result.effects.script_move_effects.modelByMove.rock_debris,
+    result.effects.script_move_effects.modelByMove.rock_smash,
+    "Dig and climbing debris reuse Rock Smash's source model and four clips"
+  )
+  local climbModelKey = result.effects.script_move_effects.modelByMove.rock_climb_attachment
+  local climbModel
+  for _, model in ipairs(result.effects.script_move_effects.models) do
+    if model.key == climbModelKey then
+      climbModel = model
+      break
+    end
+  end
+  Assert.notNil(climbModel, "the Rock Climb attachment is included in the prepared model bundle")
+  Assert.equal(#climbModel.animations, 0, "the source attachment is a static model with no animation clips")
   Assert.deepEqual(distinctMembers(modelMembersBySection, "warp-entrance-effect"), { 85 }, "warp-entrance-effect")
   Assert.deepEqual(distinctMembers(modelMembersBySection, "tall-grass-renderer-8"), { 126 }, "tall-grass-renderer-8")
   Assert.deepEqual(distinctMembers(modelMembersBySection, "tall-grass-renderer-12"), { 122 }, "tall-grass-renderer-12")
@@ -489,6 +537,7 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
     "follower-reaction-model"
   )
   Assert.deepEqual(distinctMembers(modelMembersBySection, "surf-attachment-effect"), { 86 }, "surf-attachment-effect")
+  Assert.deepEqual(distinctMembers(modelMembersBySection, "flash-darkness-effect"), { 0x6A }, "flash-darkness-effect")
   Assert.deepEqual(
     distinctMembers(modelMembersBySection, "follower-transition-effect"),
     { 104, 129 },
@@ -563,6 +612,9 @@ T.tests["compiles source-derived renderer 8 and 12 resources"] = function()
   Assert.equal(surf.presentation.yawDegrees.east, 90)
   Assert.equal(result.index.effects.surf_attachment.kind, "model")
   Assert.equal(result.index.effects.surf_attachment.definition, "surf_attachment")
+  Assert.equal(result.effects.flash_darkness.model.kind, "static")
+  Assert.equal(result.effects.flash_darkness.model.key, "field-effect:flash-darkness")
+  Assert.equal(result.index.effects.flash_darkness.kind, "model")
   local transition = result.effects.follower_transition
   Assert.notNil(transition, "the transition must compile from the traced members")
   Assert.equal(#transition.models, 2)

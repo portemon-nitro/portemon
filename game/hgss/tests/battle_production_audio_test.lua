@@ -464,6 +464,7 @@ end
 ---@return table presentation runtime stub
 local function stubPresentationRuntime(cache, audio, itemCatalog, monCatalog)
   local effects = FieldStatePresentationFixture.terrainEffects(cache)
+  effects.flash_darkness = { model = { batches = {}, materials = {} } }
   local measurement = dualMeasurement()
   local FieldInput = require("libs.hgss.src.field.FieldInput")
   -- The staged effect builds realize produced geometry through the selected CPU

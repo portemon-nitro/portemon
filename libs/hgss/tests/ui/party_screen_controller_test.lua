@@ -8,6 +8,7 @@ local Assert = require("tests.support.Assert")
 local PartyPresentationFixture = require("tests.support.PartyPresentationFixture")
 local PartyScreenController = require("libs.hgss.src.ui.PartyScreenController")
 local PartyScreenLayout = require("libs.hgss.src.ui.PartyScreenLayout")
+local PartyItemEffects = require("libs.hgss.src.mons.PartyItemEffects")
 
 local T = {}
 
@@ -2612,10 +2613,11 @@ end
 -- target pick with the donor remembered.
 local function hpTransferPolicy()
   return {
-    menuFor = function(_, _)
+    menuFor = function(facts, _)
+      local eligible = PartyItemEffects.transferDonorEligible(facts.currentHp, facts.maxHp, facts.isEgg == true)
       return {
         { kind = "summary", label = "SUMMARY" },
-        { kind = "transfer_hp", label = "SOFTBOILED", moveSlot = 0 },
+        { kind = "transfer_hp", label = "SOFTBOILED", moveSlot = 0, donorEligible = eligible },
       }
     end,
     submenuFor = function(_, _)
@@ -2627,6 +2629,42 @@ local function hpTransferPolicy()
       return { compatible = true }
     end,
   }
+end
+
+function T.hp_transfer_refuses_low_donor_before_opening_target_pick()
+  local controller = nativeController({
+    specs = { [1] = { currentHp = 4, maxHp = 20 } },
+    actionPolicy = hpTransferPolicy(),
+  })
+  controller:updateFixed({ { type = "confirm" } })
+  controller:updateFixed({ { type = "navigate", direction = "down" } })
+  controller:updateFixed({ { type = "confirm" } })
+  pressThrough(controller)
+  local status = nativeStatus(controller)
+  Assert.equal(status.state, "message", "an ineligible donor gets the source refusal before target mode")
+  Assert.deepEqual(status.message, { templateKey = "transferDonorLow" })
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.equal(nativeStatus(controller).state, "context", "acknowledgement returns to the donor menu")
+end
+
+function T.hp_transfer_menu_entries_require_explicit_donor_eligibility()
+  local policy = hpTransferPolicy()
+  policy.menuFor = function()
+    return {
+      { kind = "summary", label = "SUMMARY" },
+      { kind = "transfer_hp", label = "SOFTBOILED", moveSlot = 0 },
+    }
+  end
+  local controller = nativeController({
+    specs = { [1] = { currentHp = 10, maxHp = 20 } },
+    actionPolicy = policy,
+  })
+  controller:updateFixed({ { type = "confirm" } })
+  controller:updateFixed({ { type = "navigate", direction = "down" } })
+  controller:updateFixed({ { type = "confirm" } })
+  Assert.throws(function()
+    pressThrough(controller)
+  end, "HP-transfer entries carry donor eligibility")
 end
 
 ---@param specs table?
@@ -2665,8 +2703,8 @@ function T.hp_target_valid_recipient_requests_recovery_and_emits_transfer()
   Assert.equal(intent.targetSlot, 1, "the intent keeps the picked recipient")
 end
 
--- Donor-self, fainted, and full-HP recipients request select while the
--- transfer intent still routes to the domain owner.
+-- Donor-self, fainted, and full-HP recipients show the source refusal and
+-- remain in target selection without publishing a transfer intent.
 function T.hp_target_self_fainted_and_full_recipients_request_select()
   local cases = {
     { name = "donor-self", specs = nil, moves = {} },
@@ -2681,8 +2719,11 @@ function T.hp_target_self_fainted_and_full_recipients_request_select()
     drainSounds(sounds)
     controller:updateFixed({ { type = "confirm" } })
     Assert.deepEqual(sounds, { "SEQ_SE_DP_SELECT" }, case.name .. " requests select")
-    local intent = assert(controller:takeIntent(), case.name .. " still emits the transfer intent")
-    Assert.equal(intent.kind, "transfer_hp", case.name .. " keeps its transfer kind")
+    Assert.equal(nativeStatus(controller).state, "message", case.name .. " shows the target refusal")
+    Assert.deepEqual(nativeStatus(controller).message, { templateKey = "transferTargetInvalid" })
+    Assert.isNil(controller:takeIntent(), case.name .. " never emits an invalid transfer")
+    controller:updateFixed({ { type = "confirm" } })
+    Assert.equal(nativeStatus(controller).state, "choose_hp_target", case.name .. " retries with the same donor")
   end
 end
 

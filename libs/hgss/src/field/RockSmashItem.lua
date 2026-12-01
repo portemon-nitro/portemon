@@ -35,17 +35,16 @@ local function indexFor(draw)
   return ITEM_COUNT - 1
 end
 
--- Roll the item for one smashed rock. Zero odds draw nothing; otherwise one
--- draw decides the hit and a second picks the item.
----@param args { odds: integer, items: string[], ability: string?, followerUsing: boolean, draw: fun(): integer }
----@return string|nil item key, nil when the roll missed
-function RockSmashItem.roll(args)
+-- Retail decides whether a rock contains an item before it spawns the
+-- discovery emote. Zero odds skip the chance draw entirely.
+---@param args { odds: integer, ability: string?, followerUsing: boolean, draw: fun(): integer }
+---@return boolean hit
+function RockSmashItem.hit(args)
   assert(type(args) == "table" and type(args.draw) == "function", "the item roll needs its draw source")
-  assert(type(args.items) == "table" and #args.items == ITEM_COUNT, "the item roll needs its 8-item table")
   local odds = args.odds
   assert(type(odds) == "number" and odds % 1 == 0 and odds >= 0 and odds <= MAX_ODDS, "the item odds are 0..100")
   if odds == 0 then
-    return nil
+    return false
   end
   if args.ability ~= nil and ODDS_BONUS_ABILITIES[args.ability] then
     odds = odds + BONUS
@@ -56,9 +55,15 @@ function RockSmashItem.roll(args)
   if odds > MAX_ODDS then
     odds = MAX_ODDS
   end
-  if args.draw() >= odds then
-    return nil
-  end
+  return args.draw() < odds
+end
+
+-- The item index is drawn only after the source discovery emote completes.
+---@param args { items: string[], ability: string?, draw: fun(): integer }
+---@return string item key
+function RockSmashItem.item(args)
+  assert(type(args) == "table" and type(args.draw) == "function", "the item index needs its draw source")
+  assert(type(args.items) == "table" and #args.items == ITEM_COUNT, "the item index needs its 8-item table")
   local index = indexFor(args.draw())
   if args.ability ~= nil and LUCK_ABILITIES[args.ability] and index < ITEM_COUNT - 1 then
     index = index + 1

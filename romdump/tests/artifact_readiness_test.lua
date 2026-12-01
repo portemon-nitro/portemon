@@ -1308,6 +1308,23 @@ local function publishEffectFamily(cache)
       },
     },
     flyer = { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -32 },
+    flyCutIn = {
+      trainers = {
+        male = { sequences = {
+          [1] = { frames = { { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 } } },
+          [2] = { frames = { { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 } } },
+          [3] = { frames = { { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 } } },
+          [6] = { frames = { { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 } } },
+        } },
+        female = { sequences = {
+          [1] = { frames = { { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 } } },
+          [2] = { frames = { { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 } } },
+          [3] = { frames = { { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 } } },
+          [6] = { frames = { { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -64, duration = 1 } } },
+        } },
+      },
+      flyer = { path = EffectCache.imagePath("a1a1a1"), width = 64, height = 64, offsetX = -32, offsetY = -32 },
+    },
   }
   bundle.textures["a1a1a1"] = { data = RasterEncoder.encode(8, 8, string.rep("\0", 8 * 8 * 4)) }
   local ok, err = pcall(ResidentArtifactFixture.publish, cache, "field-effects", "global", function(artifact)

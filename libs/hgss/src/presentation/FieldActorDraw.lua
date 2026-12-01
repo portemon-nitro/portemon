@@ -29,6 +29,7 @@ local FieldActorDraw = {}
 ---@field gesturePose string?
 ---@field gestureTick integer?
 ---@field presentationScale number? transient billboard scalar, identity when omitted
+---@field presentationPaletteFade integer? source RGB555 blend coefficient toward white, identity when omitted
 ---@field visible boolean?
 ---@field reflection { scaleX: number }? draws the actor's reflection at `world` with its rippling X scale
 
@@ -46,6 +47,7 @@ local FieldActorDraw = {}
 -- texture-SRT): the renderer reads the material's texMatrix directly.
 local IDENTITY_TEX_MATRIX = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }
 local IDENTITY_MODEL_NORMAL = Matrix3.identity()
+local PALETTE_FADE_TO_WHITE = { 1, 1, 1 }
 
 ---@param entry FieldActorDraw.Entry
 ---@param meshIndex integer
@@ -226,6 +228,13 @@ local function writeItem(record, entry, partIndex, item, options)
   end
   material.alphaClass = part.alphaClass
   material.texMatrix = IDENTITY_TEX_MATRIX
+  local paletteFade = record.presentationPaletteFade or 0
+  assert(
+    type(paletteFade) == "number" and paletteFade % 1 == 0 and paletteFade >= 0 and paletteFade <= 16,
+    "actor palette fade must be a source coefficient in 0..16"
+  )
+  material.paletteFadeColor = PALETTE_FADE_TO_WHITE
+  material.paletteFadeAmount = paletteFade
   item.material = material
 
   local meshIndex = frameIndex

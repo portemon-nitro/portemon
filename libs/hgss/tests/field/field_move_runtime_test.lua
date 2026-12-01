@@ -80,7 +80,10 @@ local function worldDouble(overrides)
     plans = 0,
     advances = 0,
     cancels = 0,
+    traversalPreludeCancels = 0,
+    traversalModeCommits = 0,
     activatedStrength = 0,
+    surfMusicStarts = 0,
     facingTarget = nil,
     planResult = nil,
     advanceResult = nil,
@@ -105,6 +108,18 @@ local function worldDouble(overrides)
     cancelMotion = function(self)
       self.cancels = self.cancels + 1
     end,
+    cancelTraversalPrelude = function(self)
+      self.traversalPreludeCancels = self.traversalPreludeCancels + 1
+    end,
+    commitTraversalMode = function(self)
+      self.traversalModeCommits = self.traversalModeCommits + 1
+    end,
+    beginSurfMusic = function(self)
+      self.surfMusicStarts = self.surfMusicStarts + 1
+    end,
+    beginSurfMount = function(self)
+      self.surfMountStarts = (self.surfMountStarts or 0) + 1
+    end,
     strengthActive = false,
     isStrengthActive = function(self)
       return self.strengthActive
@@ -118,6 +133,26 @@ local function worldDouble(overrides)
       self.strengthActive = false
     end,
     applyFlash = function(_) end,
+    planReturn = function()
+      return { map = "test-return", fieldX = 2, fieldZ = 3 }
+    end,
+    isFollowerPerforming = function()
+      return true
+    end,
+    isSurfFollowerPerforming = function()
+      return false
+    end,
+    isTeleportFollowerPerforming = function(self, _, avatarMode)
+      self.teleportAvatarMode = avatarMode
+      return avatarMode ~= "cycling" and avatarMode ~= "surfing" and self:isFollowerPerforming()
+    end,
+    isFlyFollowerPerforming = function(self, _, avatarMode)
+      self.flyAvatarMode = avatarMode
+      return avatarMode ~= "cycling" and avatarMode ~= "surfing" and self:isFollowerPerforming()
+    end,
+    shouldRecallFlyFollower = function()
+      return false
+    end,
   }
   for key, value in pairs(overrides or {}) do
     world[key] = value
@@ -198,6 +233,31 @@ function T.dig_without_travel_refuses_as_not_now()
   Assert.equal(outcome.kind, "not_now", "dig without a travel record refuses instead of guessing")
 end
 
+function T.dig_and_teleport_keep_their_distinct_follower_performance_predicates()
+  local world = worldDouble()
+  local runtime = open(world)
+  local travel = { lastHealSpawn = "SPAWN_NEW_BARK" }
+  local digContext = context()
+  digContext.fieldUse.escapeAllowed = true
+  local dig = runtime:plan({ move = "dig", slot = 0, context = digContext, travel = travel })
+  Assert.isTrue(dig.withFollowMon, "Dig uses the adjacent lead while cycling")
+
+  local teleContext = context({ avatarMode = "cycling" })
+  teleContext.fieldUse.teleportAllowed = true
+  local cycling = runtime:plan({ move = "teleport", slot = 0, context = teleContext, travel = travel })
+  Assert.isFalse(cycling.withFollowMon, "Teleport uses its cycling exclusion")
+  Assert.equal(world.teleportAvatarMode, "cycling")
+
+  teleContext = context({ avatarMode = "surfing" })
+  teleContext.fieldUse.teleportAllowed = true
+  local surfing = runtime:plan({ move = "teleport", slot = 0, context = teleContext, travel = travel })
+  Assert.isFalse(surfing.withFollowMon, "Teleport uses its surfing exclusion")
+  teleContext = context()
+  teleContext.fieldUse.teleportAllowed = true
+  local walking = runtime:plan({ move = "teleport", slot = 0, context = teleContext, travel = travel })
+  Assert.isTrue(walking.withFollowMon, "a walking adjacent lead performs Teleport")
+end
+
 function T.teleport_resolves_through_the_real_world()
   local FieldMoveWorld = require("game.hgss.src.field.FieldMoveWorld")
   local function stub()
@@ -232,6 +292,9 @@ function T.teleport_resolves_through_the_real_world()
     player = {
       position = stub(),
       facing = stub(),
+      avatarMode = function()
+        return "walking"
+      end,
       beginScriptedAction = stub(),
       advanceScriptedAction = stub(),
       commitScriptedAction = stub(),
@@ -280,6 +343,98 @@ function T.traversal_planning_delegates_geometry_to_the_world()
   Assert.isFalse(runtime:isBusy(), "refused plans release the runtime")
 end
 
+function T.surf_plan_captures_the_source_performer_branch()
+  local observed
+  local world = worldDouble({
+    planTraversal = function()
+      return {
+        kind = "surf_enter",
+        segments = { { fieldX = 3, fieldZ = 4, worldY = 0 } },
+        sourceIdentity = { mapId = 61 },
+      }
+    end,
+    isSurfFollowerPerforming = function(_, slot, avatarMode)
+      observed = { slot = slot, avatarMode = avatarMode }
+      return false
+    end,
+  })
+  local plan = open(world):plan({
+    move = "surf",
+    slot = 2,
+    context = context({ avatarMode = "cycling", surfEdge = true }),
+  })
+  Assert.deepEqual(observed, { slot = 2, avatarMode = "cycling" }, "Surf resolves its own performer predicate")
+  Assert.isFalse(plan.withFollowMon, "cycling uses the selected-mon cut-in")
+end
+
+function T.rock_climb_plan_preserves_its_resolved_performer_contract()
+  local world = worldDouble({
+    planTraversal = function()
+      return {
+        kind = "rock_climb",
+        segments = { { fieldX = 3, fieldZ = 4, worldY = 0 } },
+        sourceIdentity = { mapId = 61 },
+        withFollowMon = true,
+        firstAliveNormal = true,
+      }
+    end,
+  })
+  local plan = open(world):plan({
+    move = "rock_climb",
+    slot = 0,
+    context = context({ climbTile = true }),
+  })
+  Assert.isTrue(plan.withFollowMon, "the runtime retains the world-resolved adjacent lead")
+  Assert.isTrue(plan.firstAliveNormal, "the runtime retains the source mood and jump type")
+  Assert.equal(plan.slot, 0)
+end
+
+function T.surf_waits_for_its_source_performer_prelude_before_the_mount_hop()
+  local begins, preludeSteps, modeCommits = 0, 0, 0
+  local world = worldDouble({
+    planTraversal = function()
+      return {
+        kind = "surf_enter",
+        segments = { { fieldX = 3, fieldZ = 4, worldY = 0 } },
+        sourceIdentity = { mapId = 61 },
+      }
+    end,
+    isSurfFollowerPerforming = function()
+      return false
+    end,
+    cheerPerformingFollower = function() end,
+    advanceSurfPrelude = function()
+      preludeSteps = preludeSteps + 1
+      return preludeSteps == 3
+    end,
+    cheerPerformingFollower = function() end,
+    validateTraversalSegment = function()
+      return nil
+    end,
+    beginTraversalSegment = function()
+      begins = begins + 1
+    end,
+    commitTraversalMode = function()
+      modeCommits = modeCommits + 1
+    end,
+    traversalMotionDone = function()
+      return false
+    end,
+  })
+  local runtime = open(world)
+  local plan = runtime:plan({ move = "surf", slot = 0, context = context({ surfEdge = true }) })
+  for _ = 1, 3 do
+    Assert.equal(runtime:advance(plan).kind, "running")
+    Assert.equal(begins, 0, "the mount hop cannot start before the performer finishes")
+  end
+  Assert.equal(world.surfMusicStarts, 1, "Surf BGM begins once before the performer prelude")
+  Assert.equal(runtime:advance(plan).kind, "running")
+  Assert.equal(preludeSteps, 3, "Surf polls the source presenter on fixed updates")
+  Assert.equal(world.surfMountStarts, 1, "the stationary mount is staged while the walking sprite remains active")
+  Assert.equal(modeCommits, 0, "the durable surfing state waits for the hop to settle")
+  Assert.equal(begins, 1, "the mount hop starts after the source prelude completes")
+end
+
 function T.advance_commits_exactly_once_then_settles()
   local world = worldDouble()
   local runtime = open(world)
@@ -314,6 +469,31 @@ function T.cancel_clears_active_and_releases_motion_once()
   Assert.isFalse(runtime:isBusy(), "cancel clears the active marker")
   runtime:cancel(plan)
   Assert.equal(world.cancels, 1, "cancel is idempotent")
+end
+
+function T.cancel_surf_releases_before_the_hop_and_commits_after_a_water_step()
+  local world = worldDouble({
+    planTraversal = function()
+      return {
+        kind = "surf_enter",
+        segments = { { fieldX = 3, fieldZ = 4 } },
+        sourceIdentity = { mapId = 61 },
+      }
+    end,
+  })
+  local runtime = open(world)
+  local plan = runtime:plan({ move = "surf", slot = 0, context = context({ surfEdge = true }) })
+  plan.surfMusicStarted = true
+  runtime:cancel(plan)
+  Assert.equal(world.traversalPreludeCancels, 1, "pre-hop cancellation releases staged Surf resources")
+  Assert.equal(world.traversalModeCommits, 0, "pre-hop cancellation does not mount")
+
+  plan = runtime:plan({ move = "surf", slot = 0, context = context({ surfEdge = true }) })
+  plan.segmentIndex = 1
+  plan.surfMusicStarted = true
+  runtime:cancel(plan)
+  Assert.equal(world.traversalPreludeCancels, 1, "a committed water tile cannot roll back its staged mount")
+  Assert.equal(world.traversalModeCommits, 1, "cancellation after water entry promotes the Surf state")
 end
 
 function T.strength_arming_is_map_lifetime_and_explicitly_cleared()
@@ -388,6 +568,16 @@ function T.strength_permission_is_the_world_flag_a_script_may_have_set()
     }),
   }
   Assert.equal(runtime:queue(strength).kind, "already_active", "the flag alone refuses a second enablement")
+  local noBadge = context({
+    badges = BadgeSets.empty(),
+    facingObstacle = "strength_boulder",
+    facingActor = { identity = "map:61:object:2", obstacleKind = "strength_boulder" },
+  })
+  Assert.equal(
+    runtime:queue({ move = "strength", slot = 1, partyRevision = 4, context = noBadge }).kind,
+    "need_badge",
+    "party-menu eligibility precedes the already-active script response"
+  )
   Assert.equal(
     runtime:tryStrengthPush({ boulderActorId = "map:61:object:2", direction = "south", mapId = 61 }).kind,
     "accepted",

@@ -12,6 +12,7 @@ local FieldMoveTask = require("libs.hgss.src.script.tasks.FieldMoveTask")
 local FieldCamera = require("libs.hgss.src.field.FieldCamera")
 local FieldMoveWorld = require("game.hgss.src.field.FieldMoveWorld")
 local FieldScriptScreenFade = require("libs.hgss.src.transition.FieldScriptScreenFade")
+local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 
 local T = {}
 
@@ -49,6 +50,58 @@ local function newRig()
     screen = FieldScriptScreenFade.new(),
     camera = newCamera(),
   }
+end
+
+local function cutinDouble()
+  local cutin = {
+    manifest = {
+      schema = FieldMoveCutInBannerAssetCache.SCHEMA,
+      reference = {
+        width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+        height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+      },
+      banner = "banner",
+      paletteSlot = FieldMoveCutInBannerAssetCache.PALETTE_SLOT,
+      assets = {
+        banner = {
+          image = "assets/generated/field/cutin-banner/banner.png",
+          width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+          height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+        },
+      },
+    },
+  }
+  function cutin:startCutIn() end
+  function cutin:cutInDone()
+    return true
+  end
+  function cutin:cancelCutIn() end
+  function cutin:startFollowerFlash() end
+  function cutin:followerFlashDone()
+    return true
+  end
+  function cutin:cancelFollowerFlash() end
+  function cutin:startFollowerJump() end
+  function cutin:followerJumpDone()
+    return true
+  end
+  function cutin:cancelFollowerJump() end
+  function cutin:startLanding() end
+  function cutin:landingClimbStarted()
+    return true
+  end
+  function cutin:landingDone()
+    return true
+  end
+  function cutin:cancelLanding() end
+  function cutin:startFieldEffect()
+    return 1
+  end
+  function cutin:cancelFieldEffect() end
+  function cutin:setFieldEffectAnchorMode() end
+  function cutin:setFieldEffectFollowing() end
+  function cutin:restoreFlyPlayer() end
+  return cutin
 end
 
 local function worldWith(warps, spawns, rig)
@@ -114,6 +167,11 @@ local function worldWith(warps, spawns, rig)
       return rig.camera
     end,
     screen = rig.screen,
+    cutin = cutinDouble(),
+    followingMon = {
+      recallToPlayer = stub(),
+      hideUntilNextStep = stub(),
+    },
     travel = {
       setSpecialSpawn = function(_, spawn)
         rig.specialSpawn = spawn
@@ -173,6 +231,7 @@ end
 local function contextWith()
   return {
     mapId = 176,
+    avatarMode = "walking",
     badges = {},
     fieldUse = { cave = true, escapeAllowed = true, teleportAllowed = true },
   }

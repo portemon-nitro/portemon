@@ -488,12 +488,33 @@ PokegearSources.mapLocations = {
 }
 
 PokegearSources.mapFlypoints = {
+  { key = "hg.flypoint.pallet" },
+  { key = "hg.flypoint.viridian" },
+  { key = "hg.flypoint.pewter" },
+  { key = "hg.flypoint.cerulean" },
+  { key = "hg.flypoint.lavender" },
+  { key = "hg.flypoint.vermilion" },
+  { key = "hg.flypoint.celadon" },
+  { key = "hg.flypoint.fuchsia" },
+  { key = "hg.flypoint.cinnabar" },
+  { key = "hg.flypoint.indigo-plateau" },
+  { key = "hg.flypoint.saffron" },
   { key = "hg.flypoint.new-bark" },
   { key = "hg.flypoint.cherrygrove" },
   { key = "hg.flypoint.violet" },
-  { key = "hg.flypoint.pallet" },
+  { key = "hg.flypoint.azalea" },
+  { key = "hg.flypoint.goldenrod" },
+  { key = "hg.flypoint.ecruteak" },
+  { key = "hg.flypoint.olivine" },
+  { key = "hg.flypoint.cianwood" },
+  { key = "hg.flypoint.mahogany" },
+  { key = "hg.flypoint.lake-of-rage" },
+  { key = "hg.flypoint.blackthorn" },
   { key = "hg.flypoint.mount-silver" },
-  { key = "hg.flypoint.indigo-plateau" },
+  { key = "hg.flypoint.safari" },
+  { key = "hg.flypoint.frontier" },
+  { key = "hg.flypoint.pokeathlon" },
+  { key = "hg.flypoint.victory-road" },
 }
 
 -- Version-qualified catalog location records for one game version. Both

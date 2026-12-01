@@ -58,6 +58,13 @@ local function fixtureManifest()
   return manifest
 end
 
+local function fixtureWithAlternateFlypointIdentity()
+  local manifest = fixtureManifest()
+  manifest.catalog.regionMap.flypoints[2].key = "test.fly.frontier"
+  manifest.catalog.flypoints[#manifest.catalog.flypoints + 1] = { key = "test.fly.frontier" }
+  return manifest
+end
+
 -- Source-normalized map context standing on the first flypoint's cell.
 ---@return table
 local function outdoorContext()
@@ -94,6 +101,12 @@ local function ownedRuntime()
     return false
   end
   function world:clearStrength() end
+  function world:isFlyFollowerPerforming(_, _)
+    return false
+  end
+  function world:shouldRecallFlyFollower(_, _)
+    return false
+  end
   function world:cancelMotion(_)
     self.calls[#self.calls + 1] = "cancelMotion"
   end
@@ -151,8 +164,12 @@ function T.tests.cancelled_and_stale_fly_selections_never_warp()
     "game.hgss.src.pokegear.FlyMapController",
     "there is no fly destination selector yet: cancel, repeat, invalid, and stale selections cannot resolve without warping"
   )
-  local record = PokegearAssetSchema.validate(fixtureManifest())
-  Assert.notNil(record, "the synthetic companion catalog must validate through the asset schema")
+  local record, validationError = PokegearAssetSchema.validate(fixtureManifest())
+  Assert.notNil(
+    record,
+    "the synthetic companion catalog must validate through the asset schema: "
+      .. tostring(validationError and validationError.message)
+  )
   assert(record ~= nil, "synthetic catalog validated above")
 
   local runtime, world = ownedRuntime()
@@ -233,6 +250,53 @@ function T.tests.cancelled_and_stale_fly_selections_never_warp()
   runtime:dispose()
   Assert.isFalse(runtime:isBusy(), "repeated disposal stays idle without a second release")
   Assert.deepEqual(world.calls, {}, "cancel, repeat, invalid, and stale inputs warped nothing")
+end
+
+function T.tests.fly_selection_uses_the_source_row_identity_when_display_map_matches_another_location()
+  local FlyMapController = requireFeature(
+    "game.hgss.src.pokegear.FlyMapController",
+    "Fly selection must preserve the semantic identity carried by its source row"
+  )
+  local record, err = PokegearAssetSchema.validate(fixtureWithAlternateFlypointIdentity())
+  Assert.notNil(record, "the alternate semantic identity remains a valid catalog: " .. tostring(err and err.message))
+  local selector = openSelector(
+    FlyMapController,
+    assert(record),
+    "fly-special-1",
+    secondContext(),
+    { "test.fly.frontier" }
+  )
+  confirmFly(selector)
+  local destination = assert(selector:takeResult(), "a visited special flypoint resolves")
+  Assert.equal(destination.flypointKey, "test.fly.frontier", "the source row key survives selector confirmation")
+  selector:dispose()
+end
+
+-- The Fly card opens wherever the gear opens, including an indoor map whose
+-- context proves no cell: the selector anchors on the context's own
+-- normalized cell instead of refusing the card.
+function T.tests.selector_opens_on_an_indoor_context_without_exterior_evidence()
+  local FlyMapController = requireFeature(
+    "game.hgss.src.pokegear.FlyMapController",
+    "the fly destination selector refuses indoor contexts it cannot prove"
+  )
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  Assert.notNil(record, "the synthetic companion catalog must validate through the asset schema")
+  assert(record ~= nil, "synthetic catalog validated above")
+  local context = Fixture.context()
+  context.fieldMap = "MAP_UNCOMPILED_INTERIOR"
+  context.matrixX, context.matrixY = 0, 0
+  context.explicitX, context.explicitY = 0, 0
+  local selector = openSelector(FlyMapController, record, "fly-op-indoor", context)
+  local status = selector:status()
+  local view = assert(status.view, "the unprovable indoor selector still publishes its world")
+  Assert.isTrue(
+    type(view.cursor.x) == "number" and type(view.cursor.y) == "number",
+    "the indoor selector projects its cursor from the anchored cell"
+  )
+  selector:updateFixed({ { type = "cancel" } })
+  Assert.notNil(selector:takeResult(), "the unprovable indoor selector still closes through its terminal")
+  selector:dispose()
 end
 
 -- Malformed selector options fail before any effect: an unknown mode, a
@@ -317,6 +381,12 @@ local function policyRuntime()
     return false
   end
   function world:clearStrength() end
+  function world:isFlyFollowerPerforming(_, _)
+    return false
+  end
+  function world:shouldRecallFlyFollower(_, _)
+    return false
+  end
   function world:cancelMotion(_)
     self.calls[#self.calls + 1] = "cancelMotion"
   end
@@ -381,6 +451,12 @@ local function travelWorld()
     return false
   end
   function world:clearStrength() end
+  function world:isFlyFollowerPerforming(_, _)
+    return false
+  end
+  function world:shouldRecallFlyFollower(_, _)
+    return false
+  end
   function world:cancelMotion(_)
     self.calls[#self.calls + 1] = "cancelMotion"
   end

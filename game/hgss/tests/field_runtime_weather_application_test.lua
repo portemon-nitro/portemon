@@ -10,6 +10,7 @@ local FieldBattleCoordinator = require("game.hgss.src.field.FieldBattleCoordinat
 local FieldWorldSwapCoordinator = require("game.hgss.src.field.FieldWorldSwapCoordinator")
 local FieldOverworldLifecycle = require("libs.hgss.src.field.FieldOverworldLifecycle")
 local FieldWeatherCache = require("libs.assets.src.field.FieldWeatherCache")
+local FieldScriptScreenFade = require("libs.hgss.src.transition.FieldScriptScreenFade")
 
 local T = {}
 local WEATHER_MAP = 999
@@ -196,12 +197,7 @@ local function runtimeWithClock(catalog, calls, currentMap)
     },
     scentTint = { updateSourceFrame = function() end },
     fishingHost = { updateFixed = function() end, notice = function() end },
-    screenFade = {
-      fadeDone = function()
-        return true
-      end,
-      updateSourceFrame = function() end,
-    },
+    screenFade = FieldScriptScreenFade.new(),
     fieldEntranceIndicator = { updateFixed = function() end },
   }, FieldRuntime)
   runtime.battleCoordinator = FieldBattleCoordinator.new(runtime)
@@ -305,6 +301,51 @@ function T.scene_less_live_override_restores_the_base_fog()
   Assert.isTrue(map.renderEnvironment.baseFog == baseFog, "the immutable base fog survives overrides")
   Assert.isNil(map.scene, "live weather never materializes a scene record")
   Assert.isNil(map.sceneRuntime, "live weather never materializes a scene runtime")
+end
+
+function T.dark_cave_flash_reveals_through_the_source_scale_transition()
+  local catalog = validCatalog()
+  local calls = { today = 0, penalty = 0, prepareTransition = 0 }
+  local field = runtimeWithClock(catalog, calls, destinationMap(1, 11, {}))
+  local map = field.runtimeMap
+  field:_setLiveWeather(map, 11)
+  Assert.equal(map.flashDarknessScale, 1, "dark weather begins with the source darkness model at 1x")
+  field:_setLiveWeather(map, 12)
+  Assert.equal(map.flashDarknessPhase, "fade_out", "live Flash begins with its white fade-out")
+  local overlay = field.screenFade:presentationOverlay()
+  Assert.equal(overlay.screenScope, "main", "Flash brightness covers only the MAIN screen")
+  Assert.equal(overlay.r, 1, "Flash uses a white screen fade")
+  while map.flashDarknessPhase == "fade_out" do
+    field:_advanceFlashDarkness(map)
+    field.screenFade:updateSourceFrame()
+  end
+  Assert.equal(map.flashDarknessPhase, "fade_in", "Flash fades back in before aperture growth")
+  while map.flashDarknessPhase == "fade_in" do
+    field:_advanceFlashDarkness(map)
+    field.screenFade:updateSourceFrame()
+  end
+  Assert.equal(map.flashDarknessPhase, "grow", "aperture growth starts after both source fades")
+  for _ = 1, 12 do
+    field:_advanceFlashDarkness(map)
+  end
+  Assert.equal(map.flashDarknessScale, 2.5, "the source model reaches halfway scale after 12 growth ticks")
+  for _ = 13, 24 do field:_advanceFlashDarkness(map) end
+  Assert.equal(map.flashDarknessScale, 4, "the model reaches the source 4x light aperture")
+  Assert.isNil(map.flashDarknessTicks, "the completed Flash transition retires its tick counter")
+end
+
+function T.dark_weather_initializes_and_retires_the_darkness_aperture()
+  local field = runtimeWithClock(validCatalog(), {}, destinationMap(1, 12, {}))
+  local map = field.runtimeMap
+  field:_setLiveWeather(map, 12)
+  Assert.equal(map.flashDarknessScale, 4, "effective lit darkness starts with a fully open aperture")
+  field:_setLiveWeather(map, 11)
+  Assert.equal(map.flashDarknessScale, 1, "dark weather closes the aperture")
+  field:_setLiveWeather(map, 12)
+  Assert.equal(map.flashDarknessPhase, "fade_out", "live Flash starts the source fade sequence")
+  field:_setLiveWeather(map, 5)
+  Assert.isNil(map.flashDarknessScale, "leaving dark weather retires its aperture")
+  Assert.isNil(map.flashDarknessTicks, "leaving dark weather cancels its aperture transition")
 end
 
 return { tests = T, metadata = { tags = { "field", "weather" } } }

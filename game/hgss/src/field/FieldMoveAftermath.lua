@@ -51,10 +51,10 @@ local function battleResult(self, attempt)
   return nil
 end
 
--- The Rock Smash aftermath: a prepared wild battle, a found item (as its
--- native id), or nothing.
+-- The Rock Smash aftermath: a prepared wild battle, an item roll whose
+-- index is deferred until after the discovery emote, or nothing.
 ---@param followerUsing boolean the follower used the move
----@return { kind: "battle", details: table<string, unknown> }|{ kind: "item", item: unknown }|{ kind: "none" }
+---@return { kind: "battle", details: table<string, unknown> }|{ kind: "item_pending", complete: fun(): { kind: "item", item: unknown } }|{ kind: "none" }
 function FieldMoveAftermath:rockSmash(followerUsing)
   local sources = self._sources
   local battle = battleResult(self, sources.attemptEncounter("rock_smash", {}))
@@ -62,17 +62,28 @@ function FieldMoveAftermath:rockSmash(followerUsing)
     return battle
   end
   local rockSmash = sources.fieldData().rockSmash
-  local key = RockSmashItem.roll({
-    odds = rockSmash.odds,
-    items = rockSmash.items,
-    ability = sources.leadAbility(),
-    followerUsing = followerUsing,
-    draw = sources.draw,
-  })
-  if key == nil then
+  local ability = sources.leadAbility()
+  if
+    not RockSmashItem.hit({
+      odds = rockSmash.odds,
+      ability = ability,
+      followerUsing = followerUsing,
+      draw = sources.draw,
+    })
+  then
     return { kind = "none" }
   end
-  return { kind = "item", item = sources.itemNativeId(key) }
+  local completed = false
+  local function completeItem()
+    assert(not completed, "Rock Smash item completion runs once after its discovery emote")
+    completed = true
+    local key = RockSmashItem.item({ items = rockSmash.items, ability = ability, draw = sources.draw })
+    return { kind = "item", item = sources.itemNativeId(key) }
+  end
+  return {
+    kind = "item_pending",
+    complete = completeItem,
+  }
 end
 
 -- The Headbutt aftermath: a prepared wild battle from the struck tree's slot

@@ -89,6 +89,40 @@ function T.perspective_projection_preserves_vertical_fov_when_aspect_changes()
   Assert.isTrue(wide[1] < canonical[1], "wider horizontal extent")
 end
 
+function T.headbutt_strike_applies_two_source_tick_pulses_without_mutating_camera_tracking()
+  local camera = FieldCamera.new(profile({ targetOffsetTiles = { x = 0, y = 0, z = 0 } }), {
+    initialTarget = { x = 0, y = 0, z = 0 },
+  })
+  local baseline = {}
+  for index, value in ipairs(camera:view()) do
+    baseline[index] = value
+  end
+  camera:startHeadbuttStrike({ x = 0.5, y = 0, z = 0 })
+  local first = false
+  for tick = 1, 7 do
+    camera:advanceHeadbuttStrike()
+    local view = camera:view()
+    local changed = false
+    for index = 1, #view do
+      changed = changed or not approx(view[index], baseline[index])
+    end
+    if tick == 1 or tick == 5 then
+      Assert.isTrue(changed, "Headbutt applies each source offset pulse")
+      first = first or changed
+    elseif tick == 2 or tick == 6 then
+      Assert.isTrue(changed, "each source pulse holds for its intervening tick")
+    else
+      Assert.isFalse(changed, "the camera returns between its two source pulses")
+    end
+  end
+  Assert.isTrue(first)
+  camera:endHeadbuttStrike()
+  local restored = camera:view()
+  for index = 1, #restored do
+    Assert.isTrue(approx(restored[index], baseline[index]), "ending Headbutt restores the live camera view")
+  end
+end
+
 function T.zoom_changes_projection_scale_without_moving_the_rom_camera()
   local camera = FieldCamera.new(profile(), { initialTarget = { x = 0, y = 0, z = 0 } })
   local eye = { x = camera.eye.x, y = camera.eye.y, z = camera.eye.z }
@@ -168,7 +202,12 @@ function T.map_projection_offset_changes_only_the_billboard_depth_translation()
   Assert.isFalse(gym == ordinary, "the map-specific projection has its own camera-owned array")
   camera:setZoom(0.75)
   local zoomed = camera:billboardProjection(0.0625)
-  Assert.near(zoomed[15], world[15] + world[11] * 0.0625 * cosine, 1e-9, "custom offsets still follow zoom invalidation")
+  Assert.near(
+    zoomed[15],
+    world[15] + world[11] * 0.0625 * cosine,
+    1e-9,
+    "custom offsets still follow zoom invalidation"
+  )
 end
 
 -- Repeated warmed `view` calls must reuse one live array: the identity never

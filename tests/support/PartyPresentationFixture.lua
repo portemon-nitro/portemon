@@ -353,6 +353,8 @@ function PartyPresentationFixture.manifest()
       },
       templates = {
         chooseMon = { segments = { { kind = "text", value = "Choose a POKéMON." } } },
+        transferDonorLow = { segments = { { kind = "text", value = "The donor cannot give HP." } } },
+        transferTargetInvalid = { segments = { { kind = "text", value = "That POKéMON cannot receive HP." } } },
         itemAction = {
           segments = {
             { kind = "text", value = "Do what with" },

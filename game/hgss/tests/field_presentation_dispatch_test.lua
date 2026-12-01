@@ -260,7 +260,17 @@ local function buildDoubles(sink, calls)
     },
     ["libs.hgss.src.presentation.GpuAssetPool"] = {
       new = function(_)
-        return releasable(calls, "pool")
+        local pool = releasable(calls, "pool")
+        function pool:build(prepare)
+          return prepare()
+        end
+        function pool:meshFor(_)
+          return { mesh = {}, center = { x = 0, y = 0, z = 0 } }
+        end
+        function pool:sharedImage(_, _, _)
+          return {}
+        end
+        return pool
       end,
     },
     ["libs.hgss.src.presentation.FieldRenderer"] = {
@@ -434,7 +444,13 @@ local function compositionRuntime()
       },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = { effects = {} },
+    fieldEffectAssets = {
+      effects = {
+        script_move_effects = { models = {} },
+        flash_darkness = { model = { batches = {}, materials = {} } },
+        lance_departure = { flyCutIn = {} },
+      },
+    },
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },
@@ -1615,7 +1631,7 @@ function T.dispose_releases_owned_resources_exactly_once()
       -- disposal releases each exactly once.
       Assert.equal(calls.text, 6, "repeat disposal releases each owned text renderer exactly once")
       Assert.equal(calls.renderer, 1, "repeat disposal never releases the field renderer twice")
-      Assert.equal(calls.staticEffect, 2, "repeat disposal releases each static effect renderer once")
+      Assert.equal(calls.staticEffect, 3, "repeat disposal releases each static effect renderer once")
       Assert.equal(calls.terrain, 1, "repeat disposal never releases the terrain effect renderer twice")
       Assert.equal(calls.emote, 1, "repeat disposal never releases the emote renderer twice")
       Assert.equal(calls.pool, 2, "repeat disposal releases each asset pool once")

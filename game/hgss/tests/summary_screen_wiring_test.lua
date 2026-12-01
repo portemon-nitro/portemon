@@ -569,7 +569,7 @@ local function openProductionPartyFlow(versionId, summaryManifest)
   SummaryAcceptanceFixture.gift(service, "TOTODILE", 12)
   local context = SummaryAcceptanceFixture.displayContext(summaryManifest, service:partyCount())
   local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
-  local effects = {}
+  local effects = { flash_darkness = { model = { batches = {}, materials = {} } } }
   local leases = 0
   local Mailbox = require("libs.hgss.src.save.Mailbox")
   local MailActions = require("libs.hgss.src.field.MailActions")
@@ -1020,7 +1020,7 @@ local function fprRuntime(versionId)
       effects = { surf_attachment = { presentation = {}, model = {} } },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = { effects = {} },
+    fieldEffectAssets = { effects = { flash_darkness = { model = { batches = {}, materials = {} } } } },
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },

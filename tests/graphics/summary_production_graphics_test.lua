@@ -600,7 +600,7 @@ local function fprRuntime(versionId)
       effects = { surf_attachment = { presentation = {}, model = {} } },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = { effects = {} },
+    fieldEffectAssets = { effects = { flash_darkness = { model = { batches = {}, materials = {} } } } },
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },

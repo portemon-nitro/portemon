@@ -716,6 +716,20 @@ function T.tests.fly_field_move_reaches_the_source_fly_warp()
     game:waitForTransition()
     game:waitForFieldReady()
     Assert.equal(game:snapshot().mapSymbol, CHERRYGROVE, "the confirmed flypoint lands on its own map")
+    local cue = assert(game.runtime.scripts.fieldMoveCue, "the production field session owns field-move cues")
+    Assert.isNil(cue:cutInPresentation(), "the Fly cut-in retires after the landing")
+    Assert.isNil(cue:blockingRequest(), "the field-move cue releases its blocking request after the landing")
+    Assert.isTrue(
+      game.runtime.playerVisual:drawRecord(1).visible,
+      "the destination player visual is visible after the Fly landing"
+    )
+    local landed = game:snapshot().player
+    Assert.isFalse(game:snapshot().fieldLocked, "the Fly task releases ordinary field input")
+    local turn = landed.facing == "north" and "south" or "north"
+    game:move(turn)
+    game:advanceUntil("the player accepts ordinary field direction after Fly", function(snapshot)
+      return snapshot.player.facing == turn
+    end, 12)
     Assert.equal(game:renderAttempts(), 0, "the roamer acceptance stops before GPU rendering")
   end, debug.traceback)
   game:close()

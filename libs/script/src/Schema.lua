@@ -2537,7 +2537,12 @@ Schema.OPERATIONS = {
   },
   -- Sweet Scent: blocks on the scent task, which writes the outcome code
   -- (0 nothing, 1 faded weather, 2 a wild encounter is prepared).
-  sweet_scent = { fields = { result = { type = "value", required = true } } },
+  sweet_scent = {
+    fields = {
+      result = { type = "value", required = true },
+      slot = { type = "scalar_or_value" },
+    },
+  },
   -- Ice block push: blocks on the push task until the block faced by the
   -- stopped slide settles.
   ice_block_push = { fields = {} },

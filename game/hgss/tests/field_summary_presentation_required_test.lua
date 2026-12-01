@@ -132,10 +132,13 @@ local function compositionRuntime(versionId, helper)
     windowStyles = {},
     fieldEntranceIndicatorAsset = {
       model = {},
-      effects = { surf_attachment = { presentation = {}, model = {} } },
+      effects = {
+        surf_attachment = { presentation = {}, model = {} },
+        flash_darkness = { model = { batches = {}, materials = {} } },
+      },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = { effects = {} },
+    fieldEffectAssets = { effects = { flash_darkness = { model = { batches = {}, materials = {} } } } },
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },

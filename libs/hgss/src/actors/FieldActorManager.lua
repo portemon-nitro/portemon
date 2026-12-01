@@ -245,6 +245,8 @@ end
 ---@field clearGesturePresentation fun(self: FieldActorManager, actorId: string)
 ---@field setBillboardPresentationScale fun(self: FieldActorManager, actorId: string, scale: number)
 ---@field clearBillboardPresentationScale fun(self: FieldActorManager, actorId: string)
+---@field setPresentationPaletteFade fun(self: FieldActorManager, actorId: string, amount: integer)
+---@field clearPresentationPaletteFade fun(self: FieldActorManager, actorId: string)
 ---@field isVisible fun(self: FieldActorManager, actorId: string): boolean
 ---@field numericId fun(self: FieldActorManager, actorId: string): integer?
 ---@field cameraTargetId fun(self: FieldActorManager): string?
@@ -339,6 +341,7 @@ FieldActorManager.__index = FieldActorManager
 ---@field activeEmoteKind string?
 ---@field activeEmoteTick integer? the active emote action's progress tick
 ---@field presentationScale number transient billboard scale, identity unless a presentation effect owns it
+---@field presentationPaletteFade integer transient source palette fade toward white, 0 unless a presentation effect owns it
 ---@field visible boolean
 
 ---@class FieldActorManager.AutonomyCapability
@@ -2303,6 +2306,7 @@ function FieldActorManager:drawRecords(alpha)
             pose = actor.pose,
             poseTick = state.poseTick,
             presentationScale = 1,
+            presentationPaletteFade = 0,
             visible = state.visible == 1,
           }
           self._drawRecordByActorId[actor.actorId] = record
@@ -2329,6 +2333,7 @@ function FieldActorManager:drawRecords(alpha)
         record.activeEmoteKind = actor.activeEmoteKind
         record.activeEmoteTick = actor.activeEmoteKind and assert(actor:scriptedMotionState()).progressTicks or nil
         record.presentationScale = actor:getPresentationScale()
+        record.presentationPaletteFade = actor:getPresentationPaletteFade()
         record.visible = state.visible == 1
         records[count] = record
       end
@@ -3408,6 +3413,22 @@ end
 function FieldActorManager:clearBillboardPresentationScale(actorId)
   local actor = requireActor(self, actorId)
   actor:setPresentationScale(1)
+end
+
+-- Transient RGB555-style palette blend toward white, used by the retail
+-- following-mon flash task. The field shader applies the blend to the
+-- actor's existing sampling path; no shared palette image is mutated.
+---@param actorId string
+---@param amount integer
+---@param self FieldActorManager
+function FieldActorManager:setPresentationPaletteFade(actorId, amount)
+  requireActor(self, actorId):setPresentationPaletteFade(amount)
+end
+
+---@param actorId string
+---@param self FieldActorManager
+function FieldActorManager:clearPresentationPaletteFade(actorId)
+  requireActor(self, actorId):setPresentationPaletteFade(0)
 end
 
 -- --- Scripted motion presentation (manager owns occupancy/terrain) -------

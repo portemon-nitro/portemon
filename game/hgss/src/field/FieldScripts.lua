@@ -127,6 +127,16 @@ function ScriptPlayerFacade:applyAvatarTransitions()
   Errors.raise(ScriptErrors.SCRIPT_SERVICE_MISSING, "player facade has no avatar transition materializer", {})
 end
 
+-- The Surf task owns the mount's oscillator phase separately from the
+-- avatar's logical surfing state: its mount is visible before the hop, then
+-- starts bobbing after the hop settles.
+---@param active boolean
+function ScriptPlayerFacade:setSurfBobbing(active)
+  local avatar = self._avatarState
+  assert(avatar and type(avatar.setSurfBobbing) == "function", "field scripts require a surf mount phase owner")
+  avatar:setSurfBobbing(active)
+end
+
 -- Wire the real player profile (gender and names) when the game owns one;
 -- until then profile-dependent operations fault instead of fabricating
 -- values.
@@ -485,6 +495,8 @@ end
 ---@field fieldAudio table<string, unknown>|nil field audio policy owner
 ---@field weather table<string, unknown>|nil optional live-weather backend
 ---@field camera table<string, unknown>|nil optional camera backend
+---@field fieldMoveCamera (fun(): table<string, unknown>)? live field camera reader for source Headbutt strikes
+---@field setFieldPlayerVisible fun(visible: boolean)? live player visual visibility owner
 ---@field screen table<string, unknown>|nil optional screen backend
 ---@field events table<string, unknown>|nil optional event sink
 ---@field auxiliaryUi AuxiliaryFieldUi logical auxiliary field UI state
@@ -513,6 +525,7 @@ end
 ---@field mailbox table<string, unknown>|nil the canonical mailbox behind the Kenya mailbox scan (absent -> the scan answers the party only)
 ---@field dexHeights (fun(species: string): integer?)|nil the generated dex heights behind the size record (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field fieldMoves table<string, unknown>|nil the field-move runtime for task execution (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field scriptMoveEffects table<string, unknown> compiled dynamic models for scripted field-move cues
 ---@field fieldMoveAftermath table<string, unknown>|nil the Rock Smash / Headbutt aftermath service (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field sweetScent table<string, unknown>|nil the Sweet Scent host seam for the scent task (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field iceBlocks table<string, unknown>|nil the ice block host seam for the push task (absent -> SCRIPT_SERVICE_MISSING on use)
@@ -578,6 +591,7 @@ end
 ---@field menuHost ScriptMenuHost
 ---@field signpostHost ScriptSignpostHost
 ---@field followerInteractionEngine FollowerInteractionEngine?
+---@field fieldMoveCue FieldMoveCue
 ---@field player ScriptPlayerFacade
 ---@field cacheFs table<string, unknown> CacheFs-shaped
 ---@field overrideFs table<string, unknown> read-shaped filesystem for data/scripts/overrides
@@ -682,6 +696,13 @@ function FieldScripts.new(opts)
     (opts.playerAvatar == nil) == (opts.avatarApplier == nil),
     "field scripts require playerAvatar and avatarApplier together"
   )
+  local fieldMoveCue = FieldMoveCue.new(opts.mons, {
+    actors = opts.actors,
+    followingMon = opts.followingMon,
+    player = opts.player,
+    cameraOf = opts.fieldMoveCamera,
+    setPlayerVisible = opts.setFieldPlayerVisible,
+  }, opts.scriptMoveEffects, opts.audio)
 
   -- The registry is always installed lazily: only the generated layer's
   -- presence comes from the index, and each script decodes on first use,
@@ -953,6 +974,7 @@ function FieldScripts.new(opts)
     menuHost = menuHost,
     signpostHost = signpostHost,
     followerInteractionEngine = followerInteractionEngine,
+    fieldMoveCue = fieldMoveCue,
     player = player,
     mapSource = opts.sourceMap,
     propAnimations = opts.propAnimations,
@@ -1079,7 +1101,7 @@ function FieldScripts.new(opts)
       iceBlocks = opts.iceBlocks,
       fishing = opts.fishing,
       bicycle = opts.bicycle,
-      fieldMoveCue = FieldMoveCue.new(opts.mons),
+      fieldMoveCue = fieldMoveCue,
       monNaming = opts.monNaming,
       pokemonCare = opts.pokemonCare,
       npcTrade = opts.npcTrade,
@@ -1168,6 +1190,8 @@ end
 ---@param player FieldPlayer
 ---@param sourceMap RuntimeFieldMap
 function FieldScripts:onMapSwap(player, sourceMap)
+  self.fieldMoveCue:cancelAll()
+  self.fieldMoveCue:setPlayer(player)
   self.player:setPlayer(player)
   self.moneyBox:dispose()
   self.pointsBox:dispose()

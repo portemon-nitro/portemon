@@ -30,6 +30,11 @@ local T = {}
 local function stubPresentationRuntime(cache)
   cache = cache or FieldStatePresentationFixture.cache()
   local effects = FieldStatePresentationFixture.terrainEffects(cache)
+  local fieldEffectAssets = { effects = {} }
+  for key, effect in pairs(effects) do
+    fieldEffectAssets.effects[key] = effect
+  end
+  fieldEffectAssets.effects.flash_darkness = { model = { batches = {}, materials = {} } }
   -- The staged effect builds realize produced geometry through the selected
   -- CPU pair: the fixture worker serves the same upload shape a worker
   -- publishes, and the paired owner accepts the returned lease.
@@ -113,7 +118,7 @@ local function stubPresentationRuntime(cache)
     fieldEmoteModels = {
       exclamation = { kind = "static", batches = {}, materials = {} },
     },
-    fieldEffectAssets = { effects = effects },
+    fieldEffectAssets = fieldEffectAssets,
     fieldTerrainEffectController = FieldTerrainEffectController.new({
       effects = effects,
       modelFactory = function()

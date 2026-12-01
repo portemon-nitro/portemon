@@ -185,13 +185,10 @@ end
 ---@param flypoint table<string, unknown>
 ---@return string? key
 function FlyMapController:_keyFor(flypoint)
-  for _, entry in ipairs(self._catalog.locations) do
-    if type(entry) == "table" and entry.mapRef == flypoint.warpMapId and type(entry.flypoint) == "string" then
-      for _, permitted in ipairs(self._destinations) do
-        if permitted == entry.flypoint then
-          return entry.flypoint
-        end
-      end
+  local key = assert(flypoint.key, "compiled flypoints carry semantic destination identities")
+  for _, permitted in ipairs(self._destinations) do
+    if permitted == key then
+      return key
     end
   end
   return nil

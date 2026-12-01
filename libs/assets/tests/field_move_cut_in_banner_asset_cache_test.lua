@@ -27,18 +27,35 @@ local ASSET_DIR = FieldMoveCutInBannerAssetCache.assetDir()
 -- tilemap composed through the sixteen colors the source loads at hardware
 -- palette slot 12) referenced by the single semantic banner key.
 local function validManifest()
+  local assets = {
+    banner = { image = ASSET_DIR .. "/banner.png", width = 256, height = 256 },
+  }
+  local scrollSprites = {}
+  for index = 1, 13 do
+    local key = string.format("scroll_%02d_01", index)
+    local path = ASSET_DIR .. "/scroll/" .. string.format("%02d", index) .. "/frame-01.png"
+    assets[key] = { image = path, width = 8, height = 8 }
+    scrollSprites[index] = {
+      x = index,
+      y = 60 + index,
+      speed = 16,
+      drawPriority = index % 2 == 0 and 0x80 or 0x85,
+      animation = index % 2,
+      layer = index % 2 == 0 and "front" or "rear",
+      frames = { { image = path, width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 3 } },
+    }
+  end
   return {
     schema = FieldMoveCutInBannerAssetCache.SCHEMA,
     reference = { width = 256, height = 256 },
-    assets = {
-      banner = { image = ASSET_DIR .. "/banner.g4im", width = 256, height = 256 },
-    },
+    assets = assets,
+    scrollSprites = scrollSprites,
     banner = "banner",
     paletteSlot = 12,
   }
 end
 
-local MARKER = "field-move-cut-in-banner-cache-v1:rom-sha:dep-hash"
+local MARKER = "field-move-cut-in-banner-cache-v2:rom-sha:dep-hash"
 
 local function publishedCache(manifest)
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
@@ -53,7 +70,7 @@ end
 function T.contract_constants_flow_from_the_contract_owner()
   Assert.equal(FieldMoveCutInBannerAssetCache.FORMAT, DerivedAssetContract.fieldMoveCutInBanner.cacheFormat)
   Assert.equal(FieldMoveCutInBannerAssetCache.SCHEMA, DerivedAssetContract.fieldMoveCutInBanner.schema)
-  Assert.equal(FieldMoveCutInBannerAssetCache.marker("abc", "def"), "field-move-cut-in-banner-cache-v1:abc:def")
+  Assert.equal(FieldMoveCutInBannerAssetCache.marker("abc", "def"), "field-move-cut-in-banner-cache-v2:abc:def")
   Assert.isTrue(
     FieldMoveCutInBannerAssetCache.manifestPath():match("^data/generated/field/cutin%-banner/") ~= nil,
     "the semantic manifest lives under the cut-in banner data root"

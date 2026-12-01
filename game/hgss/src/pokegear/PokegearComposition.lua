@@ -813,25 +813,14 @@ function PokegearComposition.compose(runtime, owners)
     return liveMapContext(runtime, world)
   end
 
-  -- The player's confirmed fly destinations in source flypoint order: every
-  -- visited flypoint of the compiled region map whose warp map the compiled
-  -- location table names, reported by that location's own semantic flypoint
-  -- key. The field move hands the set to the selector, so an unvisited
-  -- flypoint is never offered and a place without a compiled identity is
-  -- never invented. Reads the live flags; owns nothing.
+  -- The player's confirmed fly destinations in source flypoint order. The
+  -- compiled region-map row carries the semantic identity alongside its
+  -- source flag, so alternate arrival maps never get confused with a map
+  -- label or another location's flypoint. Reads live flags; owns nothing.
   local function flyDestinations()
     local regionMap = type(catalog) == "table" and catalog.regionMap or nil
     if type(regionMap) ~= "table" or type(regionMap.flypoints) ~= "table" then
       return {}
-    end
-    local flypointByMapRef = {}
-    for _, record in
-      ipairs(catalog.locations --[[@as table<integer, unknown>]])
-    do
-      local entry = record --[[@as table<string, unknown>]]
-      if type(entry.mapRef) == "number" and type(entry.flypoint) == "string" then
-        flypointByMapRef[entry.mapRef] = entry.flypoint
-      end
     end
     local _, facts = regionMapOwners(runtime)
     local visited = facts.flypointVisited --[[@as fun(index: integer): boolean]]
@@ -842,12 +831,7 @@ function PokegearComposition.compose(runtime, owners)
       if
         visited(flypoint.flypoint --[[@as integer]]) == true
       then
-        local key = flypointByMapRef[
-          flypoint.warpMapId --[[@as integer]]
-        ]
-        if type(key) == "string" then
-          keys[#keys + 1] = key
-        end
+        keys[#keys + 1] = assert(flypoint.key, "compiled flypoints carry semantic destination identities")
       end
     end
     return keys

@@ -90,6 +90,33 @@ local function screenDataWH(width, height, entries)
   )
 end
 
+local function spriteCellData()
+  local metatile = u16(1) .. u16(0) .. u32(0)
+  local cell = u16(1) .. u16(0) .. u32(0x18) .. u32(0) .. string.rep("\0", 12) .. metatile .. u16(0) .. u16(0) .. u16(0)
+  return container("RECN", { block("CEBK", cell) })
+end
+
+local function spriteAnimationData()
+  local anims = u16(2)
+    .. u16(2)
+    .. u32(0x18)
+    .. u32(0x38)
+    .. u32(0x48)
+    .. string.rep("\0", 8)
+    .. u16(1)
+    .. u16(0)
+    .. u32(0x00010000)
+    .. u32(1)
+    .. u32(0)
+    .. u16(1)
+    .. u16(0)
+    .. u32(0x00010000)
+    .. u32(1)
+    .. u32(8)
+  local frames = u32(0) .. u16(3) .. u16(0) .. u32(2) .. u16(3) .. u16(0)
+  return container("RNAN", { block("ABNK", anims .. frames .. u16(0) .. u16(0)) })
+end
+
 local function narc(members)
   local btaf = u16(#members) .. u16(0)
   local running = 0
@@ -164,6 +191,17 @@ local function fixture(opts)
     lz10Wrap(bannerCharData(7)),
     lz10Wrap(bannerScreen()),
     bannerPalette(64),
+    bannerPalette(128),
+    "unused-7-placeholder",
+    "unused-8-placeholder",
+    "unused-9-placeholder",
+    "unused-10-placeholder",
+    "unused-11-placeholder",
+    "unused-12-placeholder",
+    "unused-13-placeholder",
+    lz10Wrap(charDataWithTiles({ string.rep(string.char(0x11), 32) })),
+    lz10Wrap(spriteCellData()),
+    lz10Wrap(spriteAnimationData()),
   }
   if opts.tamper then
     opts.tamper(members)
@@ -277,6 +315,24 @@ function T.compiles_the_banner_manifest_and_asset()
   Assert.isTrue(#assert(bundle.assets[entry.image]) > 0)
 end
 
+function T.compiles_retail_scroll_sprite_rows_into_the_banner_asset_class()
+  local romFs, sha1, hashLua = fixture()
+  local bundle = assert(compile(romFs, sha1, hashLua))
+  local sprites = assert(bundle.manifest.scrollSprites, "the cut-in class carries its source scroll rows")
+  Assert.equal(#sprites, 13)
+  Assert.deepEqual({
+    x = sprites[1].x,
+    y = sprites[1].y,
+    speed = sprites[1].speed,
+    drawPriority = sprites[1].drawPriority,
+    animation = sprites[1].animation,
+  }, { x = 15, y = 63, speed = 16, drawPriority = 133, animation = 0 })
+  Assert.equal(#sprites[1].frames, 1, "the fixture's source sequence has one frame")
+  local frame = sprites[1].frames[1]
+  Assert.notNil(bundle.assets[frame.image], "the scroll animation frame is published")
+  Assert.equal(frame.duration, 3)
+end
+
 function T.heartgold_and_soulsilver_select_their_own_triples()
   local hgFs, hgSha, hgHash = fixture({ version = "heartgold" })
   local hg = assert(compile(hgFs, hgSha, hgHash))
@@ -304,8 +360,8 @@ function T.heartgold_and_soulsilver_select_their_own_triples()
     table.sort(ids)
     return ids
   end
-  Assert.deepEqual(memberIds(hg), { 0, 1, 2 }, "the HeartGold dependency record pins members 0/1/2")
-  Assert.deepEqual(memberIds(ss), { 3, 4, 5 }, "the SoulSilver dependency record pins members 3/4/5")
+  Assert.deepEqual(memberIds(hg), { 0, 1, 2, 6, 14, 15, 16 }, "HeartGold banner and scroll sources are dependencies")
+  Assert.deepEqual(memberIds(ss), { 3, 4, 5, 6, 14, 15, 16 }, "SoulSilver banner and scroll sources are dependencies")
 end
 
 function T.banner_renders_with_transparent_source_zero()

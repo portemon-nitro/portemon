@@ -1730,6 +1730,22 @@ function HgssMonService:addFollowerMood(amount)
   end
 end
 
+-- Whether a live party member carries the source type used by move
+-- performer reactions such as Sweet Scent.
+---@param slot0 integer
+---@param typeKey string
+---@return boolean
+function HgssMonService:partyMonHasType(slot0, typeKey)
+  assert(type(typeKey) == "string" and typeKey ~= "", "party type checks need a catalog type")
+  local mon = self:_liveMon(slot0)
+  for _, key in ipairs(self._catalog:form(mon.species, mon.form).types) do
+    if key == typeKey then
+      return true
+    end
+  end
+  return false
+end
+
 -- A field move the follower performs cheers it when the first alive mon
 -- has the move's type (FieldSystem_FirstAliveMonHasType then
 -- FollowMonMood_Add(1)): Surf for Water, Fly for Flying, and so on.

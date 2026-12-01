@@ -1361,11 +1361,62 @@ local function compileLanceDeparture(romFs, meshes, textures, memberHashes)
   )
   local flyerFrame = publish(flyerImage, 1)
   flyerFrame.duration = nil
+
+  local flyCutIn = source.flyCutIn
+  local playerTrainers = {}
+  for gender, trainerSource in pairs(flyCutIn.trainers) do
+    local chars = read(trainerSource.charMemberId, G2dDecoder.decodeChar, gender .. " Fly trainer characters")
+    local palette = read(trainerSource.paletteMemberId, G2dDecoder.decodePalette, gender .. " Fly trainer palette")
+    local cells = read(trainerSource.cellMemberId, G2dDecoder.decodeCell, gender .. " Fly trainer cells")
+    local animation =
+      read(trainerSource.animationMemberId, G2dDecoder.decodeAnimation, gender .. " Fly trainer animation")
+    local flyCutInSequences = {}
+    for _, nativeSequence in ipairs(flyCutIn.trainerSequences) do
+      local sequence = assert(
+        animation.anims[nativeSequence + 1],
+        "the Fly trainer animation is missing sequence " .. nativeSequence .. " for " .. gender
+      )
+      local frames = {}
+      for index, frame in ipairs(sequence.frames) do
+        local image = G2dRasterizer.renderAnimationFrame(
+          chars,
+          palette,
+          cells,
+          sequence,
+          index,
+          { asset = source.spriteArchive, member = trainerSource.animationMemberId, role = gender .. " Fly trainer" }
+        )
+        frames[#frames + 1] = publish(image, frame.duration)
+      end
+      flyCutInSequences[nativeSequence] = {
+        frames = frames,
+        playMode = sequence.playMode,
+        loopStartFrameIdx = sequence.loopStartFrameIdx,
+      }
+    end
+    playerTrainers[gender] = { sequences = flyCutInSequences }
+  end
+
+  local flyCutInFlyerSource = flyCutIn.flyer
+  local flyCutInChars = read(flyCutInFlyerSource.charMemberId, G2dDecoder.decodeChar, "Fly cut-in flyer characters")
+  local flyCutInPalette =
+    read(flyCutInFlyerSource.paletteMemberId, G2dDecoder.decodePalette, "Fly cut-in flyer palette")
+  local flyCutInCells = read(flyCutInFlyerSource.cellMemberId, G2dDecoder.decodeCell, "Fly cut-in flyer cells")
+  local flyCutInFlyerImage = G2dRasterizer.renderCell(
+    flyCutInChars,
+    flyCutInPalette,
+    assert(flyCutInCells.cells[1], "the Fly cut-in flyer cell is missing"),
+    { asset = source.spriteArchive, member = flyCutInFlyerSource.cellMemberId, role = "Fly cut-in flyer" }
+  )
+  local flyCutInFlyer = publish(flyCutInFlyerImage, 1)
+  flyCutInFlyer.duration = nil
+
   return {
     model = model,
     clipIds = clipIds,
     trainerSequences = sequences,
     flyer = flyerFrame,
+    flyCutIn = { trainers = playerTrainers, flyer = flyCutInFlyer },
   }
 end
 

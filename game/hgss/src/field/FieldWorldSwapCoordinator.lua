@@ -165,6 +165,7 @@ end
 ---@param prepared table<string, unknown>?
 function FieldWorldSwapCoordinator:abort(resolution, prepared)
   local runtime = self.runtime
+  runtime.pendingWarpForm = nil
   local residency = prepared and prepared.residency
   if residency then
     assert(runtime.residency):discardTransition(residency)

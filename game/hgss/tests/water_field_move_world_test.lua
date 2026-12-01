@@ -9,6 +9,7 @@ local FieldMoveWorld = require("game.hgss.src.field.FieldMoveWorld")
 local FieldPlayer = require("libs.hgss.src.actors.FieldPlayer")
 local FieldPlayerAvatarState = require("libs.hgss.src.actors.FieldPlayerAvatarState")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
+local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
 
 local T = {}
@@ -94,11 +95,12 @@ local function rigAvatar(mode)
   })
 end
 
-local function setup(map, player, avatar)
+local function setup(map, player, avatar, extraPorts)
   local events = FieldEventState.new()
   local applied = { count = 0, names = {} }
   local actorActions = {}
   local sounds = {}
+  local audioEvents = {}
   local ports = {
     actors = {
       getActor = function()
@@ -143,8 +145,14 @@ local function setup(map, player, avatar)
       position = function()
         return { fieldX = player.fieldX, fieldZ = player.fieldZ, worldY = player.worldY }
       end,
+      renderPositionInto = function(_, out, alpha)
+        return player:renderPositionInto(out, alpha)
+      end,
       facing = function()
         return player.facing
+      end,
+      avatarMode = function()
+        return avatar:status().durableState
       end,
       beginScriptedAction = function(_, action, advancement)
         return player:beginScriptedAction(action, advancement)
@@ -169,6 +177,21 @@ local function setup(map, player, avatar)
         applied.count = applied.count + 1
         return avatar:applyTransitions()
       end,
+      setSurfBobbing = function(_, active)
+        return avatar:setSurfBobbing(active)
+      end,
+      beginSurfMount = function(_, mountPosition)
+        return avatar:beginSurfMount(mountPosition)
+      end,
+      cancelSurfMount = function()
+        return avatar:cancelSurfMount()
+      end,
+      beginSurfDismount = function(_, mountPosition)
+        return avatar:beginSurfDismount(mountPosition)
+      end,
+      cancelSurfDismount = function()
+        return avatar:cancelSurfDismount()
+      end,
     },
     profile = { badges = BadgeSets.all() },
     weather = {
@@ -185,16 +208,97 @@ local function setup(map, player, avatar)
       play = function(_, sequence)
         sounds[#sounds + 1] = sequence
       end,
+      commitSurfMusic = function()
+        audioEvents[#audioEvents + 1] = "music"
+      end,
+      processSoundplate = function()
+        audioEvents[#audioEvents + 1] = "soundplate"
+      end,
     },
   }
+  for key, value in pairs(extraPorts or {}) do
+    ports[key] = value
+  end
   return {
     world = FieldMoveWorld.new(ports),
     applied = applied,
     events = events,
     actorActions = actorActions,
     sounds = sounds,
+    audioEvents = audioEvents,
     player = player,
   }
+end
+
+local function climbPresentationPorts()
+  local manifest = {
+    schema = FieldMoveCutInBannerAssetCache.SCHEMA,
+    reference = {
+      width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+      height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+    },
+    assets = {
+      banner = {
+        image = "assets/generated/field/cutin-banner/banner.png",
+        width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+        height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+      },
+    },
+    banner = "banner",
+    paletteSlot = FieldMoveCutInBannerAssetCache.PALETTE_SLOT,
+  }
+  local cutin = { manifest = manifest, starts = {}, effects = {}, cancelled = {} }
+  function cutin:startCutIn(request)
+    self.starts[#self.starts + 1] = request
+  end
+  function cutin:cutInDone()
+    return true
+  end
+  function cutin:cancelCutIn() end
+  function cutin:startFollowerJump() end
+  function cutin:followerJumpDone()
+    return true
+  end
+  function cutin:cancelFollowerJump() end
+  function cutin:startFollowerFlash() end
+  function cutin:followerFlashDone()
+    return true
+  end
+  function cutin:cancelFollowerFlash() end
+  function cutin:startLanding() end
+  function cutin:landingClimbStarted()
+    return true
+  end
+  function cutin:landingDone()
+    return true
+  end
+  function cutin:cancelLanding() end
+  function cutin:startFieldEffect(move, loop, onFinished, rotation, anchor, axis, offset, actor, follow)
+    local id = #self.effects + 1
+    self.effects[id] = {
+      move = move,
+      loop = loop,
+      onFinished = onFinished,
+      rotation = rotation,
+      anchor = anchor,
+      axis = axis,
+      offset = offset,
+      actor = actor,
+      follow = follow,
+    }
+    return id
+  end
+  function cutin:cancelFieldEffect(id)
+    self.cancelled[#self.cancelled + 1] = id
+  end
+  function cutin:setFieldEffectAnchorMode(id, mode)
+    self.effects[id].anchor = mode
+  end
+  function cutin:setFieldEffectFollowing(id, following)
+    self.effects[id].follow = following
+  end
+  function cutin:restoreFlyPlayer() end
+  return cutin
 end
 
 local function shoreRig()
@@ -260,6 +364,7 @@ function T.disembark_plans_the_shore_step_and_flips_avatar_at_commit()
     rig.player:updateFixed({})
   end
   rig.player:commitScriptedAction()
+  rig.world:beginSurfMount(entry)
   rig.world:commitTraversalMode(entry)
   Assert.equal(rig.avatar:status().durableState, "surfing")
   rig.player:turn("north")
@@ -297,7 +402,7 @@ function T.waterfall_plans_exactly_two_tiles_from_the_facing_fall()
   Assert.equal(plan.segments[1].surfaceId, 1)
   Assert.equal(plan.effect, "SEQ_SE_DP_FW463")
   local automatic = rig.world:planTraversal({ move = "waterfall", auto = true })
-  Assert.isNil(automatic.effect, "the unannounced descent plays no effect")
+  Assert.equal(automatic.effect, "SEQ_SE_DP_FW463", "WaterfallEffect start plays its sound on automatic descent")
 end
 
 function T.waterfall_refuses_a_non_water_far_tile_before_motion()
@@ -419,6 +524,65 @@ local function segmentTicks(rig, plan, index)
   return ticks
 end
 
+function T.surf_mount_begins_bobbing_after_the_mount_hop()
+  local rig = shoreRig()
+  local entry = rig.world:planTraversal({ move = "surf" })
+  rig.world:beginSurfMount(entry)
+  local mounted = rig.avatar:presentationState()
+  Assert.deepEqual(mounted.surf.mountPosition, { x = -13.5, y = -0.5, z = -11.5 })
+
+  Assert.equal(segmentTicks(rig, entry, 1), 8)
+  Assert.deepEqual(
+    rig.avatar:presentationState().surf.mountPosition,
+    mounted.surf.mountPosition,
+    "the mount remains on the destination water tile while the player hops"
+  )
+  rig.world:commitTraversalMode(entry)
+  Assert.isNil(rig.avatar:presentationState().surf.mountPosition, "a settled mount follows the player")
+  rig.avatar:updateFixed()
+
+  Assert.isTrue(rig.avatar:presentationState().surf.attachmentOffsetY ~= mounted.surf.attachmentOffsetY)
+end
+
+function T.surf_terminal_commits_staged_music_then_processes_the_soundplate()
+  local rig = shoreRig()
+  local entry = rig.world:planTraversal({ move = "surf" })
+  entry.surfMusicStarted = true
+  rig.world:commitTraversalMode(entry)
+  Assert.deepEqual(
+    rig.audioEvents,
+    { "music", "soundplate" },
+    "Surf applies music and source terminal soundplate policy"
+  )
+end
+
+function T.disembark_stops_mount_bobbing_before_the_hop()
+  local rig = shoreRig()
+  local entry = rig.world:planTraversal({ move = "surf" })
+  rig.world:beginSurfMount(entry)
+  segmentTicks(rig, entry, 1)
+  rig.world:commitTraversalMode(entry)
+  rig.avatar:updateFixed()
+  local bobbing = rig.avatar:presentationState().surf.attachmentOffsetY
+  rig.player:turn("north")
+  local exit = rig.world:planTraversal({ move = "disembark" })
+
+  rig.world:beginTraversalSegment({ kind = exit.kind, segments = exit.segments, segmentIndex = 0 })
+  rig.avatar:updateFixed()
+
+  Assert.equal(rig.avatar:presentationState().surf.attachmentOffsetY, bobbing)
+  Assert.equal(rig.avatar:status().visualState, "walking", "the dismount hop uses the walking sprite")
+  Assert.deepEqual(
+    rig.avatar:presentationState().surf.mountPosition,
+    { x = -13.5, y = -0.5, z = -11.5 },
+    "the dismount mount stays on its water tile"
+  )
+  exit.motionActive = true
+  rig.world:cancelTraversalPrelude(exit)
+  Assert.equal(rig.avatar:status().visualState, "surfing", "an aborted dismount restores the surf sprite")
+  Assert.isTrue(rig.avatar:presentationState().surf.bobbing, "an aborted dismount restores bobbing")
+end
+
 -- Source Task_RockClimb: a near hop onto the wall, fast walks between wall
 -- tiles, and a near hop off the top; the debris effect sounds once at start.
 function T.climb_hops_on_and_off_the_wall_and_walks_fast_between()
@@ -436,6 +600,75 @@ function T.climb_hops_on_and_off_the_wall_and_walks_fast_between()
   Assert.equal(segmentTicks(rig, plan, 1), 8, "near fast hop onto the wall")
   Assert.equal(segmentTicks(rig, plan, 2), 4, "fast walk between wall tiles")
   Assert.equal(segmentTicks(rig, plan, 3), 8, "near fast hop onto the landing")
+end
+
+function T.climb_runs_selected_cut_in_then_owns_attachment_and_debris_until_terminal()
+  local behaviorAt = { ["5:3"] = 76 }
+  local map = rigMap(behaviorAt, {
+    flatPlate(0, 0, 0, 32, 32, 0),
+    flatPlate(1, 6, 3, 7, 4, 2),
+  })
+  local player = FieldPlayer.new({ currentMap = map, fieldX = 4, fieldZ = 3, surfaceId = 0, facing = "east" })
+  local cutin = climbPresentationPorts()
+  local recalled = 0
+  local rig = setup(map, player, rigAvatar("walking"), {
+    cutin = cutin,
+    party = {
+      knowsMove = function()
+        return true
+      end,
+      leadSlot = function()
+        return 0
+      end,
+      slotWithMove = function()
+        return 1
+      end,
+      cheerFollower = function()
+        error("the selected nonlead does not perform", 2)
+      end,
+      leadHasType = function()
+        return false
+      end,
+    },
+    followingMon = {
+      recallToPlayer = function()
+        recalled = recalled + 1
+      end,
+      hideUntilNextStep = function()
+        error("the nonperforming follower is recalled", 2)
+      end,
+    },
+  })
+  local plan = rig.world:planTraversal({ move = "rock_climb", slot = 1 })
+  Assert.equal(plan.kind, "rock_climb")
+  Assert.isFalse(plan.withFollowMon)
+  Assert.isFalse(rig.world:advanceTraversalPrelude(plan), "the selected mon's ordinary cut-in blocks climb start")
+  Assert.equal(cutin.starts[1].slot, 1)
+  Assert.isTrue(rig.world:advanceTraversalPrelude(plan))
+  Assert.equal(recalled, 1)
+  Assert.equal(cutin.effects[1].move, "rock_climb_attachment")
+  Assert.isTrue(cutin.effects[1].loop)
+  Assert.equal(cutin.effects[1].rotation, 90)
+  Assert.equal(cutin.effects[1].anchor, "front")
+  Assert.isFalse(cutin.effects[1].follow, "the attachment starts fixed one tile ahead of the player")
+  Assert.equal(cutin.effects[2].move, "rock_debris")
+  Assert.deepEqual(cutin.effects[2].offset, { x = 0, y = 2, z = 1 })
+  Assert.isFalse(cutin.effects[2].follow, "debris keeps its spawn point while its clip advances")
+  Assert.isTrue(#plan.segments > 1, "the fixture has an intermediate climb hop")
+  plan.segmentIndex = 0
+  rig.world:commitTraversalSegment(plan)
+  Assert.isTrue(cutin.effects[1].follow, "the attachment follows after the first hop")
+  plan.segmentIndex = #plan.segments - 1
+  rig.world:beginTraversalSegment(plan)
+  Assert.isFalse(cutin.effects[1].follow, "the attachment freezes when the terminal hop begins")
+  Assert.deepEqual(cutin.cancelled, { 2 }, "debris retires at terminal-hop admission")
+  local effectCount = #cutin.effects
+  for _ = 1, 10 do
+    rig.world:updateTraversalEffects(plan, false)
+  end
+  Assert.equal(#cutin.effects, effectCount, "the final hop cannot restart the retired debris emitter")
+  rig.world:updateTraversalEffects(plan, true)
+  Assert.deepEqual(cutin.cancelled, { 2, 1 }, "the terminal hop retires the fixed attachment")
 end
 
 -- Source Task_Whirlpool: one slowest-walk step per tile through the swirl.
@@ -462,6 +695,9 @@ function T.surf_mount_waits_then_hops_and_dismount_only_hops()
   Assert.equal(entry.preTicks, 11)
   Assert.equal(entry.postTicks, 11)
   Assert.isNil(entry.effect)
+  rig.world:beginSurfMount(entry)
+  Assert.equal(rig.avatar:durableState(), "walking")
+  Assert.isTrue(rig.avatar:presentationState().surf.active)
   Assert.equal(segmentTicks(rig, entry, 1), 8)
   rig.world:commitTraversalMode(entry)
   rig.player:setTraversalMode("surfing")

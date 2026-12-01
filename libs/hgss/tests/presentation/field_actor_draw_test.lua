@@ -422,6 +422,17 @@ function T.per_record_scale_multiplies_the_billboard_without_touching_the_cached
   Assert.deepEqual(identity.billboardScale, { 2, 4, 8 }, "a record without a scale keeps the cached base")
 end
 
+function T.per_record_palette_fade_uses_the_white_source_target_without_touching_shared_art()
+  local asset = entry(99)
+  local item = FieldActorDraw.item(record({ presentationPaletteFade = 8 }), asset)
+  Assert.deepEqual(item.material.paletteFadeColor, { 1, 1, 1 })
+  Assert.equal(item.material.paletteFadeAmount, 8)
+  local ordinary = FieldActorDraw.item(record(), asset)
+  Assert.equal(ordinary.material.paletteFadeAmount, 0)
+  Assert.deepEqual(ordinary.material.paletteFadeColor, { 1, 1, 1 })
+  Assert.isTrue(item.material ~= ordinary.material, "each actor draw owns its mutable fade record")
+end
+
 function T.scaled_actors_sharing_one_visual_keep_independent_scales()
   local asset = entry(99)
   local storage = { items = {}, actorSlots = {}, generation = 0 } --[[@as FieldActorDrawStorage]]

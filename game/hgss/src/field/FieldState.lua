@@ -87,13 +87,13 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field _gameplayHoldEngaged boolean whether the gameplay input hold is currently engaged
 ---@field _lastGeometrySignature string? the structural presentation-geometry signature the last sync consumed
 ---@field _pollPresentationTopology boolean whether injected topology changes are polled during draw
----@field _surfPresentation { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, attachmentOffsetY: number } }
+---@field _surfPresentation { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, bobbing: boolean, attachmentOffsetY: number, mountPosition: { x: number, y: number, z: number }? } }
 ---@field _surfAnchor { x: number, y: number, z: number }
----@field worldParts table[][] ordered map, static building, animated building, neighbor, entrance-indicator, actor, movement-emote, terrain-effect, and mechanism-prop draw arrays
+---@field worldParts table[][] ordered map and field draw arrays
 ---@field worldActorItems table[] persistent actor items kept in the world raster
 ---@field spriteItems table[] persistent presentation-resolution actor sprites
 ---@field _terrainItems table[] reusable terrain-effect draw storage refilled every frame
----@field _emoteRecordScratch table[] reusable emote record storage carrying the fishing mark
+---@field _emoteRecordScratch table[] reusable actor-emote draw records
 ---@field _transitionItems table[] reusable follower-transition draw storage refilled every frame
 ---@field _dialogueGeometry { boundsX: number, boundsY: number, boundsWidth: number, boundsHeight: number, fieldScale: integer, placement: table<string, unknown>, presentation: table<string, unknown> }? retained dialogue presentation geometry, rebuilt only when bounds/scale/placement changes
 ---@field _fadeCover { topology: ScreenTopology, main: { x: number, y: number, width: number, height: number }[], both: { x: number, y: number, width: number, height: number }[] }? retained screen-fade cover rectangles, rebuilt only when the topology changes
@@ -520,6 +520,12 @@ function FieldState:update(dt)
       end
     end
   end
+  local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
+  self.runtime.fieldMoveEffectStep = self.presentationResources ~= nil
+      and function(activeCue)
+        self.presentationResources:updateFieldMoveEffects(activeCue)
+      end
+    or nil
   self.runtime:update(dt)
   local session = self.runtime.session
   if session ~= nil and type(session.takeMenuAcknowledgementOutcome) == "function" then
@@ -536,6 +542,30 @@ function FieldState:update(dt)
     elseif navigationSession:navigationMarker() == nil then
       self._navigationHapticSource = nil
     end
+  end
+  local runtimeMap = self.runtime.runtimeMap
+  local flashResources = self.presentationResources
+  if runtimeMap ~= nil and runtimeMap.flashDarknessScale ~= nil and flashResources ~= nil then
+    assert(
+      flashResources.prepareFlashFogRenderer,
+      "the field presentation owns exact fog composition while the Flash aperture is active"
+    )(flashResources)
+  elseif flashResources ~= nil and type(flashResources.releaseFlashFogRenderer) == "function" then
+    flashResources:releaseFlashFogRenderer()
+  end
+  local pendingCutIn = cue and cue:cutInAdmissionRequest() or nil
+  if pendingCutIn ~= nil and self.presentationResources ~= nil then
+    pendingCutIn.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
+    local receipt = assert(
+      self.presentationResources:prepareFieldMoveCutIn(pendingCutIn),
+      "active cut-in preparation returns its request receipt"
+    )
+    assert(cue.admitCutIn, "field-move cue owns presentation admission receipt")(cue, receipt)
+  end
+  local landing = cue and cue:landingPresentation() or nil
+  if landing ~= nil and self.presentationResources ~= nil then
+    landing.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
+    self.presentationResources:prepareFieldMoveLanding(landing)
   end
   -- Publish committed player-frame changes before presentation: the owned
   -- resources follow the live options with scalar defaults, so the next
@@ -1405,27 +1435,15 @@ end
 -- Every actor the frame draws: the ROM-derived player billboard first, then the
 -- object actors the manager considers present. Records stay presentation-neutral;
 -- FieldActorDraw turns them into world draw items against the resident visuals.
--- The actor presentation records the emote renderer reads, plus the
--- fishing rod's "!" mark over the player or the follower that noticed the
--- bite (EmoteMark_Spawn); a subject without a drawn record shows none.
+-- The actor presentation records the emote renderer reads, plus source marks
+-- attached to the fishing target and active field-move actor.
 ---@return table[]
 function FieldState:_emoteRecords()
   local records = assert(self.actorPresentation):records()
   local notice = self.runtime.fishingHost:notice()
-  if notice == nil then
-    return records
-  end
-  local subjectId = FieldPlayerVisual.ACTOR_ID --[[@as string?]]
-  if notice.onFollower then
-    subjectId = self.runtime.followingMon:partnerActorId()
-  end
-  local subject = nil
-  for _, record in ipairs(records) do
-    if record.actorId == subjectId then
-      subject = record
-    end
-  end
-  if subject == nil then
+  local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
+  local moveMark = cue and cue:emotePresentation() or nil
+  if notice == nil and moveMark == nil then
     return records
   end
   local combined = self._emoteRecordScratch
@@ -1435,12 +1453,39 @@ function FieldState:_emoteRecords()
   for index, record in ipairs(records) do
     combined[index] = record
   end
-  combined[#combined + 1] = {
-    actorId = subject.actorId .. ":fishing_mark",
-    world = subject.world,
-    activeEmoteKind = "exclamation",
-    activeEmoteTick = notice.tick,
-  }
+  if notice ~= nil then
+    local subjectId = FieldPlayerVisual.ACTOR_ID --[[@as string?]]
+    if notice.onFollower then
+      subjectId = self.runtime.followingMon:partnerActorId()
+    end
+    for _, record in ipairs(records) do
+      if record.actorId == subjectId then
+        combined[#combined + 1] = {
+          actorId = record.actorId .. ":fishing_mark",
+          world = record.world,
+          activeEmoteKind = "exclamation",
+          activeEmoteTick = notice.tick,
+        }
+        break
+      end
+    end
+  end
+  if moveMark ~= nil then
+    local found = false
+    for _, record in ipairs(records) do
+      if record.actorId == moveMark.actorId then
+        combined[#combined + 1] = {
+          actorId = record.actorId .. ":field_move_mark",
+          world = record.world,
+          activeEmoteKind = moveMark.kind,
+          activeEmoteTick = moveMark.tick,
+        }
+        found = true
+        break
+      end
+    end
+    assert(found, "field-move emote subject must be present in the current actor draw set")
+  end
   return combined
 end
 
@@ -1471,12 +1516,13 @@ function FieldState:_surfDrawItems(alpha)
   local anchor = runtime.player:renderPositionInto(self._surfAnchor, alpha)
   local surfPresentation = assert(resources.surfPresentation, "surf presentation is unavailable")
   local yaw = assert(surfPresentation.yawDegrees[runtime.player.facing], "surf presentation is missing facing yaw")
+  local mountPosition = presentation.surf.mountPosition or anchor
   return renderer:drawItems({
     visible = true,
     position = {
-      x = anchor.x,
-      y = anchor.y + presentation.surf.attachmentOffsetY,
-      z = anchor.z,
+      x = mountPosition.x,
+      y = mountPosition.y + presentation.surf.attachmentOffsetY,
+      z = mountPosition.z,
     },
     rotationDegrees = yaw,
     scale = 1,
@@ -1656,6 +1702,43 @@ function FieldState:_worldParts(alpha)
   local legendScene = self.runtime.legendEventScene
   worldParts[18] = (mechanismRenderer and legendScene) and mechanismRenderer:drawItems(legendScene:presentation())
     or NO_DRAWS
+  local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
+  local moveRenderer = resources.fieldMoveEffectRenderer
+  if cue ~= nil and moveRenderer ~= nil then
+    self._fieldMoveItems = self._fieldMoveItems or {}
+    worldParts[19] = moveRenderer:drawItems(cue:effectPresentations(), runtimeMap, self._fieldMoveItems)
+  else
+    worldParts[19] = NO_DRAWS
+  end
+  local darknessScale = runtimeMap.flashDarknessScale
+  local darknessRenderer = resources.flashDarknessRenderer
+  if darknessScale ~= nil and darknessRenderer ~= nil then
+    local playerPosition = self.runtime.player:renderPositionInto(self._flashDarknessPlayerPosition or {}, alpha)
+    self._flashDarknessPlayerPosition = playerPosition
+    local darknessOffset = runtimeMap.flashDarknessCameraOffset
+    if darknessOffset == nil then
+      local eye = self.runtime.camera.eye
+      darknessOffset = {
+        x = (eye.x - playerPosition.x) / 3,
+        y = (eye.y - playerPosition.y) / 3,
+        z = (eye.z - playerPosition.z) / 3,
+      }
+      runtimeMap.flashDarknessCameraOffset = darknessOffset
+    end
+    worldParts[20] = darknessRenderer:drawItems({
+      visible = true,
+      position = {
+        x = playerPosition.x + darknessOffset.x,
+        y = playerPosition.y + darknessOffset.y,
+        z = playerPosition.z + darknessOffset.z,
+      },
+      rotationDegrees = 0,
+      scale = darknessScale,
+      fieldEffect = "flash_darkness",
+    })
+  else
+    worldParts[20] = NO_DRAWS
+  end
   return worldParts
 end
 
@@ -1668,10 +1751,10 @@ end
 ---@return FieldRenderer.Capture independent capture surfaces owned by the caller
 function FieldState:_captureTransitionLayers(slot)
   local runtime = assert(self.runtime, "field transition capture requires its runtime")
-  local renderer = assert(
-    self.presentationResources and self.presentationResources.renderer,
-    "field transition capture requires its renderer"
-  )
+  local resources = assert(self.presentationResources, "field transition capture requires presentation resources")
+  local runtimeMap = assert(runtime.runtimeMap, "field transition capture requires its runtime map")
+  local renderer = runtimeMap.flashDarknessScale ~= nil and resources.flashFogRenderer or resources.renderer
+  renderer = assert(renderer, "field transition capture requires its active compositor")
   local alpha = runtime.session:renderAlpha()
   return renderer:captureTransitionLayers(
     assert(
@@ -2553,9 +2636,12 @@ function FieldState:draw()
     -- draws back shifted, exactly like a transition frame.
     local poison = self.runtime.poisonEffect
     local poisonFrame = poison ~= nil and poison:frame() or nil
+    local runtimeMap = self.runtime.runtimeMap
+    local fieldRenderer = runtimeMap.flashDarknessScale ~= nil and resources.flashFogRenderer or resources.renderer
+    fieldRenderer = assert(fieldRenderer, "field world draws through its active compositor")
     local suppressWorldDraw = poisonFrame == nil and self:_envelopeReplacesFieldWorld()
     if poisonFrame ~= nil then
-      local capture = resources.renderer:captureTransitionLayers(
+      local capture = fieldRenderer:captureTransitionLayers(
         self.runtime.runtimeMap.renderEnvironment,
         self.runtime.camera,
         self:_worldParts(alpha),
@@ -2565,14 +2651,14 @@ function FieldState:draw()
         self.runtime.fieldPixelScale:resolvedScale()
       ) --[[@as FieldRenderer.Capture]]
       local ok, err = pcall(function()
-        resources.renderer:drawTransition(capture, poisonFrame, self.runtime.viewport.worldViewport)
+        fieldRenderer:drawTransition(capture, poisonFrame, self.runtime.viewport.worldViewport)
       end)
       capture:dispose()
       if not ok then
         error(err, 0)
       end
     elseif not suppressWorldDraw then
-      resources.renderer:draw(
+      fieldRenderer:draw(
         self.runtime.runtimeMap.renderEnvironment,
         self.runtime.camera,
         self:_worldParts(alpha),
@@ -2700,6 +2786,25 @@ function FieldState:draw()
   local banner = self.runtime.mapNameBanner
   if banner ~= nil then
     resources:drawMapNameBanner(banner, self.runtime.viewport.worldViewport)
+  end
+  local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
+  local cutIn = cue and cue:cutInPresentation() or nil
+  if cutIn ~= nil then
+    cutIn.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
+    resources:drawFieldMoveCutIn(
+      cutIn,
+      self.runtime.viewport.referenceFrame,
+      self.runtime.fieldPixelScale:resolvedScale()
+    )
+  end
+  local landing = cue and cue:landingPresentation() or nil
+  if landing ~= nil then
+    landing.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
+    resources:drawFieldMoveLanding(
+      landing,
+      self.runtime.viewport.referenceFrame,
+      self.runtime.fieldPixelScale:resolvedScale()
+    )
   end
   -- Resolve one closed-HUD plan for this presented frame; rendering and the
   -- next pointer event consume these same rectangles.
@@ -4839,6 +4944,7 @@ function FieldState:dispose()
     self.worldParts[14] = nil
     self.worldParts[15] = nil
     self.worldParts[16] = nil
+    self.worldParts[19] = nil
   end
   if self._hoOhAppearanceRenderer then
     -- The registry cancels the preparer's jobs before the renderer goes.

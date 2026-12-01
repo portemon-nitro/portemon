@@ -19,6 +19,7 @@ local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local OpeningLifecycle = require("tests.acceptance.support.OpeningLifecycle")
 local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
 local FieldMoveRuntime = require("libs.hgss.src.field.FieldMoveRuntime")
+local FieldMoveContext = require("game.hgss.src.field.FieldMoveContext")
 local FieldMoveWorld = require("game.hgss.src.field.FieldMoveWorld")
 local FieldMoveTask = require("libs.hgss.src.script.tasks.FieldMoveTask")
 local PartyActions = require("libs.hgss.src.field.PartyActions")
@@ -28,12 +29,21 @@ local PartyMenuFlow = require("game.hgss.src.field.PartyMenuFlow")
 local PartyCache = require("libs.assets.src.PartyCache")
 local PcCache = require("libs.assets.src.PcCache")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+
+local CHERRYGROVE_FLYPOINT_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_SYS_FLYPOINT_CHERRYGROVE)
 
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
     derivedAssets = {
       "field-runtime",
+      "pokegear:global",
+      "audio-bank:152",
+      "audio-catalog:global",
+      "audio-bank:1",
+      "audio-bank:16",
+      "audio-bank:74",
       "audio-bank:702",
       "audio-bank:709",
       "audio-bank:728",
@@ -144,6 +154,9 @@ local function livePlayerPort(game)
   function port:facing()
     return live().facing
   end
+  function port:avatarMode()
+    return avatar:status().durableState
+  end
   function port:beginScriptedAction(action, advancement)
     return live():beginScriptedAction(action, advancement)
   end
@@ -155,6 +168,12 @@ local function livePlayerPort(game)
   end
   function port:cancelScriptedMovement()
     return live():cancelScriptedMovement()
+  end
+  function port:pauseTransitionAnimation()
+    return live():pauseTransitionAnimation()
+  end
+  function port:resumeTransitionAnimation()
+    return live():resumeTransitionAnimation()
   end
   function port:isScriptedMoving()
     return live():isScriptedMoving()
@@ -203,12 +222,124 @@ end
 local function menuLaneWarps(game)
   local runtime = game.runtime
   local MapsService = require("libs.hgss.src.script.ScriptMapsService")
-  return returnWarpsPort(game, MapsService.new({
-    transition = assert(runtime.transition, "live transition required"),
-    loader = assert(runtime.mapLoader, "live map loader required"),
-    sourceMap = assert(runtime.runtimeMap, "live source map required"),
-    screen = assert(runtime.screenFade, "live screen fade required"),
-  }))
+  return returnWarpsPort(
+    game,
+    MapsService.new({
+      transition = assert(runtime.transition, "live transition required"),
+      loader = assert(runtime.mapLoader, "live map loader required"),
+      sourceMap = assert(runtime.runtimeMap, "live source map required"),
+      screen = assert(runtime.screenFade, "live screen fade required"),
+    })
+  )
+end
+
+local function liveCutInPresenter(game)
+  local cue = assert(game.runtime.scripts and game.runtime.scripts.fieldMoveCue, "live field-move cue required")
+  local presenter = {}
+  local cutInId, flashId, jumpId = nil, nil, nil
+  local effects = {}
+  function presenter:startCutIn(request)
+    assert(cutInId == nil, "acceptance cut-ins cannot overlap")
+    cutInId = cue:startCutIn(request.slot, request.variant)
+    cue:admitCutIn(cutInId)
+  end
+  function presenter:cutInDone()
+    assert(cutInId ~= nil, "acceptance cut-in completion requires an active cue")
+    local done = cue:isBlockingCueFinished(cutInId)
+    if done then
+      cutInId = nil
+    end
+    return done
+  end
+  function presenter:cancelCutIn()
+    if cutInId ~= nil then
+      cue:cancelBlockingCue(cutInId)
+      cutInId = nil
+    end
+  end
+  function presenter:startFollowerFlash()
+    assert(flashId == nil, "acceptance follower flashes cannot overlap")
+    flashId = cue:startFollowerGesture("flash", 2, 1)
+  end
+  function presenter:followerFlashDone()
+    assert(flashId ~= nil, "acceptance flash completion requires an active cue")
+    local done = cue:isBlockingCueFinished(flashId)
+    if done then
+      flashId = nil
+    end
+    return done
+  end
+  function presenter:cancelFollowerFlash()
+    if flashId ~= nil then
+      cue:cancelBlockingCue(flashId)
+      flashId = nil
+    end
+  end
+  function presenter:startFollowerJump(repeats)
+    assert(jumpId == nil, "acceptance follower jumps cannot overlap")
+    jumpId = cue:startFollowerGesture("jump", repeats)
+  end
+  function presenter:followerJumpDone()
+    assert(jumpId ~= nil, "acceptance jump completion requires an active cue")
+    local done = cue:isBlockingCueFinished(jumpId)
+    if done then
+      jumpId = nil
+    end
+    return done
+  end
+  function presenter:cancelFollowerJump()
+    if jumpId ~= nil then
+      cue:cancelBlockingCue(jumpId)
+      jumpId = nil
+    end
+  end
+  function presenter:startLanding()
+    cue:startLanding()
+  end
+  function presenter:landingClimbStarted()
+    return cue:landingClimbStarted()
+  end
+  function presenter:landingDone()
+    return cue:landingDone()
+  end
+  function presenter:cancelLanding()
+    cue:cancelLanding()
+  end
+  function presenter:startFieldEffect(
+    move,
+    loop,
+    onFinished,
+    rotationDegrees,
+    anchorMode,
+    rotationAxis,
+    anchorOffset,
+    actor,
+    followActor
+  )
+    local id
+    id = cue:startFieldEffect(move, loop, function()
+      effects[id] = nil
+      onFinished()
+    end, rotationDegrees, anchorMode, rotationAxis, anchorOffset, actor, followActor)
+    effects[id] = true
+    return id
+  end
+  function presenter:cancelFieldEffect(id)
+    if effects[id] then
+      cue:cancelEffect(id)
+      effects[id] = nil
+    end
+  end
+  function presenter:setFieldEffectAnchorMode(id, mode)
+    cue:setFieldEffectAnchorMode(id, mode)
+  end
+  function presenter:setFieldEffectFollowing(id, following)
+    cue:setFieldEffectFollowing(id, following)
+  end
+  function presenter:restoreFlyPlayer()
+    cue:restoreFlyPlayer()
+  end
+  return presenter
 end
 
 local function liveWorld(game, warpsOverride, effects)
@@ -219,6 +350,7 @@ local function liveWorld(game, warpsOverride, effects)
   local spawns = {
     destinationFor = function(_, spawnKey)
       return FieldMapDataCache.spawnDestination(spawnCache, spawnKey)
+        or FieldMapDataCache.flypointDestination(spawnCache, spawnKey)
     end,
     specialFor = function(_, spawnKey)
       return FieldMapDataCache.specialSpawnDestination(spawnCache, spawnKey)
@@ -262,6 +394,8 @@ local function liveWorld(game, warpsOverride, effects)
     end,
     screen = assert(runtime.screenFade, "live screen fade required"),
     travel = assert(runtime.fieldTravel, "live travel state required"),
+    cutin = liveCutInPresenter(game),
+    followingMon = assert(runtime.followingMon, "live following-mon owner required"),
   })
 end
 
@@ -505,6 +639,74 @@ function T.tests.failed_return_warp_fabricates_nothing()
   end, "MAP_ROUTE_46")
 end
 
+function T.tests.failed_fly_warp_restores_the_source_player_and_can_retry()
+  withGame(function(game)
+    local pidgey = giftMon(game, "PIDGEY")
+    teachMove(game, pidgey, "HM02")
+    awardBadge(game, "storm")
+    game:setWorldState({ flag = CHERRYGROVE_FLYPOINT_FLAG })
+
+    local runtime = game.runtime
+    local mons = assert(runtime.monService, "live mon service required")
+    local gear = assert(runtime.pokegear, "live Fly selector facts required")
+    local function confirmedFly(warps)
+      local world = liveWorld(game, warps)
+      local mover = liveRuntime(world)
+      local context = FieldMoveContext.capture(runtime:_menuFieldSources()())
+      local destinations = gear.flyDestinations()
+      Assert.isTrue(#destinations > 0, "the real selector exposes the confirmed flypoint")
+      Assert.equal(
+        mover:queue({
+          move = "fly",
+          slot = pidgey,
+          partyRevision = mons:partyRevision(),
+          context = context,
+          mapContext = gear.mapContext(),
+          destinations = destinations,
+        }).kind,
+        "accepted",
+        "the field runtime admits the real Fly plan"
+      )
+      local state = FieldMoveTask.create({ source = "pending" }, { services = { fieldMoves = mover } })
+      local plan = assert(state.plan, "Fly creates its executable plan")
+      Assert.equal(plan.kind, "fly", "Fly creates its executable plan")
+      Assert.equal(
+        mover:confirmFlyDestination(
+          plan,
+          { kind = "destination", flypointKey = destinations[1] },
+          mons:partyRevision()
+        ).kind,
+        "confirmed",
+        "the selector's live destination is accepted"
+      )
+      return mover, state
+    end
+
+    local sourceMap = runtime.runtimeMap.mapSymbol
+    local realWarps = menuLaneWarps(game)
+    local faultingWarps = setmetatable({
+      startWarp = function()
+        Errors.raise("FIELD_MAP_UNKNOWN", "injected Fly destination preparation failure", {})
+      end,
+    }, { __index = realWarps })
+    local failedMover, failedState = confirmedFly(faultingWarps)
+    local failure = driveTask(game, failedMover, failedState)
+    Assert.equal(failure.kind, "field_move_failed", "destination preparation failure aborts Fly")
+    Assert.equal(runtime.runtimeMap.mapSymbol, sourceMap, "failed Fly keeps the source map published")
+    Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "failed Fly restores the source player")
+    Assert.isFalse(runtime.screenFade:isOpaque(), "failed Fly clears its screen cover")
+    Assert.isNil(runtime.scripts.fieldMoveCue:cutInPresentation(), "failed Fly retires its cut-in")
+    Assert.isNil(runtime.scripts.fieldMoveCue:blockingRequest(), "failed Fly releases its blocking cue")
+
+    local retryMover, retryState = confirmedFly(menuLaneWarps(game))
+    local retried = driveTask(game, retryMover, retryState)
+    Assert.equal(retried.kind, "field_move_done", "the same source can retry Fly successfully")
+    Assert.isTrue(runtime.runtimeMap.mapSymbol ~= sourceMap, "successful retry publishes the destination map")
+    Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "successful landing shows the destination player")
+    Assert.isFalse(game.runtime.screenFade:isOpaque(), "successful retry clears its cover after landing")
+  end)
+end
+
 local function stubMeasurement()
   local ScreenTopology = require("libs.ui.src.ScreenTopology")
   return {
@@ -717,6 +919,54 @@ function T.tests.fly_hands_its_checked_request_to_the_field_move_owner()
       Assert.equal(flyPpAfter, flyPpBefore, "checked fly must not spend move PP")
     end
     flow:dispose()
+  end)
+end
+
+function T.tests.live_flypoints_resolve_to_their_cited_south_facing_landing_records()
+  withGame(function(game)
+    local runtime = game.runtime
+    local catalog = assert(runtime.pokegearCatalog, "live Fly destinations use the generated region-map catalog")
+    local flypoints =
+      assert(catalog.regionMap and catalog.regionMap.flypoints, "generated catalog carries source flypoints")
+    local world = liveWorld(game)
+    local events =
+      assert(runtime.scripts and runtime.scripts.worldState, "live flypoint flags use the field world state")
+    local firstFlag = assert(
+      require("libs.assets.src.field.FieldScriptSymbols").flagsByName.FLAG_SYS_FLYPOINT_PALLET,
+      "source flypoint flags have a named base"
+    )
+    for _, flypoint in ipairs(flypoints) do
+      events:clearFlag(firstFlag + flypoint.flypoint)
+    end
+    Assert.equal(#runtime.pokegear.flyDestinations(), 0, "unvisited source flypoints are unavailable")
+    for _, flypoint in ipairs(flypoints) do
+      events:setFlag(firstFlag + flypoint.flypoint)
+      Assert.deepEqual(
+        runtime.pokegear.flyDestinations(),
+        { flypoint.key },
+        "each visited source flag selects only its own semantic destination"
+      )
+      events:clearFlag(firstFlag + flypoint.flypoint)
+    end
+    for _, flypoint in ipairs(flypoints) do
+      events:setFlag(firstFlag + flypoint.flypoint)
+    end
+
+    local destinations =
+      assert(runtime.pokegear, "live Pokegear composition supplies Fly destinations").flyDestinations()
+    Assert.equal(#destinations, #flypoints, "every source flypoint flag resolves one semantic destination")
+    local resolved = {}
+    for index, flypoint in ipairs(flypoints) do
+      Assert.equal(destinations[index], flypoint.key, "Fly destinations preserve source flypoint order")
+      resolved[flypoint.key] = true
+      local landing = world:planFly(flypoint.key, {})
+      Assert.equal(landing.facing, "south", "source Fly landings face south")
+      Assert.isTrue(type(landing.map) == "string", "each destination names its source landing map")
+      Assert.isTrue(type(landing.specialSpawnKey) == "string", "each landing records its own return spawn")
+    end
+    for _, key in ipairs({ "hg.flypoint.safari", "hg.flypoint.frontier", "hg.flypoint.lake-of-rage" }) do
+      Assert.isTrue(resolved[key] == true, "the original destination set includes " .. key)
+    end
   end)
 end
 

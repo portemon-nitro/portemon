@@ -58,6 +58,7 @@ local PhotoAlbum = require("libs.hgss.src.save.PhotoAlbum")
 local VanillaMartStock = require("game.hgss.src.mart.VanillaMartStock")
 local BattleDataCache = require("libs.assets.src.battle.BattleDataCache")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+local ScriptIdentity = require("libs.assets.src.ScriptIdentity")
 local FieldSession = require("libs.hgss.src.field.FieldSession")
 local FieldOverworldLifecycle = require("libs.hgss.src.field.FieldOverworldLifecycle")
 local FieldScriptPropAnimations = require("libs.hgss.src.field.FieldScriptPropAnimations")
@@ -568,6 +569,7 @@ end
 
 ---@class FieldRuntime
 ---@field versionId string
+---@field fieldMoveEffectStep (fun(cue: table<string, unknown>))? source-tick presenter for live field-move effects
 ---@field overrideFs table<string, unknown> read-shaped repository filesystem
 ---@field saveId string
 ---@field game table<string, unknown> finalized unpublished game or normalized loaded GameSave
@@ -2906,6 +2908,13 @@ function FieldRuntime:update(dt)
     end
     local inputSnapshot = self.input:snapshot()
     self.session:updateFixed(inputSnapshot)
+    self:_advanceFlashDarkness(self.runtimeMap)
+    if self.scripts and self.scripts.fieldMoveCue then
+      self.scripts.fieldMoveCue:updateFixed()
+      if self.fieldMoveEffectStep ~= nil then
+        self.fieldMoveEffectStep(self.scripts.fieldMoveCue)
+      end
+    end
     self.fishingHost:updateFixed()
     -- The League ending owns the field from 163 until it published and rolled
     -- the source credits: it is one blocking application, so it acquires the
@@ -6108,6 +6117,8 @@ end
 -- decomp checks WEATHER_SNOW exactly, so only snow names a weather
 -- effect while every other arrival reads as none.
 local SNOW_WEATHER_ID = 5
+local FLASH_DARK_WEATHER_ID = 11
+local FLASH_LIT_DARK_WEATHER_ID = 12
 
 -- Decrements the live repel counter for one committed step and answers
 -- the remaining steps. Without roamer state the counter reads spent and
@@ -6401,8 +6412,17 @@ function FieldRuntime:_admitFieldAction(actionId, request)
   if type(queued) == "table" and queued.kind == "already_active" then
     -- Retail menu Strength with the permission already set runs the menu
     -- script, which reads FLAG_STRENGTH_ACTIVE and says Strength is in use.
-    self.scripts.worldState:setVar(0x8000, flowRequest.slot)
-    local reply = client:startApplicationScript("common.menu_strength", session.tick + 1)
+    -- FieldMove_SetArgs writes special variables 8000 through 8003, even
+    -- though the menu script currently consumes only the selected slot.
+    for id = 0x8000, 0x8003 do
+      self.scripts.worldState:setVar(id, id == 0x8000 and flowRequest.slot or 0)
+    end
+    local facingActor = context.facingActor
+    local reply = client:startApplicationScript(
+      "common.menu_strength",
+      session.tick + 1,
+      facingActor and { selfActor = facingActor.identity } or nil
+    )
     if reply == ScriptInteractionClient.RESULTS.blocked then
       error("pokemon.field_move admission scheduling failed without a foreground claim", 0)
     end
@@ -6415,26 +6435,44 @@ function FieldRuntime:_admitFieldAction(actionId, request)
   -- retail menu scripts (cues, effect, aftermath) and the runtime Sweet
   -- Scent script.
   local menuScript = ({
+    cut = "common.menu_cut",
+    strength = "common.menu_strength",
+    surf = "common.menu_surf",
+    waterfall = "common.menu_waterfall",
+    rock_climb = "common.menu_rock_climb",
+    whirlpool = "common.menu_whirlpool",
     rock_smash = "common.menu_rock_smash",
     headbutt = "common.menu_headbutt",
     sweet_scent = BuiltinScripts.SWEET_SCENT_SCRIPT,
   })[flowRequest.move]
+  if flowRequest.move == "flash" then
+    if context.alphFlashSpot then
+      local currentMap = session.currentMap or self.runtimeMap
+      local fieldData = assert(currentMap and currentMap.fieldData, "the current map carries field data")
+      local scriptBankId = assert(fieldData.scriptBankId, "the Alph Flash route needs the current map script bank")
+      menuScript = ScriptIdentity.formatVanilla(scriptBankId, 3)
+    else
+      menuScript = "common.menu_flash"
+    end
+  end
   if menuScript ~= nil then
     -- Menu scripts read the party slot from the first special variable and
     -- the struck object as their last-talked actor. The admission queue only
     -- vetted eligibility.
     fieldMoves:discardPending()
-    self.scripts.worldState:setVar(0x8000, flowRequest.slot)
-    if flowRequest.move == "sweet_scent" then
-      -- Task_SweetScentEffect: the visible lead follower performs the scent
-      -- with a jump, cheered when it is a Grass type.
-      local mons = assert(self.monService, "sweet scent requires the mon service")
-      local follower = self.followingMon
-      if flowRequest.slot == mons:leadAliveSlot() and follower ~= nil and follower:isVisible() then
-        mons:cheerFollowerOfType("grass")
-      end
+    -- Mirror FieldMove_SetArgs(fieldSystem, partySlot, 0, 0, 0) so a
+    -- preceding script cannot leave stale move arguments behind.
+    for id = 0x8000, 0x8003 do
+      self.scripts.worldState:setVar(id, id == 0x8000 and flowRequest.slot or 0)
     end
-    local target = context.facingActor
+    local target = (
+      flowRequest.move == "cut"
+      or flowRequest.move == "strength"
+      or flowRequest.move == "rock_smash"
+      or flowRequest.move == "headbutt"
+    )
+        and context.facingActor
+      or nil
     local reply = client:startApplicationScript(
       menuScript,
       session.tick + 1,
@@ -6481,12 +6519,86 @@ function FieldRuntime:_setLiveWeather(runtimeMap, weatherId)
   local environment = assert(runtimeMap.renderEnvironment, "live weather requires the runtime render environment")
   local catalogPreset = assert(self.weatherCatalog.presets[weatherId], "live weather id has no catalog preset")
   local preset = weatherId == environment.baseWeatherId and environment.baseFog or catalogPreset
+  local previousWeatherId = runtimeMap.effectiveWeatherId
+  if previousWeatherId == weatherId then
+    -- Reapplying a resolved weather must not restart its source effect.
+  elseif weatherId == FLASH_DARK_WEATHER_ID then
+    runtimeMap.flashDarknessScale = 1
+    runtimeMap.flashDarknessTicks = nil
+    runtimeMap.flashDarknessPhase = nil
+  elseif weatherId == FLASH_LIT_DARK_WEATHER_ID then
+    if previousWeatherId == FLASH_DARK_WEATHER_ID then
+      runtimeMap.flashDarknessPhase = "fade_out"
+      runtimeMap.flashDarknessFadeLease = self.screenFade:startFade({
+        direction = "out",
+        color = "white",
+        duration = 6,
+        speed = 1,
+        screenScope = "main",
+      })
+      runtimeMap.flashDarknessScale = 1
+      runtimeMap.flashDarknessTicks = nil
+    else
+      runtimeMap.flashDarknessScale = 4
+      runtimeMap.flashDarknessTicks = nil
+      runtimeMap.flashDarknessPhase = nil
+    end
+  elseif previousWeatherId == FLASH_DARK_WEATHER_ID or previousWeatherId == FLASH_LIT_DARK_WEATHER_ID then
+    self:_retireFlashDarkness(runtimeMap)
+  end
   runtimeMap.effectiveWeatherId = weatherId
   self.lastEffectiveWeatherId = weatherId
   environment.fog = preset
   if self.gymMechanism ~= nil then
     self.gymMechanism:applyEnvironment(runtimeMap)
   end
+end
+
+-- Advances the Flash effect on the field's source tick. The white fades use
+-- the existing script fade owner so their MAIN-only cover shares its normal
+-- publication and cleanup rules.
+function FieldRuntime:_advanceFlashDarkness(runtimeMap)
+  if runtimeMap == nil then
+    return
+  end
+  local phase = runtimeMap.flashDarknessPhase
+  if phase == "fade_out" and self.screenFade:fadeDone() then
+    local lease = assert(runtimeMap.flashDarknessFadeLease, "Flash fade phase owns its fade lease")
+    self.screenFade:clearIfCurrent(lease)
+    runtimeMap.flashDarknessFadeLease = self.screenFade:startFade({
+      direction = "in",
+      color = "white",
+      duration = 6,
+      speed = 1,
+      screenScope = "main",
+    })
+    runtimeMap.flashDarknessPhase = "fade_in"
+  elseif phase == "fade_in" and self.screenFade:fadeDone() then
+    local lease = assert(runtimeMap.flashDarknessFadeLease, "Flash fade phase owns its fade lease")
+    self.screenFade:clearIfCurrent(lease)
+    runtimeMap.flashDarknessFadeLease = nil
+    runtimeMap.flashDarknessPhase = "grow"
+    runtimeMap.flashDarknessTicks = 0
+  elseif phase == "grow" then
+    local ticks = math.min(24, assert(runtimeMap.flashDarknessTicks) + 1)
+    runtimeMap.flashDarknessTicks = ticks
+    runtimeMap.flashDarknessScale = 1 + 3 * ticks / 24
+    if ticks == 24 then
+      runtimeMap.flashDarknessTicks = nil
+      runtimeMap.flashDarknessPhase = nil
+    end
+  end
+end
+
+function FieldRuntime:_retireFlashDarkness(runtimeMap)
+  local lease = runtimeMap.flashDarknessFadeLease
+  if lease ~= nil then
+    self.screenFade:clearIfCurrent(lease)
+  end
+  runtimeMap.flashDarknessFadeLease = nil
+  runtimeMap.flashDarknessPhase = nil
+  runtimeMap.flashDarknessTicks = nil
+  runtimeMap.flashDarknessScale = nil
 end
 
 -- Advance the active map's field lighting from the injected local clock,

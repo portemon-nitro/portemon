@@ -220,6 +220,21 @@ function T.validate_accepts_a_complete_textured_variant()
   Assert.equal(ModelAsset.validate(desc), desc)
 end
 
+function T.validate_accepts_a_pattern_clip_without_target_tracks()
+  local desc = dynamicDescriptor(dynamicMaterial())
+  desc.animations[1] = {
+    id = "sweet-scent-pattern",
+    name = "pattern",
+    category = "material",
+    kind = "pattern",
+    frameCount = 30,
+    tracks = {},
+    semanticNames = {},
+    compiled = { textureNames = {}, paletteNames = {}, targets = {} },
+  }
+  Assert.equal(ModelAsset.validate(desc), desc)
+end
+
 function T.validate_rejects_an_incomplete_textured_variant()
   local cases = {} ---@type (fun(variant: ModelAssetTest.Variant))[]
   cases = {

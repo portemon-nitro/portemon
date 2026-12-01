@@ -183,12 +183,81 @@ local function compileAll(romFs, sha1hex, hashLua)
   local path = FieldMoveCutInBannerAssetCache.assetDir() .. "/banner.g4im"
   assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
 
+  local spriteMembers = BannerSources.SCROLL_SPRITE_MEMBERS
+  local spriteCharBytes = decodeMember(archive, spriteMembers.char, "scroll sprite char")
+  local spriteCellBytes = decodeMember(archive, spriteMembers.cell, "scroll sprite cell")
+  local spriteAnimationBytes = decodeMember(archive, spriteMembers.animation, "scroll sprite animation")
+  local spritePaletteBytes = decodeMember(archive, 6, "scroll sprite palette")
+  for memberId, bytes in pairs({
+    [spriteMembers.char] = spriteCharBytes,
+    [spriteMembers.cell] = spriteCellBytes,
+    [spriteMembers.animation] = spriteAnimationBytes,
+    [6] = spritePaletteBytes,
+  }) do
+    deps[#deps + 1] = {
+      archive = BannerSources.ARCHIVE_ALIAS,
+      memberId = memberId,
+      role = "scroll-sprite",
+      sha1 = sha1hex(bytes),
+    }
+  end
+  local spriteChars = must(G2dDecoder.decodeChar(spriteCharBytes, { label = "cut-in scroll sprite char" })) --[[@as FieldMoveCutInBannerCompiler.CharData]]
+  local spriteCells = must(G2dDecoder.decodeCell(spriteCellBytes, { label = "cut-in scroll sprite cell" })) --[[@as table]]
+  local spritePalette = must(G2dDecoder.decodePalette(spritePaletteBytes, { label = "cut-in scroll sprite palette" })) --[[@as FieldMoveCutInBannerCompiler.PaletteData]]
+  local spriteAnimation =
+    must(G2dDecoder.decodeAnimation(spriteAnimationBytes, { label = "cut-in scroll sprite animation" })) --[[@as table]]
+  local scrollSprites = {}
+  local indexedAssets = { banner = { image = path, width = image.width, height = image.height } }
+  assert(
+    #BannerSources.SCROLL_SPRITES == FieldMoveCutInBannerAssetCache.SCROLL_SPRITE_COUNT,
+    "retail cut-in scroll sprite rows remain source-complete"
+  )
+  for rowIndex, row in ipairs(BannerSources.SCROLL_SPRITES) do
+    local sequence = assert(spriteAnimation.anims[row.animation + 1], "scroll sprite animation is present")
+    local frames = {}
+    for frameIndex, frame in ipairs(sequence.frames) do
+      local frameImage = G2dRasterizer.renderAnimationFrame(
+        spriteChars,
+        spritePalette,
+        spriteCells,
+        sequence,
+        frameIndex,
+        { asset = BannerSources.ARCHIVE_ALIAS, member = spriteMembers.animation, role = "cut-in scroll sprite" }
+      )
+      local png = PngWriter.encode(frameImage.width, frameImage.height, frameImage.pixels)
+      local framePath =
+        string.format("%s/scroll/%02d/frame-%02d.png", FieldMoveCutInBannerAssetCache.assetDir(), rowIndex, frameIndex)
+      assets[framePath] = png
+      indexedAssets[string.format("scroll_%02d_%02d", rowIndex, frameIndex)] = {
+        image = framePath,
+        width = frameImage.width,
+        height = frameImage.height,
+      }
+      frames[#frames + 1] = {
+        image = framePath,
+        width = frameImage.width,
+        height = frameImage.height,
+        offsetX = frameImage.offset.x,
+        offsetY = frameImage.offset.y,
+        duration = frame.duration,
+      }
+    end
+    scrollSprites[#scrollSprites + 1] = {
+      x = row.x,
+      y = row.y,
+      speed = row.speed,
+      drawPriority = row.priority,
+      animation = row.animation,
+      layer = row.priority == 0x80 and "front" or "rear",
+      frames = frames,
+    }
+  end
+
   local manifest = {
     schema = FieldMoveCutInBannerAssetCache.SCHEMA,
     reference = { width = BannerSources.BANNER_WIDTH, height = BannerSources.BANNER_HEIGHT },
-    assets = {
-      banner = { image = path, width = image.width, height = image.height },
-    },
+    assets = indexedAssets,
+    scrollSprites = scrollSprites,
     banner = "banner",
     paletteSlot = BannerSources.PALETTE_SLOT,
   }

@@ -5,14 +5,14 @@
 -- avatar through the source movement scripts (asm/field_move_effects_data.s)
 -- and fades to the move's color; arrival fades back in, snaps the camera in
 -- and eases it out over 60 ticks while the avatar finishes its spin. Fly
--- waits for the lead mon's cry, presents the cut-in, then fades to white;
+-- waits for the lead mon's jump and cry, walks in place, presents the cut-in, then fades to white;
 -- arrival fades back in from white and runs the landing sequence.
 -- State is a plain table so it can ride a serializable plan; behavior is
 -- reached only through the injected port (effects, avatar facing, camera
 -- zoom, screen fade, cry, cut-in, landing). Pure domain module: no love
 -- dependency.
 --
--- Fly follows FieldTask_Fly (field_warp_state.c): the cry, then the cut-in
+-- Fly follows FieldTask_Fly (field_warp_state.c): jump and cry, walk, then the cut-in
 -- (kind 1, the 23-step sFieldMoveCutInFlySteps table, or kind 2 with the
 -- follower, the 12-step sFieldMoveCutInFlyWithObjectSteps table), then the
 -- warp; arrival runs the 6-step sFlyLandingTaskSteps landing
@@ -79,6 +79,7 @@ local SCRIPT_COMMANDS = {
     "N",
     "E",
   },
+  teleport_follower_spin = { "S", 2, "W", 2, "N", 2, "E", 2 },
   dig_sink = {
     "S",
     4,
@@ -154,9 +155,9 @@ local function kindConfig(sequence)
   return assert(KINDS[sequence.kind], "unknown warp sequence kind")
 end
 
-local function beginMovement(sequence, name)
+local function beginMovement(sequence, name, target)
   assert(SCRIPTS[name], "unknown warp movement script")
-  sequence.movement = { script = name, index = 0 }
+  sequence.movement = { script = name, index = 0, target = target or "avatar" }
 end
 
 local function movementFinished(sequence)
@@ -172,7 +173,11 @@ local function stepMovement(sequence, port)
   local facings = SCRIPTS[movement.script]
   if movement.index < #facings then
     movement.index = movement.index + 1
-    port:faceAvatar(facings[movement.index])
+    if movement.target == "follower" then
+      port:faceFollower(facings[movement.index])
+    else
+      port:faceAvatar(facings[movement.index])
+    end
   end
 end
 
@@ -190,6 +195,9 @@ end
 
 local function tickEnd(sequence, port)
   stepMovement(sequence, port)
+  if sequence.digDebrisStarted then
+    port:stepDigDebris()
+  end
   if sequence.zoomStarted then
     port:zoomStep()
   end
@@ -222,6 +230,12 @@ function FieldWarpSequence.new(kind, opts)
     zoomStarted = false,
     fadeStarted = false,
     cutinStarted = false,
+    followerFlashStarted = false,
+    teleportFollowerSpinStarted = false,
+    digDebrisStarted = false,
+    flyMovementStarted = false,
+    flyPerformerStarted = false,
+    returnPerformerStarted = false,
     landingStarted = false,
     zoomBack = false,
     withFollowMon = opts ~= nil and opts.withFollowMon == true,
@@ -230,15 +244,40 @@ end
 
 local function stepFlyDeparture(sequence, port)
   if sequence.step == "start" then
-    port:startCry()
-    sequence.step = "cry"
+    sequence.step = "wait_follower"
     return "running"
   end
-  if sequence.step == "cry" then
-    if not port:cryDone() then
+  if sequence.step == "wait_follower" then
+    if not port:returnFollowerMovementDone() then
       return "running"
     end
-    port:startCutIn()
+    if sequence.withFollowMon then
+      port:startFlyPerformer()
+      sequence.flyPerformerStarted = true
+      sequence.step = "performer"
+    else
+      sequence.flyMovementStarted = true
+      port:startFlyMovement()
+      sequence.step = "fly_movement"
+    end
+    return "running"
+  end
+  if sequence.step == "performer" then
+    if not port:flyPerformerDone() then
+      return "running"
+    end
+    sequence.flyPerformerStarted = false
+    sequence.flyMovementStarted = true
+    port:startFlyMovement()
+    sequence.step = "fly_movement"
+    return "running"
+  end
+  if sequence.step == "fly_movement" then
+    if not port:flyMovementDone() then
+      return "running"
+    end
+    sequence.flyMovementStarted = false
+    port:startCutIn(sequence.withFollowMon)
     sequence.cutinStarted = true
     sequence.step = "cutin"
     return "running"
@@ -289,8 +328,7 @@ function FieldWarpSequence.stepDeparture(sequence, port)
   if sequence.step == "start" then
     if sequence.kind == "dig" or sequence.kind == "teleport" then
       if sequence.withFollowMon then
-        port:startCry()
-        sequence.step = "cry"
+        sequence.step = "wait_follower"
       else
         port:startCutIn()
         sequence.cutinStarted = true
@@ -300,11 +338,53 @@ function FieldWarpSequence.stepDeparture(sequence, port)
     end
     return startGroundedSpin(sequence, port, config)
   end
-  if sequence.step == "cry" then
-    if not port:cryDone() then
+  if sequence.step == "wait_follower" then
+    if not port:returnFollowerMovementDone() then
+      return "running"
+    end
+    port:startReturnPerformer(sequence.kind)
+    sequence.returnPerformerStarted = true
+    sequence.step = "performer"
+    return "running"
+  end
+  if sequence.step == "performer" then
+    if not port:returnPerformerDone() then
+      return "running"
+    end
+    sequence.returnPerformerStarted = false
+    if sequence.kind == "teleport" and sequence.withFollowMon then
+      port:startFollowerFlash()
+      sequence.followerFlashStarted = true
+      sequence.step = "follower_flash"
       return "running"
     end
     return startGroundedSpin(sequence, port, config)
+  end
+  if sequence.step == "follower_flash" then
+    if not port:followerFlashDone() then
+      return "running"
+    end
+    sequence.followerFlashStarted = false
+    if sequence.kind == "teleport" and sequence.withFollowMon then
+      startZoom(sequence, port, "by", FieldWarpSequence.ZOOM_BY_FX32, ZOOM_OUT_TICKS)
+      port:playEffect(config.effect)
+      port:startTeleportFollowerSpin()
+      sequence.teleportFollowerSpinStarted = true
+      beginMovement(sequence, "teleport_follower_spin", "follower")
+      sequence.step = "follower_spin"
+      return tickEnd(sequence, port)
+    end
+    return startGroundedSpin(sequence, port, config)
+  end
+  if sequence.step == "follower_spin" then
+    if not movementFinished(sequence) or not port:teleportFollowerSpinDone() then
+      return tickEnd(sequence, port)
+    end
+    sequence.teleportFollowerSpinStarted = false
+    sequence.movement = nil
+    beginMovement(sequence, config.start)
+    sequence.step = config.hole and "hole" or "spin"
+    return tickEnd(sequence, port)
   end
   if sequence.step == "cutin" then
     if not port:cutInDone() then
@@ -316,6 +396,8 @@ function FieldWarpSequence.stepDeparture(sequence, port)
   if sequence.step == "hole" then
     if movementFinished(sequence) then
       beginMovement(sequence, "dig_hole")
+      port:startDigDebris(sequence.withFollowMon)
+      sequence.digDebrisStarted = true
       sequence.step = "spin"
     end
     return tickEnd(sequence, port)
@@ -339,6 +421,10 @@ function FieldWarpSequence.stepDeparture(sequence, port)
   if not port:fadeDone() then
     return tickEnd(sequence, port)
   end
+  if sequence.digDebrisStarted then
+    port:stopDigDebris()
+    sequence.digDebrisStarted = false
+  end
   sequence.movement = nil
   releaseZoom(sequence, port)
   sequence.phase = "warp"
@@ -359,6 +445,10 @@ function FieldWarpSequence.stepArrival(sequence, port)
   end
   assert(sequence.phase == "arrival", "arrival steps only run after the warp")
   if sequence.step == "start" then
+    if sequence.digDebrisStarted then
+      port:stopDigDebris()
+      sequence.digDebrisStarted = false
+    end
     port:fadeStart("in", config.color)
     sequence.fadeStarted = true
     if sequence.kind == "fly" then
@@ -382,7 +472,7 @@ function FieldWarpSequence.stepArrival(sequence, port)
     return "running"
   end
   if sequence.step == "landing" then
-    if not sequence.zoomBack and port:zoomDone() and port:landingClimbed() then
+    if not sequence.zoomBack and port:landingClimbStarted() then
       startZoom(sequence, port, "back", 0, LANDING_ZOOM_BACK_TICKS)
       sequence.zoomBack = true
     end
@@ -434,9 +524,29 @@ end
 ---@param port table<string, unknown>
 function FieldWarpSequence.cancel(sequence, port)
   sequence.movement = nil
+  if sequence.digDebrisStarted then
+    sequence.digDebrisStarted = false
+    port:stopDigDebris()
+  end
+  if sequence.flyPerformerStarted then
+    sequence.flyPerformerStarted = false
+    port:cancelFlyPerformer()
+  end
+  if sequence.returnPerformerStarted then
+    sequence.returnPerformerStarted = false
+    port:cancelReturnPerformer()
+  end
+  if sequence.flyMovementStarted then
+    sequence.flyMovementStarted = false
+    port:cancelFlyMovement()
+  end
   if sequence.cutinStarted then
     sequence.cutinStarted = false
     port:cancelCutIn()
+  end
+  if sequence.followerFlashStarted then
+    sequence.followerFlashStarted = false
+    port:cancelFollowerFlash()
   end
   if sequence.landingStarted then
     sequence.landingStarted = false

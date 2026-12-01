@@ -26,6 +26,30 @@ return {
     alias = "field_static_models",
     path = "a/1/0/3",
   },
+  -- Field-move effects load model/animation pairs from a/1/3/4. Members
+  -- remain producer-side; runtime sees only compiled semantic descriptors.
+  scriptMoveEffects = {
+    archive = { alias = "NARC_a_1_3_4", path = "a/1/3/4" },
+    models = {
+      cut = { modelMemberId = 3, animationMembers = { 0, 1, 2 } },
+      rock_smash = { modelMemberId = 8, animationMembers = { 4, 5, 6, 7 } },
+      headbutt = { modelMemberId = 19, animationMembers = { 17, 18 } },
+      sweet_scent = { modelMemberId = 23, animationMembers = { 21, 22, 20 } },
+      waterfall_splash = { modelMemberId = 14, animationMembers = { 12, 13 } },
+      waterfall_loop = { modelMemberId = 11, animationMembers = { 9, 10 } },
+      whirlpool = { modelMemberId = 16, animationMembers = { 15 } },
+      rock_climb_attachment = {
+        archive = { alias = "field_static_models", path = "a/1/0/3" },
+        modelMemberId = 0x57,
+        animationMembers = {},
+      },
+      fly_with_follower = {
+        archive = { alias = "field_static_models", path = "a/1/0/3" },
+        modelMemberId = 0x83,
+        animationMembers = { 0xA7, 0xA5 },
+      },
+    },
+  },
   effects = {
     warp_entrance = {
       renderer = 3,
@@ -77,6 +101,13 @@ return {
         attachmentBaseOffset = { x = 0, y = SURF_ATTACHMENT_BASE, z = 0 },
         yawDegrees = { north = 180, south = 0, west = 270, east = 90 },
       },
+    },
+    -- FlashDarkness_Show loads this static field model from
+    -- field_static_models and scales it from 1x to 4x while Flash reveals
+    -- the map (field_flash_darkness.c, model file 0x6A).
+    flash_darkness = {
+      modelMembers = { 0x6A },
+      animationMembers = {},
     },
     follower_transition = {
       -- The transient follower effect: source models 129 ("monsterball") and
@@ -175,6 +206,18 @@ return {
     -- The flyer reuses the landing effect's own resources: char 11, cell 12.
     trainer = { charMemberId = 23, paletteMemberId = 8, cellMemberId = 24, animationMemberId = 25 },
     flyer = { charMemberId = 11, paletteMemberId = 6, cellMemberId = 12 },
+    -- The party-menu Fly cut-in uses trainer graphics 0/1 for the player's
+    -- gender and the same generic flyer sprite. The male trainer uses the
+    -- common cut-in palette (member 6); female uses trainer palette 0
+    -- (member 7), per FieldMoveCutIn_LoadSpriteResources.
+    flyCutIn = {
+      trainers = {
+        male = { charMemberId = 17, paletteMemberId = 6, cellMemberId = 18, animationMemberId = 19 },
+        female = { charMemberId = 20, paletteMemberId = 7, cellMemberId = 21, animationMemberId = 22 },
+      },
+      flyer = { charMemberId = 11, paletteMemberId = 6, cellMemberId = 12 },
+      trainerSequences = { 1, 2, 3, 6 },
+    },
   },
   -- The Rocket hideout's own script-driven field effects
   -- (src/field/script_field_effects.c sTrapEffects and

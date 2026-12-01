@@ -645,6 +645,15 @@ function T.gesture_does_not_force_walk_pose_and_draw_record_carries_gesture_offs
   Assert.near(held.world.y, subject.worldY + 20, 1e-9, "held warp offset persists in draw")
 end
 
+function T.transient_fly_visibility_belongs_to_the_player_visual()
+  local presentation = visual(player())
+  Assert.isTrue(presentation:drawRecord(1).visible, "a new player visual is visible")
+  presentation:setVisible(false)
+  Assert.isFalse(presentation:drawRecord(1).visible, "Fly can hide the player through its visual owner")
+  presentation:setVisible(true)
+  Assert.isTrue(presentation:drawRecord(1).visible, "Fly cleanup restores the player visual")
+end
+
 function T.give_uses_clip_and_fixed_offset_while_walk_remains_distinct()
   local subject = movingPlayer()
   local presentation = visual(subject)

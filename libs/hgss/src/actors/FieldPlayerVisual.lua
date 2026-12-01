@@ -49,12 +49,13 @@ local STAND_ALIGN_TICKS = 8
 ---@field player FieldPlayerVisual.Source
 ---@field playerAvatar FieldPlayerAvatarState?
 ---@field spriteId integer?
+---@field visible boolean
 ---@field pose string
 ---@field poseTick integer
 ---@field _drawRecord table<string, unknown>
 ---@field _playerPresentation table<string, unknown>
 ---@field _renderPosition { x: number, y: number, z: number }
----@field _avatarPresentation { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, attachmentOffsetY: number } }
+---@field _avatarPresentation { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, bobbing: boolean, attachmentOffsetY: number, mountPosition: { x: number, y: number, z: number }? } }
 ---@field _held { pose: string, tick: integer, offsetX: number, offsetZ: number }? a pose an owner holds over the locomotion clock
 local FieldPlayerVisual = {}
 FieldPlayerVisual.__index = FieldPlayerVisual
@@ -78,6 +79,7 @@ function FieldPlayerVisual.new(opts)
     player = player,
     playerAvatar = opts.playerAvatar,
     spriteId = nil,
+    visible = true,
     pose = "idle",
     poseTick = 0,
     lastFacing = opts.player.facing,
@@ -203,6 +205,12 @@ function FieldPlayerVisual:settle()
   self.lastFacing = self.player.facing
 end
 
+---@param visible boolean whether the player belongs in the field presentation
+function FieldPlayerVisual:setVisible(visible)
+  assert(type(visible) == "boolean", "player visibility must be explicit")
+  self.visible = visible
+end
+
 function FieldPlayerVisual:status()
   return { pose = self.pose, poseTick = self.poseTick }
 end
@@ -235,7 +243,7 @@ function FieldPlayerVisual:drawRecord(alpha)
   record.poseTick = self.poseTick
   record.gesturePose = snapshot.gesturePose
   record.gestureTick = snapshot.gestureTick
-  record.visible = true
+  record.visible = self.visible
   return record
 end
 

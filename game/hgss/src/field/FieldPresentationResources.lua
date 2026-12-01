@@ -21,6 +21,7 @@ local PokedexPresentationResources = require("game.hgss.src.pokedex.PokedexPrese
 local FieldPresentationConfig = require("game.hgss.src.field.FieldPresentationConfig")
 local FieldMonPictureWindow = require("game.hgss.src.field.FieldMonPictureWindow")
 local MonCache = require("libs.assets.src.MonCache")
+local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 local FieldDialogueRenderer = require("libs.hgss.src.ui.FieldDialogueRenderer")
 local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
 local FieldYesNoRenderer = require("libs.hgss.src.ui.FieldYesNoRenderer")
@@ -33,6 +34,7 @@ local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldStaticEffectRenderer = require("libs.hgss.src.presentation.FieldStaticEffectRenderer")
 local FieldActorEmoteRenderer = require("libs.hgss.src.presentation.FieldActorEmoteRenderer")
 local FieldTerrainEffectRenderer = require("libs.hgss.src.presentation.FieldTerrainEffectRenderer")
+local FieldMoveEffectRenderer = require("libs.hgss.src.presentation.FieldMoveEffectRenderer")
 local StoryEffectRenderer = require("libs.hgss.src.presentation.StoryEffectRenderer")
 
 -- The hideout's three source trap kinds, in their own selector order.
@@ -101,6 +103,8 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field fieldEntranceIndicatorAsset table<string, unknown>
 ---@field fieldEmoteModels table<string, table<string, unknown>>
 ---@field fieldEffectAssets table<string, unknown>
+---@field _flyCutInAssets table<string, unknown>
+---@field _flyCutInImages table<string, love.Image>
 ---@field fieldTerrainEffectController FieldTerrainEffectController
 ---@field followerTransitionDefinition table<string, unknown>?
 ---@field followingMonTransition FollowingMonTransitionController?
@@ -177,6 +181,10 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field areaPreviewRenderer FieldAreaPreviewRenderer? the borrowed area-preview draw leaf
 ---@field _previewImage love.Image? the one retained selected area-preview image
 ---@field _previewImageKey string? the semantic key of the retained area-preview image
+---@field _fieldMoveCutInManifest FieldMoveCutInBannerAssetCache.Manifest?
+---@field _fieldMovePortraitManifest table<string, unknown>?
+---@field _fieldMoveCutInImage love.Image?
+---@field _fieldMoveCutInPortraitReceipt { id: integer, image: love.Image, quad: love.Quad, width: integer, height: integer }?
 ---@field battleTextRenderers table<string, FieldTextRenderer>?
 ---@field fieldEntranceIndicatorPool GpuAssetPool?
 ---@field fieldEntranceIndicatorRenderer FieldStaticEffectRenderer?
@@ -185,6 +193,10 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field fieldEmotePool GpuAssetPool?
 ---@field fieldEmoteRenderer FieldActorEmoteRenderer?
 ---@field fieldTerrainEffectRenderer FieldTerrainEffectRenderer?
+---@field fieldMoveEffectRenderer FieldMoveEffectRenderer?
+---@field flashDarknessRenderer FieldStaticEffectRenderer?
+---@field flashFogRenderer FieldRenderer? exact compositor used only while the retail Flash aperture is live
+---@field _flyCutInAssets { trainers: table<string, table<string, unknown>>, flyer: table<string, unknown> }?
 ---@field gymMechanismRenderer StoryEffectRenderer?
 ---@field presenters table<string, FieldPresentationApplicationPresenter>? the per-instance application presenter map
 ---@field _warmPartyRevision integer? last observed live party revision behind the idle selector memo
@@ -884,6 +896,15 @@ function FieldPresentationResources.new(runtime)
     local fieldEffectAssets = assert(runtime.fieldEffectAssets, "field terrain-effect assets are unavailable")
     local terrainEffectRenderer = FieldTerrainEffectRenderer.new(fieldEffectAssets, entrancePool)
     self.fieldTerrainEffectRenderer = terrainEffectRenderer
+    self.fieldMoveEffectRenderer = FieldMoveEffectRenderer.new(
+      assert(fieldEffectAssets.effects.script_move_effects, "script-move effect assets are unavailable"),
+      entrancePool
+    )
+    local flashDarkness = assert(fieldEffectAssets.effects.flash_darkness, "field effects require Flash darkness art")
+    self.flashDarknessRenderer = FieldStaticEffectRenderer.new(flashDarkness.model, entrancePool)
+    self._flyCutInAssets =
+      assert(fieldEffectAssets.effects.lance_departure.flyCutIn, "field effects require generated Fly cut-in sprites")
+    self._flyCutInImages = {}
     local function terrainModelFactory(kind)
       return terrainEffectRenderer:newInstance(kind)
     end
@@ -1010,6 +1031,25 @@ function FieldPresentationResources.new(runtime)
     error(err, 0)
   end
   return self
+end
+
+function FieldPresentationResources:prepareFlashFogRenderer()
+  if self.flashFogRenderer == nil then
+    self.flashFogRenderer = FieldRenderer.new({
+      clearColor = { 0, 0, 0, 1 },
+      worldRasterScale = FieldPresentationConfig.WORLD_3D_RASTER_SCALE,
+      translucencyMode = "exact",
+    })
+  end
+  return self.flashFogRenderer
+end
+
+function FieldPresentationResources:releaseFlashFogRenderer()
+  local renderer = self.flashFogRenderer
+  if renderer ~= nil then
+    renderer:release()
+    self.flashFogRenderer = nil
+  end
 end
 
 -- Creates naming chrome only after the shared icon provider reports readiness.
@@ -2371,6 +2411,363 @@ function FieldPresentationResources:drawMonPicture(status, referenceFrame, field
   lg.setColor(prevR, prevG, prevB, prevA)
 end
 
+-- Progresses live field-move model clips on the host update and reports
+-- terminal requests back to the cue owner for fixed-tick completion.
+---@param cue table<string, unknown> live field-move cue owner
+function FieldPresentationResources:updateFieldMoveEffects(cue)
+  local requests = assert(cue.effectPresentations, "field-move presentation needs the cue owner")(cue)
+  local renderer = self.fieldMoveEffectRenderer
+  if renderer == nil then
+    assert(#requests == 0, "active field-move effects require their live model presenter")
+    return
+  end
+  local completed = renderer:updateFixed(requests)
+  for _, id in ipairs(completed) do
+    assert(cue.reportEffectCompletion, "field-move cue owns presenter completion reports")(cue, id)
+  end
+end
+
+-- Admits the banner, selected mon icon, and gendered trainer frames before the
+-- source timeline can advance.
+---@param status table<string, unknown>?
+---@return integer? requestId resource receipt bound to the admitted cut-in
+function FieldPresentationResources:prepareFieldMoveCutIn(status)
+  if status == nil then
+    return nil
+  end
+  assert(
+    status.variant == "banner" or status.variant == "fly" or status.variant == "fly_with_follower",
+    "unknown field-move cut-in variant"
+  )
+  if status.variant == "fly_with_follower" then
+    for _, sequence in ipairs({ 1, 3 }) do
+      self:prepareFlySpriteImages({
+        playerGender = status.playerGender,
+        trainerSequence = sequence,
+        showTrainer = true,
+        showFlyer = false,
+      })
+    end
+    self:prepareFlySpriteImages({ showTrainer = false, showFlyer = true })
+    return assert(status.id, "cut-in preparation returns its request receipt")
+  end
+  if status.variant == "fly" then
+    for _, sequence in ipairs({ 6, 1, 3 }) do
+      self:prepareFlySpriteImages({
+        playerGender = status.playerGender,
+        trainerSequence = sequence,
+        showTrainer = true,
+        showFlyer = false,
+      })
+    end
+    self:prepareFlySpriteImages({ showTrainer = false, showFlyer = true })
+  else
+    self:prepareFlySpriteImages({
+      playerGender = status.playerGender,
+      trainerSequence = status.trainerSequence,
+      showTrainer = true,
+      showFlyer = status.showFlySprites == true,
+    })
+  end
+  local manifest = self._fieldMoveCutInManifest
+  if manifest == nil then
+    manifest = FieldMoveCutInBannerAssetCache.loadManifest(self.cacheFs)
+    self._fieldMoveCutInManifest = manifest
+  end
+  if self._fieldMoveCutInImage == nil then
+    local asset = assert(manifest.assets[manifest.banner], "cut-in manifest carries its banner image")
+    local bytes = assert(self.cacheFs:read(asset.image), "missing generated field-move cut-in banner " .. asset.image)
+    local graphics = assert(love and love.graphics, "field-move cut-in preparation requires love.graphics")
+    local image = graphics.newImage(love.filesystem.newFileData(bytes, asset.image))
+    image:setFilter("nearest", "nearest")
+    self._fieldMoveCutInImage = image
+  end
+  for _, scrollSprite in ipairs(manifest.scrollSprites) do
+    for _, frame in ipairs(scrollSprite.frames) do
+      local path = frame.image
+      if self._flyCutInImages[path] == nil then
+        local bytes = assert(self.cacheFs:read(path), "missing generated cut-in scroll frame " .. path)
+        local graphics = assert(love and love.graphics, "cut-in scroll preparation requires love.graphics")
+        local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+        image:setFilter("nearest", "nearest")
+        self._flyCutInImages[path] = image
+      end
+    end
+  end
+  local mon = assert(status.mon, "a move cut-in carries its selected mon identity")
+  if self._fieldMovePortraitManifest == nil then
+    local portraitManifest = assert(
+      self.cacheFs:loadLua(MonCache.portraitManifestPath()),
+      "field-move cut-ins require the generated Pokémon portrait manifest"
+    )
+    assert(
+      require("libs.assets.src.MonAssetSchema").isValidPortraitManifest(portraitManifest),
+      "field-move cut-in portraits satisfy the generated mon contract"
+    )
+    self._fieldMovePortraitManifest = portraitManifest
+  end
+  local selector = assert(mon.portraitSelector, "cut-in mon identity carries its resolved portrait selector")
+  local portrait = assert(self._fieldMovePortraitManifest.entries[selector], "selected mon has a front portrait")
+  local pageId = assert(portrait.pageId, "selected mon portrait carries its page")
+  local page = assert(self._fieldMovePortraitManifest.pages[pageId])
+  local frame = assert(portrait.frames[1], "selected mon portrait carries its opening frame")
+  local graphics = assert(love and love.graphics, "field-move portrait admission requires love.graphics")
+  self._fieldMoveCutInPortraitReceipt = {
+    id = assert(status.id, "portrait receipt is bound to its cut-in"),
+    image = self:_monPictureImageFor(pageId),
+    quad = graphics.newQuad(frame.x, frame.y, frame.width, frame.height, page.width, page.height),
+    width = frame.width,
+    height = frame.height,
+  }
+  return assert(status.id, "cut-in preparation returns its request receipt")
+end
+
+---@param status table<string, unknown>
+function FieldPresentationResources:prepareFieldMoveLanding(status)
+  self:prepareFlySpriteImages(status)
+end
+
+---@param status table<string, unknown>
+function FieldPresentationResources:prepareFlySpriteImages(status)
+  local function prepare(record)
+    local path = assert(record.path, "Fly sprite frames carry generated texture paths")
+    if self._flyCutInImages[path] == nil then
+      local bytes = assert(self.cacheFs:read(path), "missing generated Fly sprite " .. path)
+      local graphics = assert(love and love.graphics, "Fly sprite preparation requires love.graphics")
+      local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+      image:setFilter("nearest", "nearest")
+      self._flyCutInImages[path] = image
+    end
+  end
+  if status.showTrainer ~= false then
+    local gender = assert(status.playerGender, "Fly trainer sprites use the player profile gender")
+    local trainer = assert(self._flyCutInAssets.trainers[gender], "Fly assets include both trainer genders")
+    local sequence = assert(trainer.sequences[status.trainerSequence], "Fly trainer animation state is compiled")
+    local frames = assert(sequence.frames, "Fly trainer animation carries its frames")
+    for _, frame in ipairs(frames) do
+      prepare(frame)
+    end
+  end
+  if status.showFlyer ~= false then
+    prepare(assert(self._flyCutInAssets.flyer))
+  end
+end
+
+-- Draws the source banner, selected mon and trainer in their window planes;
+-- Fly objects leave the window after takeoff begins.
+---@param status table<string, unknown>?
+---@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
+---@param fieldScale integer resolved field pixel scale
+function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, fieldScale)
+  if status == nil then
+    return
+  end
+  assert(
+    status.variant == "banner" or status.variant == "fly" or status.variant == "fly_with_follower",
+    "unknown field-move cut-in variant"
+  )
+  local image, portraitReceipt
+  if status.variant ~= "fly_with_follower" then
+    image = assert(self._fieldMoveCutInImage, "field-move cut-in art is admitted before draw")
+    portraitReceipt = assert(self._fieldMoveCutInPortraitReceipt, "selected mon portrait is admitted before draw")
+    assert(portraitReceipt.id == status.id, "cut-in draw consumes its own admitted portrait")
+  end
+  local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
+  local frame = placement.frame
+  local scale = placement.scale
+  local x = frame.x + status.left * scale
+  local y = frame.y + status.top * scale
+  local width = math.max(1, (256 - status.left) * scale)
+  local height = math.max(1, (status.bottom - status.top) * scale)
+  local graphics = love.graphics
+  graphics.push("all")
+  local ok, err = pcall(function()
+    graphics.setColor(1, 1, 1, 1)
+    local function drawFlyImage(record, localX, localY, spriteScale, rotationDegrees)
+      local path = assert(record.path, "Fly sprite frames carry generated texture paths")
+      local sprite = assert(self._flyCutInImages[path], "Fly sprite images are prepared before draw")
+      graphics.draw(
+        sprite,
+        frame.x + (localX + record.offsetX) * scale,
+        frame.y + (localY + record.offsetY) * scale,
+        math.rad(rotationDegrees or 0),
+        scale * (spriteScale or 1),
+        scale * (spriteScale or 1),
+        record.width / 2,
+        record.height / 2
+      )
+    end
+    local function drawScrollLayer(layer)
+      local manifest = assert(self._fieldMoveCutInManifest, "cut-in scroll manifest is admitted before draw")
+      local tick = assert(status.scrollTick, "cut-in scroll presentation carries its fixed source tick")
+      graphics.setScissor(x, y, width, height)
+      for _, scrollSprite in ipairs(manifest.scrollSprites) do
+        if scrollSprite.layer == layer then
+          local localY = scrollSprite.y
+          if localY - 2 >= status.top and localY + 2 <= status.bottom then
+            local totalDuration = 0
+            for _, spriteFrame in ipairs(scrollSprite.frames) do
+              totalDuration = totalDuration + spriteFrame.duration
+            end
+            local frameTick = totalDuration == 0 and 0 or tick % totalDuration
+            local frameIndex = 1
+            for index, spriteFrame in ipairs(scrollSprite.frames) do
+              if frameTick < spriteFrame.duration then
+                frameIndex = index
+                break
+              end
+              frameTick = frameTick - spriteFrame.duration
+            end
+            local spriteFrame = scrollSprite.frames[frameIndex]
+            local sprite =
+              assert(self._flyCutInImages[spriteFrame.image], "cut-in scroll images are prepared before draw")
+            for copy = 0, 1 do
+              local localX = (scrollSprite.x + scrollSprite.speed * tick + copy * 256) % 512
+              graphics.draw(
+                sprite,
+                frame.x + (localX + spriteFrame.offsetX) * scale,
+                frame.y + (localY + spriteFrame.offsetY) * scale,
+                0,
+                scale,
+                scale
+              )
+            end
+          end
+        end
+      end
+    end
+    local function animationFrame(sequence, tick)
+      local frames = assert(sequence.frames, "cut-in sprite animation carries its frames")
+      local duration = 0
+      for _, spriteFrame in ipairs(frames) do
+        duration = duration + spriteFrame.duration
+      end
+      local frameTick = duration == 0 and 0 or tick % duration
+      for _, spriteFrame in ipairs(frames) do
+        if frameTick < spriteFrame.duration then
+          return spriteFrame
+        end
+        frameTick = frameTick - spriteFrame.duration
+      end
+      return assert(frames[#frames], "cut-in sprite animation has at least one frame")
+    end
+    if status.variant ~= "fly_with_follower" then
+      graphics.setScissor(x, y, width, height)
+      graphics.draw(assert(image), frame.x, frame.y, 0, scale, scale)
+      drawScrollLayer("rear")
+      if status.flyObjectsOutsideWindow ~= true and status.phase ~= "open_width" and status.phase ~= "open_height" then
+        local gender = assert(status.playerGender, "the field cut-in trainer uses the player profile gender")
+        local trainer = assert(self._flyCutInAssets.trainers[gender], "cut-in assets carry both trainer genders")
+        local sequence = assert(trainer.sequences[status.trainerSequence], "the cut-in trainer sequence is compiled")
+        drawFlyImage(animationFrame(sequence, status.trainerTick or 0), status.trainerX or 128, status.trainerY or 96)
+      end
+      graphics.draw(
+        assert(portraitReceipt).image,
+        assert(portraitReceipt).quad,
+        frame.x + (status.monX - assert(portraitReceipt).width / 2) * scale,
+        frame.y + (96 - assert(portraitReceipt).height / 2) * scale,
+        0,
+        scale,
+        scale
+      )
+      drawScrollLayer("front")
+    else
+      graphics.setScissor()
+    end
+    if status.variant == "fly_with_follower" then
+      graphics.setScissor()
+      local gender = assert(status.playerGender, "Fly trainer sprites use the player profile gender")
+      local trainer = assert(self._flyCutInAssets.trainers[gender], "Fly cut-in assets include both trainer genders")
+      local sequence = assert(trainer.sequences[status.trainerSequence], "Fly trainer animation state is compiled")
+      drawFlyImage(
+        animationFrame(sequence, status.trainerTick or 0),
+        status.trainerX or 128,
+        status.trainerY or 84,
+        status.trainerScale
+      )
+      if status.showFlySprites == true then
+        drawFlyImage(
+          assert(self._flyCutInAssets.flyer),
+          assert(status.flyerX),
+          assert(status.flyerY),
+          status.flyerScale,
+          status.flyerRotation
+        )
+      end
+    end
+    if status.variant ~= "fly_with_follower" and status.showFlySprites == true then
+      local gender = assert(status.playerGender, "Fly trainer sprites use the player profile gender")
+      local trainer = assert(self._flyCutInAssets.trainers[gender], "Fly cut-in assets include both trainer genders")
+      local sequence = assert(trainer.sequences[status.trainerSequence], "Fly trainer animation state is compiled")
+      drawFlyImage(animationFrame(sequence, status.trainerTick or 0), status.trainerX or 128, status.trainerY or 96)
+      drawFlyImage(
+        assert(self._flyCutInAssets.flyer),
+        assert(status.flyerX),
+        assert(status.flyerY),
+        status.flyerScale,
+        status.flyerRotation
+      )
+    end
+  end)
+  graphics.pop()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+---@param status table<string, unknown>?
+---@param referenceFrame LayoutGeometry.Rect canonical MAIN field screen
+---@param fieldScale integer resolved field pixel scale
+function FieldPresentationResources:drawFieldMoveLanding(status, referenceFrame, fieldScale)
+  if status == nil then
+    return
+  end
+  local graphics = assert(love and love.graphics, "Fly landing drawing requires love.graphics")
+  local placement = FieldPresentationResources.mainDisplayPlacement(referenceFrame, fieldScale)
+  local frame, scale = placement.frame, placement.scale
+  local gender = assert(status.playerGender, "Fly landing sprites use the player profile gender")
+  local trainer = assert(self._flyCutInAssets.trainers[gender], "Fly assets include both trainer genders")
+  local sequence = assert(trainer.sequences[status.trainerSequence], "Fly landing selects a compiled trainer sequence")
+  local trainerFrames = assert(sequence.frames, "Fly landing trainer sequences carry frames")
+  local frameIndex, elapsed = 1, math.max(0, status.tick or 0)
+  for index, frameRecord in ipairs(trainerFrames) do
+    elapsed = elapsed - frameRecord.duration
+    frameIndex = index
+    if elapsed < 0 then
+      break
+    end
+  end
+  local trainerFrame = assert(trainerFrames[frameIndex], "Fly landing trainer sequence has a current frame")
+  local function drawFlyImage(record, x, y, spriteScale)
+    local path = assert(record.path, "Fly sprite frames carry generated texture paths")
+    local sprite = assert(self._flyCutInImages[path], "Fly landing images are prepared before draw")
+    graphics.draw(
+      sprite,
+      frame.x + (x + record.offsetX * spriteScale) * scale,
+      frame.y + (y + record.offsetY * spriteScale) * scale,
+      math.rad(status.rotationDegrees or 0),
+      scale * spriteScale,
+      scale * spriteScale,
+      record.width / 2,
+      record.height / 2
+    )
+  end
+  graphics.push("all")
+  local ok, err = pcall(function()
+    graphics.setColor(1, 1, 1, 1)
+    if status.showFlyer == true then
+      drawFlyImage(self._flyCutInAssets.flyer, status.x, status.y, status.scale)
+    end
+    if status.showTrainer == true then
+      drawFlyImage(trainerFrame, status.x, status.y - 18, status.scale)
+    end
+  end)
+  graphics.pop()
+  if not ok then
+    error(err, 0)
+  end
+end
+
 function FieldPresentationResources:dispose()
   if self._inputGlyphToken ~= nil then
     assert(self._imagePool):cancel(self._inputGlyphToken)
@@ -2563,6 +2960,17 @@ function FieldPresentationResources:dispose()
     self._previewImage = nil
     self._previewImageKey = nil
   end
+  if self._fieldMoveCutInImage ~= nil then
+    self._fieldMoveCutInImage:release()
+    self._fieldMoveCutInImage = nil
+    self._fieldMoveCutInManifest = nil
+  end
+  if self._flyCutInImages ~= nil then
+    for _, image in pairs(self._flyCutInImages) do
+      image:release()
+    end
+    self._flyCutInImages = {}
+  end
   if self._monPictureImage then
     self._monPictureImage:release()
     self._monPictureImage = nil
@@ -2601,6 +3009,14 @@ function FieldPresentationResources:dispose()
     self.fieldTerrainEffectRenderer:dispose()
     self.fieldTerrainEffectRenderer = nil
   end
+  if self.fieldMoveEffectRenderer then
+    self.fieldMoveEffectRenderer:dispose()
+    self.fieldMoveEffectRenderer = nil
+  end
+  if self.flashDarknessRenderer then
+    self.flashDarknessRenderer:dispose()
+    self.flashDarknessRenderer = nil
+  end
   if self.gymMechanismRenderer then
     self.gymMechanismRenderer:dispose()
     self.gymMechanismRenderer = nil
@@ -2621,6 +3037,7 @@ function FieldPresentationResources:dispose()
     self.renderer:release()
     self.renderer = nil
   end
+  self:releaseFlashFogRenderer()
 end
 
 -- Advances the field-owned idle application warmup under the shared one

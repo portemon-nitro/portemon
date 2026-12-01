@@ -77,6 +77,8 @@ local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibrat
 ---@field getPresentationOffset fun(self: FieldObjectActor): { x: number, y: number, z: number }
 ---@field getPresentationScale fun(self: FieldObjectActor): number
 ---@field setPresentationScale fun(self: FieldObjectActor, scale: number)
+---@field getPresentationPaletteFade fun(self: FieldObjectActor): integer
+---@field setPresentationPaletteFade fun(self: FieldObjectActor, amount: integer)
 ---@field setAnimationPaused fun(self: FieldObjectActor, paused: boolean)
 ---@field setPresentationOffset fun(self: FieldObjectActor, x: number, y: number, z: number)
 ---@field renderPositionInto fun(self: FieldObjectActor, out: { x: number?, y: number?, z: number? }, alpha: number?): { x: number?, y: number?, z: number? }
@@ -258,6 +260,7 @@ function FieldObjectActor.new(opts)
     activeEmoteKind = nil,
     movementType = assert(event.movementType, "field actor movement type is required"),
     _presentationScale = 1,
+    _presentationPaletteFade = 0,
     interactionFacingOverride = nil,
     _numericStore = opts.numericStore,
     _numericSlot = opts.numericSlot,
@@ -411,6 +414,20 @@ function FieldObjectActor:setPresentationScale(scale)
     "actor presentation scale must be a positive finite scalar"
   )
   self._presentationScale = scale
+end
+
+---@return integer source palette fade coefficient
+function FieldObjectActor:getPresentationPaletteFade()
+  return self._presentationPaletteFade
+end
+
+---@param amount integer source palette fade coefficient, 0..16
+function FieldObjectActor:setPresentationPaletteFade(amount)
+  assert(
+    type(amount) == "number" and amount % 1 == 0 and amount >= 0 and amount <= 16,
+    "actor palette fade stays in 0..16"
+  )
+  self._presentationPaletteFade = amount
 end
 
 -- Every facing assignment goes through here: a mon actor's draw callback

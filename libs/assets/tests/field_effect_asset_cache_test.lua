@@ -2,12 +2,13 @@
 -- generated definition it references.
 
 local Assert = require("tests.support.Assert")
+local Contract = require("libs.assets.src.DerivedAssetContract")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
 local HoOhCinematicParts = require("libs.assets.src.field.HoOhCinematicParts")
 local ModelAsset = require("libs.assets.src.model.ModelAsset")
 
 local T = { tests = {} }
-local EXPECTED_MARKER = "field-effect-cache-v18:rom:dep"
+local EXPECTED_MARKER = FieldEffectAssetCache.marker("rom", "dep")
 
 local function validModel()
   return {
@@ -127,6 +128,55 @@ local function validDynamicModel()
       },
     },
   }
+end
+
+local function validScriptMoveEffects()
+  local models, modelByMove = {}, {}
+  local clipCounts = {
+    cut = 3,
+    rock_smash = 4,
+    headbutt = 2,
+    sweet_scent = 3,
+    waterfall_splash = 2,
+    waterfall_loop = 2,
+    whirlpool = 1,
+    rock_climb_attachment = 0,
+    fly_with_follower = 2,
+  }
+  for _, move in ipairs({
+    "cut",
+    "rock_smash",
+    "headbutt",
+    "sweet_scent",
+    "waterfall_splash",
+    "waterfall_loop",
+    "whirlpool",
+    "rock_climb_attachment",
+    "fly_with_follower",
+  }) do
+    local clipCount = clipCounts[move]
+    local model = validDynamicModel()
+    local animations = {}
+    for index = 1, clipCount do
+      local animation = model.animations[1]
+      animations[index] = {
+        id = "script-move." .. move .. "." .. (index - 1),
+        name = animation.name,
+        category = animation.category,
+        kind = animation.kind,
+        frameCount = animation.frameCount,
+        tracks = animation.tracks,
+        semanticNames = { "script-move." .. move .. "." .. (index - 1) },
+        compiled = animation.compiled,
+      }
+    end
+    model.key = "field-effect:script-move:" .. move
+    model.animations = animations
+    models[#models + 1] = model
+    modelByMove[move] = model.key
+  end
+  modelByMove.rock_debris = modelByMove.rock_smash
+  return { models = models, modelByMove = modelByMove }
 end
 
 -- A mechanism prop: one dynamic model carrying its single source clip.
@@ -422,7 +472,14 @@ local function hallOfFameDefinition()
 end
 
 local function lanceDepartureFrame(path, duration)
-  return { path = path or MONTAGE_TEXTURE, width = 64, height = 64, offsetX = -32, offsetY = -64, duration = duration or 1 }
+  return {
+    path = path or MONTAGE_TEXTURE,
+    width = 64,
+    height = 64,
+    offsetX = -32,
+    offsetY = -64,
+    duration = duration or 1,
+  }
 end
 
 local function lanceDepartureDefinition()
@@ -430,6 +487,16 @@ local function lanceDepartureDefinition()
   model.key = "field-effect:lance-departure"
   model.animations[1].id = "lance.departure.joint"
   model.animations[1].name = "lance.departure.joint"
+  local function flyTrainer()
+    return {
+      sequences = {
+        [1] = { frames = { lanceDepartureFrame(MONTAGE_TEXTURE, 1) }, playMode = "forward", loopStartFrameIdx = 0 },
+        [2] = { frames = { lanceDepartureFrame(MONTAGE_TEXTURE, 1) }, playMode = "forward", loopStartFrameIdx = 0 },
+        [3] = { frames = { lanceDepartureFrame(MONTAGE_TEXTURE, 1) }, playMode = "forward", loopStartFrameIdx = 0 },
+        [6] = { frames = { lanceDepartureFrame(MONTAGE_TEXTURE, 1) }, playMode = "forward", loopStartFrameIdx = 0 },
+      },
+    }
+  end
   return {
     model = model,
     clipIds = { "lance.departure.joint" },
@@ -438,13 +505,17 @@ local function lanceDepartureDefinition()
       [3] = { frames = { lanceDepartureFrame(MONTAGE_TEXTURE, 1) }, playMode = "forward", loopStartFrameIdx = 0 },
     },
     flyer = { path = MONTAGE_TEXTURE, width = 64, height = 64, offsetX = -32, offsetY = -32 },
+    flyCutIn = {
+      trainers = { male = flyTrainer(), female = flyTrainer() },
+      flyer = { path = MONTAGE_TEXTURE, width = 64, height = 64, offsetX = -32, offsetY = -32 },
+    },
   }
 end
 
 local function cache(model, present, marker, omitLifecycle, omitPlacement, extra)
   extra = extra or {}
   local index = {
-    schema = extra.indexSchema or "g4-field-effect-index-v5",
+    schema = extra.indexSchema or Contract.fieldEffects.indexSchema,
     effects = {},
   }
   for _, kind in ipairs({
@@ -453,6 +524,8 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
     "very_tall_grass",
     "trainer_reveal",
     "surf_attachment",
+    "flash_darkness",
+    "script_move_effects",
     "follower_transition",
     "pokemon_center_heal",
     "hall_of_fame_machine",
@@ -475,8 +548,14 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
     "arceus_cinematic",
   }) do
     index.effects[kind] = {
-      kind = (kind == "warp_entrance" or kind == "surf_attachment" or kind:match("^blackthorn_gym_platform_"))
+      kind = (
+        kind == "warp_entrance"
+        or kind == "surf_attachment"
+        or kind == "flash_darkness"
+        or kind:match("^blackthorn_gym_platform_")
+      )
           and "model"
+        or kind == "script_move_effects" and "script_move_effects"
         or kind == "follower_transition" and "transition"
         or kind == "pokemon_center_heal" and "healing"
         or kind == "hall_of_fame_machine" and "hall_of_fame"
@@ -484,8 +563,7 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
         or kind == "rocket_alarm_overlay" and "overlay"
         or (kind == "celebi_time_travel" or kind == "ho_oh_appearance" or kind == "lugia_appearance") and "cinematic"
         or kind == "arceus_cinematic" and "montage"
-        or (kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg")
-          and "scene"
+        or (kind == "legend_wing" or kind == "sinjoh_stage" or kind == "sinjoh_unown" or kind == "sinjoh_egg") and "scene"
         or "animated_model",
       definition = kind,
       path = FieldEffectAssetCache.definitionPath(kind),
@@ -553,6 +631,14 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
             yawDegrees = { north = 180, south = 0, west = 270, east = 90 },
           },
         }
+      end
+      if kind == "flash_darkness" then
+        local darkness = validModel()
+        darkness.key = "field-effect:flash-darkness"
+        return { model = darkness }
+      end
+      if kind == "script_move_effects" then
+        return extra.scriptMoveEffects or validScriptMoveEffects()
       end
       if kind == "follower_transition" then
         local transition = {
@@ -699,6 +785,32 @@ local function cache(model, present, marker, omitLifecycle, omitPlacement, extra
   }
 end
 
+T.tests["field-move cache readiness includes every scripted and water-effect clip"] = function()
+  local definition = validScriptMoveEffects()
+  local present = {
+    ["mesh-a"] = true,
+    ["texture-a"] = true,
+    ["texture-variant"] = true,
+    ["grass.mesh"] = true,
+  }
+  for _, model in ipairs(definition.models) do
+    local valid, modelError = pcall(ModelAsset.validate, model)
+    Assert.isTrue(valid, tostring(modelError))
+  end
+  local ready, err = FieldEffectAssetCache.isReady(
+    cache(validModel(), present, nil, nil, nil, { scriptMoveEffects = definition }),
+    EXPECTED_MARKER
+  )
+  Assert.isTrue(ready, tostring(err))
+
+  definition.models[4] = nil
+  ready = FieldEffectAssetCache.isReady(
+    cache(validModel(), present, nil, nil, nil, { scriptMoveEffects = definition }),
+    EXPECTED_MARKER
+  )
+  Assert.isFalse(ready, "a compiled Sweet Scent model is required for production readiness")
+end
+
 T.tests["requires all three Celebi clip selectors and their exact semantic bindings"] = function()
   local present = {
     ["mesh-a"] = true,
@@ -827,7 +939,14 @@ T.tests["requires each legendary channel's own duration"] = function()
   local present = { ["mesh-a"] = true, ["texture-a"] = true, ["texture-variant"] = true, ["grass.mesh"] = true }
   Assert.isTrue(
     FieldEffectAssetCache.isReady(
-      cache(validModel(), present, EXPECTED_MARKER, nil, nil, { legendDefinition = legendSceneDefinition("legend_wing") }),
+      cache(
+        validModel(),
+        present,
+        EXPECTED_MARKER,
+        nil,
+        nil,
+        { legendDefinition = legendSceneDefinition("legend_wing") }
+      ),
       EXPECTED_MARKER
     ),
     "the complete fixture is ready before the channel duration is removed"
@@ -1058,8 +1177,8 @@ T.tests["rejects trainer reveal with missing or malformed placement"] = function
   Assert.isFalse(malformed, "trainer reveal with non-finite placement must not be ready")
 end
 
-local SURF_MARKER = "field-effect-cache-v18:rom:dep"
-local SURF_INDEX_SCHEMA = "g4-field-effect-index-v5"
+local SURF_MARKER = EXPECTED_MARKER
+local SURF_INDEX_SCHEMA = Contract.fieldEffects.indexSchema
 T.tests["requires the complete generated Pokémon Center healing definition"] = function()
   local present = {
     ["mesh-a"] = true,
@@ -1152,6 +1271,16 @@ local function surfCache(surfDefinition, mutateIndex)
         kind = "model",
         definition = "surf_attachment",
         path = FieldEffectAssetCache.definitionPath("surf_attachment"),
+      },
+      flash_darkness = {
+        kind = "model",
+        definition = "flash_darkness",
+        path = FieldEffectAssetCache.definitionPath("flash_darkness"),
+      },
+      script_move_effects = {
+        kind = "script_move_effects",
+        definition = "script_move_effects",
+        path = FieldEffectAssetCache.definitionPath("script_move_effects"),
       },
       follower_transition = {
         kind = "transition",
@@ -1283,6 +1412,14 @@ local function surfCache(surfDefinition, mutateIndex)
       end
       if kind == "surf_attachment" then
         return surfDefinition
+      end
+      if kind == "flash_darkness" then
+        local darkness = validModel()
+        darkness.key = "field-effect:flash-darkness"
+        return { model = darkness }
+      end
+      if kind == "script_move_effects" then
+        return validScriptMoveEffects()
       end
       if kind == "celebi_time_travel" then
         return validCelebiDefinition()
@@ -1485,7 +1622,14 @@ T.tests["rejects individually omitted effect kinds without staging partial state
     ["texture-variant"] = true,
     ["grass.mesh"] = true,
   }
-  local omitted = { "warp_entrance", "tall_grass", "follower_reaction_7", "follower_transition", "pokemon_center_heal" }
+  local omitted = {
+    "warp_entrance",
+    "flash_darkness",
+    "tall_grass",
+    "follower_reaction_7",
+    "follower_transition",
+    "pokemon_center_heal",
+  }
   for _, kind in ipairs(omitted) do
     local ready = FieldEffectAssetCache.isReady(
       cache(validModel(), present, EXPECTED_MARKER, false, false, { omitKinds = { kind } }),

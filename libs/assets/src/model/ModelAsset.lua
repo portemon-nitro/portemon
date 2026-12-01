@@ -705,8 +705,8 @@ end
 ---@param desc table<string, unknown>
 local function checkPatternPayload(compiled, clip, desc)
   local where = "animation " .. clip.id ---@type string
-  if not Validate.isArray(compiled.textureNames) or #compiled.textureNames == 0 then
-    invalid(where .. " compiled payload requires non-empty textureNames", desc.key)
+  if not Validate.isArray(compiled.textureNames) or (#compiled.textureNames == 0 and #clip.tracks > 0) then
+    invalid(where .. " compiled payload requires textureNames for its target tracks", desc.key)
   end
   local textureNames = compiled.textureNames ---@type string[]
   for i, name in ipairs(textureNames) do
@@ -781,7 +781,7 @@ local function checkAnimation(clip, desc)
     or not KIND_STRINGS[clip.kind]
     or not (type(clip.frameCount) == "number" and clip.frameCount >= 1 and clip.frameCount % 1 == 0)
     or not Validate.isArray(clip.tracks)
-    or #clip.tracks == 0
+    or (#clip.tracks == 0 and clip.kind ~= AnimationClip.KINDS.PATTERN)
     or not Validate.isArray(clip.semanticNames)
   then
     invalid(

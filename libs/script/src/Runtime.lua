@@ -1587,12 +1587,12 @@ do
   end
 
   ---@class RuntimeFieldMoveCue
-  ---@field startCutIn fun(self: RuntimeFieldMoveCue, partySlot: integer)
-  ---@field startFollowerGesture fun(self: RuntimeFieldMoveCue, gesture: string, a: integer?, b: integer?)
+  ---@field startCutIn fun(self: RuntimeFieldMoveCue, partySlot: integer): integer
+  ---@field startFollowerGesture fun(self: RuntimeFieldMoveCue, gesture: string, a: integer?, b: integer?): integer
   ---@field startEffect fun(self: RuntimeFieldMoveCue, effect: integer, onFinished: fun())
-  ---@field startEmoteMark fun(self: RuntimeFieldMoveCue, onFollower: boolean)
+  ---@field startEmoteMark fun(self: RuntimeFieldMoveCue, onFollower: boolean, onFinished: fun()?): integer
   ---@field addFollowerMood fun(self: RuntimeFieldMoveCue, amount: integer)
-  ---@field isBlockingCueFinished fun(self: RuntimeFieldMoveCue): boolean
+  ---@field isBlockingCueFinished fun(self: RuntimeFieldMoveCue, id: integer?): boolean
 
   ---@param run table<string, unknown>
   ---@return RuntimeFieldMoveCue
@@ -1602,16 +1602,16 @@ do
 
   -- The cut-in and follower gestures are blocking cues: the script resumes
   -- once the cue service reports the started cue finished.
-  local function continueWhenCueFinished(run)
-    if cueFor(run):isBlockingCueFinished() then
+  local function continueWhenCueFinished(run, id)
+    if cueFor(run):isBlockingCueFinished(id) then
       return Runtime.OUTCOME_CONTINUE
     end
-    return blockOnTask(run, "field_move_cue_wait", {})
+    return blockOnTask(run, "field_move_cue_wait", { id = id })
   end
 
   local function handleFieldMoveCutIn(node, run)
-    cueFor(run):startCutIn(semanticsFor(run).evaluateValue(node.slot, run))
-    return continueWhenCueFinished(run)
+    local id = cueFor(run):startCutIn(semanticsFor(run).evaluateValue(node.slot, run))
+    return continueWhenCueFinished(run, id)
   end
 
   local function handleFieldMoveEffect(node, run)
@@ -1626,8 +1626,8 @@ do
   end
 
   local function handleFollowerGesture(node, run)
-    cueFor(run):startFollowerGesture(node.gesture, node.a, node.b)
-    return continueWhenCueFinished(run)
+    local id = cueFor(run):startFollowerGesture(node.gesture, node.a, node.b)
+    return continueWhenCueFinished(run, id)
   end
 
   local function handleFollowerAddMood(node, run)
@@ -1667,16 +1667,23 @@ do
     local semantics = semanticsFor(run)
     local followerUsing = semantics.evaluateValue(node.followerUsing, run) ~= 0
     local result = aftermathFor(run):rockSmash(followerUsing)
-    local found = result.kind == "item"
-    semantics.writeRef(node.found, found and 1 or 0, run)
-    semantics.writeRef(node.item, found and result.item or 0, run)
     if result.kind == "battle" then
+      semantics.writeRef(node.found, 0, run)
+      semantics.writeRef(node.item, 0, run)
       return blockOnAftermathBattle(result, run)
     end
-    if found then
-      cueFor(run):startEmoteMark(followerUsing)
-      return continueWhenCueFinished(run)
+    if result.kind == "item_pending" then
+      semantics.writeRef(node.found, 0, run)
+      semantics.writeRef(node.item, 0, run)
+      local id = cueFor(run):startEmoteMark(followerUsing, function()
+        local item = result.complete()
+        semantics.writeRef(node.found, 1, run)
+        semantics.writeRef(node.item, item.item, run)
+      end)
+      return continueWhenCueFinished(run, id)
     end
+    semantics.writeRef(node.found, 0, run)
+    semantics.writeRef(node.item, 0, run)
     return Runtime.OUTCOME_CONTINUE
   end
 
@@ -1691,7 +1698,11 @@ do
 
   local function handleSweetScent(node, run)
     requireForeground(run, "sweet_scent")
-    return blockOnTask(run, "sweet_scent", {}, node.result)
+    local args = {}
+    if node.slot ~= nil then
+      args.slot = semanticsFor(run).evaluateValue(node.slot, run)
+    end
+    return blockOnTask(run, "sweet_scent", args, node.result)
   end
 
   local function handleIceBlockPush(_, run)

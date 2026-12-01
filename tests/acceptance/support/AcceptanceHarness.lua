@@ -19,6 +19,7 @@ local AcceptanceScriptFs = require("tests.acceptance.support.AcceptanceScriptFs"
 local RepoFs = require("libs.storage.src.RepoFs")
 local FieldMovement = require("tests.acceptance.support.FieldMovement")
 local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
+local FieldMoveEffectRenderer = require("libs.hgss.src.presentation.FieldMoveEffectRenderer")
 
 ---@class AcceptanceHarness
 ---@field versions string[]
@@ -255,6 +256,7 @@ end
 ---@field fieldOptions table|nil
 ---@field saveStatus string?
 ---@field ownsNamespace boolean
+---@field fieldMoveEffectRenderer FieldMoveEffectRenderer?
 ---@field hostEvents fun(self: AcceptanceGame): table
 local Game = {}
 Game.__index = Game
@@ -356,6 +358,10 @@ function Game:_disposeRuntime()
     return
   end
   self.runtimeDisposed = true
+  if self.fieldMoveEffectRenderer ~= nil then
+    self.fieldMoveEffectRenderer:dispose()
+    self.fieldMoveEffectRenderer = nil
+  end
   local runtime = self.runtime
   if not runtime then
     return
@@ -705,6 +711,27 @@ end
 function Game:step(input)
   if input and input.direction then
     self.runtime:press(input.direction)
+  end
+  local cue = self.runtime.scripts and self.runtime.scripts.fieldMoveCue
+  local pendingCutIn = cue and cue:cutInAdmissionRequest() or nil
+  if pendingCutIn ~= nil then
+    -- Acceptance stops before rendering; its headless presenter admits the
+    -- required cut-in resources at the same boundary the production
+    -- FieldState presenter reports after preparation.
+    cue:admitCutIn(pendingCutIn.id)
+  end
+  self.runtime.fieldMoveEffectStep = function(cue)
+    local requests = cue:effectPresentations()
+    if #requests == 0 and self.fieldMoveEffectRenderer == nil then
+      return
+    end
+    if self.fieldMoveEffectRenderer == nil then
+      local definition = assert(self.runtime.fieldEffectAssets.effects.script_move_effects)
+      self.fieldMoveEffectRenderer = FieldMoveEffectRenderer.new(definition)
+    end
+    for _, id in ipairs(self.fieldMoveEffectRenderer:updateFixed(requests)) do
+      cue:reportEffectCompletion(id)
+    end
   end
   self.runtime:update(SourceTick.DT)
   if input and input.direction then

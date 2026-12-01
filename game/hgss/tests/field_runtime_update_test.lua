@@ -175,6 +175,32 @@ function T.tests.large_host_delta_is_bounded_to_fixed_source_frames()
   Assert.isTrue(runtime.session.accumulator < FieldSession.FIXED_DT)
 end
 
+function T.tests.field_move_presenter_advances_once_per_source_tick_across_host_batching()
+  local function runUpdates(parts)
+    local counters = { field = 0, presentation = 0, screenFade = 0, audio = 0, cue = 0, effect = 0 }
+    local runtime = runtimeForSemanticCatchUp(counters)
+    runtime.scripts.fieldMoveCue = {
+      updateFixed = function()
+        counters.cue = counters.cue + 1
+      end,
+    }
+    runtime.fieldMoveEffectStep = function()
+      counters.effect = counters.effect + 1
+    end
+    for _, part in ipairs(parts) do
+      runtime:update(part)
+    end
+    return counters
+  end
+
+  local batched = runUpdates({ FieldSession.FIXED_DT * 4 })
+  local split =
+    runUpdates({ FieldSession.FIXED_DT, FieldSession.FIXED_DT, FieldSession.FIXED_DT, FieldSession.FIXED_DT })
+  Assert.deepEqual(batched, split, "cue and model clocks share each source tick across host batch sizes")
+  Assert.equal(batched.cue, 4)
+  Assert.equal(batched.effect, 4)
+end
+
 function T.tests.discarded_host_lag_is_not_replayed_on_the_next_update()
   local counters = { field = 0, presentation = 0, screenFade = 0, audio = 0 }
   local runtime = runtimeForSemanticCatchUp(counters)

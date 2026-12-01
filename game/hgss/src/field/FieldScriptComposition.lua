@@ -460,6 +460,14 @@ end
 -- The Sweet Scent host seam: the weather gate, the screen tint, and the
 -- encounter roll over the shared field-move encounter attempt.
 local function sweetScentHost(runtime)
+  local function startPrelude(_, slot)
+    if slot == nil then
+      return nil
+    end
+    assert(type(slot) == "number" and slot % 1 == 0 and slot >= 0 and slot <= 5, "Sweet Scent carries its move user")
+    local scripts = assert(runtime.scripts, "Sweet Scent runs through the live field script composition")
+    return scripts.fieldMoveCue:startSweetScentPrelude(slot, runtime.playerAvatar:durableState())
+  end
   local function hasWildEncounters()
     local session = assert(runtime.session, "sweet scent requires the field session")
     return session.currentMap.fieldData.wildEncounterMemberId ~= NO_ENCOUNTER_MEMBER
@@ -487,6 +495,7 @@ local function sweetScentHost(runtime)
     return result ~= nil and result.kind == "prepared"
   end
   return {
+    startPrelude = startPrelude,
     weatherSuitable = weatherSuitable,
     startTint = startTint,
     tintDone = tintDone,
@@ -837,6 +846,9 @@ function FieldScriptComposition.compose(runtime, options)
   local function monPictureStatus(_)
     return runtime.monPicture:status()
   end
+  local function setFieldPlayerVisible(visible)
+    assert(runtime.playerVisual, "field move visibility requires the live player visual"):setVisible(visible)
+  end
   local scripts = FieldScripts.new({
     cacheFs = options.cacheFs,
     overrideFs = runtime.overrideFs,
@@ -865,6 +877,8 @@ function FieldScriptComposition.compose(runtime, options)
     -- a test host overrides it: the shake is a view-only displacement the
     -- real camera owns, so there is no separate shake backend to compose.
     camera = (runtime.scriptHosts and runtime.scriptHosts.camera) or runtime.camera,
+    fieldMoveCamera = currentFieldCamera,
+    setFieldPlayerVisible = setFieldPlayerVisible,
     screen = companionScreen(runtime.screenFade, gearHost, gearCalls),
     events = runtime.scriptHosts and runtime.scriptHosts.events,
     auxiliaryUi = runtime.auxiliaryFieldUi,
@@ -897,6 +911,10 @@ function FieldScriptComposition.compose(runtime, options)
     gameStats = runtime.gameStats,
     battlePoints = runtime.battlePoints,
     fieldMoves = options.fieldMoves,
+    scriptMoveEffects = assert(
+      runtime.fieldEffectAssets.effects.script_move_effects,
+      "field scripts require compiled script-move effects"
+    ),
     fieldMoveAftermath = fieldMoveAftermathService(runtime),
     sweetScent = sweetScentHost(runtime),
     iceBlocks = iceBlocksHost(runtime),

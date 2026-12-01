@@ -537,6 +537,10 @@ function FieldStatePresentationFixture.terrainEffects(cache)
     tall_grass = effect(),
     very_tall_grass = effect(),
     trainer_reveal = effect(),
+    script_move_effects = { models = {} },
+    lance_departure = {
+      flyCutIn = { trainers = { male = {}, female = {} }, flyer = {} },
+    },
   }
   return effects
 end

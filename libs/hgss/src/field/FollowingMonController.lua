@@ -69,6 +69,7 @@ FollowingMonController.__index = FollowingMonController
 ---@field settleMovement fun(self: FollowingMonController)
 ---@field resetMovement fun(self: FollowingMonController)
 ---@field isPartnerVisible fun(self: FollowingMonController): boolean
+---@field canJumpOnSpot fun(self: FollowingMonController): boolean
 ---@field hopIntoBall fun(self: FollowingMonController): boolean
 ---@field hideUntilNextStep fun(self: FollowingMonController): table<string, unknown>
 ---@field restoreCutsceneHide fun(self: FollowingMonController, lease: table<string, unknown>): boolean
@@ -85,6 +86,8 @@ FollowingMonController.__index = FollowingMonController
 ---@field setMovementType fun(self: FollowingMonController, movementType: string)
 ---@field repositionRelativeToPlayer fun(self: FollowingMonController, offsetSelector: integer, directionRaw: integer)
 ---@field facePlayer fun(self: FollowingMonController)
+---@field moveToPlayer fun(self: FollowingMonController, directionRaw: integer?): boolean
+---@field faceDirection fun(self: FollowingMonController, directionRaw: integer)
 ---@field isInactiveOrVisible fun(self: FollowingMonController): boolean
 ---@field isInhibited fun(self: FollowingMonController): boolean
 ---@field setInhibited fun(self: FollowingMonController, inhibited: boolean)
@@ -508,6 +511,14 @@ function FollowingMonController:partnerSourceState()
     "follower object parameter is required"
   )
   return math.floor(objectParam / 256) % 16
+end
+
+-- FollowMon_JumpOnSpot has no task for Diglett or Dugtrio; those follower
+-- species remain in place while their script continues.
+---@return boolean
+---@param self FollowingMonController
+function FollowingMonController:canJumpOnSpot()
+  return self._lead ~= nil and not BURROWING_SPECIES[self._lead.species]
 end
 
 ---@param self FollowingMonController
@@ -1901,8 +1912,9 @@ end
 -- follower, place it on the player tile in the same tick. Unlike opcode
 -- 606 it carries no release-ball pending flag and no hide-until-step bit.
 ---@param self FollowingMonController
+---@param directionRaw integer? source-facing value used at the destination
 ---@return boolean acted
-function FollowingMonController:moveToPlayer()
+function FollowingMonController:moveToPlayer(directionRaw)
   if not self:isActive() then
     return false
   end
@@ -1910,8 +1922,19 @@ function FollowingMonController:moveToPlayer()
   if mapId == nil or not self:_permitted(mapId) then
     return false
   end
-  self:repositionRelativeToPlayer(9, 1)
+  self:repositionRelativeToPlayer(9, directionRaw or 1)
   return true
+end
+
+-- Set the installed follower's source-facing value without changing its tile.
+function FollowingMonController:faceDirection(directionRaw)
+  local partnerId = self._actors:partnerId()
+  if partnerId == nil then
+    return
+  end
+  local facing = FACING_BY_RAW[directionRaw]
+  assert(facing ~= nil, "unsupported partner facing " .. tostring(directionRaw))
+  self._actors:setFacing(partnerId, facing)
 end
 
 -- Retail ScrCmd_FollowMonIsNextToPlayer: a visible follower on a cardinally
@@ -1951,7 +1974,7 @@ end
 ---@return boolean true when an active permitted follower was recalled
 ---@param self FollowingMonController
 function FollowingMonController:recallToPlayer()
-  if not self:isVisible() then
+  if self:partnerActorId() == nil or not self:isVisible() then
     return false
   end
   self:repositionRelativeToPlayer(-1, 0)

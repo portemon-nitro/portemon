@@ -418,7 +418,11 @@ function T.hop_into_ball_runs_the_source_side_jump_shrink_and_release_sequence()
 
   Assert.isTrue(w.controller:hopIntoBall(), "an active visible lead starts the hop")
   hopTick()
-  Assert.deepEqual(actor:getFieldPosition(), { fieldX = 4, fieldZ = 6 }, "the hop waits for settlement before classifying")
+  Assert.deepEqual(
+    actor:getFieldPosition(),
+    { fieldX = 4, fieldZ = 6 },
+    "the hop waits for settlement before classifying"
+  )
   Assert.deepEqual(actor:getPresentationOffset(), { x = 0, y = 0, z = 0 }, "classification starts no jump vector")
 
   hopTick()
@@ -461,14 +465,26 @@ function T.hop_into_ball_runs_the_source_side_jump_shrink_and_release_sequence()
   Assert.isFalse(ball.visible, "the ball is hidden during the first shrink update")
   Assert.equal(ball.fieldX, 3, "the ball keeps the follower's logical X tile")
   Assert.equal(ball.fieldZ, 5, "the ball keeps the follower's logical Z tile")
-  Assert.deepEqual(ball.offset, { x = 1, y = 15 / 16, z = -18 / 16 + 6 / 16 - 1 / 4 }, "the ball starts six model units south of the jumped follower and follows the large-mon pull")
+  Assert.deepEqual(
+    ball.offset,
+    { x = 1, y = 15 / 16, z = -18 / 16 + 6 / 16 - 1 / 4 },
+    "the ball starts six model units south of the jumped follower and follows the large-mon pull"
+  )
   Assert.equal(actor:getPresentationScale(), 1, "shrink update one keeps identity scale")
 
   for timer = 2, 4 do
     hopTick()
     Assert.equal(ball.timer, timer, "ball shrink timer " .. timer)
-    Assert.equal(actor:getPresentationScale(), 1 / timer, "shrink update " .. timer .. " uses the source reciprocal scale")
-    Assert.equal(actor:getPresentationOffset().z, -18 / 16 - timer / 4, "large follower pull accumulates through shrink update " .. timer)
+    Assert.equal(
+      actor:getPresentationScale(),
+      1 / timer,
+      "shrink update " .. timer .. " uses the source reciprocal scale"
+    )
+    Assert.equal(
+      actor:getPresentationOffset().z,
+      -18 / 16 - timer / 4,
+      "large follower pull accumulates through shrink update " .. timer
+    )
   end
   Assert.isTrue(ball.visible, "the ball becomes visible on the fourth shrink update")
   Assert.isFalse(actor:isVisible(), "the follower hides on the fourth shrink update")
@@ -483,7 +499,11 @@ function T.hop_into_ball_runs_the_source_side_jump_shrink_and_release_sequence()
 
   hopTick()
   Assert.equal(next(w.transition.balls), nil, "the twentieth ball update removes the transient ball")
-  Assert.deepEqual(actor:getFieldPosition(), { fieldX = 4, fieldZ = 5 }, "the task then snaps the follower onto the player tile")
+  Assert.deepEqual(
+    actor:getFieldPosition(),
+    { fieldX = 4, fieldZ = 5 },
+    "the task then snaps the follower onto the player tile"
+  )
   Assert.equal(actor.facing, "north", "the snap faces north")
   Assert.equal(actor:getPresentationScale(), 1, "the snap restores identity scale")
   Assert.deepEqual(actor:getPresentationOffset(), { x = 0, y = 0, z = 0 }, "the snap clears the render vector")
@@ -1038,6 +1058,19 @@ function T.cutscene_hide_reuses_next_step_latch_and_restores_only_captured_visib
   local hiddenLease = w.controller:hideUntilNextStep()
   Assert.isTrue(w.controller:restoreCutsceneHide(hiddenLease), "a hidden follower lease restores")
   Assert.isFalse(w.mgr:isVisible(actorId), "abort preserves a follower that was already hidden")
+  w.mgr:dispose()
+end
+
+function T.recall_without_an_installed_follower_is_a_noop()
+  local w = world()
+  w.svc:setLead(0, mon())
+  tick(w, 2)
+  w.mgr.partnerId = function()
+    return nil
+  end
+  Assert.isTrue(w.controller:isVisible(), "the map permits a follower")
+  Assert.isNil(w.controller:partnerActorId(), "the lead has not installed a partner actor")
+  Assert.isFalse(w.controller:recallToPlayer(), "recall requires an installed partner")
   w.mgr:dispose()
 end
 
@@ -2849,8 +2882,30 @@ function T.recall_scale_stays_presentation_only_and_reaches_draw_records()
   Assert.equal(logical.fieldX, home.fieldX, "recall scale never moves the logical tile")
   Assert.equal(logical.fieldZ, home.fieldZ, "recall scale never moves the logical tile")
   Assert.equal(drawRecordFor(w.mgr, partnerId).presentationScale, 0.25, "the draw record carries the recall scale")
+  w.mgr:setPresentationPaletteFade(partnerId, 8)
+  Assert.equal(
+    drawRecordFor(w.mgr, partnerId).presentationPaletteFade,
+    8,
+    "the draw record carries the live follower flash"
+  )
+  w.mgr:clearPresentationPaletteFade(partnerId)
+  Assert.equal(drawRecordFor(w.mgr, partnerId).presentationPaletteFade, 0, "clearing restores the original palette")
   w.controller:clearRecallPresentationScale()
   Assert.equal(drawRecordFor(w.mgr, partnerId).presentationScale, 1, "clearing restores the identity scale")
+  w.mgr:dispose()
+end
+
+function T.jump_on_spot_matches_the_retail_species_gate()
+  local w = world({ fieldX = 4, fieldZ = 5, facing = "north" })
+  w.svc:setLead(0, mon("CHIKORITA"))
+  tick(w, 2)
+  local lead = assert(w.controller._lead, "the follower lead is installed")
+  lead.species = "DIGLETT"
+  Assert.isFalse(w.controller:canJumpOnSpot())
+  lead.species = "DUGTRIO"
+  Assert.isFalse(w.controller:canJumpOnSpot())
+  lead.species = "CHIKORITA"
+  Assert.isTrue(w.controller:canJumpOnSpot())
   w.mgr:dispose()
 end
 
@@ -3000,7 +3055,6 @@ function T.map_change_mid_step_reveals_the_hidden_arrival_on_its_first_step()
   Assert.equal(hidden:getFieldPosition().fieldZ, vacated.fieldZ, "the revealed follower trails onto the vacated tile")
   w.mgr:dispose()
 end
-
 
 -- The durable inhibit bit is not a movement pause: it keeps the partner out of
 -- the world whichever path would reveal it (party change, map entry, rejoin, or

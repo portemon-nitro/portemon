@@ -463,6 +463,10 @@ PartySources.messages = {
     didNotLearn = { bank = 300, index = 59 },
     forgetMove = { bank = 300, index = 60 },
     noEffect = { bank = 300, index = 102 },
+    -- PartyMonContextMenuAction_TransferHP refuses before opening the
+    -- second cursor when donor HP is at or below floor(max HP / 5).
+    transferDonorLow = { bank = 300, index = 127 },
+    transferTargetInvalid = { bank = 300, index = 120 },
     takeNoItem = { bank = 300, index = 82 },
     -- Retail take success (party_menu_list_items.c Take):
     -- "Received the {item} from {mon}."

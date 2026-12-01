@@ -122,6 +122,17 @@ function T.aborted_swaps_leave_travel_untouched()
   Assert.isNil(travel:capture().specialSpawn, "an aborted entry must not record")
 end
 
+function T.aborted_fly_preparation_clears_the_pending_transition_form()
+  local source = mapDouble("MAP_ROUTE_46", "outdoors")
+  local runtime = runtimeDouble(source, travelWith(nil))
+  runtime.pendingWarpForm = "fly"
+  local coordinator = setmetatable({ runtime = runtime }, FieldWorldSwapCoordinator)
+
+  coordinator:abort({ destinationMap = mapDouble("MAP_NEW_BARK", "outdoors") }, {})
+
+  Assert.isNil(runtime.pendingWarpForm, "a failed Fly preparation cannot mark the next warp as Fly")
+end
+
 -- A warp trigger record whose destination is the dynamic-warp anchor: the
 -- sentinel map header names no map, so the saved destination does.
 local function dynamicAnchorTrigger()
