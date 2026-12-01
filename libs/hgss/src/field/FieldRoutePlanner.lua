@@ -116,6 +116,7 @@ local FieldRoutePlanner = {}
 ---@field finalFacing string?
 ---@field action boolean?
 ---@field terminal { direction: string }?
+---@field finalIntent InteractionIntent? resolver-confirmed intent at the final approach
 
 FieldRoutePlanner.DEFAULT_MAX_EXPANDED = 512
 FieldRoutePlanner.DEFAULT_MAX_EDGES = 64
@@ -216,8 +217,12 @@ local function stateKey(node)
 end
 
 -- Manhattan distance in tiles, normalized for the two-tile ledge edge.
-local function normalizedDistance(fromX, fromZ, toX, toZ)
+local function heuristicDistance(fromX, fromZ, toX, toZ)
   return math.ceil((math.abs(fromX - toX) + math.abs(fromZ - toZ)) / 2)
+end
+
+local function manhattanDistance(fromX, fromZ, toX, toZ)
+  return math.abs(fromX - toX) + math.abs(fromZ - toZ)
 end
 
 -- Binary min-heap ordered by (f, h, insertion sequence), so a tie on total
@@ -291,6 +296,9 @@ local function goalCells(goal)
   for _, approach in ipairs(approaches or {}) do
     cells[#cells + 1] = { fieldX = approach.fieldX, fieldZ = approach.fieldZ }
   end
+  if goal.kind == "tile" and goal.interact ~= nil then
+    cells[#cells + 1] = { fieldX = goal.fieldX, fieldZ = goal.fieldZ }
+  end
   if #cells == 0 then
     cells[#cells + 1] = { fieldX = goal.targetX, fieldZ = goal.targetZ }
   end
@@ -300,12 +308,19 @@ end
 local function distanceToGoal(node, cells)
   local best = nil
   for _, cell in ipairs(cells) do
-    local distance = normalizedDistance(node.fieldX, node.fieldZ, cell.fieldX, cell.fieldZ)
+    local distance = heuristicDistance(node.fieldX, node.fieldZ, cell.fieldX, cell.fieldZ)
     if best == nil or distance < best then
       best = distance
     end
   end
   return best or 0
+end
+
+local function distanceForProgress(node, goal, cells)
+  if goal.kind == "tile" then
+    return manhattanDistance(node.fieldX, node.fieldZ, goal.fieldX, goal.fieldZ)
+  end
+  return distanceToGoal(node, cells)
 end
 
 -- Whether an explored state may represent partial progress: never an
@@ -345,8 +360,14 @@ end
 -- interaction goals) runs at pop time.
 ---@param node FieldRoutePlannerNode popped search node
 ---@param goal FieldRoutePlannerGoal search goal
+---@param isTerminal fun(fieldX: integer, fieldZ: integer): boolean terminal-cell admission rule
 ---@return boolean
-local function goalCellMatches(node, goal)
+local function goalCellMatches(node, goal, isTerminal)
+  local selectedTile = goal.kind == "tile" and node.fieldX == goal.fieldX and node.fieldZ == goal.fieldZ
+  local intendedEntry = goal.kind == "entry" and node.fieldX == goal.targetX and node.fieldZ == goal.targetZ
+  if isTerminal(node.fieldX, node.fieldZ) and not selectedTile and not intendedEntry then
+    return false
+  end
   if goal.kind == "tile" then
     if node.fieldX == goal.fieldX and node.fieldZ == goal.fieldZ then
       if goal.surfaceId ~= nil and node.surfaceId ~= goal.surfaceId then
@@ -385,20 +406,21 @@ end
 ---@param goal FieldRoutePlannerGoal search goal
 ---@return string? finalFacing
 ---@return boolean viaResolver
+---@return InteractionIntent? intent
 local function matchGoal(context, node, goal)
   if goal.kind == "tile" then
-    if node.fieldX == goal.fieldX and node.fieldZ == goal.fieldZ then
-      if goal.interact ~= nil then
-        for _, approach in ipairs(goal.interact.approaches or {}) do
-          if approach.fieldX == node.fieldX and approach.fieldZ == node.fieldZ then
-            local resolveIntent = assert(context.resolveIntent, "interaction checks require the resolver query")
-            local intent = resolveIntent(node.fieldX, node.fieldZ, node.surfaceId, node.worldY, approach.facing)
-            if intent ~= nil and goal.interact.match(intent) == true then
-              return approach.facing, true
-            end
+    if goal.interact ~= nil then
+      for _, approach in ipairs(goal.interact.approaches) do
+        if approach.fieldX == node.fieldX and approach.fieldZ == node.fieldZ then
+          local resolveIntent = assert(context.resolveIntent, "interaction checks require the resolver query")
+          local intent = resolveIntent(node.fieldX, node.fieldZ, node.surfaceId, node.worldY, approach.facing)
+          if intent ~= nil and goal.interact.match(intent) == true then
+            return approach.facing, true, intent
           end
         end
       end
+    end
+    if node.fieldX == goal.fieldX and node.fieldZ == goal.fieldZ then
       if goal.surfaceId ~= nil and node.surfaceId ~= goal.surfaceId then
         return nil, false
       end
@@ -417,7 +439,7 @@ local function matchGoal(context, node, goal)
       local resolveIntent = assert(context.resolveIntent, "interaction goals require the resolver query")
       local intent = resolveIntent(node.fieldX, node.fieldZ, node.surfaceId, node.worldY, approach.facing)
       if intent ~= nil and goal.match(intent) == true then
-        return approach.facing, true
+        return approach.facing, true, intent
       end
     end
   end
@@ -456,6 +478,23 @@ local function validateGoal(goal)
         "route tile goal surfaceId must be an integer"
       )
     end
+    if goal.interact ~= nil then
+      assert(
+        type(goal.interact.approaches) == "table" and #goal.interact.approaches > 0,
+        "route tile interaction checks need approaches"
+      )
+      assert(type(goal.interact.match) == "function", "route tile interaction checks need their intent matcher")
+      for _, approach in ipairs(goal.interact.approaches) do
+        assert(
+          type(approach.fieldX) == "number" and approach.fieldX % 1 == 0,
+          "route approach fieldX must be an integer"
+        )
+        assert(
+          type(approach.fieldZ) == "number" and approach.fieldZ % 1 == 0,
+          "route approach fieldZ must be an integer"
+        )
+      end
+    end
     return
   end
   assert(goal.kind == "interaction" or goal.kind == "entry", "route goal kind must be tile, interaction, or entry")
@@ -468,17 +507,6 @@ local function validateGoal(goal)
   end
   if goal.kind == "interaction" then
     assert(type(goal.match) == "function", "route interaction goals need their intent matcher")
-  end
-  if goal.kind == "tile" and goal.interact ~= nil then
-    assert(
-      type(goal.interact.approaches) == "table" and #goal.interact.approaches > 0,
-      "route tile interaction checks need approaches"
-    )
-    assert(type(goal.interact.match) == "function", "route tile interaction checks need their intent matcher")
-    for _, approach in ipairs(goal.interact.approaches) do
-      assert(type(approach.fieldX) == "number" and approach.fieldX % 1 == 0, "route approach fieldX must be an integer")
-      assert(type(approach.fieldZ) == "number" and approach.fieldZ % 1 == 0, "route approach fieldZ must be an integer")
-    end
   end
 end
 
@@ -561,6 +589,10 @@ function FieldRoutePlanner.plan(context, goal, limits)
   local expanded = 0
   local boundary = nil
   local partial = nil
+  local targetX = goal.kind == "tile" and goal.fieldX or goal.targetX
+  local targetZ = goal.kind == "tile" and goal.fieldZ or goal.targetZ
+  local targetHeader = map.coverage ~= nil and map.coverage:mapHeaderAt(targetX, targetZ) or nil
+  local targetInsideCurrentMap = targetHeader == map.mapId
 
   while #open > 0 do
     local entry = pop(open)
@@ -573,7 +605,7 @@ function FieldRoutePlanner.plan(context, goal, limits)
         break
       end
       expanded = expanded + 1
-      local exactFacing, viaResolver = matchGoal(context, node, goal)
+      local exactFacing, viaResolver, finalIntent = matchGoal(context, node, goal)
       if exactFacing ~= nil then
         local steps = reconstructSteps(node)
         return {
@@ -589,10 +621,11 @@ function FieldRoutePlanner.plan(context, goal, limits)
           finalFacing = exactFacing,
           action = viaResolver == true,
           terminal = goal.kind == "entry" and { direction = exactFacing } or nil,
+          finalIntent = finalIntent,
         }
       end
       if isPartialCandidate(node, goal) then
-        local distance = distanceToGoal(node, cells)
+        local distance = distanceForProgress(node, goal, cells)
         local candidate = { node = node, distance = distance, g = entry.g, sequence = entry.sequence }
         if rankPartial(candidate, partial) then
           partial = candidate
@@ -612,9 +645,14 @@ function FieldRoutePlanner.plan(context, goal, limits)
               -- crossing: neither is safely expandable as an ordinary node,
               -- but both are still a candidate real committed step if
               -- closest found.
-              local h = distanceToGoal(destination, cells)
-              if boundary == nil or h < boundary.h then
-                boundary = { node = node, direction = direction, h = h }
+              local distance = distanceForProgress(destination, goal, cells)
+              local sourceDistance = distanceForProgress(node, goal, cells)
+              if
+                not targetInsideCurrentMap
+                and distance < sourceDistance
+                and (boundary == nil or distance < boundary.distance)
+              then
+                boundary = { node = node, direction = direction, distance = distance }
               end
             else
               local destNode = {
@@ -630,7 +668,7 @@ function FieldRoutePlanner.plan(context, goal, limits)
               }
               local key = stateKey(destNode)
               local cost = entry.g + 1
-              local coordinateMatches = goalCellMatches(destNode, goal)
+              local coordinateMatches = goalCellMatches(destNode, goal, context.isTerminal)
               if
                 (bestCost[key] == nil or cost < bestCost[key])
                 and (coordinateMatches or not context.isTerminal(destination.fieldX, destination.fieldZ))
@@ -649,13 +687,10 @@ function FieldRoutePlanner.plan(context, goal, limits)
     end
   end
 
-  if boundary ~= nil then
-    -- A found crossing always beats a nearer explored state: the crossing
-    -- step plus the engine recenter is the only way past the resident
-    -- region or into the next logical zone, while a nearer explored state
-    -- is a dead end the heap already emptied. Report the walk to the edge
-    -- plus its one crossing step, like the historical helper: the caller
-    -- drives both, then replans from the settled side.
+  if boundary ~= nil and (partial == nil or boundary.distance < partial.distance) then
+    -- A candidate is recorded only when its real crossing step reduces the
+    -- selected goal's Manhattan distance from its source. Report the walk
+    -- to that edge plus the crossing step, then replan from the settled side.
     local steps = reconstructSteps(boundary.node)
     return {
       status = "boundary",

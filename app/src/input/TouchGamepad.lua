@@ -3,31 +3,6 @@
 local PixelScale = require("libs.ui.src.PixelScale")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
--- Reports admitted synthetic presses and declined pointer gestures to the
--- host input record. The lookup stays lazy so the pad never owns the host
--- lifetime and unit construction without the product shell keeps working.
-local function hostInputProfile()
-  local ok, hostApp = pcall(require, "app.src.App")
-  if ok and type(hostApp) == "table" then
-    return hostApp.inputProfile
-  end
-  return nil
-end
-
-local function noteVirtualUse()
-  local profile = hostInputProfile()
-  if profile ~= nil then
-    profile:observeVirtual()
-  end
-end
-
-local function notePointerUse()
-  local profile = hostInputProfile()
-  if profile ~= nil then
-    profile:observePointer()
-  end
-end
-
 local TouchGamepad = {}
 TouchGamepad.__index = TouchGamepad
 
@@ -263,11 +238,11 @@ end
 ---@field new fun(renderer: TouchGamepadRenderer, options: TouchGamepadOptions?): TouchGamepad
 
 ---@class TouchGamepadOptions
----@field feedback fun(kind: string, source: string?)? optional host haptic effect borrowed from the application shell
+---@field inputProfile InputProfile? borrowed host input observation owner
 
 ---@class TouchGamepad
 ---@field renderer TouchGamepadRenderer
----@field feedback fun(kind: string, source: string?)? optional host haptic effect borrowed from the application shell
+---@field inputProfile InputProfile? borrowed host input observation owner
 ---@field setTarget fun(self: TouchGamepad, gameOrNil: Game?)
 ---@field setGeometry fun(self: TouchGamepad, width: number, height: number, safeRect: TouchGamepadButtonRectangle, pixelRatio: number): boolean
 ---@field topology fun(self: TouchGamepad): ScreenTopology?
@@ -280,20 +255,16 @@ end
 TouchGamepad.__index = TouchGamepad
 
 ---@param renderer TouchGamepadRenderer
----@param options TouchGamepadOptions? optional host effect seam under construction
+---@param options TouchGamepadOptions? optional input observation owner
 ---@return TouchGamepad
 function TouchGamepad.new(renderer, options)
   assert(
     type(renderer) == "table" and type(renderer.drawButton) == "function",
     "touch gamepad requires a button renderer"
   )
-  local feedback = options ~= nil and options.feedback or nil
-  if feedback ~= nil then
-    assert(type(feedback) == "function", "touch gamepad feedback arrives as an optional effect callable")
-  end
   return setmetatable({
     renderer = renderer,
-    feedback = feedback,
+    inputProfile = options ~= nil and options.inputProfile or nil,
     controller = controller,
     target = nil,
     child = nil,
@@ -342,7 +313,9 @@ function TouchGamepad:_press(token)
   self.counts[token] = count + 1
   if count == 0 then
     self:_dispatch("gamepadpressed", token)
-    noteVirtualUse()
+    if self.inputProfile ~= nil then
+      self.inputProfile:observeVirtual()
+    end
   end
 end
 
@@ -496,7 +469,9 @@ function TouchGamepad:touchpressed(id, x, y)
     end
   end
   if not reserved then
-    notePointerUse()
+    if self.inputProfile ~= nil then
+      self.inputProfile:observePointer()
+    end
     return false
   end
   capture = { kind = "blank" }
@@ -510,15 +485,7 @@ function TouchGamepad:touchpressed(id, x, y)
   end
   self.captures[id] = capture
   if capture.token ~= nil then
-    -- A fresh virtual action button answers one short accept pulse;
-    -- directional movement and held repeats never pulse. A semantic
-    -- action owner receiving the same activation may pulse instead, in
-    -- which case the adapter's rate window discards this duplicate.
-    local fresh = self.counts[capture.token] == nil
     self:_press(capture.token)
-    if fresh and capture.kind == "button" and type(self.feedback) == "function" then
-      pcall(self.feedback, "accept", "virtual")
-    end
   end
   return true
 end

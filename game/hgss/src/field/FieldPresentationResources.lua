@@ -115,9 +115,10 @@ local FieldAreaPreviewRenderer = require("game.hgss.src.field.FieldAreaPreviewRe
 ---@field cacheFs CacheFs generated asset filesystem
 ---@field uiManifest table<string, unknown> validated field UI manifest
 ---@field inputProfile table<string, function>? borrowed host input record for the badge resolver
----@field _inputGlyphs InputGlyphs? lazily leased badge resolver, released on dispose
----@field _inputGlyphImage love.Image? lazily leased badge atlas, released on dispose
----@field _menuBadgeQuad { key: string, image: table<string, unknown>, quad: table<string, unknown> }? cached badge quad for the closed menu
+---@field _inputGlyphs InputGlyphs? prepared badge resolver
+---@field _inputGlyphLease ImageAssetPoolLease? shared image lease, released on dispose
+---@field _inputGlyphToken integer? shared image preparation request
+---@field _menuBadgeQuad { key: string, lease: ImageAssetPoolLease, quad: love.Quad }? cached badge viewport for the closed menu
 ---@field renderer FieldRenderer?
 ---@field windowRenderer FieldWindowRenderer? the one shared frame-strip atlas owner lent to dialogue rendering
 ---@field applicationFrameIndex integer? the snapshotted player-owned frame choice for application borders
@@ -589,6 +590,16 @@ function FieldPresentationResources.new(runtime)
     -- leases and fails fast below.
     local sharedImages = assert(runtime.imageAssets, "field presentation borrows the runtime-owned shared image owner")
     self._imagePool = sharedImages
+    local glyphSection = assert(self.uiManifest.inputGlyphs, "field UI manifest carries no badge section")
+    local glyphRecord =
+      assert(self.uiManifest.assets[glyphSection.asset], "badge section resolves through the asset index")
+    local glyphPath = assert(glyphRecord.image, "badge image asset names its generated raster")
+    self._inputGlyphToken = sharedImages:request(glyphPath, {
+      wrapX = "clamp",
+      wrapY = "clamp",
+      minFilter = "nearest",
+      magFilter = "nearest",
+    }, "demand")
     self.windowRenderer =
       FieldWindowRenderer.new({ cacheFs = runtime.cacheFs, manifest = runtime.uiManifest, imagePool = sharedImages })
     local textRenderer = FieldTextRenderer.new({ cacheFs = runtime.cacheFs, imagePool = sharedImages })
@@ -1759,7 +1770,10 @@ local MENU_BADGE_GAP = 4
 ---@return number start
 ---@return number finish
 local function expandSpan(low, high, minSize, boundLow, boundHigh)
-  local start, finish = low, high
+  local start, finish = math.max(low, boundLow), math.min(high, boundHigh)
+  if finish < start then
+    finish = start
+  end
   local need = minSize - (finish - start)
   if need > 0 then
     local growth = math.min(start - boundLow, need)
@@ -1795,7 +1809,7 @@ local function shortcutPlacement(self, slideOffset, bounds)
   -- The closed HUD never magnifies past two framebuffer pixels per
   -- source pixel, whatever an overriding resolver fits: the cap applies
   -- in host units here, not in a second layout pass.
-  scale = math.min(scale, math.max(1, math.floor(2 / ratio)))
+  scale = math.min(scale, 2 / ratio)
   local cluster = StartMenuRenderer.shortcutBounds(self.uiManifest.startMenu)
   local origin = {
     x = bounds.x + bounds.width - (cluster.x + cluster.width - slideOffset) * scale,
@@ -1830,21 +1844,13 @@ end
 ---@return { visual: LayoutGeometry.Rect, visualLogical: LayoutGeometry.Rect, hit: LayoutGeometry.Rect, hint: table<string, integer>? }
 local function closedHudMenu(self, usable, scale, profile, origin)
   local text = assert(self.textRenderer, "the closed menu needs its text renderer")
-  local hint = nil
-  if profile ~= nil then
-    local manifest = assert(self.uiManifest, "field presentation owns no field UI manifest")
-    assert(manifest.inputGlyphs, "field UI manifest carries no badge section")
-    local ok, glyphs = pcall(function()
-      return self:inputGlyphs()
-    end)
-    if ok and glyphs ~= nil then
-      hint = glyphs:resolve("x", profile)
-    end
+  local section = assert(self.uiManifest.inputGlyphs, "field UI manifest carries no badge section")
+  local slotWidth = 0
+  for _, glyph in pairs(section.glyphs) do
+    slotWidth = math.max(slotWidth, glyph.width)
   end
-  local badgeWidth = (hint ~= nil and hint.width) or 0
-  local boxWidth = MENU_LABEL_PAD * 2
-    + text:textWidth(MENU_LABEL)
-    + (hint ~= nil and (MENU_BADGE_GAP + badgeWidth) or 0)
+  local boxWidth = MENU_LABEL_PAD * 2 + text:textWidth(MENU_LABEL) + MENU_BADGE_GAP + slotWidth
+  local hint = profile ~= nil and self._inputGlyphs ~= nil and self._inputGlyphs:resolve("x", profile) or nil
   local visual = {
     x = usable.x + MENU_MARGIN * scale,
     y = usable.y + usable.height - MENU_MARGIN * scale - MENU_BOX_HEIGHT * scale,
@@ -1902,9 +1908,10 @@ end
 ---@param slideOffset integer logical displacement toward the right edge
 ---@param registeredCount integer how many slots hold a registered item
 ---@param shoesVisible boolean whether the Running Shoes button shows
----@param menuProfile table<string, unknown>? observed host input snapshot; nil omits the menu
+---@param menuProfile table<string, unknown>? observed host input snapshot
+---@param menuVisible boolean? whether the closed menu is included in this plan
 ---@return ClosedHudPlan? plan
-local function closedHudPlan(self, usable, slideOffset, registeredCount, shoesVisible, menuProfile)
+local function closedHudPlan(self, usable, slideOffset, registeredCount, shoesVisible, menuProfile, menuVisible)
   local placement = shortcutPlacement(self, slideOffset, usable)
   if placement == nil then
     return nil
@@ -1919,7 +1926,7 @@ local function closedHudPlan(self, usable, slideOffset, registeredCount, shoesVi
     slots = {},
     shoes = nil,
   }
-  if menuProfile ~= nil then
+  if menuVisible == true or menuProfile ~= nil then
     plan.menu = closedHudMenu(self, usable, scale, menuProfile, origin)
   end
   local startMenu = assert(self.uiManifest.startMenu, "the field UI manifest carries no start menu section")
@@ -2016,15 +2023,16 @@ end
 
 ---@param usable LayoutGeometry.Rect the usable world rect in host pixels
 ---@param profile table<string, unknown>? observed host input snapshot; nil draws label-only
+---@param registeredCount integer? visible registered shortcut count
+---@param shoesVisible boolean? whether the Running Shoes shortcut is visible
+---@param slideOffset integer? visible shortcut slide displacement
 ---@return { menu: ClosedHudPlanMenu, placement: LayoutGeometry.Placement }? shared menu plan and placement, nil when the cluster has no placement
-function FieldPresentationResources:closedHudMenuPlan(usable, profile)
-  local placement = shortcutPlacement(self, 0, usable)
-  if placement == nil then
+function FieldPresentationResources:closedHudMenuPlan(usable, profile, registeredCount, shoesVisible, slideOffset)
+  local plan = closedHudPlan(self, usable, slideOffset or 0, registeredCount or 0, shoesVisible == true, profile, true)
+  if plan == nil then
     return nil
   end
-  local origin = assert(placement.origin, "the closed-HUD placement carries its origin")
-  local menu = closedHudMenu(self, usable, placement.scale, profile, origin)
-  return { menu = menu, placement = placement }
+  return { menu = plan.menu, placement = plan.placement }
 end
 
 -- Draws the Running Shoes toggle and registered-item tabs over the field
@@ -2034,8 +2042,18 @@ end
 ---@param shortcuts FieldShortcuts
 ---@param slideOffset integer logical displacement toward the right edge
 ---@param bounds LayoutGeometry.Rect actual host screen bounds
-function FieldPresentationResources:drawFieldShortcuts(shortcuts, slideOffset, bounds)
-  local plan = closedHudPlan(self, bounds, slideOffset, #shortcuts.registeredItems, shortcuts.runningShoes ~= nil, nil)
+---@param menuProfile table<string, unknown>? profile when the menu target is visible
+---@param menuVisible boolean? whether the menu target is visible
+function FieldPresentationResources:drawFieldShortcuts(shortcuts, slideOffset, bounds, menuProfile, menuVisible)
+  local plan = closedHudPlan(
+    self,
+    bounds,
+    slideOffset,
+    #shortcuts.registeredItems,
+    shortcuts.runningShoes ~= nil,
+    menuProfile,
+    menuVisible
+  )
   if plan == nil then
     return
   end
@@ -2066,19 +2084,25 @@ function FieldPresentationResources:drawClosedHudMenu(menu, placement)
       text:drawTextWithPalette(MENU_LABEL, logical.x + MENU_LABEL_PAD, labelY, palette)
       local badgeX = logical.x + logical.width - MENU_LABEL_PAD - menu.hint.width
       local badgeY = logical.y + (logical.height - menu.hint.height) / 2
-      local image = assert(self._inputGlyphImage, "a reserved badge needs its leased atlas")
+      local lease = assert(self._inputGlyphLease, "a reserved badge needs its prepared atlas lease")
       local quadKey = string.format("%d:%d:%d:%d", menu.hint.x, menu.hint.y, menu.hint.width, menu.hint.height)
       local cached = self._menuBadgeQuad
-      if cached == nil or cached.key ~= quadKey or cached.image ~= image then
-        local imageWidth, imageHeight = image:getWidth(), image:getHeight()
+      if cached == nil or cached.key ~= quadKey or cached.lease ~= lease then
         cached = {
           key = quadKey,
-          image = image,
-          quad = graphics.newQuad(menu.hint.x, menu.hint.y, menu.hint.width, menu.hint.height, imageWidth, imageHeight),
+          lease = lease,
+          quad = graphics.newQuad(
+            menu.hint.x,
+            menu.hint.y,
+            menu.hint.width,
+            menu.hint.height,
+            lease.width,
+            lease.height
+          ),
         }
         self._menuBadgeQuad = cached
       end
-      graphics.draw(image, cached.quad, badgeX, badgeY)
+      lease:drawQuad(graphics, cached.quad, badgeX, badgeY)
     else
       local labelWidth = text:textWidth(MENU_LABEL)
       text:drawTextWithPalette(MENU_LABEL, logical.x + (logical.width - labelWidth) / 2, labelY, palette)
@@ -2097,17 +2121,31 @@ end
 ---@param bounds LayoutGeometry.Rect actual host screen bounds
 ---@param x number host x
 ---@param y number host y
----@return integer|"running_shoes"|nil
-function FieldPresentationResources:shortcutAt(registeredCount, shoesVisible, slideOffset, bounds, x, y)
+---@param menuProfile table<string, unknown>? profile when the menu target is visible
+---@param menuVisible boolean? whether the menu target is visible
+---@return "menu"|integer|"running_shoes"|nil
+function FieldPresentationResources:shortcutAt(
+  registeredCount,
+  shoesVisible,
+  slideOffset,
+  bounds,
+  x,
+  y,
+  menuProfile,
+  menuVisible
+)
   if x < bounds.x or y < bounds.y or x >= bounds.x + bounds.width or y >= bounds.y + bounds.height then
     return nil
   end
-  local plan = closedHudPlan(self, bounds, slideOffset, registeredCount, shoesVisible, nil)
+  local plan = closedHudPlan(self, bounds, slideOffset, registeredCount, shoesVisible, menuProfile, menuVisible)
   if plan == nil then
     return nil
   end
   local function inside(hit)
     return x >= hit.x and y >= hit.y and x < hit.x + hit.width and y < hit.y + hit.height
+  end
+  if plan.menu ~= nil and inside(plan.menu.hit) then
+    return "menu"
   end
   if plan.shoes ~= nil and inside(plan.shoes.hit) then
     return "running_shoes"
@@ -2170,29 +2208,25 @@ end
 -- construction preserves the current selection and at most one preview image
 -- is retained for the field lifetime. A missing generated G4IM raster is a terminal
 -- cache-integrity error named by its path; it never degrades to a substitute.
--- Borrows the one independent badge atlas for the field lifetime and its
--- semantic resolver. The lease materializes on first demand so headless
--- composition without badge art keeps working; a missing required section
--- or unreadable atlas fails at admission, never as a substitute hint. One
--- shared GPU image for the lifetime, released exactly once on dispose, with
--- nearest filtering at integer physical scale and no per-frame allocation.
----@return InputGlyphs
-function FieldPresentationResources:inputGlyphs()
+-- Completes the required glyph atlas request outside draw. The prepared
+-- resolver is pure and borrows the shared pool's single image lease.
+---@return boolean ready
+function FieldPresentationResources:prepareInputGlyphs()
   if self._inputGlyphs ~= nil then
-    return self._inputGlyphs
+    return true
   end
-  local manifest = assert(self.uiManifest, "field presentation owns no field UI manifest")
-  local section = assert(manifest.inputGlyphs, "field UI manifest carries no badge section")
-  local assets = assert(manifest.assets, "field UI manifest carries no asset index")
-  local record = assert(assets[section.asset], "the badge section resolves through the asset index")
-  local path = assert(record.image, "badge asset " .. tostring(section.asset) .. " names no image")
-  local bytes = assert(self.cacheFs:read(path), "missing generated badge image " .. path)
-  local graphics = assert(love and love.graphics, "the badge atlas needs its graphics namespace")
-  local leased = ImageDerivative.imageFromBytes(bytes, path, graphics)
-  leased:setFilter("nearest", "nearest")
-  self._inputGlyphImage = leased
-  self._inputGlyphs = InputGlyphs.new(section, leased)
-  return self._inputGlyphs
+  local pool = assert(self._imagePool, "field presentation borrows the shared image owner")
+  local token = assert(self._inputGlyphToken, "field presentation requested its required glyph atlas")
+  local status, failure = pool:poll(token)
+  if status == "pending" then
+    return false
+  end
+  assert(status == "ready", "missing required field input glyph atlas: " .. tostring(failure))
+  local lease = pool:acquire(token)
+  self._inputGlyphToken = nil
+  self._inputGlyphLease = lease
+  self._inputGlyphs = InputGlyphs.new(assert(self.uiManifest.inputGlyphs))
+  return true
 end
 
 ---@param imageKey string
@@ -2293,9 +2327,13 @@ function FieldPresentationResources:drawMonPicture(status, referenceFrame, field
 end
 
 function FieldPresentationResources:dispose()
-  if self._inputGlyphImage ~= nil then
-    self._inputGlyphImage:release()
-    self._inputGlyphImage = nil
+  if self._inputGlyphToken ~= nil then
+    assert(self._imagePool):cancel(self._inputGlyphToken)
+    self._inputGlyphToken = nil
+  end
+  if self._inputGlyphLease ~= nil then
+    assert(self._imagePool):release(self._inputGlyphLease)
+    self._inputGlyphLease = nil
   end
   self._inputGlyphs = nil
   self._menuBadgeQuad = nil

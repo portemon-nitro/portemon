@@ -510,7 +510,7 @@ end
 
 -- The card font's semantic glyph mask atlas: the Trainer Card path never
 -- draws through the palette-driven text method, so the fixture only needs a
--- valid decodable PNG at the manifest's mask path, not per-glyph class
+-- valid canonical raster at the manifest's atlas path, not per-glyph class
 -- fidelity.
 ---@return string png
 function FieldUiFixture.cardMaskAtlasBytes()
@@ -1295,7 +1295,7 @@ end
 -- keyboard rects over one 128x64 atlas. Fixture manifests that predate the
 -- badge contract extend with this instead of drifting behind it.
 function FieldUiFixture.badgeAsset()
-  return { image = "assets/generated/field/ui/input-glyphs.png", width = 128, height = 64 }
+  return { image = "assets/generated/field/ui/input-glyphs.g4im", width = 128, height = 64 }
 end
 
 function FieldUiFixture.badgeSection()

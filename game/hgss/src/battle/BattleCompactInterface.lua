@@ -1074,7 +1074,7 @@ function BattleCompactInterface.mapInput(event, view, plan)
     return { type = gesture, control = control, pointerId = event.pointerId, x = event.x, y = event.y }
   end
   if eventType == "confirm" or eventType == "cancel" then
-    return { type = eventType }
+    return { type = eventType, source = event.source }
   end
   if eventType == "navigate" then
     return { type = "navigate", direction = event.direction, pointerId = event.pointerId }

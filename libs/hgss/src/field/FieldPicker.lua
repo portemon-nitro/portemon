@@ -23,6 +23,8 @@ local FieldPicker = {}
 ---@field x number world-space x
 ---@field y number world-space y
 ---@field z number world-space z
+---@field fieldX integer? stable global tile x when available
+---@field fieldZ integer? stable global tile z when available
 
 ---@class FieldPickerActorTile
 ---@field fieldX integer live global tile x
@@ -166,7 +168,7 @@ end
 -- View-space forward distance of one world point through the frame's view
 -- matrix (positive when in front of the camera).
 local function viewDepth(view, point)
-  return -(view[2] * point.x + view[6] * point.y + view[10] * point.z + view[14])
+  return -(view[3] * point.x + view[7] * point.y + view[11] * point.z + view[15])
 end
 
 ---@param terrain TerrainSurface resident TerrainSurface
@@ -271,7 +273,7 @@ local function tileTarget(world, terrain, plate, localX, localZ)
     cellKey = cellKey,
     sourceSurfaceId = sourceSurfaceId,
     worldY = sampleY,
-    marker = { x = centerX, y = markerY, z = centerZ },
+    marker = { x = centerX, y = markerY, z = centerZ, fieldX = globalX, fieldZ = globalZ },
   }
 end
 
@@ -343,6 +345,8 @@ local function actorTarget(world, facts, hostX, hostY, origin, direction, terrai
       x = centerX,
       y = finiteNumber(best.info.worldY) and best.info.worldY or world.committedWorldY,
       z = centerZ,
+      fieldX = best.info.fieldX,
+      fieldZ = best.info.fieldZ,
     }
   end
   return {
@@ -396,7 +400,7 @@ local function uncoveredTarget(world, origin, direction)
     kind = "uncovered",
     fieldX = globalX,
     fieldZ = globalZ,
-    marker = { x = centerX, y = world.committedWorldY, z = centerZ },
+    marker = { x = centerX, y = world.committedWorldY, z = centerZ, fieldX = fieldX, fieldZ = fieldZ },
   }
 end
 

@@ -11,7 +11,10 @@ local FieldApplicationHost = require("libs.hgss.src.field.FieldApplicationHost")
 local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldState = require("game.hgss.src.field.FieldState")
+local FieldPresentationResources = require("game.hgss.src.field.FieldPresentationResources")
+local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
+local StartMenuInterface = require("game.hgss.src.field.StartMenuInterface")
 
 local T = {
   metadata = {
@@ -58,22 +61,39 @@ local function withGame(fn)
   end
 end
 
--- The production FieldState pointer lane over the real runtime input. Only
--- the closed-HUD geometry seam is stubbed to decline (no menu/shortcut
--- target yet); routing, the session gate, and the menu host stay real.
+-- The production FieldState pointer lane and closed-menu plan over the real
+-- runtime owners. The presentation owner uses its production geometry
+-- method; only text measurement and glyph loading are inert here.
 local function hostCallbacks(game)
-  return setmetatable({
-    runtime = {
-      input = game.runtime.input,
-      actionKeys = game.runtime.actionKeys,
-      cancelKeys = game.runtime.cancelKeys,
-      menuKeys = game.runtime.menuKeys,
-    },
-    presentationResources = {
-      shortcutAt = function()
-        return nil
+  local runtime = {}
+  for key, value in pairs(game.runtime) do
+    runtime[key] = value
+  end
+  runtime.inputProfile = nil
+  local presentation = setmetatable({
+    uiManifest = runtime.uiManifest,
+    _shortcutLayout = ApplicationPresentation.new(
+      StartMenuInterface.defaults(),
+      runtime.presentationOverrides ~= nil and runtime.presentationOverrides.start_menu or nil
+    ),
+    _measureDisplay = function()
+      return assert(runtime.presentationDisplay, "the field menu uses the live display measurement")
+    end,
+    textRenderer = {
+      textWidth = function(_, text)
+        return #text * 8
       end,
     },
+    inputGlyphs = function()
+      return nil
+    end,
+  }, FieldPresentationResources)
+  return setmetatable({
+    runtime = setmetatable(runtime, getmetatable(game.runtime)),
+    presentationResources = presentation,
+    _actorDesiredReady = true,
+    _presentedRuntimeMap = runtime.runtimeMap,
+    _stalePointerTails = {},
     _shortcutTabPresses = {},
   }, FieldState)
 end
@@ -86,11 +106,11 @@ end
 -- the device-preferences journey: single touch display, tap navigation, and
 -- automatic shortcuts. The suite exercises what the closed HUD must do with
 -- the committed snapshot; the Options commit path itself is proven there.
-local function installPorts(game, backing)
+local function installPorts(game, backing, touchMode)
   local settings = {
     schema = "portemon-device-preferences-v1",
     volumePercent = 80,
-    touchMode = "tap",
+    touchMode = touchMode or "tap",
     shortcuts = "auto",
     vibration = false,
     gamepadLayout = "auto",
@@ -105,8 +125,7 @@ local function installPorts(game, backing)
   function device.current()
     return settings
   end
-  function device.previewVolume(_)
-  end
+  function device.previewVolume(_) end
   function device.commit(candidate)
     device.commits = device.commits + 1
     local published = {}
@@ -120,8 +139,7 @@ local function installPorts(game, backing)
       backing.record[key] = value
     end
   end
-  function device.restore()
-  end
+  function device.restore() end
   game.runtime.devicePreferences = device
   local profile = {
     family = "pointer",
@@ -182,6 +200,23 @@ function T.tests.touch_and_mouse_share_one_closed_menu_button_on_a_single_screen
       "the opened screen is the ordinary start menu with its unlocked options entry"
     )
     closeStartMenu(game)
+  end)
+end
+
+function T.tests.committed_pad_mode_blocks_touch_world_capture_but_not_mouse()
+  withGame(function(game)
+    local device = installPorts(game, {}, "pad")
+    local state = hostCallbacks(game)
+    Assert.isFalse(state:_acceptsWorldPointer(true), "committed PAD mode rejects a real world touch")
+    Assert.isTrue(state:_acceptsWorldPointer(false), "PAD mode leaves desktop mouse navigation enabled")
+    device.commit({
+      volumePercent = 80,
+      touchMode = "tap",
+      shortcuts = "auto",
+      vibration = false,
+      gamepadLayout = "auto",
+    })
+    Assert.isTrue(state:_acceptsWorldPointer(true), "committing TAP admits the same touch-capable world")
   end)
 end
 

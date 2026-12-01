@@ -249,6 +249,13 @@ function T.malformed_goals_fail_fast()
   local interactionWithoutApproaches =
     pcall(FieldRoutePlanner.plan, context, { kind = "interaction", targetX = 1, targetZ = 0 }, {})
   Assert.isFalse(interactionWithoutApproaches, "an interaction goal without approaches fails fast")
+  local tileInteractionWithoutApproaches = pcall(
+    FieldRoutePlanner.plan,
+    context,
+    { kind = "tile", fieldX = 1, fieldZ = 0, interact = { approaches = {}, match = function() return true end } },
+    {}
+  )
+  Assert.isFalse(tileInteractionWithoutApproaches, "a tile interaction without approaches fails fast")
 end
 
 function T.parent_links_reconstruct_without_copying_routes_per_neighbor()

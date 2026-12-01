@@ -120,6 +120,7 @@ local function gestureState(overrides)
     _closedHudRevision = 0,
     _worldCapture = nil,
     _pickFrame = nil,
+    _stalePointerTails = {},
   }, FieldState)
   -- The C03 admission gate is covered by its own suites; these tests own
   -- the world lane behind it.

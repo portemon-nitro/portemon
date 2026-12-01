@@ -187,6 +187,8 @@ local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 ---@field _actorLocked fun(actorId: string): boolean
 ---@field _tickScratch FieldSession.TickScratch
 ---@field _trainerSightClaim (fun(): boolean)? session-owned ordinary-input sight admission
+---@field _pendingMenuRequest { feedbackSource: string? }? buffered closed-HUD menu edge
+---@field _menuAcknowledgementOutcome { source: string, accepted: boolean }? resolved pointer feedback
 local FieldSession = {}
 
 ---@param self FieldSession
@@ -572,7 +574,8 @@ function FieldSession.new(options)
     -- for the first safe idle boundary instead of dying with its tick. No
     -- repeat action: the buffer holds at most one edge and dies on any
     -- ownership claim, manual movement, reset, focus loss, or disposal.
-    _pendingMenuRequest = false,
+    _pendingMenuRequest = nil,
+    _menuAcknowledgementOutcome = nil,
     -- One ephemeral tap-to-walk request: the controller owns its budgets
     -- and route cursor; the session only arbitrates its ordinary intents.
     -- Never survives a modal/transition owner, manual input, map entry,
@@ -638,8 +641,7 @@ end
 -- scripts without its transition scripts and marks no flypoint.
 ---@param mode FieldMapEntryMode? defaults to a warp entry
 function FieldSession:beginMapEntry(mode)
-  self._pendingMenuRequest = false
-  self:cancelNavigation()
+  self:cancelPendingMenu()
   if self.fieldMoves ~= nil then
     self.fieldMoves:clearTransient()
   end
@@ -676,8 +678,7 @@ end
 -- Releases the session-owned call before FieldRuntime disposes the shared
 -- phone host. The host's cancel operation releases the feature lease once.
 function FieldSession:dispose()
-  self._pendingMenuRequest = false
-  self:cancelNavigation()
+  self:cancelPendingMenu()
   self:_cancelFieldCall("field-session-disposed")
 end
 
@@ -718,9 +719,24 @@ end
 -- Drops one buffered closed-HUD menu edge without opening: focus loss,
 -- geometry invalidation, and HUD capture cancellation share this seam.
 function FieldSession:cancelPendingMenu()
-  self._pendingMenuRequest = false
+  self._pendingMenuRequest = nil
   -- Focus/reset shares this seam: a pending route never survives them.
   self:cancelNavigation()
+end
+
+-- Returns accepted-edge feedback after the same menu request opens.
+---@return { source: string, accepted: boolean }?
+function FieldSession:takeMenuAcknowledgementOutcome()
+  local outcome = self._menuAcknowledgementOutcome
+  self._menuAcknowledgementOutcome = nil
+  return outcome
+end
+
+---@param source string? feedback source attached to the admitted input edge
+function FieldSession:_acknowledgeMenu(source)
+  if source ~= nil then
+    self._menuAcknowledgementOutcome = { source = source, accepted = true }
+  end
 end
 
 -- The traversal-mode flags every interaction snapshot carries, live and
@@ -771,6 +787,12 @@ function FieldSession:navigationMarker()
     return nil
   end
   return self._navigation:markerTarget()
+end
+
+-- Consumes a terminal no-route result for the current navigation request.
+---@return boolean failed
+function FieldSession:takeNavigationFailure()
+  return self._navigation ~= nil and self._navigation:takeFailure() or false
 end
 
 -- Whether a tile carries an unrelated active terminal: a warp tile, or a
@@ -924,6 +946,31 @@ function FieldSession:_navigationQuery()
   local function queryActorTile(actorId)
     return self:_navigationActorTile(actorId)
   end
+  local function queryResolveDirection(direction)
+    local trigger = self:_navigationInputTrigger(direction)
+    if trigger ~= nil then
+      local goal = self._navigation ~= nil and self._navigation.goal or nil
+      if
+        goal ~= nil
+        and goal.kind == "entry"
+        and trigger.warp ~= nil
+        and trigger.warp.x == goal.targetX
+        and trigger.warp.z == goal.targetZ
+      then
+        return { kind = "trigger", fieldX = trigger.warp.x, fieldZ = trigger.warp.z, surfaceId = player.surfaceId }
+      end
+      return nil
+    end
+    local step = player:resolveStep(direction)
+    if step ~= nil then
+      return { kind = "step", fieldX = step.fieldX, fieldZ = step.fieldZ, surfaceId = step.surfaceId }
+    end
+    return nil
+  end
+  local function queryLiveIntendedEntry(direction, targetX, targetZ)
+    local trigger = self:_navigationInputTrigger(direction)
+    return trigger ~= nil and trigger.warp ~= nil and trigger.warp.x == targetX and trigger.warp.z == targetZ
+  end
   return {
     idle = true,
     player = {
@@ -942,7 +989,17 @@ function FieldSession:_navigationQuery()
     resolveIntent = queryResolveIntent,
     resolveSurface = queryResolveSurface,
     actorTile = queryActorTile,
+    resolveDirection = queryResolveDirection,
+    isLiveIntendedEntry = queryLiveIntendedEntry,
   }
+end
+
+-- Retail FieldInput_Update admits stationary input only on a settled avatar;
+-- forced movement owns the idle updates between its committed steps too.
+---@param self FieldSession
+---@return boolean stationary
+local function playerStationary(self)
+  return self.player.motion == "idle" and not self.player:isForcedMoving()
 end
 
 -- Admits at most one controller intent into a local effective ordinary-input
@@ -979,7 +1036,7 @@ function FieldSession:_admitNavigationIntent(inputSnapshot, foregroundActive, in
     navigation:cancel()
     return inputSnapshot
   end
-  if self.player.motion ~= "idle" then
+  if not playerStationary(self) then
     return inputSnapshot
   end
   local intent = navigation:nextIntent(self:_navigationQuery())
@@ -994,10 +1051,7 @@ function FieldSession:_admitNavigationIntent(inputSnapshot, foregroundActive, in
     merged.pressedDirection = intent.direction
     merged.heldDirection = nil
   elseif intent.turn ~= nil then
-    -- A final facing adjustment rides one ordinary pressed edge through
-    -- the normal turn path; without held input it can never start a step.
-    merged.pressedDirection = intent.turn
-    merged.heldDirection = nil
+    self.player:turn(intent.turn)
   elseif intent.action == true then
     merged.actionPressed = true
   end
@@ -1238,14 +1292,6 @@ local function offerPhoneOpportunity(self, claimed)
   })
 end
 
--- Retail FieldInput_Update admits stationary input (menus, interaction,
--- signs, map transitions, calls) only on a settled avatar; forced movement
--- keeps the avatar moving across the idle updates between its steps.
----@return boolean
-local function playerStationary(self)
-  return self.player.motion == "idle" and not self.player:isForcedMoving()
-end
-
 -- The idle-boundary gate for the Start Menu open edge: the menu may open
 -- only at a settled field boundary -- player idle, transition idle, no
 -- dialogue/signpost/script menu/context choice, no active foreground
@@ -1452,6 +1498,32 @@ local function hasCoordinateAhead(self, direction)
     end
   end
   return false
+end
+
+-- Resolves only the input-trigger path that outranks ordinary movement.
+-- Navigation and live manual input share the same seam, coordinate and
+-- suppression gates so a planned edge cannot be consumed by another warp.
+---@param direction FieldDirection
+---@return TransitionTrigger?
+function FieldSession:_navigationInputTrigger(direction)
+  if
+    self.navigationBoundary and self.navigationBoundary:crossesLogicalZone(self.currentMap, self.player, direction)
+  then
+    return nil
+  end
+  if resolveCoordinateAhead(self, direction) ~= nil or hasCoordinateAhead(self, direction) then
+    return nil
+  end
+  local trigger = TransitionTrigger.inputPath(self.currentMap, self.player.fieldX, self.player.fieldZ, direction)
+  if
+    trigger ~= nil
+    and trigger.warp ~= nil
+    and trigger.kind ~= "directional"
+    and WarpSystem.isSuppressed(self.transition.suppression, self.currentMap.mapId, trigger.warp.x, trigger.warp.z)
+  then
+    return nil
+  end
+  return trigger
 end
 
 local function hasCoordinateAt(self, fieldX, fieldZ)
@@ -1933,7 +2005,7 @@ function FieldSession:updateFixed(inputSnapshot)
   -- A buffered menu edge survives only ordinary ticks: a transition,
   -- entry, battle, foreground hold, or modal owner claiming this tick
   -- discards it before any branch below can consume it.
-  if self._pendingMenuRequest == true then
+  if self._pendingMenuRequest ~= nil then
     local transition = self.transition
     local entry = self.mapEntryController
     local host = self.applicationHost
@@ -1948,7 +2020,7 @@ function FieldSession:updateFixed(inputSnapshot)
       or (dialogue ~= nil and type(dialogue.isModal) == "function" and dialogue:isModal())
       or (kurtBoxHost ~= nil and type(kurtBoxHost.isBrowseActive) == "function" and kurtBoxHost:isBrowseActive())
     if ownerClaimed then
-      self._pendingMenuRequest = false
+      self._pendingMenuRequest = nil
     end
   end
   if self.overworld ~= nil then
@@ -2274,16 +2346,22 @@ function FieldSession:updateFixed(inputSnapshot)
     and self.transition.phase == FieldTransition.PHASES.idle
     and self:isRoamingFree()
   if menuEdge and menuOtherwiseEligible and self.player.motion ~= "idle" then
-    self._pendingMenuRequest = true
+    self._pendingMenuRequest = { feedbackSource = inputSnapshot.menuPressedFeedbackSource }
   elseif inputSnapshot.pressedDirection ~= nil or not menuOtherwiseEligible then
-    self._pendingMenuRequest = false
+    self._pendingMenuRequest = nil
   end
-  local bufferedMenu = self._pendingMenuRequest == true
+  local bufferedMenuRequest = self._pendingMenuRequest
+  local bufferedMenu = bufferedMenuRequest ~= nil
     and inputSnapshot.pressedDirection == nil
     and inputSnapshot.heldDirection == nil
   if (menuEdge or bufferedMenu) and canOpenStartMenu(self) then
-    self._pendingMenuRequest = false
+    local admittedMenuRequest = bufferedMenuRequest
+    if menuEdge then
+      admittedMenuRequest = { feedbackSource = inputSnapshot.menuPressedFeedbackSource }
+    end
+    self._pendingMenuRequest = nil
     if self.applicationHost:requestOpen(self.tick + 1) then
+      self:_acknowledgeMenu(admittedMenuRequest and admittedMenuRequest.feedbackSource)
       self:cancelNavigation()
       self:_advanceTick()
       return
@@ -2378,25 +2456,10 @@ function FieldSession:updateFixed(inputSnapshot)
       -- that tile is also a direction-triggered warp. The ROM evaluates the
       -- arrival event after the step; pre-empting it here would leave the
       -- generated coordinate script unresolved.
-      local coordinateAhead = resolveCoordinateAhead(self, direction)
       local seam = self.navigationBoundary
         and self.navigationBoundary:crossesLogicalZone(self.currentMap, self.player, direction)
-      local trigger = seam and nil
-        or TransitionTrigger.inputPath(self.currentMap, self.player.fieldX, self.player.fieldZ, direction)
-      if
-        trigger
-        and coordinateAhead == nil
-        and not hasCoordinateAhead(self, direction)
-        and (
-          trigger.kind == "directional"
-          or not WarpSystem.isSuppressed(
-            self.transition.suppression,
-            self.currentMap.mapId,
-            trigger.warp.x,
-            trigger.warp.z
-          )
-        )
-      then
+      local trigger = self:_navigationInputTrigger(direction)
+      if trigger and not seam then
         self.player.facing = direction
         self.transition:start(self.currentMap, trigger, direction)
         self:_advanceTick()
@@ -2595,6 +2658,9 @@ function FieldSession:updateFixed(inputSnapshot)
   local beforeStepX, beforeStepZ = self.player.fieldX, self.player.fieldZ
   local stepCompleted = self.player:updateFixed(movementInput, shouldRun(self, effectiveSnapshot)) == true
   self:_playInputMovementSounds()
+  if self._navigationDroveTick and not stepCompleted and self.player.motion == "idle" then
+    self._navigation:observeRefusal()
+  end
   if
     stepCompleted
     and (self.player.fieldX ~= beforeStepX or self.player.fieldZ ~= beforeStepZ)

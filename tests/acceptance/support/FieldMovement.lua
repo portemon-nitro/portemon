@@ -86,7 +86,7 @@ end
 ---@param game table an AcceptanceHarness game
 ---@param target { fieldX: integer, fieldZ: integer, surfaceId: integer? }
 ---@param options { maxExpanded: integer?, maxEdges: integer? }? explicit fixture budgets
----@return { direction: string, fieldX: integer, fieldZ: integer, surfaceId: integer }[]|nil, { route: table[], direction: string }|nil
+---@return { direction: string, fieldX: integer, fieldZ: integer, surfaceId: integer }[]|nil, { route: table[], direction: string?, kind: "boundary"|"partial" }|nil
 function FieldMovement.route(game, target, options)
   local player = assert(game.runtime.player, "acceptance movement requires a live player")
   local map = assert(player.currentMap, "acceptance movement map required")
@@ -144,7 +144,19 @@ function FieldMovement.route(game, target, options)
         surfaceId = step.surfaceId,
       }
     end
-    return nil, { route = route, direction = assert(result.terminal).direction }
+    return nil, { route = route, direction = assert(result.terminal).direction, kind = "boundary" }
+  end
+  if result.status == "partial" then
+    local route = {}
+    for _, step in ipairs(result.steps) do
+      route[#route + 1] = {
+        direction = step.direction,
+        fieldX = step.fieldX,
+        fieldZ = step.fieldZ,
+        surfaceId = step.surfaceId,
+      }
+    end
+    return nil, { route = route, kind = "partial" }
   end
   return nil, nil
 end

@@ -96,7 +96,8 @@ local function adapterWith(options)
       end
       return true
     end,
-    joystickFor = function()
+    joystickFor = function(source)
+      options.joystickSource = source
       return joystick
     end,
     monotonic = function()
@@ -106,17 +107,58 @@ local function adapterWith(options)
   return adapter, vibrateCalls, now, joystick, joystickCalls
 end
 
--- The adapter emits the documented accept pulse: short system vibration
--- with the light controller strength for a fresh touch activation.
+-- Touch feedback uses the system backend only; it never borrows an
+-- unrelated connected controller.
 function T.accept_pulse_uses_the_documented_strength_and_duration()
   local adapter, vibrateCalls, _, _, joystickCalls = adapterWith({})
   adapter:emit("accept", "touch")
   Assert.equal(#vibrateCalls, 1, "an accepted touch activation pulses once")
   Assert.near(vibrateCalls[1], 0.025, 1e-9, "the accept system pulse stays brief")
-  Assert.equal(#joystickCalls, 1, "the connected controller rumbles once for the same activation")
-  Assert.near(joystickCalls[1].left, 0.12, 1e-9, "the accept controller strength stays light")
-  Assert.near(joystickCalls[1].right, 0.12, 1e-9, "both controller motors share the accept strength")
-  Assert.near(joystickCalls[1].duration, 0.025, 1e-9, "the accept controller pulse stays finite")
+  Assert.equal(#joystickCalls, 0, "a touch activation never rumbles an unrelated controller")
+end
+
+function T.virtual_gamepad_provenance_uses_system_vibration_without_controller_rumble()
+  local adapter, vibrateCalls, _, _, joystickCalls = adapterWith({})
+  adapter:emit("accept", "virtual:gamepad:-1:x")
+  Assert.equal(#vibrateCalls, 1, "the synthetic pad reaches the mobile vibration backend")
+  Assert.equal(#joystickCalls, 0, "the synthetic identifier never resolves to a physical joystick")
+end
+
+function T.controller_feedback_rumbles_only_for_controller_origin()
+  local options = {}
+  local adapter, _, _, _, joystickCalls = adapterWith(options)
+  adapter:emit("accept", "gamepad:7:a")
+  Assert.equal(#joystickCalls, 1, "controller feedback reaches its admitted physical destination")
+  Assert.equal(options.joystickSource, "gamepad:7:a", "the originating physical source reaches the host")
+end
+
+function T.host_resolves_only_the_controller_named_by_the_source()
+  local App = require("app.src.App")
+  local original = love.joystick
+  local function stick(id)
+    return {
+      getID = function()
+        return id
+      end,
+      isConnected = function()
+        return true
+      end,
+    }
+  end
+  local first, second = stick(1), stick(2)
+  rawset(love, "joystick", {
+    getJoysticks = function()
+      return { first, second }
+    end,
+  })
+  local ok, result = pcall(function()
+    Assert.equal(App._resolveHapticJoystick("gamepad:2:a"), second, "the source ID selects its own pad")
+    Assert.isNil(App._resolveHapticJoystick("controller"), "unknown provenance never selects a fallback pad")
+  end)
+  rawset(love, "joystick", original)
+  if not ok then
+    error(result, 0)
+  end
 end
 
 -- Rejected outcomes and important confirmations use their own stronger

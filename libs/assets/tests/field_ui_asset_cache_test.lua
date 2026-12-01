@@ -1497,7 +1497,7 @@ end
 local function manifestWithBadges(overrides)
   local manifest = validManifest()
   manifest.assets["hgss.input_glyphs"] = {
-    image = "assets/generated/field/ui/input-glyphs.png",
+    image = "assets/generated/field/ui/input-glyphs.g4im",
     width = 128,
     height = 64,
   }

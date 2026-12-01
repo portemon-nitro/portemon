@@ -2,6 +2,7 @@
 
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local FieldPicker = require("libs.hgss.src.field.FieldPicker")
+local FieldGrid = require("libs.hgss.src.world.FieldGrid")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldActorPlacement = require("libs.hgss.src.actors.FieldActorPlacement")
 local FieldInput = require("libs.hgss.src.field.FieldInput")
@@ -102,8 +103,10 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field _shortcutTabPresses table<string, integer|"running_shoes"> the closed-menu shortcut each pressed pointer holds
 ---@field _menuPresses table<string, integer> the closed-menu button press each pointer holds, by plan revision
 ---@field _suppressedHudPointers table<string, boolean> invalidated HUD pointers consumed until their physical release
+---@field _stalePointerTails table<string, boolean> invalidated pointer releases consumed until their physical tail
 ---@field _closedHudRevision integer the closed-HUD plan revision owned by the current captures
 ---@field _hapticFeedback fun(kind: string, source: string?)? borrowed host haptic effect callable, presentation-only
+---@field _navigationHapticSource string? pointer source awaiting a deferred route outcome
 ---@field development boolean product mode (default) hides the developer overlay; dev mode shows it only after the F3 toggle and unbound keys stay inert
 ---@field _developmentOverlayVisible boolean dev-only overlay visibility, always false at construction
 ---@field _fpsElapsed number active-overlay seconds accumulated toward the current fps sample
@@ -210,6 +213,7 @@ function FieldState.new(game, options)
     -- and touch share this lane; the session owns the resulting route.
     _pickFrame = nil,
     _worldCapture = nil,
+    _stalePointerTails = {},
     -- Ordinary-dialogue tap: at most one in-flight primary gesture that
     -- feeds a single ordinary Action edge. Mouse and touch share this
     -- lane; the session and dialogue controller stay the real owners of
@@ -368,6 +372,10 @@ function FieldState.new(game, options)
 end
 
 function FieldState:update(dt)
+  local presentationResources = self.presentationResources
+  if presentationResources ~= nil and type(presentationResources.prepareInputGlyphs) == "function" then
+    presentationResources:prepareInputGlyphs()
+  end
   -- The League ending admits its full phase receipt before the next fixed
   -- tick can advance its clock: published images upload plus required
   -- source text warms outside draw, the live party's species/move names
@@ -490,6 +498,22 @@ function FieldState:update(dt)
     end
   end
   self.runtime:update(dt)
+  local session = self.runtime.session
+  if session ~= nil and type(session.takeMenuAcknowledgementOutcome) == "function" then
+    local outcome = session:takeMenuAcknowledgementOutcome()
+    if outcome ~= nil and outcome.accepted then
+      self:_emitHaptic("accept", outcome.source)
+    end
+  end
+  if self._navigationHapticSource ~= nil then
+    local navigationSession = assert(self.runtime.session, "deferred navigation feedback requires its session")
+    if navigationSession:takeNavigationFailure() then
+      self:_emitHaptic("reject", self._navigationHapticSource)
+      self._navigationHapticSource = nil
+    elseif navigationSession:navigationMarker() == nil then
+      self._navigationHapticSource = nil
+    end
+  end
   -- Publish committed player-frame changes before presentation: the owned
   -- resources follow the live options with scalar defaults, so the next
   -- draw uses the confirmed frame without rebuilding the field.
@@ -2341,6 +2365,22 @@ function FieldState:_drawBattleEnvelopeIfNeeded(width, height)
   end
 end
 
+-- The borrowed host input snapshot behind AUTO visibility and the menu
+-- badge. Missing ports read as an unobserved host, never as a held one.
+---@param self FieldState
+---@return table<string, unknown>?
+local function hudObservedProfile(self)
+  local runtime = self.runtime
+  local port = runtime ~= nil and runtime.inputProfile or nil
+  if port == nil then
+    return nil
+  end
+  assert(type(port) == "table" and type(port.current) == "function", "field input profile has a current snapshot port")
+  local snapshot = port.current()
+  assert(type(snapshot) == "table", "field input profile publishes a snapshot")
+  return snapshot
+end
+
 function FieldState:draw()
   local lg = love.graphics
   local resources = assert(self.presentationResources, "field presentation resources are unavailable")
@@ -2611,15 +2651,21 @@ function FieldState:draw()
     and overworldPresent
     and not shortcutSlide:isHidden()
     and self:_closedHudVisible(settledTopology)
+    and self:_closedHudAvailable()
   then
     local shortcuts = self.runtime:fieldShortcuts()
     if shortcuts.runningShoes ~= nil or #shortcuts.registeredItems > 0 then
-      resources:drawFieldShortcuts(shortcuts, shortcutSlide:offset(), self.runtime.viewport.worldViewport)
+      resources:drawFieldShortcuts(
+        shortcuts,
+        shortcutSlide:offset(),
+        self.runtime.viewport.worldViewport,
+        hudObservedProfile(self),
+        true
+      )
     end
   end
-  -- The single-screen menu button rides the same layer whenever its hard
-  -- owners clear, including over an open overlay whose chrome the tap
-  -- must not fall through. Draw and hit testing share the one menu plan.
+  -- The single-screen menu button rides the field layer only while no
+  -- application owns input. Draw and hit testing share the one menu plan.
   if overworldPresent then
     local menuPlan = self:_closedHudMenuPlan(settledTopology)
     if
@@ -3065,13 +3111,12 @@ function FieldState:_routeBattleGamepadButton(source, button)
   if envelope == nil or not envelope:ownsInput() then
     return false
   end
-  local _ = source
   if button == "a" then
-    envelope:input({ { type = "confirm" } })
+    envelope:input({ { type = "confirm", source = source } })
     return true
   end
   if button == "b" then
-    envelope:input({ { type = "cancel" } })
+    envelope:input({ { type = "cancel", source = source } })
     return true
   end
   local direction = GAMEPAD_UI_DIRECTIONS[button]
@@ -3253,18 +3298,21 @@ end
 -- Gamepad Action is the normalized "a" token, Cancel "b", and Menu "x",
 -- mapped alongside the keyboard bindings. The host input record already
 -- translated printed face letters to these semantic tokens, so the field
--- never interprets raw positions here. The physical source identity
--- includes the joystick id so two pads cannot alias one button.
+-- never interprets raw positions here. The physical source identity includes
+-- joystick id and raw button so distinct held buttons stay independent across
+-- a committed layout change; the virtual prefix identifies its feedback lane.
 ---@param joystick love.Joystick
 ---@param button string
-function FieldState:gamepadpressed(joystick, button)
+---@param physicalButton string? raw host button identity, stable across layout changes
+function FieldState:gamepadpressed(joystick, button, physicalButton)
   if self:_entryCoverActive() then
     return
   end
   if self:_starterPresentationHolding() then
     return
   end
-  local source = "gamepad:" .. joystick:getID() .. ":" .. button
+  local isVirtual = joystick:getID() == -1
+  local source = (isVirtual and "virtual:" or "") .. "gamepad:" .. joystick:getID() .. ":" .. (physicalButton or button)
   if self:_routeBattleGamepadButton(source, button) then
     return
   end
@@ -3275,7 +3323,11 @@ function FieldState:gamepadpressed(joystick, button)
     self.runtime.input:pressCancel(source)
   end
   if button == "x" then
-    self.runtime.input:pressMenu(source)
+    if isVirtual then
+      self.runtime.input:pressMenu(source, "virtual")
+    else
+      self.runtime.input:pressMenu(source)
+    end
   end
   if button == "y" then
     self.runtime.input:pressRegisteredSlot(1, source)
@@ -3294,8 +3346,10 @@ end
 
 ---@param joystick love.Joystick
 ---@param button string
-function FieldState:gamepadreleased(joystick, button)
-  local source = "gamepad:" .. joystick:getID() .. ":" .. button
+---@param physicalButton string? raw host button identity, stable across layout changes
+function FieldState:gamepadreleased(joystick, button, physicalButton)
+  local isVirtual = joystick:getID() == -1
+  local source = (isVirtual and "virtual:" or "") .. "gamepad:" .. joystick:getID() .. ":" .. (physicalButton or button)
   if button == "a" then
     self.runtime.input:releaseAction(source)
   end
@@ -3329,15 +3383,22 @@ function FieldState:gamepadaxis(joystick, axis, value)
   if axis ~= "leftx" and axis ~= "lefty" then
     return
   end
-  if self:_entryCoverActive() then
-    return
-  end
-  local envelope = self.battleEnvelope
-  if envelope ~= nil and envelope:ownsInput() then
-    return
+  if value ~= 0 then
+    if self:_entryCoverActive() then
+      return
+    end
+    local envelope = self.battleEnvelope
+    if envelope ~= nil and envelope:ownsInput() then
+      return
+    end
   end
   local source = "gamepad:" .. joystick:getID() .. ":left"
   self.runtime.input:setStickAxis(source, axis == "leftx" and "x" or "y", value)
+end
+
+---@param joystick love.Joystick
+function FieldState:retireGamepadStick(joystick)
+  self.runtime.input:retireStick("gamepad:" .. joystick:getID() .. ":left")
 end
 
 -- The committed installation-wide device record behind the closed HUD.
@@ -3346,30 +3407,13 @@ end
 local function hudCommittedSettings(self)
   local runtime = self.runtime
   local port = runtime ~= nil and runtime.devicePreferences or nil
-  if type(port) ~= "table" or type(port.current) ~= "function" then
+  if port == nil then
     return nil
   end
-  local ok, settings = pcall(port.current)
-  if not ok or type(settings) ~= "table" then
-    return nil
-  end
+  assert(type(port) == "table" and type(port.current) == "function", "field device preferences have a current port")
+  local settings = port.current()
+  assert(type(settings) == "table", "field device preferences publish a committed record")
   return settings
-end
-
--- The borrowed host input snapshot behind AUTO visibility and the menu
--- badge. Missing ports read as an unobserved host, never as a held one.
----@return table<string, unknown>?
-local function hudObservedProfile(self)
-  local runtime = self.runtime
-  local port = runtime ~= nil and runtime.inputProfile or nil
-  if type(port) ~= "table" or type(port.current) ~= "function" then
-    return nil
-  end
-  local ok, snapshot = pcall(port.current)
-  if not ok or type(snapshot) ~= "table" then
-    return nil
-  end
-  return snapshot
 end
 
 ---@param topology table<string, unknown>?
@@ -3410,6 +3454,43 @@ local function hudContains(rect, x, y)
   return x >= rect.x and y >= rect.y and x < rect.x + rect.width and y < rect.y + rect.height
 end
 
+---@param topology table<string, unknown>?
+---@param x number
+---@param y number
+---@return table<string, unknown>?
+local function touchSurfaceAt(topology, x, y)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return nil
+  end
+  for _, surface in ipairs(topology.surfaces) do
+    local bounds = surface.safeRect or surface.rect
+    if surface.touch == true and type(bounds) == "table" and hudContains(bounds, x, y) then
+      local occupied = false
+      for _, region in ipairs(surface.occupiedRegions or {}) do
+        occupied = occupied or hudContains(region, x, y)
+      end
+      if not occupied then
+        return surface
+      end
+    end
+  end
+  return nil
+end
+
+---@param topology table<string, unknown>?
+---@return boolean
+local function topologyHasTouch(topology)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return true
+  end
+  for _, surface in ipairs(topology.surfaces) do
+    if surface.touch == true then
+      return true
+    end
+  end
+  return false
+end
+
 -- Maps a pointer source to the host effect family: real touches and the
 -- mouse pointer share the touch-like lane; every other source (including
 -- held physical input) stays silent. Defined beside the other file-local
@@ -3429,30 +3510,14 @@ local function dialogueHapticSource(source)
   return nil
 end
 
--- The per-gesture HUD capture tables, materialized on demand so state
--- doubles that predate the menu affordance keep working: the menu each
--- pressed pointer holds, the shortcut each pressed pointer holds, and
--- the invalidated pointers consumed until their physical release.
----@return table<string, integer> menuPresses
+-- The per-gesture HUD capture tables: the menu each pressed pointer holds,
+-- the shortcut each pressed pointer holds, and invalidated pointers
+-- consumed until their physical release.
+---@return table<string, { x: number, y: number, revision: integer, dragged: boolean? }> menuPresses
 ---@return table<string, integer|"running_shoes"> tabPresses
 ---@return table<string, boolean> suppressed
 local function hudCaptures(self)
-  local menuPresses = self._menuPresses
-  if menuPresses == nil then
-    menuPresses = {}
-    self._menuPresses = menuPresses
-  end
-  local tabPresses = self._shortcutTabPresses
-  if tabPresses == nil then
-    tabPresses = {}
-    self._shortcutTabPresses = tabPresses
-  end
-  local suppressed = self._suppressedHudPointers
-  if suppressed == nil then
-    suppressed = {}
-    self._suppressedHudPointers = suppressed
-  end
-  return menuPresses, tabPresses, suppressed
+  return self._menuPresses, self._shortcutTabPresses, self._suppressedHudPointers
 end
 
 -- The usable world rect in host pixels: the presented world viewport, or
@@ -3580,9 +3645,6 @@ function FieldState:_closedHudAvailable()
   if not self:_hudMenuOwnersClear() then
     return false
   end
-  if self:_hudOverlayOpen() then
-    return false
-  end
   local runtime = self.runtime
   if runtime == nil then
     return false
@@ -3594,10 +3656,7 @@ function FieldState:_closedHudAvailable()
   return true
 end
 
--- Whether the hard field owners leave the menu button admissible: entry,
--- starter, battle, session roaming, transition, destination, and overworld.
--- Soft overlays and the shortcut slide never hide the menu affordance;
--- a tap there while an overlay owns the screen stays owned by the HUD.
+-- Whether field-level pointer gestures may capture before another owner.
 ---@return boolean
 function FieldState:_hudMenuOwnersClear()
   if self:_entryCoverActive() then
@@ -3612,6 +3671,20 @@ function FieldState:_hudMenuOwnersClear()
   end
   local runtime = self.runtime
   if runtime == nil then
+    return false
+  end
+  local input = runtime.input
+  if self:_hudOverlayOpen() or (input ~= nil and input.uiActive == true) then
+    return false
+  end
+  local dialogue, signpost, menuHost = runtime.dialogue, runtime.signpost, runtime.menuHost
+  if dialogue ~= nil and type(dialogue.isModal) == "function" and dialogue:isModal() then
+    return false
+  end
+  if signpost ~= nil and type(signpost.isModal) == "function" and signpost:isModal() then
+    return false
+  end
+  if menuHost ~= nil and type(menuHost.isModal) == "function" and menuHost:isModal() then
     return false
   end
   local session = runtime.session
@@ -3637,10 +3710,7 @@ function FieldState:_hudMenuOwnersClear()
   return true
 end
 
--- The closed-menu button geometry: the shared plan through real
--- presentation resources, or the scale-1 bottom-left box for headless
--- compositions whose resources stub only the shortcut seam. Nil unless the
--- button is admissible: single display with the hard owners clear. Draw
+-- Closed-menu geometry comes from the production presentation owner. Draw
 -- and hit testing share this one record.
 ---@param drawTopology table<string, unknown>? the draw's settled topology, when called from draw
 ---@return { menu: table<string, unknown>, placement: table<string, unknown>? }?
@@ -3658,18 +3728,31 @@ function FieldState:_closedHudMenuPlan(drawTopology)
   local profile = hudObservedProfile(self)
   local resources = self.presentationResources
   if resources ~= nil and type(resources.closedHudMenuPlan) == "function" then
-    return resources:closedHudMenuPlan(usable, profile)
+    local runtime = self.runtime
+    local slide = runtime ~= nil and runtime.shortcutSlide or nil
+    local shortcuts = nil
+    if
+      runtime ~= nil
+      and type(runtime.fieldShortcuts) == "function"
+      and slide ~= nil
+      and not slide:isHidden()
+      and self:_closedHudVisible()
+    then
+      shortcuts = runtime:fieldShortcuts()
+    end
+    local menuSlideOffset = 0
+    if shortcuts ~= nil then
+      menuSlideOffset = assert(slide, "visible shortcuts have a slide owner"):offset()
+    end
+    return resources:closedHudMenuPlan(
+      usable,
+      profile,
+      shortcuts ~= nil and #shortcuts.registeredItems or 0,
+      shortcuts ~= nil and shortcuts.runningShoes ~= nil,
+      menuSlideOffset
+    )
   end
-  return {
-    menu = {
-      hit = {
-        x = usable.x + 6,
-        y = usable.y + usable.height - 50,
-        width = 52,
-        height = 44,
-      },
-    },
-  }
+  return nil
 end
 
 -- The closed-HUD target under a host point: the menu first, then the
@@ -3704,7 +3787,16 @@ function FieldState:_hitClosedHud(x, y)
     return nil
   end
   local shortcuts = runtime:fieldShortcuts()
-  return resources:shortcutAt(#shortcuts.registeredItems, shortcuts.runningShoes ~= nil, slide:offset(), usable, x, y)
+  return resources:shortcutAt(
+    #shortcuts.registeredItems,
+    shortcuts.runningShoes ~= nil,
+    slide:offset(),
+    usable,
+    x,
+    y,
+    hudObservedProfile(self),
+    true
+  )
 end
 
 -- A press on the closed HUD never reaches the field pointer: the menu
@@ -3724,24 +3816,14 @@ function FieldState:_pressClosedHud(source, x, y)
   local menuPresses, tabPresses, suppressed = hudCaptures(self)
   local input = self.runtime ~= nil and self.runtime.input or nil
   if target == "menu" then
-    -- Over an open overlay the tap stays owned by HUD chrome: no toggle
-    -- edge and no fallthrough into the application beneath it. The input's
-    -- UI lane names the same ownership for compositions that cannot see
-    -- the overlay hosts.
-    local uiHeld = input ~= nil and input.uiActive == true
-    if not self:_hudOverlayOpen() and not uiHeld then
-      if input ~= nil and type(input.pressMenu) == "function" then
-        input:pressMenu(source)
-      end
-    end
-    menuPresses[source] = self._closedHudRevision or 0
+    menuPresses[source] = { x = x, y = y, revision = self._closedHudRevision or 0 }
     suppressed[source] = nil
-    self:_emitHaptic("accept", dialogueHapticSource(source))
     return true
   end
   if target == "running_shoes" then
     if type(self.runtime.toggleRunningShoesLock) == "function" then
       self.runtime:toggleRunningShoesLock()
+      self:_emitHaptic("accept", dialogueHapticSource(source))
     end
   elseif input ~= nil and type(input.pressRegisteredSlot) == "function" then
     input:pressRegisteredSlot(target --[[@as integer]], source)
@@ -3756,10 +3838,21 @@ end
 -- into the field pointer lane. Suppressed tails of invalidated gestures
 -- stay consumed without touching the field.
 ---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
 ---@return boolean consumed
-function FieldState:_moveClosedHud(source)
+function FieldState:_moveClosedHud(source, x, y)
   local menuPresses, tabPresses, suppressed = hudCaptures(self)
-  if menuPresses[source] ~= nil or tabPresses[source] ~= nil then
+  local menuCapture = menuPresses[source]
+  if menuCapture ~= nil then
+    local threshold = FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS
+    local dx, dy = x - menuCapture.x, y - menuCapture.y
+    if dx * dx + dy * dy > threshold * threshold then
+      menuCapture.dragged = true
+    end
+    return true
+  end
+  if tabPresses[source] ~= nil then
     return true
   end
   return suppressed[source] == true
@@ -3769,14 +3862,30 @@ end
 -- a held registered slot releases, and the shoes toggle already happened
 -- on the press. Invalidated tails stay consumed until their release.
 ---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
 ---@return boolean consumed
-function FieldState:_releaseClosedHud(source)
+function FieldState:_releaseClosedHud(source, x, y)
   local menuPresses, _, suppressed = hudCaptures(self)
-  if menuPresses[source] ~= nil then
+  local capture = menuPresses[source]
+  if capture ~= nil then
     menuPresses[source] = nil
-    local input = self.runtime ~= nil and self.runtime.input or nil
-    if input ~= nil and type(input.releaseMenu) == "function" then
-      input:releaseMenu(source)
+    local threshold = FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS
+    local dx, dy = x - capture.x, y - capture.y
+    if
+      capture.revision == (self._closedHudRevision or 0)
+      and capture.dragged ~= true
+      and dx * dx + dy * dy <= threshold * threshold
+      and self:_hitClosedHud(x, y) == "menu"
+      and self:_closedHudAvailable()
+    then
+      local input = self.runtime ~= nil and self.runtime.input or nil
+      if input ~= nil and type(input.pressMenu) == "function" then
+        input:pressMenu(source, dialogueHapticSource(source))
+        if type(input.releaseMenu) == "function" then
+          input:releaseMenu(source)
+        end
+      end
     end
     return true
   end
@@ -3802,9 +3911,6 @@ function FieldState:_cancelHudCaptures()
   for source in pairs(menuPresses) do
     menuPresses[source] = nil
     suppressed[source] = true
-    if input ~= nil and type(input.releaseMenu) == "function" then
-      input:releaseMenu(source)
-    end
   end
   for source, target in pairs(tabPresses) do
     tabPresses[source] = nil
@@ -3821,7 +3927,6 @@ function FieldState:_cancelHudCaptures()
   -- any in-flight world gesture, and any in-flight dialogue tap; the
   -- session route dies with the same seam above.
   self:_clearWorldPointer()
-  self:_clearDialogueCapture()
 end
 
 -- Whether a non-HUD pointer may become world input: false under any overlay, modal, script, transition, battle,
@@ -3830,73 +3935,17 @@ end
 ---@param forTouch boolean? true when the asking pointer is a real touch
 ---@return boolean
 function FieldState:_acceptsWorldPointer(forTouch)
-  if self:_entryCoverActive() then
-    return false
-  end
-  if self:_starterPresentationHolding() then
-    return false
-  end
-  local envelope = self.battleEnvelope
-  if envelope ~= nil and type(envelope.ownsInput) == "function" and envelope:ownsInput() then
-    return false
-  end
-  local runtime = self.runtime
-  if runtime == nil then
-    return false
-  end
-  local overlayHosts = {
-    runtime.applicationHost,
-    runtime.pcApplicationHost,
-    runtime.martHost,
-    runtime.kurtBoxHost,
-  }
-  for _, host in ipairs(overlayHosts) do
-    if host ~= nil and type(host.isActive) == "function" and host:isActive() then
-      return false
-    end
-  end
-  local naming = runtime.monNaming
-  if naming ~= nil and type(naming.isActive) == "function" and naming:isActive() then
-    return false
-  end
-  local starter = runtime.starterChoice
-  if starter ~= nil and type(starter.isActive) == "function" and starter:isActive() then
-    return false
-  end
-  local dialogue = runtime.dialogue
-  if dialogue ~= nil and type(dialogue.isModal) == "function" and dialogue:isModal() then
-    return false
-  end
-  local signpost = runtime.signpost
-  if signpost ~= nil and type(signpost.isModal) == "function" and signpost:isModal() then
-    return false
-  end
-  local menuHost = runtime.menuHost
-  if menuHost ~= nil and type(menuHost.isModal) == "function" and menuHost:isModal() then
-    return false
-  end
-  local session = runtime.session
-  if session ~= nil then
-    if type(session.isRoamingFree) ~= "function" or not session:isRoamingFree() then
-      return false
-    end
-  end
-  local transition = runtime.transition
-  if transition ~= nil then
-    local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
-    if transition.phase ~= FieldTransition.PHASES.idle then
-      return false
-    end
-  end
-  if type(runtime.destinationWorldPresentable) == "function" and not runtime:destinationWorldPresentable() then
-    return false
-  end
-  local overworld = runtime.overworld
-  if overworld ~= nil and type(overworld.isPresent) == "function" and not overworld:isPresent() then
+  if not self:_hudMenuOwnersClear() then
     return false
   end
   if forTouch == true and not hudTopologyIsTouch(self:_hudTopology()) then
     return false
+  end
+  if forTouch == true then
+    local settings = hudCommittedSettings(self)
+    if settings == nil or settings.touchMode ~= "tap" then
+      return false
+    end
   end
   return true
 end
@@ -3959,6 +4008,18 @@ function FieldState:_drawNavigationMarker(lg)
   if runtimeMap == nil or frame.map ~= runtimeMap then
     return
   end
+  if marker.fieldX ~= nil and marker.fieldZ ~= nil then
+    local origin = runtimeMap.coordinateOrigin
+    if origin == nil then
+      return
+    end
+    local localX, localZ = FieldGrid.tileCenterToWorld(marker.fieldX - origin.x, marker.fieldZ - origin.z)
+    marker = {
+      x = localX,
+      y = marker.y,
+      z = localZ,
+    }
+  end
   local x, y = FieldPicker.reproject(marker, frame.facts)
   if x == nil or y == nil then
     return
@@ -3979,6 +4040,9 @@ end
 -- focus loss, and HUD invalidation share this seam.
 function FieldState:_clearWorldPointer()
   self._pickFrame = nil
+  if self._worldCapture ~= nil then
+    self._stalePointerTails[self._worldCapture.source] = true
+  end
   self._worldCapture = nil
   self:_clearDialogueCapture()
 end
@@ -4090,14 +4154,18 @@ end
 -- target to the session; every stale, dragged, or invalid tail is
 -- consumed without a route and never reenters another owner.
 ---@param source string the pointer identity
+---@param x number host x
+---@param y number host y
 ---@return boolean consumed
-function FieldState:_releaseWorldPointer(source)
+function FieldState:_releaseWorldPointer(source, x, y)
   local capture = self._worldCapture
   if capture == nil or capture.source ~= source then
     return false
   end
   self._worldCapture = nil
-  if capture.dragged then
+  local threshold = FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS
+  local dx, dy = x - capture.x, y - capture.y
+  if capture.dragged or dx * dx + dy * dy > threshold * threshold then
     return true
   end
   if capture.frame.hudRevision ~= (self._closedHudRevision or 0) then
@@ -4135,6 +4203,9 @@ function FieldState:_releaseWorldPointer(source)
   if session ~= nil and type(session.requestNavigation) == "function" then
     if session:requestNavigation(target) == false then
       self:_emitHaptic("reject", dialogueHapticSource(capture.source))
+      self._navigationHapticSource = nil
+    else
+      self._navigationHapticSource = dialogueHapticSource(capture.source)
     end
   end
   return true
@@ -4254,8 +4325,7 @@ function FieldState:_dialogueOwnsTap(forTouch)
   -- prove the surface untouchable, so only a positively non-touch host
   -- declines the gesture.
   if forTouch == true then
-    local topology = self:_hudTopology()
-    if type(topology) == "table" and not hudTopologyIsTouch(topology) then
+    if not topologyHasTouch(self:_hudTopology()) then
       return false
     end
   end
@@ -4290,11 +4360,29 @@ function FieldState:_pressDialogueCapture(source, x, y, forTouch)
     return false
   end
   local runtime = self.runtime
+  local dialogue = runtime ~= nil and runtime.dialogue or nil
+  local status = dialogue ~= nil and type(dialogue.status) == "function" and dialogue:status() or nil
+  local topology = forTouch == true and self:_hudTopology() or nil
+  local surface = forTouch == true and touchSurfaceAt(topology, x, y) or nil
+  if forTouch == true and surface == nil then
+    return false
+  end
   self._dialogueCapture = {
     source = source,
     x = x,
     y = y,
-    dialogue = runtime ~= nil and runtime.dialogue or nil,
+    dialogue = dialogue,
+    requestGeneration = type(status) == "table" and status.requestGeneration or nil,
+    forTouch = forTouch == true,
+    surface = surface ~= nil and {
+      id = surface.id,
+      rect = {
+        x = (surface.safeRect or surface.rect).x,
+        y = (surface.safeRect or surface.rect).y,
+        width = (surface.safeRect or surface.rect).width,
+        height = (surface.safeRect or surface.rect).height,
+      },
+    } or nil,
   }
   return true
 end
@@ -4344,7 +4432,10 @@ function FieldState:_releaseDialogueCapture(source, x, y)
     return true
   end
   local runtime = self.runtime
-  local dialogue = runtime ~= nil and runtime.dialogue or nil
+  if runtime == nil then
+    return true
+  end
+  local dialogue = runtime.dialogue
   if dialogue == nil or dialogue ~= capture.dialogue then
     return true
   end
@@ -4357,7 +4448,36 @@ function FieldState:_releaseDialogueCapture(source, x, y)
   if not okModal or modal ~= true then
     return true
   end
-  local input = runtime ~= nil and runtime.input or nil
+  local status = type(dialogue.status) == "function" and dialogue:status() or nil
+  if
+    type(status) ~= "table"
+    or status.requestGeneration ~= capture.requestGeneration
+    or not self:_dialogueOwnsTap(capture.forTouch)
+  then
+    return true
+  end
+  if capture.forTouch then
+    local topology = self:_hudTopology()
+    local surface = touchSurfaceAt(topology, capture.x, capture.y)
+    local releaseSurface = touchSurfaceAt(topology, x, y)
+    local rect = surface ~= nil and (surface.safeRect or surface.rect) or nil
+    local captured = capture.surface
+    if
+      surface == nil
+      or releaseSurface == nil
+      or captured == nil
+      or rect == nil
+      or surface.id ~= captured.id
+      or releaseSurface.id ~= captured.id
+      or rect.x ~= captured.rect.x
+      or rect.y ~= captured.rect.y
+      or rect.width ~= captured.rect.width
+      or rect.height ~= captured.rect.height
+    then
+      return true
+    end
+  end
+  local input = runtime.input
   if input == nil or type(input.pressAction) ~= "function" or type(input.releaseAction) ~= "function" then
     return true
   end
@@ -4370,6 +4490,9 @@ end
 -- Forgets any in-flight dialogue tap without emitting: modal, battle,
 -- geometry, focus, and disposal transitions share this seam.
 function FieldState:_clearDialogueCapture()
+  if self._dialogueCapture ~= nil then
+    self._stalePointerTails[self._dialogueCapture.source] = true
+  end
   self._dialogueCapture = nil
 end
 
@@ -4393,30 +4516,92 @@ function FieldState:_releaseShortcutTab(source)
   return true
 end
 
+-- Every mouse/touch edge enters the same field ownership order: battle,
+-- closed HUD, ordinary dialogue, world tap, then the field pointer port.
+---@param kind "down"|"move"|"up" pointer edge under dispatch
+---@param source string stable host pointer identity
+---@param x number host x
+---@param y number host y
+---@param forTouch boolean true for native touch input
+---@param ignoreMouseTouch boolean? mouse-move event generated by touch
+---@return boolean consumed
+local function dispatchFieldPointer(self, kind, source, x, y, forTouch, ignoreMouseTouch)
+  if kind ~= "up" and (self:_entryCoverActive() or self:_starterPresentationHolding()) then
+    return true
+  end
+  if kind == "move" and ignoreMouseTouch then
+    return true
+  end
+  if self._stalePointerTails[source] then
+    if kind == "down" then
+      self._stalePointerTails[source] = nil
+    elseif kind == "up" then
+      self._stalePointerTails[source] = nil
+      return true
+    else
+      return true
+    end
+  end
+  if kind ~= "down" then
+    local menuPresses, tabPresses, suppressed = hudCaptures(self)
+    if menuPresses[source] ~= nil then
+      return kind == "move" and self:_moveClosedHud(source, x, y) or self:_releaseClosedHud(source, x, y)
+    end
+    if tabPresses[source] ~= nil or suppressed[source] == true then
+      if kind == "up" then
+        return self:_releaseClosedHud(source, x, y)
+      end
+      return true
+    end
+    local dialogueCapture = self._dialogueCapture
+    if dialogueCapture ~= nil and dialogueCapture.source == source then
+      if kind == "move" then
+        return self:_moveDialogueCapture(source, x, y)
+      end
+      return self:_releaseDialogueCapture(source, x, y)
+    end
+    local worldCapture = self._worldCapture
+    if worldCapture ~= nil and worldCapture.source == source then
+      if kind == "move" then
+        return self:_moveWorldPointer(source, x, y)
+      end
+      return self:_releaseWorldPointer(source, x, y)
+    end
+  end
+  local eventType = kind == "down" and "pointer_down" or kind == "up" and "pointer_up" or "pointer_move"
+  if self:_routeBattlePointer(eventType, source, x, y) then
+    return true
+  end
+  local hud = kind == "down" and self._pressClosedHud
+    or kind == "move" and self._moveClosedHud
+    or self._releaseClosedHud
+  if hud(self, source, x, y) then
+    return true
+  end
+  local dialogue = kind == "down" and self._pressDialogueCapture
+    or kind == "move" and self._moveDialogueCapture
+    or self._releaseDialogueCapture
+  if dialogue(self, source, x, y, forTouch) then
+    return true
+  end
+  local world = kind == "down" and self._pressWorldPointer
+    or kind == "move" and self._moveWorldPointer
+    or self._releaseWorldPointer
+  if world(self, source, x, y, forTouch) then
+    return true
+  end
+  local input = assert(self.runtime, "field pointer dispatch requires its runtime").input
+  local pointer = kind == "down" and input.pointerDown or kind == "move" and input.pointerMove or input.pointerUp
+  pointer(input, source, x, y)
+  return true
+end
+
 ---@param x number
 ---@param y number
 ---@param button integer
 function FieldState:mousepressed(x, y, button, _, _)
-  if self:_entryCoverActive() then
-    return
-  end
-  if self:_starterPresentationHolding() then
-    return
-  end
   if button == 1 then
-    if self:_routeBattlePointer("pointer_down", "mouse:1", x, y) then
-      return
-    end
-    if self:_pressClosedHud("mouse:1", x, y) then
-      return
-    end
-    if self:_pressDialogueCapture("mouse:1", x, y, false) then
-      return
-    end
-    if self:_pressWorldPointer("mouse:1", x, y, false) then
-      return
-    end
-    self.runtime.input:pointerDown("mouse:1", x, y)
+    dispatchFieldPointer(self, "down", "mouse:1", x, y, false)
   end
 end
 
@@ -4424,27 +4609,7 @@ end
 ---@param y number
 ---@param istouch boolean
 function FieldState:mousemoved(x, y, _, _, istouch)
-  if self:_entryCoverActive() then
-    return
-  end
-  if self:_starterPresentationHolding() then
-    return
-  end
-  if not istouch then
-    if self:_routeBattlePointer("pointer_move", "mouse:1", x, y) then
-      return
-    end
-    if self:_moveClosedHud("mouse:1") then
-      return
-    end
-    if self:_moveDialogueCapture("mouse:1", x, y) then
-      return
-    end
-    if self:_moveWorldPointer("mouse:1", x, y) then
-      return
-    end
-    self.runtime.input:pointerMove("mouse:1", x, y)
-  end
+  dispatchFieldPointer(self, "move", "mouse:1", x, y, false, istouch)
 end
 
 ---@param x number
@@ -4452,19 +4617,7 @@ end
 ---@param button integer
 function FieldState:mousereleased(x, y, button, _, _)
   if button == 1 then
-    if self:_routeBattlePointer("pointer_up", "mouse:1", x, y) then
-      return
-    end
-    if self:_releaseClosedHud("mouse:1") then
-      return
-    end
-    if self:_releaseDialogueCapture("mouse:1", x, y) then
-      return
-    end
-    if self:_releaseWorldPointer("mouse:1") then
-      return
-    end
-    self.runtime.input:pointerUp("mouse:1", x, y)
+    dispatchFieldPointer(self, "up", "mouse:1", x, y, false)
   end
 end
 
@@ -4488,69 +4641,21 @@ end
 ---@param x number
 ---@param y number
 function FieldState:touchpressed(id, x, y)
-  if self:_entryCoverActive() then
-    return
-  end
-  if self:_starterPresentationHolding() then
-    return
-  end
-  if self:_routeBattlePointer("pointer_down", "touch:" .. tostring(id), x, y) then
-    return
-  end
-  if self:_pressClosedHud("touch:" .. tostring(id), x, y) then
-    return
-  end
-  if self:_pressDialogueCapture("touch:" .. tostring(id), x, y, true) then
-    return
-  end
-  if self:_pressWorldPointer("touch:" .. tostring(id), x, y, true) then
-    return
-  end
-  self.runtime.input:pointerDown("touch:" .. tostring(id), x, y)
+  dispatchFieldPointer(self, "down", "touch:" .. tostring(id), x, y, true)
 end
 
 ---@param id unknown
 ---@param x number
 ---@param y number
 function FieldState:touchmoved(id, x, y)
-  if self:_entryCoverActive() then
-    return
-  end
-  if self:_starterPresentationHolding() then
-    return
-  end
-  if self:_routeBattlePointer("pointer_move", "touch:" .. tostring(id), x, y) then
-    return
-  end
-  if self:_moveClosedHud("touch:" .. tostring(id)) then
-    return
-  end
-  if self:_moveDialogueCapture("touch:" .. tostring(id), x, y) then
-    return
-  end
-  if self:_moveWorldPointer("touch:" .. tostring(id), x, y) then
-    return
-  end
-  self.runtime.input:pointerMove("touch:" .. tostring(id), x, y)
+  dispatchFieldPointer(self, "move", "touch:" .. tostring(id), x, y, true)
 end
 
 ---@param id unknown
 ---@param x number
 ---@param y number
 function FieldState:touchreleased(id, x, y)
-  if self:_routeBattlePointer("pointer_up", "touch:" .. tostring(id), x, y) then
-    return
-  end
-  if self:_releaseClosedHud("touch:" .. tostring(id)) then
-    return
-  end
-  if self:_releaseDialogueCapture("touch:" .. tostring(id), x, y) then
-    return
-  end
-  if self:_releaseWorldPointer("touch:" .. tostring(id)) then
-    return
-  end
-  self.runtime.input:pointerUp("touch:" .. tostring(id), x, y)
+  dispatchFieldPointer(self, "up", "touch:" .. tostring(id), x, y, true)
 end
 
 function FieldState:dispose()

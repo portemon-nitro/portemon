@@ -9,18 +9,16 @@
 
 ---@class HapticFeedbackOptions
 ---@field devicePreferences table<string, function> borrowed committed device record port
----@field inputProfile table<string, function>? borrowed host input record port
 ---@field platform string? host platform identity under resolution
 ---@field systemVibrate (fun(seconds: number): boolean?)? injected system vibration seam
----@field joystickFor (fun(): table<string, unknown>?)? injected originating controller resolver
+---@field joystickFor (fun(source: string): love.Joystick?)? injected originating controller resolver
 ---@field monotonic (fun(): number)? injected monotonic host clock
 
 ---@class HapticFeedback
 ---@field devicePreferences table<string, function>
----@field inputProfile table<string, function>?
 ---@field platform string
 ---@field systemVibrate (fun(seconds: number): boolean?)?
----@field joystickFor (fun(): table<string, unknown>?)?
+---@field joystickFor (fun(source: string): love.Joystick?)?
 ---@field monotonic fun(): number
 local HapticFeedback = {}
 HapticFeedback.__index = HapticFeedback
@@ -34,12 +32,10 @@ local PULSES = {
   confirm = { system = 0.070, strength = 0.35, duration = 0.070 },
 }
 
--- Minimum interval per actual output device: pulses inside a device's
--- window are discarded, never queued. Each backend keeps its own window:
--- a skipped or throttled controller never steals the system backend's
--- window and vice versa. The windows survive cancel: cancel drops the
--- retained rumble handle so no stale stick is ever reused, while the rate
--- guards keep guarding the hardware.
+-- Minimum interval per output backend: all physical controllers share the
+-- rumble window, while the system vibration backend keeps its own. Pulses
+-- inside a backend's window are discarded, never queued. Both windows
+-- survive cancel; cancel only drops the retained rumble handle.
 local MIN_INTERVAL_SECONDS = 0.060
 -- The 60ms boundary compares with a small tolerance so an injected clock
 -- stepping exactly one window still admits the next pulse despite binary
@@ -65,7 +61,10 @@ end
 ---@param value unknown candidate source identity under classification
 ---@return boolean true for a touch-like originating source
 local function isTouchLikeSource(value)
-  return value == "touch" or value == "virtual" or value == "pointer"
+  return value == "touch"
+    or value == "virtual"
+    or value == "pointer"
+    or (type(value) == "string" and value:match("^virtual:") ~= nil)
 end
 
 ---@param options HapticFeedbackOptions host seams under construction
@@ -76,18 +75,11 @@ function HapticFeedback.new(options)
     type(options.devicePreferences) == "table" and type(options.devicePreferences.current) == "function",
     "haptic feedback borrows the committed device record port"
   )
-  if options.inputProfile ~= nil then
-    assert(
-      type(options.inputProfile) == "table" and type(options.inputProfile.current) == "function",
-      "haptic feedback borrows the host input record port"
-    )
-  end
   if options.monotonic ~= nil then
     assert(type(options.monotonic) == "function", "haptic feedback reads a monotonic host clock")
   end
   return setmetatable({
     devicePreferences = options.devicePreferences,
-    inputProfile = options.inputProfile,
     platform = options.platform or "desktop",
     systemVibrate = options.systemVibrate,
     joystickFor = options.joystickFor,
@@ -98,28 +90,41 @@ function HapticFeedback.new(options)
   }, HapticFeedback)
 end
 
----@param stick table<string, unknown> candidate controller under probing
----@return boolean true while the stick stays connected
-local function isStickConnected(stick)
-  if type(stick.isConnected) ~= "function" then
-    return true
-  end
-  local ok, connected = pcall(function()
-    return stick:isConnected()
+---@param stick love.Joystick candidate controller under probing
+---@param name string joystick method name
+---@return (fun(self: love.Joystick): unknown)? callable method when supported
+local function method(stick, name)
+  local ok, value = pcall(function()
+    return stick[name]
   end)
-  return ok and connected == true
+  if ok and type(value) == "function" then
+    return value
+  end
+  return nil
 end
 
----@param stick table<string, unknown> candidate controller under probing
+local function isStickConnected(stick)
+  local connected = method(stick, "isConnected")
+  if connected == nil then
+    return true
+  end
+  local ok, result = pcall(function()
+    return connected(stick)
+  end)
+  return ok and result == true
+end
+
+---@param stick love.Joystick candidate controller under probing
 ---@return boolean true while the stick supports finite rumble
 local function isStickSupported(stick)
-  if type(stick.isVibrationSupported) ~= "function" or type(stick.setVibration) ~= "function" then
+  local supported = method(stick, "isVibrationSupported")
+  if supported == nil or method(stick, "setVibration") == nil then
     return false
   end
-  local ok, supported = pcall(function()
-    return stick:isVibrationSupported()
+  local ok, result = pcall(function()
+    return supported(stick)
   end)
-  return ok and supported == true
+  return ok and result == true
 end
 
 ---@param last number? previous hardware call time under comparison
@@ -151,11 +156,9 @@ function HapticFeedback:_emitGuarded(pulse, source)
   -- shell, which owns the last-controller connectivity and family match;
   -- the adapter never buzzes a stick it was not handed.
   local stick = nil
-  if
-    (isTouchLikeSource(source) or source == "controller" or source == nil) and type(self.joystickFor) == "function"
-  then
-    local okStick, resolved = pcall(self.joystickFor)
-    if okStick and type(resolved) == "table" then
+  if type(source) == "string" and source:match("^gamepad:%d+:") and type(self.joystickFor) == "function" then
+    local okStick, resolved = pcall(self.joystickFor, source)
+    if okStick and resolved ~= nil then
       stick = resolved
     end
   end

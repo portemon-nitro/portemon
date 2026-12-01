@@ -45,9 +45,17 @@ local function dialogueState(overrides)
     actionKeys = {},
     cancelKeys = {},
     menuKeys = { tab = true },
+    screenTopology = {
+      surfaces = {
+        { id = "world", role = "world", touch = true, rect = { x = 0, y = 0, width = 400, height = 300 } },
+      },
+    },
     dialogue = {
       isModal = function()
         return dialogueOpen
+      end,
+      status = function()
+        return { requestGeneration = 1 }
       end,
       closeForTest = function()
         dialogueOpen = false
@@ -81,6 +89,9 @@ local function dialogueState(overrides)
       end,
     },
     _shortcutTabPresses = {},
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _stalePointerTails = {},
     _closedHudRevision = 0,
     _worldCapture = nil,
     _pickFrame = nil,
@@ -129,6 +140,20 @@ function T.touch_follows_the_same_single_edge_path()
   state:touchreleased(7, 200, 60)
   local edges = actionEdges(calls)
   Assert.equal(#edges, 2, "one touch raises exactly one Action press and release, got " .. #edges)
+end
+
+function T.auxiliary_touch_advances_dialogue_but_never_picks_the_world()
+  local topology = {
+    surfaces = {
+      { id = "world", role = "world", touch = false, rect = { x = 0, y = 0, width = 400, height = 300 } },
+      { id = "aux", role = "auxiliary", touch = true, rect = { x = 400, y = 0, width = 320, height = 240 } },
+    },
+  }
+  local state, calls = dialogueState({ screenTopology = topology })
+  state:touchpressed(8, 420, 20)
+  state:touchreleased(8, 420, 20)
+  Assert.equal(#actionEdges(calls), 2, "auxiliary touch advances ordinary dialogue")
+  Assert.isFalse(state:_acceptsWorldPointer(true), "an auxiliary touch never becomes a world pick")
 end
 
 -- Press and release in the same host frame still retain the press edge:
@@ -211,6 +236,18 @@ function T.owner_change_between_press_and_release_suppresses_the_edge()
   }
   state:mousereleased(200, 60, 1)
   Assert.equal(#actionEdges(calls), 0, "a stale release across an owner change raises no edge")
+end
+
+function T.new_dialogue_request_during_capture_cannot_be_confirmed_by_the_old_tap()
+  local state, calls, runtime = dialogueState()
+  local generation = 1
+  runtime.dialogue.status = function()
+    return { requestGeneration = generation }
+  end
+  state:mousepressed(200, 60, 1)
+  generation = 2
+  state:mousereleased(200, 60, 1)
+  Assert.equal(#actionEdges(calls), 0, "the old capture cannot confirm the replacement request")
 end
 
 -- Closing the dialogue between press and release suppresses the release:

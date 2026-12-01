@@ -683,6 +683,7 @@ end
 ---@field dayNight fun(): string?
 ---@field audioOutput table<string, unknown>?
 ---@field devicePreferences table<string, function>? borrowed installation-wide device port for the Options factory
+---@field inputProfile table<string, function>? borrowed host input record for the field presentation
 ---@field optionsPresentationFactory (fun(): FieldPresentationResources.OptionsPresentationPort)? field-lifetime per-open options presentation factory, installed by the presented state and absent in headless runtimes
 ---@field derivedAssets table<string, function>?
 ---@field audio FieldAudioController? production-composed audio service (absent when only a recording script adapter is injected, without an audio-output host)

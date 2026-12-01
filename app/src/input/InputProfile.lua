@@ -22,11 +22,11 @@
 ---@field observeVirtual fun(self: InputProfile)
 ---@field observeAxis fun(self: InputProfile, joystick: love.Joystick?, axis: string, value: number)
 ---@field onAdded fun(self: InputProfile, joystick: love.Joystick?)
----@field onRemoved fun(self: InputProfile, joystick: love.Joystick?)
+---@field onRemoved fun(self: InputProfile, joystick: love.Joystick?): { buttons: { token: string, raw: string }[] }
 ---@field clear fun(self: InputProfile) retires held presses and stick contributions without synthesizing releases
 ---@field setDevicePreferences fun(self: InputProfile, port: table<string, function>?) installs the committed layout port
 ---@field _port table<string, function>? the borrowed committed layout port
----@field _held table<string, { token: string, controller: string }> held press map keyed by controller and raw token
+---@field _held table<string, { token: string, raw: string, controller: string }> held press map keyed by controller and raw token
 ---@field _devices table<string, love.Joystick> tracked physical devices keyed by controller
 ---@field _axes table<string, boolean> stick activity keyed by controller
 ---@field _keyboardPresent boolean whether a physical keyboard was observed
@@ -73,10 +73,16 @@ end
 ---@param joystick love.Joystick?
 ---@return number? id
 local function joystickId(joystick)
-  if type(joystick) ~= "table" or type(joystick.getID) ~= "function" then
+  if joystick == nil then
     return nil
   end
-  local ok, id = pcall(joystick.getID, joystick)
+  local okMethod, method = pcall(function()
+    return joystick.getID
+  end)
+  if not okMethod or type(method) ~= "function" then
+    return nil
+  end
+  local ok, id = pcall(method, joystick)
   if ok and type(id) == "number" then
     return id
   end
@@ -103,10 +109,16 @@ end
 ---@param method string joystick text method name
 ---@return string callsafe text
 local function safeText(joystick, method)
-  if type(joystick) ~= "table" or type(joystick[method]) ~= "function" then
+  if joystick == nil then
     return ""
   end
-  local ok, text = pcall(joystick[method], joystick)
+  local okMethod, callable = pcall(function()
+    return joystick[method]
+  end)
+  if not okMethod or type(callable) ~= "function" then
+    return ""
+  end
+  local ok, text = pcall(callable, joystick)
   if ok and type(text) == "string" then
     return text
   end
@@ -116,10 +128,16 @@ end
 ---@param joystick love.Joystick?
 ---@return number? vendor
 local function vendorOf(joystick)
-  if type(joystick) ~= "table" or type(joystick.getDeviceInfo) ~= "function" then
+  if joystick == nil then
     return nil
   end
-  local ok, vendor = pcall(joystick.getDeviceInfo, joystick)
+  local okMethod, method = pcall(function()
+    return joystick.getDeviceInfo
+  end)
+  if not okMethod or type(method) ~= "function" then
+    return nil
+  end
+  local ok, vendor = pcall(method, joystick)
   if ok and type(vendor) == "number" then
     return vendor
   end
@@ -159,6 +177,18 @@ local function classifyDevice(joystick)
     return "nintendo"
   end
   return "xbox"
+end
+
+---@param joystick love.Joystick?
+---@return boolean
+local function isMappedGamepad(joystick)
+  if joystick == nil then
+    return false
+  end
+  local ok, mapped = pcall(function()
+    return joystick:isGamepad()
+  end)
+  return ok and mapped == true
 end
 
 ---@param opts { devicePreferences: table<string, function>? }?
@@ -245,8 +275,12 @@ function InputProfile:_publishFamily(family, controller)
 end
 
 ---@param joystick love.Joystick?
-function InputProfile:_noteDevice(joystick)
+---@param mappedInput boolean? true when a normalized host event proves a usable mapped path
+function InputProfile:_noteDevice(joystick, mappedInput)
   if isVirtualPad(joystick) then
+    return
+  end
+  if not mappedInput and not isMappedGamepad(joystick) then
     return
   end
   local key = controllerKey(joystick)
@@ -281,8 +315,8 @@ function InputProfile:normalizePressed(joystick, raw)
   if effective == "nintendo" and FACE_SWAP[raw] ~= nil then
     token = FACE_SWAP[raw]
   end
-  self._held[key] = { token = token, controller = controllerKey(joystick) }
-  self:_noteDevice(joystick)
+  self._held[key] = { token = token, raw = raw, controller = controllerKey(joystick) }
+  self:_noteDevice(joystick, true)
   local family = effective == "nintendo" and "nintendo" or effective
   self:_publishFamily(family, joystick)
   return token
@@ -359,13 +393,16 @@ end
 -- Drops one controller's held buttons and stick contribution without
 -- synthesizing actions; a stale release after removal fires nothing.
 ---@param joystick love.Joystick?
+---@return { buttons: { token: string, raw: string }[] } retired button contributions admitted by this device
 function InputProfile:onRemoved(joystick)
   local gone = controllerKey(joystick)
+  local retired = { buttons = {} }
   if self._devices[gone] ~= nil then
     self._devices[gone] = nil
   end
   for key, held in pairs(self._held) do
     if held.controller == gone then
+      retired.buttons[#retired.buttons + 1] = { token = held.token, raw = held.raw }
       self._held[key] = nil
     end
   end
@@ -392,6 +429,7 @@ function InputProfile:onRemoved(joystick)
       lastController = snap.lastController,
     }
   end
+  return retired
 end
 
 function InputProfile:clear()

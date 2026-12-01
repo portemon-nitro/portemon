@@ -1,6 +1,6 @@
 -- Readiness, paths, and strict validation for the generated HGSS field-UI
 -- class: one manifest (`ui.lua`) carrying the semantic surfaces and the
--- strict metadata sections, binary assets (G4IM atlases and the badge PNG)
+-- strict metadata sections, canonical G4IM raster assets
 -- under the UI asset root, and a completion marker written last with the
 -- ROM SHA-1 and producer dependency hash. The manifest is the single
 -- mod-facing contract for the input-glyph badges, dialogue frames,

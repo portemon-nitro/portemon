@@ -52,7 +52,10 @@ local function stateWithInput(calls)
         end,
       },
     },
+    _menuPresses = {},
     _shortcutTabPresses = {},
+    _suppressedHudPointers = {},
+    _stalePointerTails = {},
   }, FieldState)
 end
 
@@ -66,6 +69,10 @@ function T.virtual_and_physical_gamepad_sources_remain_independent_in_real_field
   local input = FieldInput.new()
   local state = setmetatable({
     runtime = { input = input, actionKeys = {}, cancelKeys = {}, menuKeys = {} },
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _shortcutTabPresses = {},
+    _stalePointerTails = {},
   }, FieldState)
   local virtual = {
     getID = function()
@@ -87,6 +94,13 @@ function T.virtual_and_physical_gamepad_sources_remain_independent_in_real_field
   Assert.isTrue(input:snapshot().actionDown, "a virtual release never releases the physical action source")
   state:gamepadreleased(joystick, "a")
   Assert.isFalse(input:snapshot().actionDown)
+  state:gamepadpressed(virtual, "x")
+  Assert.equal(
+    input:snapshot().menuPressedFeedbackSource,
+    "virtual",
+    "the virtual menu edge retains a system-vibration origin"
+  )
+  state:gamepadreleased(virtual, "x")
   state:gamepadreleased(joystick, "dpdown")
   Assert.isNil(input:snapshot().heldDirection)
 end
@@ -121,6 +135,10 @@ function T.virtual_press_rejected_by_entry_cover_is_not_replayed_after_readiness
     _entryCoverActive = function()
       return covered
     end,
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _shortcutTabPresses = {},
+    _stalePointerTails = {},
   }, FieldState)
   local virtual = {
     getID = function()
@@ -350,6 +368,10 @@ function T.shared_binding_aliases_drive_field_action_cancel_and_menu()
       cancelKeys = HgssInputBindings.cancelKeys(),
       menuKeys = menuKeys,
     },
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _shortcutTabPresses = {},
+    _stalePointerTails = {},
   }, FieldState)
 
   -- Host quit is stubbed so the test observes input routing, not process exit.
@@ -427,6 +449,10 @@ function T.releasing_a_key_releases_every_semantic_state_it_pressed()
       cancelKeys = { w = true },
       menuKeys = { w = true },
     },
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _shortcutTabPresses = {},
+    _stalePointerTails = {},
   }, FieldState)
 
   state:keypressed("w")
@@ -454,6 +480,10 @@ function T.focus_loss_discards_stale_stick_axes_before_refocus()
       menuKeys = {},
       monNaming = inactiveMonNaming(),
     },
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _shortcutTabPresses = {},
+    _stalePointerTails = {},
   }, FieldState)
 
   state:gamepadaxis(joystick, "leftx", -0.75)
@@ -473,6 +503,10 @@ function T.focus_loss_does_not_leave_a_keyboard_direction_stuck_after_refocus()
       menuKeys = {},
       monNaming = inactiveMonNaming(),
     },
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _shortcutTabPresses = {},
+    _stalePointerTails = {},
   }, FieldState)
 
   state:keypressed("down")
@@ -497,6 +531,10 @@ function T.open_bag_stays_controllable_across_window_blur()
       menuKeys = {},
       monNaming = inactiveMonNaming(),
     },
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _shortcutTabPresses = {},
+    _stalePointerTails = {},
   }, FieldState)
 
   local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
@@ -748,6 +786,10 @@ function T.focus_loss_clears_physical_input_and_cancels_presentation_capture()
       },
       monNaming = inactiveMonNaming(),
     },
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _shortcutTabPresses = {},
+    _stalePointerTails = {},
   }, FieldState)
   state:focus(false)
   Assert.equal(cleared, 1, "blur clears held and edge state")
@@ -762,6 +804,14 @@ function T.default_update_does_not_measure_display_or_resize_runtime()
   local state = setmetatable({
     runtime = {
       monNaming = inactiveMonNaming(),
+      session = {
+        takeNavigationFailure = function()
+          return false
+        end,
+        navigationMarker = function()
+          return nil
+        end,
+      },
       update = function()
         updates = updates + 1
         Assert.equal(#resizes, 0, "ordinary update does not publish display geometry")
@@ -779,12 +829,62 @@ function T.default_update_does_not_measure_display_or_resize_runtime()
     actorPresentation = {
       sync = function() end,
     },
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _shortcutTabPresses = {},
+    _stalePointerTails = {},
   }, FieldState)
   state:update(0.016)
   state:update(0.016)
   Assert.equal(updates, 2, "ordinary updates reach the runtime")
   Assert.equal(measureCalls, 0, "ordinary updates do not measure display facts")
   Assert.equal(#resizes, 0, "ordinary updates retain settled geometry")
+end
+
+function T.deferred_route_refusal_emits_one_touch_rejection()
+  local failures, effects = 1, {}
+  local state = setmetatable({
+    runtime = {
+      update = function() end,
+      session = {
+        takeNavigationFailure = function()
+          if failures == 0 then
+            return false
+          end
+          failures = failures - 1
+          return true
+        end,
+        navigationMarker = function()
+          return nil
+        end,
+      },
+      monNaming = inactiveMonNaming(),
+    },
+    actorPresentation = {
+      sync = function()
+        return true
+      end,
+    },
+    _navigationHapticSource = "touch",
+    _hapticFeedback = function(kind, source)
+      effects[#effects + 1] = { kind, source }
+    end,
+    _advanceStarterPreparation = function() end,
+    _syncStarterPresentationInput = function() end,
+    _advanceEntryCover = function() end,
+    _trackIncomingCallNotice = function() end,
+    _updateGameplayHold = function() end,
+    _advanceApplicationWarmup = function() end,
+    _sampleOverlayFps = function() end,
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _shortcutTabPresses = {},
+    _stalePointerTails = {},
+  }, FieldState)
+  state:update(0.016)
+  state:update(0.016)
+  Assert.deepEqual(effects, { { "reject", "touch" } }, "a deferred no-route result pulses once after planning")
+  Assert.isNil(state._navigationHapticSource, "the result retires its originating pointer")
 end
 
 return { tests = T }

@@ -4,6 +4,7 @@
 -- section with bounded rects, and leaves the baked button art untouched.
 
 local Assert = require("tests.support.Assert")
+local RasterImageFormat = require("libs.assets.src.RasterImageFormat")
 local FieldUiCompiler = require("romdump.src.digest.ui.FieldUiCompiler")
 local RomSuite = require("tests.rom.support.RomSuite")
 
@@ -64,22 +65,51 @@ local function badgeAssetBytes(bundle, section)
   error("the badge section asset resolves through the manifest asset index", 0)
 end
 
-local function decodePng(bytes)
-  local fileData = love.filesystem.newFileData(bytes, "badge-atlas.png")
-  local ok, imageOrError = pcall(love.image.newImageData, fileData)
-  Assert.isTrue(ok, "the badge atlas decodes as an image: " .. tostring(imageOrError))
-  return imageOrError
+local function decodeRaster(bytes)
+  local ok, rasterOrError = pcall(RasterImageFormat.read, bytes)
+  Assert.isTrue(ok, "the badge atlas decodes as a G4IM raster: " .. tostring(rasterOrError))
+  return assert(rasterOrError)
 end
 
 local function pixelKey(r, g, b, a)
-  return string.format("%d,%d,%d,%d", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5), math.floor(a * 255 + 0.5))
+  return string.format(
+    "%d,%d,%d,%d",
+    math.floor(r * 255 + 0.5),
+    math.floor(g * 255 + 0.5),
+    math.floor(b * 255 + 0.5),
+    math.floor(a * 255 + 0.5)
+  )
+end
+
+---@param raster RasterImageFormat.Raster
+---@param x integer
+---@param y integer
+---@return number, number, number, number
+local function rasterPixel(raster, x, y)
+  local pixel = y * raster.width + x
+  local rgbaOffset
+  if raster.representation == "r8" then
+    local paletteIndex = raster.indexData:byte(pixel + 1)
+    rgbaOffset = paletteIndex * 4
+    local palette = assert(raster.paletteData)
+    return palette:byte(rgbaOffset + 1) / 255,
+      palette:byte(rgbaOffset + 2) / 255,
+      palette:byte(rgbaOffset + 3) / 255,
+      palette:byte(rgbaOffset + 4) / 255
+  end
+  rgbaOffset = pixel * 4
+  local rgba = raster.indexData
+  return rgba:byte(rgbaOffset + 1) / 255,
+    rgba:byte(rgbaOffset + 2) / 255,
+    rgba:byte(rgbaOffset + 3) / 255,
+    rgba:byte(rgbaOffset + 4) / 255
 end
 
 local function collectPixels(image, rect)
   local pixels = {}
   for y = rect.y, rect.y + rect.height - 1 do
     for x = rect.x, rect.x + rect.width - 1 do
-      local r, g, b, a = image:getPixel(x, y)
+      local r, g, b, a = rasterPixel(image, x, y)
       pixels[#pixels + 1] = pixelKey(r, g, b, a)
     end
   end
@@ -119,8 +149,8 @@ function T.badge_rects_stay_bounded_and_disjoint_inside_their_atlas(romFs, versi
   local bundle = compileBundle(romFs)
   local section = badgeSection(bundle)
   local bytes = badgeAssetBytes(bundle, section)
-  local image = decodePng(assert(bytes))
-  local atlasWidth, atlasHeight = image:getDimensions()
+  local image = decodeRaster(assert(bytes))
+  local atlasWidth, atlasHeight = image.width, image.height
   local rects = {}
   for _, key in ipairs(MANDATORY_KEYS) do
     local rect = section.glyphs[key]
@@ -143,13 +173,13 @@ function T.native_face_badges_share_one_bezel_with_distinct_ink(romFs, versionId
   local bundle = compileBundle(romFs)
   local section = badgeSection(bundle)
   local bytes = badgeAssetBytes(bundle, section)
-  local image = decodePng(assert(bytes))
+  local image = decodeRaster(assert(bytes))
   local function splitRimInterior(key)
     local rect = section.glyphs[key]
     local rim, interior = {}, {}
     for y = 0, rect.height - 1 do
       for x = 0, rect.width - 1 do
-        local r, g, b, a = image:getPixel(rect.x + x, rect.y + y)
+        local r, g, b, a = rasterPixel(image, rect.x + x, rect.y + y)
         local key2 = pixelKey(r, g, b, a)
         if x >= 4 and x <= 11 and y >= 4 and y <= 11 then
           interior[#interior + 1] = key2
@@ -178,7 +208,7 @@ function T.fallback_symbols_stay_pairwise_distinct_with_visible_ink(romFs, versi
   local bundle = compileBundle(romFs)
   local section = badgeSection(bundle)
   local bytes = badgeAssetBytes(bundle, section)
-  local image = decodePng(assert(bytes))
+  local image = decodeRaster(assert(bytes))
   local seen = {}
   for _, key in ipairs({ "psCircle", "psSquare", "psTriangle", "psCross" }) do
     local rect = section.glyphs[key]
@@ -200,7 +230,7 @@ function T.keyboard_art_uses_only_two_opaque_colors_with_transparent_corners(rom
   local bundle = compileBundle(romFs)
   local section = badgeSection(bundle)
   local bytes = badgeAssetBytes(bundle, section)
-  local image = decodePng(assert(bytes))
+  local image = decodeRaster(assert(bytes))
   for _, key in ipairs({ "keyTab", "keyEscape", "keyReturn" }) do
     local rect = section.glyphs[key]
     local pixels = collectPixels(image, rect)
@@ -219,7 +249,7 @@ function T.keyboard_art_uses_only_two_opaque_colors_with_transparent_corners(rom
       { x = rect.x, y = rect.y + rect.height - 1 },
       { x = rect.x + rect.width - 1, y = rect.y + rect.height - 1 },
     }) do
-      local r, g, b, a = image:getPixel(corner.x, corner.y)
+      local r, g, b, a = rasterPixel(image, corner.x, corner.y)
       Assert.equal(a, 0, versionId .. " key " .. key .. " keeps its outer corners transparent")
     end
   end

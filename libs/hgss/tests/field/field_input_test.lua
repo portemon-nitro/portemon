@@ -558,10 +558,13 @@ end
 function T.menu_button_edge_fires_once_while_held_state_persists()
   local input = FieldInput.new()
   input:pressMenu("key:m")
-  Assert.deepEqual(
-    input:snapshot(),
-    { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = true, menuPressed = true }
-  )
+  Assert.deepEqual(input:snapshot(), {
+    heldDirection = nil,
+    actionDown = false,
+    cancelDown = false,
+    menuDown = true,
+    menuPressed = true,
+  })
   Assert.deepEqual(input:snapshot(), { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = true })
   input:releaseMenu("key:m")
   Assert.deepEqual(input:snapshot(), { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = false })
@@ -569,22 +572,28 @@ end
 
 function T.menu_button_stays_down_until_last_source_released()
   local input = FieldInput.new()
-  input:pressMenu("key:m")
-  input:pressMenu("gamepad:0:x")
-  Assert.deepEqual(
-    input:snapshot(),
-    { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = true, menuPressed = true }
-  )
-  input:releaseMenu("key:m")
+  input:pressMenu("touch:1", "touch")
+  input:pressMenu("gamepad:0:x", "pointer")
+  Assert.deepEqual(input:snapshot(), {
+    heldDirection = nil,
+    actionDown = false,
+    cancelDown = false,
+    menuDown = true,
+    menuPressed = true,
+    menuPressedFeedbackSource = "touch",
+  })
+  input:releaseMenu("touch:1")
   Assert.deepEqual(input:snapshot(), { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = true })
   input:releaseMenu("gamepad:0:x")
   Assert.deepEqual(input:snapshot(), { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = false })
   input:pressMenu("key:m")
-  Assert.deepEqual(
-    input:snapshot(),
-    { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = true, menuPressed = true },
-    "the edge fires again on the next rise"
-  )
+  Assert.deepEqual(input:snapshot(), {
+    heldDirection = nil,
+    actionDown = false,
+    cancelDown = false,
+    menuDown = true,
+    menuPressed = true,
+  }, "the edge fires again on the next rise")
 end
 
 function T.repeat_press_from_held_menu_source_creates_no_new_edge()
@@ -662,7 +671,8 @@ function T.menu_begin_ui_flushes_the_pending_edge_but_keeps_held_state()
   )
   input:releaseMenu("key:m")
   input:pressMenu("key:m")
-  Assert.equal(input:snapshot().menuPressed, true, "a fresh press inside the modal lifetime produces a new edge")
+  local snapshot = input:snapshot()
+  Assert.equal(snapshot.menuPressed, true, "a fresh press inside the modal lifetime produces a new edge")
 end
 
 function T.transient_reset_keeps_the_active_modal_lifetime_for_fresh_input()

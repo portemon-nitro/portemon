@@ -17,6 +17,7 @@ local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
 local FieldBlackoutRenderer = require("game.hgss.src.field.FieldBlackoutRenderer")
 local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentationLayout")
 local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
+local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
 local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local PixelScale = require("libs.ui.src.PixelScale")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
@@ -142,6 +143,9 @@ local function drawableState(options)
     },
     session = {
       tick = 32,
+      isRoamingFree = function()
+        return true
+      end,
       renderAlpha = function()
         return 0.5
       end,
@@ -162,7 +166,7 @@ local function drawableState(options)
       end,
     },
     camera = { zoom = 1 },
-    transition = { fadeAlpha = 0 },
+    transition = { fadeAlpha = 0, phase = FieldTransition.PHASES.idle },
     fishingHost = { updateFixed = function() end, notice = function() end },
     fieldEntranceIndicator = {
       status = function()
@@ -400,14 +404,14 @@ function T.draw_orders_world_then_dialogue_then_hud_when_the_field_is_idle()
   Assert.equal(#sink, 7, "no signpost, menu, card, or fade draws on an idle field")
 end
 
--- The closed-menu shortcut cluster draws above the world and below the
--- attached dialogue, at its slide offset against the actual world viewport,
--- and stops drawing once the slide has carried it fully off screen.
-function T.shortcuts_draw_between_the_world_and_the_dialogue_until_slid_out()
+-- The closed-menu shortcut cluster draws above the world while the field is
+-- available, at its slide offset against the actual world viewport, and
+-- stops drawing once the slide has carried it fully off screen.
+function T.shortcuts_draw_while_the_field_is_available_until_slid_out()
   local shortcuts = { runningShoes = { locked = false }, registeredItems = { "icon_box" } }
-  local state, sink = drawableState({ hostStatus = { phase = "closed" }, dialogueModal = true, shortcuts = shortcuts })
+  local state, sink = drawableState({ hostStatus = { phase = "closed" }, shortcuts = shortcuts })
   drawSpying(state, sink)
-  Assert.deepEqual(labels(sink), { "world", "shortcuts", "dialogue" })
+  Assert.deepEqual(labels(sink), { "world", "shortcuts" })
   Assert.equal(sink[2][2], shortcuts)
   Assert.equal(sink[2][3], 0, "a closed menu leaves the cluster fully in")
   Assert.deepEqual(sink[2][4], state.runtime.viewport.worldViewport)

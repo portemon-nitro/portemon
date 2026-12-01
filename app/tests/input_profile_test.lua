@@ -41,6 +41,9 @@ local function physicalJoystick(spec)
   function joystick:getGamepadMappingString()
     return spec.mapping
   end
+  function joystick:isGamepad()
+    return spec.mapped == true or spec.mapping ~= nil
+  end
   return joystick
 end
 
@@ -150,6 +153,30 @@ function T.tests.playstation_positions_keep_their_identity_for_symbol_hints()
   profile:clear()
 end
 
+function T.tests.native_userdata_controller_capabilities_are_classified()
+  local InputProfile = profileModule()
+  local profile = InputProfile.new({ devicePreferences = devicePort() })
+  local joystick = newproxy(true)
+  getmetatable(joystick).__index = {
+    getID = function()
+      return 41
+    end,
+    getName = function()
+      return "Nintendo Switch Pro Controller"
+    end,
+    getDeviceInfo = function()
+      return NINTENDO_VENDOR, 0x2009, 0
+    end,
+    getGamepadMappingString = function()
+      return "nintendo-mapping"
+    end,
+  }
+  Assert.equal(type(joystick), "userdata", "the host-shaped object is not a Lua table")
+  Assert.equal(press(profile, joystick, "b"), "a", "native method capabilities classify the Nintendo pad")
+  Assert.equal(profile:current().family, "nintendo", "native Nintendo input publishes its real family")
+  profile:clear()
+end
+
 function T.tests.virtual_pad_tokens_bypass_physical_mapping_under_any_layout()
   local InputProfile = profileModule()
   local port = devicePort()
@@ -237,13 +264,90 @@ function T.tests.disconnect_clears_held_buttons_without_synthesizing_actions()
   local InputProfile = profileModule()
   local profile = InputProfile.new({ devicePreferences = devicePort() })
   local pad = nintendoPad(31)
+  local otherPad = nintendoPad(32)
   Assert.equal(press(profile, pad, "b"), "a", "the press is recorded before the disconnect")
+  profile:observeAxis(pad, "leftx", 0.8)
+  Assert.equal(press(profile, otherPad, "x"), "y", "a second controller contributes independently")
   Assert.isTrue(profile:current().physicalGamepadPresent, "the connected pad is present")
-  profile:onRemoved(pad)
-  Assert.isFalse(profile:current().physicalGamepadPresent, "removal clears device presence")
+  local retired = profile:onRemoved(pad)
+  Assert.equal(retired.buttons[1].token, "a", "removal returns the admitted semantic button for host retirement")
+  Assert.equal(retired.buttons[1].raw, "b", "removal retains the physical button identity")
+  Assert.isTrue(profile:current().physicalGamepadPresent, "the other connected pad remains present")
   Assert.isNil(profile:normalizeReleased(pad, "b"), "the stale release after disconnect fires nothing")
-  Assert.isNil(profile:current().lastController, "no fabricated controller survives removal")
+  Assert.equal(profile:current().lastController, otherPad, "the other active controller remains the snapshot source")
+  Assert.equal(profile:normalizeReleased(otherPad, "x"), "y", "the other controller's held input survives")
   profile:clear()
+end
+
+function T.tests.host_disconnect_retires_only_that_devices_live_field_contributions()
+  local App = require("app.src.App")
+  local InputProfile = profileModule()
+  local FieldInput = require("libs.hgss.src.field.FieldInput")
+  local FieldState = require("game.hgss.src.field.FieldState")
+  local profile = InputProfile.new({ devicePreferences = devicePort() })
+  local removed, survivor = nintendoPad(71), nintendoPad(72)
+  profile:onAdded(removed)
+  profile:onAdded(survivor)
+  local input = FieldInput.new()
+  local state = setmetatable({ runtime = { input = input } }, FieldState)
+  state._entryCoverActive = function()
+    return false
+  end
+  state._starterPresentationHolding = function()
+    return false
+  end
+  local saved = {
+    profile = App.inputProfile,
+    state = App.state,
+    cancel = App._cancelHaptics,
+    sync = App._syncDrawableSize,
+    interrupt = App._interruptOpening,
+    swallowed = App._bootSwallowedInputs,
+    suspended = App._touchGamepadSuspended,
+    touchGamepad = App._touchGamepad,
+  }
+  App.inputProfile = profile
+  App.state = state
+  App._cancelHaptics = function() end
+  App._syncDrawableSize = function() end
+  App._interruptOpening = function()
+    return false
+  end
+  App._bootSwallowedInputs = {}
+  App._touchGamepadSuspended = false
+  App._touchGamepad = nil
+  local ok, err = xpcall(function()
+    App.gamepadpressed(removed, "dpdown")
+    App.gamepadpressed(removed, "b")
+    App.gamepadaxis(removed, "leftx", 0.8)
+    App.gamepadpressed(survivor, "dpup")
+    App.gamepadpressed(survivor, "b")
+    App.gamepadaxis(survivor, "lefty", -0.8)
+    Assert.isTrue(input:isHeld("south"), "the removed pad contributes its physical direction")
+    Assert.isTrue(input:isHeld("east"), "the removed pad contributes its stick direction")
+    Assert.isTrue(input:isHeld("north"), "the second pad contributes independently")
+    Assert.isTrue(input.actionDown, "both raw buttons contribute the same normalized Action token")
+    App.joystickremoved(removed)
+    Assert.isFalse(input:isHeld("south"), "disconnect releases the removed pad's held direction")
+    Assert.isFalse(input:isHeld("east"), "disconnect retires the removed pad's axis direction")
+    Assert.isTrue(input:isHeld("north"), "disconnect preserves the second pad's direction")
+    Assert.isTrue(input.actionDown, "disconnect retires only the removed raw button contribution")
+    App.gamepadreleased(survivor, "b")
+    Assert.isFalse(input.actionDown, "the surviving raw button release clears its own Action contribution")
+    Assert.equal(App.inputProfile:normalizeReleased(survivor, "dpup"), "dpup", "the survivor keeps its mapping")
+    Assert.isTrue(profile:current().physicalGamepadPresent, "the surviving pad remains present")
+  end, debug.traceback)
+  App.inputProfile = saved.profile
+  App.state = saved.state
+  App._cancelHaptics = saved.cancel
+  App._syncDrawableSize = saved.sync
+  App._interruptOpening = saved.interrupt
+  App._bootSwallowedInputs = saved.swallowed
+  App._touchGamepadSuspended = saved.suspended
+  App._touchGamepad = saved.touchGamepad
+  if not ok then
+    error(err, 0)
+  end
 end
 
 function T.tests.meaningful_keyboard_input_claims_the_family_while_repeat_does_not()
@@ -389,6 +493,22 @@ function T.tests.snapshots_keep_identity_until_a_real_change_lands()
   profile:observePointer()
   Assert.isFalse(profile:current() == first, "a family change publishes a fresh snapshot")
   profile:clear()
+end
+
+function T.tests.only_mapped_attached_devices_suppress_touch_shortcuts()
+  local InputProfile = profileModule()
+  local profile = InputProfile.new({ devicePreferences = devicePort() })
+  local unmapped = physicalJoystick({ id = 81, name = "Flight Stick", mapped = false })
+  local mapped = xboxPad(82)
+  profile:onAdded(unmapped)
+  Assert.isFalse(profile:current().physicalGamepadPresent, "an unmapped joystick is not an alternate gamepad path")
+  profile:onAdded(mapped)
+  Assert.isTrue(profile:current().physicalGamepadPresent, "a mapped gamepad suppresses automatic touch shortcuts")
+  profile:onRemoved(mapped)
+  Assert.isFalse(
+    profile:current().physicalGamepadPresent,
+    "removing the mapped pad restores shortcuts while the stick remains"
+  )
 end
 
 return { tests = T.tests }

@@ -181,9 +181,12 @@ local function navigationSession(overrides)
         return nil
       end,
     },
-    eventState = { getVar = function()
-      return 0
-    end },
+    eventState = {
+      getVar = function()
+        return 0
+      end,
+      setFlag = function() end,
+    },
     mapEntryController = {
       begin = function() end,
       isActive = function()

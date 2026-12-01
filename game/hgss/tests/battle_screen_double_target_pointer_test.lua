@@ -139,6 +139,7 @@ local function openThreeTargetRig(layout, launchId, requestId)
   local BattleProtocol = require("libs.battle.src.BattleProtocol")
   local rig = {
     submits = {},
+    haptics = {},
     measurement = measurementFor(layout),
     layout = layout,
     text = { draws = {} },
@@ -208,6 +209,9 @@ local function openThreeTargetRig(layout, launchId, requestId)
     text = rig.text,
     windows = rig.windows,
     audio = rig.audio,
+    hapticFeedback = function(kind, source)
+      rig.haptics[#rig.haptics + 1] = { kind = kind, source = source }
+    end,
   })
   rig.screen = screen
   seedHeadlessPass(rig)
@@ -408,6 +412,15 @@ function T.compact_pointer_reaches_all_three_legal_targets()
   Assert.notNil(pressed, "the third row arms through the compact translation")
   Assert.equal(#rig.submits, 1, "the tapped third row seals its own fragment")
   Assert.deepEqual(rig.submits[1].choices[1], rig.expected.foe, "the third fragment keeps its candidate")
+end
+
+function T.accepted_gamepad_target_confirmation_preserves_physical_provenance()
+  local rig = openThreeTargetRig("compact", "launch-three-target-haptic", 9104)
+  openTargetPicker(rig)
+  rig.screen:input({ { type = "confirm", source = "gamepad:7:a" } })
+  Assert.equal(#rig.haptics, 1, "one accepted target confirmation emits one pulse")
+  Assert.equal(rig.haptics[1].kind, "accept", "an admitted target confirms")
+  Assert.equal(rig.haptics[1].source, "gamepad:7:a", "the originating controller identity survives routing")
 end
 
 -- Back from the three-target picker restores move selection, and the

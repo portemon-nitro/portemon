@@ -54,6 +54,8 @@ FieldInteractionResolver.__index = FieldInteractionResolver
 ---@field sourceSurfaceId integer
 ---@field targetFieldX integer
 ---@field targetFieldZ integer
+---@field targetSurfaceId integer
+---@field targetSourceSurfaceId integer?
 ---@field playerFacing FieldDirection
 ---@field scriptBankId integer?
 ---@field scriptId integer|string
@@ -241,7 +243,7 @@ end
 
 -- The intent fields every interaction shares. The immutable identity
 -- (object or background) is attached by the caller.
-local function baseIntent(kind, targetMap, snapshot, targetX, targetZ, scriptId)
+local function baseIntent(kind, targetMap, snapshot, targetX, targetZ, scriptId, targetSample)
   return {
     kind = kind,
     mapId = targetMap.mapId,
@@ -250,6 +252,8 @@ local function baseIntent(kind, targetMap, snapshot, targetX, targetZ, scriptId)
     sourceSurfaceId = snapshot.surfaceId,
     targetFieldX = targetX,
     targetFieldZ = targetZ,
+    targetSurfaceId = targetSample.surfaceId,
+    targetSourceSurfaceId = targetSample.sourceSurfaceId,
     playerFacing = snapshot.facing,
     scriptBankId = targetMap.fieldData and targetMap.fieldData.scriptBankId or nil,
     scriptId = scriptId,
@@ -362,7 +366,7 @@ function FieldInteractionResolver:resolve(snapshot)
     })
   end
   if actor then
-    local intent = baseIntent("object", objectMap, snapshot, objectX, objectZ, actor.sourceEvent.scriptId)
+    local intent = baseIntent("object", objectMap, snapshot, objectX, objectZ, actor.sourceEvent.scriptId, objectSample)
     intent.object = {
       actorId = actor.actorId,
       objectEventId = actor.objectEventId,
@@ -374,7 +378,7 @@ function FieldInteractionResolver:resolve(snapshot)
   -- Background events second, in source order.
   local event = self:_firstEligibleBackground(targetMap, snapshot, targetX, targetZ)
   if event then
-    local intent = baseIntent("background", targetMap, snapshot, targetX, targetZ, event.scriptId)
+    local intent = baseIntent("background", targetMap, snapshot, targetX, targetZ, event.scriptId, targetSample)
     intent.background = {
       eventIndex = event.index,
       type = event.type,
@@ -393,7 +397,7 @@ function FieldInteractionResolver:resolve(snapshot)
 
   local script = metatileScript(snapshot, map, targetMap, targetX, targetZ)
   if script ~= nil then
-    return baseIntent("standard", targetMap, snapshot, targetX, targetZ, script)
+    return baseIntent("standard", targetMap, snapshot, targetX, targetZ, script, targetSample)
   end
 
   return nil

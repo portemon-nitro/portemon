@@ -40,9 +40,9 @@ local function recordingChild(events)
   return child
 end
 
-local function portraitPad(game)
+local function portraitPad(game, inputProfile)
   local TouchGamepad = controllerModule()
-  local pad = TouchGamepad.new(recordingRenderer())
+  local pad = TouchGamepad.new(recordingRenderer(), { inputProfile = inputProfile })
   pad:setGeometry(360, 800, { x = 0, y = 0, width = 360, height = 800 }, 1)
   pad:setTarget(game)
   return pad
@@ -111,7 +111,7 @@ function T.tests.admitted_virtual_press_reports_the_virtual_family_to_the_host_r
       App._bootSwallowedInputs = {}
     end
     App._touchGamepadSuspended = false
-    local pad = portraitPad(game)
+    local pad = portraitPad(game, App.inputProfile)
     App._touchGamepad = pad
     Assert.notNil(
       App.inputProfile,
@@ -138,18 +138,15 @@ function T.tests.touches_outside_admitted_controls_never_report_virtual_use()
   local events = {}
   local game = Game.new({ onExit = function() end })
   game:setState(recordingChild(events))
-  local pad = portraitPad(game)
+  local InputProfile = require("app.src.input.InputProfile")
+  local profile = InputProfile.new()
+  local pad = portraitPad(game, profile)
   withGraphics(FakeGraphics.new(), function()
     Assert.isFalse(pad:touchpressed(9, 180, 500), "an unreserved touch admits no control")
     Assert.isFalse(pad:touchreleased(9, 180, 500), "its release consumes nothing either")
   end)
   Assert.deepEqual(events, {}, "unreserved touches dispatch no synthetic tokens")
-  if App.inputProfile ~= nil then
-    Assert.isTrue(
-      App.inputProfile:current().family ~= "virtual",
-      "an unreserved touch never claims virtual use on its own"
-    )
-  end
+  Assert.isTrue(profile:current().family ~= "virtual", "an unreserved touch never claims virtual use on its own")
 end
 
 return { tests = T.tests }

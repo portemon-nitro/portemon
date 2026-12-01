@@ -74,6 +74,17 @@ local function perspectiveFrame()
   return frameWith(view, projection)
 end
 
+local function translatedPitchFrame()
+  local view = Matrix4.lookAt({ 12, 18, 9 }, { 8, 8, -1 }, { 0, 1, 0 })
+  local projection = Matrix4.perspective(math.rad(60), 400 / 300, 0.5, 100)
+  return frameWith(view, projection), { x = 12, y = 18, z = 9 }
+end
+
+local function cameraDepth(facts, point)
+  local view = facts.view
+  return -(view[3] * point.x + view[7] * point.y + view[11] * point.z + view[15])
+end
+
 -- Forward-projects a world point through the frame the way the renderer
 -- presents it (raw clip, then the shader's Y negation into host pixels).
 -- Independent anchor: Matrix4 forward ops plus the documented shader
@@ -104,7 +115,12 @@ local function visibleTile(facts, height)
       if clipW > 0 then
         local hostX = viewport.x + ((clipX / clipW) * 0.5 + 0.5) * viewport.width
         local hostY = viewport.y + ((1 - clipY / clipW) * 0.5) * viewport.height
-        if hostX > viewport.x and hostX < viewport.x + viewport.width and hostY > viewport.y and hostY < viewport.y + viewport.height then
+        if
+          hostX > viewport.x
+          and hostX < viewport.x + viewport.width
+          and hostY > viewport.y
+          and hostY < viewport.y + viewport.height
+        then
           return localX, localZ, hostX, hostY
         end
       end
@@ -336,8 +352,24 @@ function T.hidden_and_own_actors_never_become_targets()
   local _, _, hostX, hostY = visibleTile(facts, 0)
   local viewport = facts.worldViewport
   local entries = {
-    { actorId = "ghost:1", x0 = viewport.x, y0 = viewport.y, x1 = viewport.x + 50, y1 = viewport.y + 50, ndcZ = 0, viewDepth = -1000 },
-    { actorId = "player", x0 = viewport.x, y0 = viewport.y, x1 = viewport.x + 50, y1 = viewport.y + 50, ndcZ = 0, viewDepth = -1000 },
+    {
+      actorId = "ghost:1",
+      x0 = viewport.x,
+      y0 = viewport.y,
+      x1 = viewport.x + 50,
+      y1 = viewport.y + 50,
+      ndcZ = 0,
+      viewDepth = -1000,
+    },
+    {
+      actorId = "player",
+      x0 = viewport.x,
+      y0 = viewport.y,
+      x1 = viewport.x + 50,
+      y1 = viewport.y + 50,
+      ndcZ = 0,
+      viewDepth = -1000,
+    },
   }
   local world = identityWorld(terrain, {
     ownActorId = "player",
@@ -351,10 +383,16 @@ function T.hidden_and_own_actors_never_become_targets()
 end
 
 function T.occluded_actor_falls_through_to_terrain()
-  local facts = perspectiveFrame()
+  local facts, eye = translatedPitchFrame()
   local terrain = terrainOf({ flatPlate(1, 0, -100, 100, -100, 100) })
   local localX, localZ, hostX, hostY = visibleTile(facts, 0)
   local viewport = facts.worldViewport
+  local worldX, worldZ = FieldGrid.tileCenterToWorld(localX, localZ)
+  local behind = {
+    x = eye.x + (worldX - eye.x) * 1.5,
+    y = eye.y + (0 - eye.y) * 1.5,
+    z = eye.z + (worldZ - eye.z) * 1.5,
+  }
   local entries = {
     {
       actorId = "npc:behind",
@@ -363,7 +401,7 @@ function T.occluded_actor_falls_through_to_terrain()
       x1 = viewport.x + viewport.width,
       y1 = viewport.y + viewport.height,
       ndcZ = 0,
-      viewDepth = 100000,
+      viewDepth = cameraDepth(facts, behind),
     },
   }
   local world = identityWorld(terrain, {
@@ -374,6 +412,42 @@ function T.occluded_actor_falls_through_to_terrain()
   local target = FieldPicker.pick(actorFacts(facts, entries), hostX, hostY, world)
   Assert.notNil(target, "an occluded actor still leaves terrain behind it")
   Assert.equal(target.kind, "tile", "a sprite behind the front terrain never wins")
+end
+
+function T.foreground_actor_uses_camera_forward_depth_over_pitched_terrain()
+  local facts, eye = translatedPitchFrame()
+  local terrain = terrainOf({ flatPlate(1, 0, -100, 100, -100, 100) })
+  local localX, localZ, hostX, hostY = visibleTile(facts, 0)
+  local worldX, worldZ = FieldGrid.tileCenterToWorld(localX, localZ)
+  local foreground = {
+    x = eye.x + (worldX - eye.x) * 0.5,
+    y = eye.y + (0 - eye.y) * 0.5,
+    z = eye.z + (worldZ - eye.z) * 0.5,
+  }
+  local viewport = facts.worldViewport
+  local target = FieldPicker.pick(
+    actorFacts(facts, {
+      {
+        actorId = "npc:foreground",
+        x0 = viewport.x,
+        y0 = viewport.y,
+        x1 = viewport.x + viewport.width,
+        y1 = viewport.y + viewport.height,
+        ndcZ = 0,
+        viewDepth = cameraDepth(facts, foreground),
+      },
+    }),
+    hostX,
+    hostY,
+    identityWorld(terrain, {
+      actorTile = function()
+        return { fieldX = localX, fieldZ = localZ, worldY = 0 }
+      end,
+    })
+  )
+  Assert.notNil(target, "the visible foreground sprite has a target")
+  Assert.equal(target.kind, "actor", "camera-forward depth lets the foreground actor beat terrain")
+  Assert.equal(target.actorId, "npc:foreground")
 end
 
 function T.tap_outside_a_small_infront_actor_rect_falls_through_to_terrain()
@@ -429,7 +503,8 @@ function T.nearest_actor_wins_draw_order_breaks_ties()
   local near = FieldPicker.pick(actorFacts(facts, { entry("far", -500), entry("near", -1000) }), hostX, hostY, world)
   Assert.notNil(near)
   Assert.equal(near.actorId, "near", "the nearer sprite wins regardless of draw order")
-  local tie = FieldPicker.pick(actorFacts(facts, { entry("first", -1000), entry("second", -1000) }), hostX, hostY, world)
+  local tie =
+    FieldPicker.pick(actorFacts(facts, { entry("first", -1000), entry("second", -1000) }), hostX, hostY, world)
   Assert.notNil(tie)
   Assert.equal(tie.actorId, "first", "exact ties keep stable draw order")
 end
@@ -441,6 +516,8 @@ function T.projected_marker_round_trips_and_rejects_unpresentable_points()
   local world = identityWorld(terrain)
   local target = FieldPicker.pick(facts, hostX, hostY, world)
   Assert.notNil(target, "fixture tap must pick a tile")
+  Assert.equal(target.marker.fieldX, target.fieldX, "tile marker keeps the stable global x coordinate")
+  Assert.equal(target.marker.fieldZ, target.fieldZ, "tile marker keeps the stable global z coordinate")
   local backX, backY = FieldPicker.reproject(target.marker, facts)
   Assert.notNil(backX, "a picked marker must reproject onto the eligible frame")
   Assert.near(backX, hostX, 1.5, "reprojected marker x matches the tap")

@@ -12,6 +12,7 @@ local FieldPlayerModule = require("libs.hgss.src.actors.FieldPlayer")
 local FieldPlayerVisual = require("libs.hgss.src.actors.FieldPlayerVisual")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldSessionModule = require("libs.hgss.src.field.FieldSession")
+local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local FieldOverworldLifecycle = require("libs.hgss.src.field.FieldOverworldLifecycle")
 local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
@@ -29,6 +30,52 @@ local ScriptActorWorld = require("libs.hgss.src.script.ScriptActorWorld")
 local FakeServices = require("tests.support.script.FakeServices")
 
 local T = {}
+
+function T.navigation_directional_query_distinguishes_a_standing_warp_from_a_step()
+  local warp = { x = 4, z = 13, destinationMapId = 60, destinationWarpId = 0, y = 0 }
+  local player = {
+    fieldX = 4,
+    fieldZ = 13,
+    surfaceId = 2,
+    worldY = 0,
+    facing = "north",
+    resolveStep = function(_, direction)
+      if direction == "east" then
+        return { fieldX = 5, fieldZ = 13, surfaceId = 2 }
+      end
+      return nil
+    end,
+  }
+  local session = setmetatable({
+    player = player,
+    playerAvatar = nil,
+    currentMap = {
+      mapId = 61,
+      coordinateOrigin = { x = 0, z = 0 },
+      collision = TilePermissions.new({ ["4:13"] = { behavior = MetatileBehavior.BEHAVIOR.WARP_EAST } }),
+      fieldData = { events = { warps = { warp }, coordinates = {} } },
+    },
+    transition = { suppression = nil },
+    navigationBoundary = nil,
+    eventResolver = {
+      resolveCoordinate = function()
+        return nil
+      end,
+    },
+    _tickScratch = { coordinateProbe = {} },
+    _navigation = { goal = { kind = "tile", fieldX = 8, fieldZ = 13 } },
+  }, FieldSessionModule)
+  local query = session:_navigationQuery()
+  Assert.isNil(query.resolveDirection("east"), "an unrelated standing warp owns the input before movement")
+
+  session._navigation.goal = { kind = "entry", targetX = 4, targetZ = 13 }
+  query = session:_navigationQuery()
+  local standing = query.resolveDirection("east")
+  Assert.equal(standing.kind, "trigger", "the live input path remains distinct from an ordinary step")
+  Assert.equal(standing.fieldX, 4, "a standing warp outcome keeps its owning coordinate")
+  Assert.equal(standing.fieldZ, 13, "a standing warp outcome does not assume a one-tile landing")
+  Assert.isTrue(query.isLiveIntendedEntry("east", 4, 13), "the same gated input admits its intended standing entry")
+end
 
 ---@class FieldSessionTest.Module : FieldSession
 ---@field FIXED_DT number
@@ -3205,6 +3252,62 @@ function T.an_eligible_menu_edge_opens_the_menu_and_consumes_the_tick()
   Assert.equal(session.tick, 1)
 end
 
+function T.menu_acknowledgement_waits_for_a_buffered_mid_step_request()
+  local player = defaultPlayer()
+  player.motion = "walking"
+  local host = applicationHostFake()
+  local session = FieldSession.new(baseOptions({ player = player, applicationHost = host }))
+  session:updateFixed({ menuPressed = true, menuPressedFeedbackSource = "touch" })
+  Assert.isNil(session:takeMenuAcknowledgementOutcome(), "a buffered request has no outcome yet")
+  player.motion = "idle"
+  session:updateFixed({})
+  local outcome = session:takeMenuAcknowledgementOutcome()
+  Assert.isTrue(outcome ~= nil and outcome.accepted, "the later menu admission acknowledges the tap")
+  Assert.equal(outcome.source, "touch")
+end
+
+function T.fresh_menu_edge_owns_feedback_when_it_supersedes_a_buffered_request()
+  local player = defaultPlayer()
+  player.motion = "walking"
+  local host = applicationHostFake()
+  local session = FieldSession.new(baseOptions({ player = player, applicationHost = host }))
+  session:updateFixed({ menuPressed = true, menuPressedFeedbackSource = "touch" })
+  player.motion = "idle"
+  session:updateFixed({ menuPressed = true })
+  local outcome = session:takeMenuAcknowledgementOutcome()
+  Assert.equal(#host.openedTicks, 1, "the fresh eligible edge opens the menu")
+  Assert.isNil(outcome, "the fresh keyboard edge has no touch acknowledgement")
+end
+
+function T.lost_menu_edge_does_not_acknowledge_a_later_menu_open()
+  local claims = 0
+  local host = applicationHostFake()
+  local session = FieldSession.new(baseOptions({
+    applicationHost = host,
+    trainerSightClaim = function()
+      claims = claims + 1
+      return claims == 1
+    end,
+  }))
+  session:updateFixed({ menuPressed = true, menuPressedFeedbackSource = "touch" })
+  Assert.equal(#host.openedTicks, 0, "trainer sight consumes the tap edge before menu arbitration")
+
+  session:updateFixed({ menuPressed = true })
+  Assert.equal(#host.openedTicks, 1, "a later independent menu edge opens the menu")
+  Assert.isNil(session:takeMenuAcknowledgementOutcome(), "the lost touch edge cannot acknowledge the later open")
+end
+
+function T.cancelled_buffered_menu_request_does_not_acknowledge()
+  local player = defaultPlayer()
+  player.motion = "walking"
+  local host = applicationHostFake()
+  local session = FieldSession.new(baseOptions({ player = player, applicationHost = host }))
+  session:updateFixed({ menuPressed = true, menuPressedFeedbackSource = "touch" })
+  session:updateFixed({ pressedDirection = "east" })
+  local outcome = session:takeMenuAcknowledgementOutcome()
+  Assert.isNil(outcome, "manual movement discards the buffered feedback with its request")
+end
+
 function T.menu_wins_over_a_simultaneous_action_edge_at_an_eligible_boundary()
   local interactions = 0
   local host = applicationHostFake()
@@ -4156,9 +4259,215 @@ local function movementSession(options)
     scriptScheduler = options.scriptScheduler,
     scriptClient = options.scriptClient,
     eventResolver = options.eventResolver,
+    eventState = options.eventState,
     interactions = options.interactions,
   }))
   return session, player, map
+end
+
+function T.navigation_waits_for_forced_movement_then_resumes_control()
+  local map = movementMap({ ["5:4"] = { behavior = MetatileBehavior.BEHAVIOR.ICE } })
+  local session, player = movementSession({ map = map, fieldX = 4, fieldZ = 4, facing = "east" })
+  player:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  while player.motion ~= "idle" do
+    player:updateFixed({})
+  end
+  Assert.equal(player.fieldX, 5)
+  Assert.isTrue(player:isForcedMoving())
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 6, fieldZ = 4 }))
+
+  local duringSlide = session:_admitNavigationIntent({}, false, false)
+  Assert.isNil(duringSlide.pressedDirection, "forced movement owns the idle interval between slide steps")
+  Assert.isTrue(session._navigation:isActive(), "the tap request waits for forced movement to settle")
+
+  player:stopForcedMovement()
+  local afterSlide = session:_admitNavigationIntent({}, false, false)
+  Assert.equal(afterSlide.pressedDirection, "east", "ordinary tap navigation resumes after the forced slide stops")
+end
+
+function T.navigation_waits_for_a_wall_bump_to_settle()
+  local session, player = movementSession()
+  player.motion = "bumping"
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 0, fieldZ = 5 }))
+
+  local duringBump = session:_admitNavigationIntent({}, false, false)
+  Assert.isNil(duringBump.pressedDirection, "navigation waits for the bump animation to settle")
+  player.motion = "idle"
+  local resumedDirection = nil
+  for _ = 1, 80 do
+    local intent = session:_admitNavigationIntent({}, false, false)
+    if intent.pressedDirection ~= nil then
+      resumedDirection = intent.pressedDirection
+      break
+    end
+  end
+  Assert.equal(resumedDirection, "south", "ordinary input resumes at the settled boundary")
+end
+
+function T.navigation_walks_to_a_standing_warp_before_triggering_it()
+  local map = movementMap({
+    ["4:14"] = { behavior = ENTRANCE_SOUTH },
+    ["4:15"] = { blocked = true },
+  })
+  local warp = { index = 0, x = 4, z = 14, destinationMapId = 60, destinationWarpId = 0, y = 0 }
+  map.fieldData.events.warps = { warp }
+  local starts = {}
+  local transition = {
+    phase = "idle",
+    locked = false,
+    updateFixed = function() end,
+    start = function(_, _, trigger, facing)
+      starts[#starts + 1] = { warp = trigger.warp, facing = facing }
+    end,
+  }
+  local session, player =
+    movementSession({ map = map, fieldX = 4, fieldZ = 13, facing = "south", transition = transition })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 4, fieldZ = 14 }))
+
+  for _ = 1, 80 do
+    session:updateFixed({})
+    if #starts > 0 then
+      break
+    end
+  end
+
+  Assert.equal(#starts, 1, "navigation first commits onto the entry tile, then triggers its standing warp")
+  Assert.equal(starts[1].warp, warp)
+  Assert.equal(starts[1].facing, "south")
+  Assert.equal(player.fieldZ, 14, "the player never attempts to walk through the blocked tile beyond the warp")
+end
+
+function T.navigation_walks_to_a_standing_staircase_before_triggering_it()
+  local map = movementMap({ ["4:14"] = { behavior = MetatileBehavior.BEHAVIOR.WARP_STAIRS_EAST } })
+  local warp = { index = 0, x = 4, z = 14, destinationMapId = 60, destinationWarpId = 0, y = 0 }
+  map.fieldData.events.warps = { warp }
+  local starts = {}
+  local transition = {
+    phase = "idle",
+    locked = false,
+    updateFixed = function() end,
+    start = function(_, _, trigger, facing)
+      starts[#starts + 1] = { warp = trigger.warp, facing = facing }
+    end,
+  }
+  local session, player =
+    movementSession({ map = map, fieldX = 4, fieldZ = 13, facing = "south", transition = transition })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 4, fieldZ = 14 }))
+
+  for _ = 1, 80 do
+    session:updateFixed({})
+    if #starts > 0 then
+      break
+    end
+  end
+
+  Assert.equal(#starts, 1, "navigation enters the stair tile before its direction-gated trigger")
+  Assert.equal(starts[1].warp, warp)
+  Assert.equal(starts[1].facing, "east")
+  Assert.equal(player.fieldZ, 14)
+end
+
+function T.navigation_can_deliberately_arrive_on_a_step_trigger_warp()
+  local map = movementMap({ ["5:4"] = { behavior = MetatileBehavior.BEHAVIOR.WARP_PANEL } })
+  local warp = { index = 0, x = 5, z = 4, destinationMapId = 60, destinationWarpId = 0, y = 0 }
+  map.fieldData.events.warps = { warp }
+  local starts = {}
+  local transition = {
+    phase = "idle",
+    locked = false,
+    updateFixed = function() end,
+    start = function(_, _, trigger, facing)
+      starts[#starts + 1] = { warp = trigger.warp, facing = facing }
+    end,
+  }
+  local session, player = movementSession({
+    map = map,
+    fieldX = 4,
+    fieldZ = 4,
+    facing = "east",
+    transition = transition,
+  })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 5, fieldZ = 4 }))
+
+  for _ = 1, 80 do
+    session:updateFixed({})
+    if #starts > 0 then
+      break
+    end
+  end
+
+  Assert.equal(#starts, 1, "the selected step-trigger tile is reached through ordinary movement")
+  Assert.equal(starts[1].warp, warp, "the committed-step owner starts the selected warp")
+  Assert.equal(player.fieldX, 5)
+
+  local unrelatedStarts = {}
+  local unrelatedTransition = {
+    phase = "idle",
+    locked = false,
+    updateFixed = function() end,
+    start = function(_, _, trigger)
+      unrelatedStarts[#unrelatedStarts + 1] = trigger.warp
+    end,
+  }
+  local unrelatedSession = movementSession({
+    map = map,
+    fieldX = 4,
+    fieldZ = 4,
+    facing = "east",
+    transition = unrelatedTransition,
+  })
+  Assert.isTrue(unrelatedSession:requestNavigation({ kind = "tile", fieldX = 6, fieldZ = 4 }))
+  for _ = 1, 80 do
+    unrelatedSession:updateFixed({})
+  end
+  Assert.equal(#unrelatedStarts, 0, "a route beyond the terminal tile never activates its unrelated warp")
+end
+
+function T.navigation_can_deliberately_arrive_on_an_active_coordinate_tile()
+  local map = movementMap()
+  local coordinate = { x = 5, z = 4, width = 1, height = 1, variableId = 9, requiredValue = 1 }
+  map.fieldData.events.coordinates = { coordinate }
+  local intent = { mapId = map.mapId, scriptId = "route.coordinate" }
+  local consumed = 0
+  local session, player = movementSession({
+    map = map,
+    fieldX = 4,
+    fieldZ = 4,
+    facing = "east",
+    eventState = {
+      getVar = function(_, variableId)
+        Assert.equal(variableId, 9)
+        return 1
+      end,
+      setFlag = function() end,
+    },
+    eventResolver = {
+      resolveCoordinate = function()
+        return intent
+      end,
+      resolvePassiveSign = function()
+        return nil
+      end,
+    },
+    scriptClient = {
+      consume = function(_, received)
+        Assert.equal(received, intent)
+        consumed = consumed + 1
+        return "started"
+      end,
+    },
+  })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 5, fieldZ = 4 }))
+
+  for _ = 1, 80 do
+    session:updateFixed({})
+    if consumed > 0 then
+      break
+    end
+  end
+
+  Assert.equal(consumed, 1, "the selected coordinate tile is reached and claimed by its event owner")
+  Assert.equal(player.fieldX, 5)
 end
 
 function T.session_passes_committed_step_speed_to_the_player_visual()

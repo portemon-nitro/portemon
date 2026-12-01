@@ -106,13 +106,33 @@ function T.tests.cc0_mask_source_decodes_to_the_pinned_cell_grid()
   Assert.equal(384 % 16, 0, "the height stays a whole number of 16-pixel cells")
 end
 
+function T.tests.offline_mask_cells_match_the_attributed_source_pixels()
+  local bytes = assert(readRepoFile(SOURCE_PATH))
+  local maskSource = require("romdump.src.digest.ui.InputGlyphMaskSource")
+  local sha1 = love.data.hash("sha1", bytes):gsub(".", function(c)
+    return string.format("%02x", string.byte(c))
+  end)
+  Assert.equal(maskSource.sourceSha1, sha1, "offline crops identify their attributed source")
+  local image = love.image.newImageData(love.filesystem.newFileData(bytes, SOURCE_PATH))
+  for key, rows in pairs(maskSource.cells) do
+    local cellX, cellY = key:match("^(%d+):(%d+)$")
+    cellX, cellY = tonumber(cellX), tonumber(cellY)
+    Assert.equal(#rows, 16, "offline cell " .. key .. " has sixteen rows")
+    for row, line in ipairs(rows) do
+      Assert.equal(#line, 16, "offline cell " .. key .. " row stays sixteen pixels wide")
+      for column = 1, 16 do
+        local _, _, _, alpha = image:getPixel(cellX * 16 + column - 1, cellY * 16 + row - 1)
+        Assert.equal(line:sub(column, column) == "#", alpha > 0, "offline crop matches source pixel " .. key)
+      end
+    end
+  end
+  image:release()
+end
+
 function T.tests.cc0_attribution_ships_beside_the_mask_source()
   local text = readRepoFile(LICENSE_PATH)
   Assert.notNil(text, "the mask license ships beside the producer")
-  Assert.notNil(
-    (assert(text):lower():find("kenney.nl", 1, true)),
-    "the attribution names the mask author origin"
-  )
+  Assert.notNil((assert(text):lower():find("kenney.nl", 1, true)), "the attribution names the mask author origin")
   Assert.notNil((assert(text):find("CC0", 1, true)), "the attribution states the public-domain dedication")
 end
 

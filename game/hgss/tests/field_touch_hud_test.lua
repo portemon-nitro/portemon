@@ -47,13 +47,13 @@ local function shortcutResources(width, height, pixelRatio)
   }
 end
 
-local function devicePort(shortcuts)
+local function devicePort(shortcuts, touchMode)
   return {
     current = function()
       return {
         schema = "portemon-device-preferences-v1",
         volumePercent = 80,
-        touchMode = "tap",
+        touchMode = touchMode or "tap",
         shortcuts = shortcuts,
         vibration = false,
         gamepadLayout = "auto",
@@ -93,6 +93,9 @@ local function hudState(calls, options)
   local slide = FieldShortcutSlide.new(72)
   local toggles = 0
   local resources = {
+    closedHudMenuPlan = function()
+      return { menu = { hit = { x = 8, y = 144, width = 40, height = 40 } } }
+    end,
     shortcutAt = function(_, registeredCount, shoesVisible, _, _, x, y)
       if x == TAB_PROBE.x and y == TAB_PROBE.y and registeredCount >= 1 then
         return 1
@@ -134,10 +137,14 @@ local function hudState(calls, options)
       end,
     },
     presentationResources = resources,
+    _hapticFeedback = options.hapticFeedback,
     topologyProvider = function(width, height)
       return singleTouchTopology(width, height)
     end,
     _shortcutTabPresses = {},
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _stalePointerTails = {},
   }, FieldState)
   return state, toggles
 end
@@ -153,13 +160,35 @@ end
 
 function T.closed_menu_probe_sends_one_semantic_menu_edge_and_never_the_field_pointer()
   local calls = {}
-  local state = hudState(calls)
+  local effects = {}
+  local state = hudState(calls, {
+    hapticFeedback = function(kind, source)
+      effects[#effects + 1] = { kind, source }
+    end,
+  })
   state:touchpressed(7, MENU_PROBE.x, MENU_PROBE.y)
+  Assert.isFalse(hasCall(calls, "pressMenu", "touch:7"), "menu activation waits for the completed click")
   state:touchreleased(7, MENU_PROBE.x, MENU_PROBE.y)
   Assert.isTrue(hasCall(calls, "pressMenu", "touch:7"), "the menu probe must press the semantic menu source")
   Assert.isTrue(hasCall(calls, "releaseMenu", "touch:7"), "the menu probe must release its own menu source")
   Assert.isFalse(hasCall(calls, "pointerDown", "touch:7"), "a consumed menu gesture never reaches the field pointer")
   Assert.isFalse(hasCall(calls, "pointerUp", "touch:7"), "the menu release never reaches the field pointer either")
+  Assert.deepEqual(effects, {}, "menu feedback waits for the admitted semantic outcome")
+end
+
+function T.closed_menu_drag_does_not_activate()
+  local calls = {}
+  local effects = {}
+  local state = hudState(calls, {
+    hapticFeedback = function(kind, source)
+      effects[#effects + 1] = { kind, source }
+    end,
+  })
+  state:touchpressed(7, MENU_PROBE.x, MENU_PROBE.y)
+  state:touchmoved(7, MENU_PROBE.x + FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS + 1, MENU_PROBE.y, 0, 0)
+  state:touchreleased(7, MENU_PROBE.x, MENU_PROBE.y)
+  Assert.isFalse(hasCall(calls, "pressMenu", "touch:7"), "dragged menu gestures do not activate")
+  Assert.deepEqual(effects, {}, "a cancelled gesture has no acceptance effect")
 end
 
 function T.hidden_shortcuts_leave_their_host_area_to_the_field()
@@ -175,6 +204,13 @@ function T.hidden_shortcuts_leave_their_host_area_to_the_field()
     hasCall(calls, "pointerDown", "touch:7"),
     "the declined tab press falls through to the ordinary field pointer"
   )
+end
+
+function T.pad_mode_disables_world_touch_but_keeps_mouse_navigation()
+  local calls = {}
+  local state = hudState(calls, { devicePreferences = devicePort("auto", "pad") })
+  Assert.isFalse(state:_acceptsWorldPointer(true), "PAD mode declines real world touches")
+  Assert.isTrue(state:_acceptsWorldPointer(false), "the committed touch mode does not disable desktop mouse input")
 end
 
 function T.automatic_shortcuts_follow_host_facts_not_incidental_input()
@@ -200,13 +236,80 @@ function T.automatic_shortcuts_follow_host_facts_not_incidental_input()
   )
 end
 
-function T.shortcut_visuals_stay_within_two_physical_pixels_per_source_pixel()
+function T.open_start_menu_keeps_its_natural_scale_on_high_dpi_displays()
   local resources = shortcutResources(512, 384, 2)
   local pane = resources._shortcutLayout:resolve(resources._measureDisplay(), {}).panes[1]
   local scale = assert(pane and pane.placement and pane.placement.scale, "the shortcut layout resolves its scale")
-  Assert.isTrue(
-    scale * 2 <= 2,
-    "at a host pixel ratio of 2 the closed HUD must not magnify past 2 physical pixels per source pixel"
+  Assert.equal(scale, 2, "the open Start Menu keeps the natural host fit instead of inheriting the closed-HUD cap")
+end
+
+function T.closed_hud_resolves_the_two_physical_pixel_cap_once()
+  for _, ratio in ipairs({ 1, 1.5, 2, 3 }) do
+    local resources = shortcutResources(1024, 768, ratio)
+    resources.textRenderer = {
+      textWidth = function()
+        return 40
+      end,
+    }
+    local bounds = { x = 0, y = 0, width = 1024, height = 768 }
+    local plan = assert(FieldPresentationResources.closedHudMenuPlan(resources, bounds, nil, 0, false, 0))
+    Assert.near(
+      plan.placement.scale * ratio,
+      2,
+      1e-9,
+      "the closed-HUD placement reaches two physical pixels per source pixel when space permits"
+    )
+  end
+end
+
+function T.combined_closed_hud_plan_keeps_menu_and_shortcuts_independently_reachable()
+  local resources = shortcutResources(256, 192)
+  local bounds = BOUNDS
+  resources.textRenderer = {
+    textWidth = function()
+      return 40
+    end,
+  }
+  local profile = { family = "keyboard" }
+  local menu = assert(FieldPresentationResources.closedHudMenuRect(resources, bounds, profile))
+  local menuX = math.floor(menu.hit.x + menu.hit.width / 2)
+  local menuY = math.floor(menu.hit.y + menu.hit.height / 2)
+  Assert.equal(
+    FieldPresentationResources.shortcutAt(resources, 1, false, 0, bounds, menuX, menuY, profile),
+    "menu",
+    "the combined plan gives the visible menu its own target"
+  )
+  local slotX, slotY
+  for y = 0, bounds.height - 1 do
+    for x = 0, bounds.width - 1 do
+      if FieldPresentationResources.shortcutAt(resources, 1, false, 0, bounds, x, y, profile) == 1 then
+        slotX, slotY = x, y
+        break
+      end
+    end
+    if slotX ~= nil then
+      break
+    end
+  end
+  Assert.notNil(slotX, "the registered shortcut remains reachable beside the menu")
+end
+
+function T.narrow_closed_hud_gives_the_menu_first_refusal_inside_its_hit_bounds()
+  local resources = shortcutResources(240, 180)
+  local bounds = { x = 0, y = 0, width = 240, height = 180 }
+  resources.textRenderer = {
+    textWidth = function()
+      return 40
+    end,
+  }
+  local profile = { family = "keyboard" }
+  Assert.isNil(
+    FieldPresentationResources.closedHudMenuRect(resources, bounds, profile),
+    "the closed HUD is omitted when the narrow viewport cannot fit its plan"
+  )
+  Assert.isNil(
+    FieldPresentationResources.shortcutAt(resources, 1, false, 0, bounds, 100, 100, profile),
+    "an omitted narrow HUD advertises no shortcut targets"
   )
 end
 
@@ -280,24 +383,36 @@ end
 -- holding a slot.
 local function roamingSession(dialogueModal, battleActive)
   return setmetatable({
-    dialogue = { isModal = function()
-      return dialogueModal
-    end },
-    signpost = { isModal = function()
-      return false
-    end },
-    menuHost = { isModal = function()
-      return false
-    end },
-    contextChoice = { isActive = function()
-      return false
-    end },
-    scriptScheduler = { playerMovementLocked = function()
-      return false
-    end },
-    pokegearApplications = { isActive = function()
-      return false
-    end },
+    dialogue = {
+      isModal = function()
+        return dialogueModal
+      end,
+    },
+    signpost = {
+      isModal = function()
+        return false
+      end,
+    },
+    menuHost = {
+      isModal = function()
+        return false
+      end,
+    },
+    contextChoice = {
+      isActive = function()
+        return false
+      end,
+    },
+    scriptScheduler = {
+      playerMovementLocked = function()
+        return false
+      end,
+    },
+    pokegearApplications = {
+      isActive = function()
+        return false
+      end,
+    },
     battleActive = battleActive,
   }, { __index = FieldSession })
 end
@@ -338,6 +453,27 @@ function T.open_start_menu_rejects_closed_hud_presses_through_the_hidden_slide()
   state:touchpressed(7, TAB_PROBE.x, TAB_PROBE.y)
   Assert.isTrue(hasCall(calls, "pointerDown", "touch:7"), "a slid-out tab falls through to the field pointer")
   Assert.isFalse(hasCall(calls, "pressRegisteredSlot", "touch:7"), "a slid-out tab holds no slot")
+end
+
+function T.application_owns_a_pointer_over_the_closed_menu_affordance()
+  local calls = {}
+  local effects = {}
+  local state = hudState(calls, {
+    hapticFeedback = function(kind, source)
+      effects[#effects + 1] = { kind, source }
+    end,
+  })
+  state.runtime.applicationHost = {
+    isActive = function()
+      return true
+    end,
+  }
+  state:touchpressed(7, MENU_PROBE.x, MENU_PROBE.y)
+  state:touchreleased(7, MENU_PROBE.x, MENU_PROBE.y)
+  Assert.isTrue(hasCall(calls, "pointerDown", "touch:7"), "the active application receives its overlapping press")
+  Assert.isTrue(hasCall(calls, "pointerUp", "touch:7"), "the active application receives its matching release")
+  Assert.isFalse(hasCall(calls, "pressMenu", "touch:7"), "the dormant menu button captures no application gesture")
+  Assert.deepEqual(effects, {}, "the dormant menu emits no acceptance effect")
 end
 
 function T.captured_shortcut_gestures_never_leak_into_the_field_pointer_lane()
@@ -398,6 +534,9 @@ function T.focus_loss_clears_held_shortcut_sources_before_a_fresh_press()
       end,
     },
     _shortcutTabPresses = {},
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _stalePointerTails = {},
   }, FieldState)
   state:touchpressed(7, TAB_PROBE.x, TAB_PROBE.y)
   Assert.equal(input:snapshot().registeredSlotPressed, 1, "the tab press holds its slot")

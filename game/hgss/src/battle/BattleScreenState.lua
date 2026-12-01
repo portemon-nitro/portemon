@@ -6507,26 +6507,28 @@ end
 -- never pass through this seam; nothing here alters the sealed choice.
 ---@param kind string effect kind under emission
 ---@param armed table<string, unknown>? pressed control behind the release
-function BattleScreenState:_emitTargetHaptic(kind, armed)
+---@param source string? semantic physical source under emission
+function BattleScreenState:_emitTargetHaptic(kind, armed, source)
   local feedback = self._hapticFeedback
   if type(feedback) ~= "function" then
     return
   end
-  local source = nil
+  local origin = source
   if type(armed) == "table" and type(armed.pointerId) == "string" then
     local pointerId = armed.pointerId --[[@as string]]
     if pointerId:sub(1, 6) == "touch:" then
-      source = "touch"
+      origin = "touch"
     elseif pointerId:sub(1, 6) == "mouse:" then
-      source = "pointer"
+      origin = "pointer"
     end
   end
-  pcall(feedback, kind, source)
+  pcall(feedback, kind, origin)
 end
 
 ---@param id string target control identity under activation
 ---@param armed table<string, unknown>? pressed control behind the release
-function BattleScreenState:_activateTarget(id, armed)
+---@param source string? semantic physical source under activation
+function BattleScreenState:_activateTarget(id, armed, source)
   local _ = armed
   if id == "cancel" then
     self._targetCandidates = nil
@@ -6547,14 +6549,14 @@ function BattleScreenState:_activateTarget(id, armed)
     end
     self._notice = nil
     self:cancelPointerCapture()
-    self:_emitTargetHaptic("accept", armed)
+    self:_emitTargetHaptic("accept", armed, source)
     return
   end
   local candidate = self:_targetVariant(id)
   if candidate == nil or candidate.enabled ~= true then
     local reason = (candidate ~= nil and type(candidate.reason) == "string") and candidate.reason or nil
     self:_refuse(reason)
-    self:_emitTargetHaptic("reject", armed)
+    self:_emitTargetHaptic("reject", armed, source)
     return
   end
   self._targetCandidates = nil
@@ -6569,7 +6571,7 @@ function BattleScreenState:_activateTarget(id, armed)
   self._targetRangeKey = nil
   self._pendingMoveId = nil
   self:_seal(copyValue(candidate.choice) --[[@as table<string, unknown>]])
-  self:_emitTargetHaptic("accept", armed)
+  self:_emitTargetHaptic("accept", armed, source)
 end
 
 ---@param control table<string, unknown> sealed control under dispatch
@@ -7042,11 +7044,11 @@ function BattleScreenState:_consume(event)
     return
   end
   if eventType == "confirm" then
-    self:_confirm()
+    self:_confirm(event.source --[[@as string?]])
     return
   end
   if eventType == "cancel" then
-    self:_cancel()
+    self:_cancel(event.source --[[@as string?]])
     return
   end
   if eventType == "navigate" then
@@ -7055,7 +7057,7 @@ function BattleScreenState:_consume(event)
   end
 end
 
-function BattleScreenState:_confirm()
+function BattleScreenState:_confirm(source)
   if self._timeline:levelUpStats() ~= nil or self._timeline:messageActive() then
     self._timeline:ack()
   elseif self._mode == "command" and type(self._selection) == "string" then
@@ -7076,9 +7078,9 @@ function BattleScreenState:_confirm()
   elseif self._mode == "target" and type(self._selection) == "string" then
     local selection = self._selection --[[@as string]]
     if selection == "cancel" then
-      self:_activateTarget("cancel")
+      self:_activateTarget("cancel", nil, source)
     else
-      self:_activateTarget(selection)
+      self:_activateTarget(selection, nil, source)
     end
   elseif self._mode == "shift" and type(self._selection) == "string" then
     self:_activateShift(self._selection --[[@as string]])
@@ -7244,7 +7246,7 @@ function BattleScreenState:_submitMove(entry)
   self:cancelPointerCapture()
 end
 
-function BattleScreenState:_cancel()
+function BattleScreenState:_cancel(source)
   if self._mode == "shift" then
     -- Cancelling the Shift prompt answers stay without a second
     -- offer, matching the source replacement subscript.
@@ -7256,7 +7258,7 @@ function BattleScreenState:_cancel()
     self:_playCancelFeedback()
     self:_activateUseNext("no")
   elseif self._mode == "target" then
-    self:_activateTarget("cancel")
+    self:_activateTarget("cancel", nil, source)
   elseif self._mode == "moves" then
     self._mode = "command"
     self:_restoreCommandSelection()
