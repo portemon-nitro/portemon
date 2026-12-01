@@ -502,6 +502,8 @@ function T.bounce_runs_source_rows_and_returns()
   Assert.equal(settledBall.y, restY, "the applied bounce rows sum back to the resting spot")
   Assert.isTrue(lowest < restY, "the bounce leaves the resting height")
   Assert.equal(settledBall.rotation, 0, "the bounce resets rotation")
+  -- The sentinel row still applies its forced frame 0 before ending.
+  Assert.equal(settledBall.drawableKey, "cell:POKE_BALL:0", "the bounce settles on the closed opening cell")
   local bounces = 0
   for index = before + 1, #sounds.played do
     local cue = sounds.played[index]
@@ -585,7 +587,27 @@ function T.success_plays_click_fade_lifecycle()
   timeline:reset(openingView())
   local driver = driveParticles(timeline)
   Assert.isTrue(timeline:present(caughtPacket(1)), "the capture packet is accepted")
-  drive(timeline, driver, 3000)
+  -- From the entry onward the ball stays on its opening animation
+  -- (native anim 1): the shakes, click, restore, and fade never swap
+  -- back to a throw cell.
+  local entered = false
+  for _ = 1, 3000 do
+    timeline:update(TICK, function(_)
+      return true
+    end)
+    driver.step()
+    entered = entered or not battler(timeline:battlers(), 3).visible
+    local ball = entered and ballOf(timeline) or nil
+    if ball ~= nil and ball.visible then
+      Assert.isTrue(
+        ball.drawableKey:match("^cell:POKE_BALL:%d$") ~= nil,
+        "the captured ball draws an opening cell, not " .. tostring(ball.drawableKey)
+      )
+    end
+    if timeline:settled() then
+      break
+    end
+  end
   Assert.isTrue(timeline:settled(), "the full capture sequence drains")
   local order = symbols(sounds)
   local getting, fanfare = nil, nil
@@ -1226,6 +1248,9 @@ function T.breakout_runs_concurrent_old_and_new_ball_actors()
         end
         Assert.isTrue(fresh.selector ~= nil, "the fresh actor names its attempted ball")
         Assert.isTrue(old.x ~= nil and fresh.x ~= nil, "both actors carry positions during overlap")
+        -- The resting actor never left its opening animation (anim 1),
+        -- so the cleanup keeps its closed opening cell.
+        Assert.equal(old.drawableKey, "cell:POKE_BALL:0", "the old actor keeps its closed opening cell")
       end
       -- Retirement clears the old actor instead of retaining an
       -- invisible record: nil or hidden both read as retired.

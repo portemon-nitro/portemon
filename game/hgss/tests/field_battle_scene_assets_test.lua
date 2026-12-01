@@ -3213,6 +3213,15 @@ function T.modded_trainer_and_ball_payloads_stage_without_catalog_recheck()
   local drawable, drawableFailure = services.drawable("trainer:front:MODDED")
   Assert.isNil(drawableFailure, "the modded trainer art resolves without failure")
   Assert.notNil(drawable, "the modded trainer art hands out its pooled image")
+  -- Capture throws, break-outs, and recalls draw the staged ball cells
+  -- directly (no battler palette instance), so both the throw and the
+  -- opening animation cells resolve through the launch leaf.
+  for _, key in ipairs({ "battle-ball:MODDED:0", "battle-ball-open:MODDED:0" }) do
+    local cell, cellFailure = services.drawable(key)
+    Assert.isNil(cellFailure, key .. " resolves without failure")
+    Assert.notNil(cell, key .. " hands out its pooled image")
+  end
+  Assert.isNil(services.drawable("battle-ball-open:MODDED:1"), "an unstaged opening cell stays unavailable")
   envelope:dispose()
 end
 

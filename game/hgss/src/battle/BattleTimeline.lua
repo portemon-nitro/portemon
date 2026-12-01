@@ -55,7 +55,7 @@ local Utf8Glyphs = require("libs.assets.src.Utf8Glyphs")
 ---@field _lastStruck integer? most recent strike recipient, the source of a following drain
 ---@field _playerName string? player trainer name from the views
 ---@field _inBall integer? capture target drawn into the thrown ball, awaiting its outcome
----@field _captureBall { ballKey: string, x: integer, y: integer }? thrown capture ball key and its resting source-pixel position after the fall
+---@field _captureBall { ballKey: string, x: integer, y: integer, opening: table<string, unknown>? }? thrown capture ball key, its resting source-pixel position after the fall, and its staged opening cells
 ---@field _ballParticleStarts table<string, unknown>[] started ball particle effects awaiting their consumer
 ---@field _particleIdleProbe (fun(): boolean)? borrowed ball particle idle probe behind capture joins
 ---@field _foeHpMark integer? lead foe health at the last switch-in (source hpTemp)
@@ -3957,9 +3957,10 @@ local BALL_BOUNCE_SOUNDS = {
 
 -- gBallThrowBounceSteps (asm/battle_anim_data.s, {dy, frame} rows): the
 -- native bounce reads one row per tick, sets the animation cell, voices
--- the sounds above at frames 1/8/14/18/20, and ends after the sentinel
--- row (dy == 0xFF) without applying it. Rows 0..19 apply and sum to a
--- zero net offset, so the ball returns to its resting spot.
+-- the sounds above at frames 1/8/14/18/20, and ends on the sentinel row
+-- (dy == 0xFF, frame 0), forcing its frame but not its offset. Rows
+-- 0..19 apply and sum to a zero net offset, so the ball returns to its
+-- resting spot.
 local CaptureActor = {}
 
 CaptureActor.BOUNCE_STEPS = {
@@ -4275,7 +4276,7 @@ local function translateThrow(self, event)
       opening = opening,
       burstTick = burstTick,
     })
-    self._captureBall = { ballKey = ballKey, x = resting.x, y = resting.y + BALL_DROP_PIXELS }
+    self._captureBall = { ballKey = ballKey, x = resting.x, y = resting.y + BALL_DROP_PIXELS, opening = opening }
     -- The 23-frame entry counter emits EnterBall independently of the
     -- open burst lifetime: the target starts shrinking at 23 while the
     -- ball still holds its open cell. The drop later waits for both
@@ -4402,6 +4403,7 @@ local function translateCaught(self, event)
       peak = CaptureActor.CLICK_PEAK,
       step = CaptureActor.CLICK_STEP,
       hold = true,
+      opening = ball.opening,
     })
     enqueue(self, {
       kind = "ball-particles",
@@ -4433,6 +4435,7 @@ local function translateCaught(self, event)
       peak = CaptureActor.CLICK_PEAK,
       step = CaptureActor.CLICK_STEP,
       reverse = true,
+      opening = ball.opening,
     })
     enqueue(self, {
       kind = "ball-fade",
@@ -4506,6 +4509,7 @@ local function translateBrokeFree(self, event)
         selector = "ball:" .. sendOutBall,
         ballKey = sendOutBall,
         oldBallKey = resting.ballKey,
+        oldOpening = resting.opening,
         oldX = resting.x,
         oldY = resting.y,
         battlerType = battlerTypeOf(self, target),
@@ -7158,6 +7162,9 @@ function CaptureActor.tickBallBounceCue(self, cue)
   if elapsed >= CaptureActor.BOUNCE_TICKS then
     if ball ~= nil then
       ball.rotation = 0
+      -- The sentinel row (dy 0xFF, frame 0) still forces its frame
+      -- before ending, so the ball rests closed through the shakes.
+      ball.drawableKey = CaptureActor.cellForFrameIndex(cue, cue.ballKey --[[@as string]], 0)
     end
     return true
   end
@@ -7169,7 +7176,7 @@ function CaptureActor.tickBallBounceCue(self, cue)
       emitSound(self, ballCue(bounce.symbol))
     end
   end
-  -- Rows 0..19 apply; the sentinel row only ends the bounce.
+  -- Rows 0..19 apply; the sentinel row ends the bounce above.
   if elapsed <= #CaptureActor.BOUNCE_STEPS then
     local row = CaptureActor.BOUNCE_STEPS[elapsed]
     ball.y = ball.y + row[1]
@@ -7257,7 +7264,9 @@ function CaptureActor.tickBallBreakoutOpenCue(self, cue)
     oldBall.rotation = 0
     oldBall.paletteFlash = nil
     oldBall.paletteFlashColor = nil
-    oldBall.drawableKey = ballCellKey(cue.oldBallKey --[[@as string]], 0)
+    -- The resting actor still runs its opening animation (anim 1).
+    oldBall.drawableKey =
+      CaptureActor.cellForFrameIndex({ opening = cue.oldOpening }, cue.oldBallKey --[[@as string]], 0)
     -- The fresh actor holds in place from the same edge (mode-1 setup
     -- + stationary arc), it does not appear only after the cleanup.
     ball.selector = cue.selector

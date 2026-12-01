@@ -3695,11 +3695,22 @@ function FieldBattlePresentation:_preparationServices()
       end
       return resolveCatalogImage(envelope, graphics, images, failures, cacheFs, key, path)
     end
+    -- Throw cells and opening-animation cells both resolve through the
+    -- staged ball leaf; ball actors without a battler palette instance
+    -- (capture throws, break-outs, recalls) draw these keys directly.
     local ballKey, ballFrameText = key:match("^battle%-ball:([%w_]+):(%d+)$")
+    local opening = false
+    if ballKey == nil then
+      ballKey, ballFrameText = key:match("^battle%-ball%-open:([%w_]+):(%d+)$")
+      opening = ballKey ~= nil
+    end
     if ballKey ~= nil then
       local selectorKey = "ball:" .. ballKey
       local entry = envelope._launchLeafRecords.battleBalls[selectorKey]
-      local frames = type(entry) == "table" and entry.frames or nil
+      local frames = nil
+      if type(entry) == "table" then
+        frames = opening and assert(entry.opening, "a staged ball carries its opening animation").frames or entry.frames
+      end
       local frameIndex = assert(tonumber(ballFrameText), "battle ball drawable names a numeric frame") + 1
       local frame = type(frames) == "table" and frames[frameIndex] or nil
       if type(frame) ~= "table" or frame.drawableKey ~= key then
