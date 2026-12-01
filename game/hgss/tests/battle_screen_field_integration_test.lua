@@ -37,6 +37,10 @@ local T = {
       "audio-bank:720",
       "audio-bank:702",
       "audio-bank:709",
+      -- BANK_SE_BATTLE voices the battle sound effects; the CHIKORITA lead
+      -- cries through its own bank.
+      "audio-bank:751",
+      "audio-bank:152",
       "mon-summary:global",
       "message-bank:203",
       "message-bank:545",

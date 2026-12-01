@@ -475,6 +475,9 @@ function FieldBattleCoordinator:updateBattle()
     end
     error(failure, 0)
   end
+  -- src/encounter.c::Task_StartEncounter clears both step-driven encounter
+  -- counters after every battle, before it reads the result.
+  fieldRuntime(self):resetEncounterStepCounters()
   if decision ~= nil then
     local published = {
       result = decision.result,
@@ -569,6 +572,9 @@ function FieldBattleCoordinator:_updatePresentedBattle(launch)
     if battle ~= nil then
       battle:dispose()
     end
+    -- src/encounter.c::Task_StartEncounter clears both step-driven encounter
+    -- counters after every battle, before it reads the result.
+    fieldRuntime(self):resetEncounterStepCounters()
     local result = launch.result
     if result == "loss" or result == "draw" then
       if launch.sourceHealOnLoss == true then

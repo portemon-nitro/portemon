@@ -1498,12 +1498,12 @@ end
 
 function T.predecessor_global_manifest_never_reads_ready()
   local manifest = ManifestFixture.manifest()
-  manifest.schema = "g4-battle-presentation-v17"
+  manifest.schema = "g4-battle-presentation-v18"
   local cache = staging()
   stageBattle(cache, manifest, "general/grass/day")
   Assert.isFalse(
     BattlePresentationCache.isGlobalReady(cache, "marker"),
-    "a v17 global manifest must not read ready under the v18 contract"
+    "a v18 global manifest must not read ready under the v19 contract"
   )
 end
 

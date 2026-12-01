@@ -37,6 +37,12 @@ function T.battle_narration_records_keep_semantic_keys_and_source_bank_ids()
     ["battle/narration/trainer-challenged"] = 969,
     ["battle/narration/trainer-sent-out"] = 972,
     ["battle/narration/trainer-sent-out-doubles"] = 973,
+    ["battle/narration/trainer-pair-challenged"] = 992,
+    ["battle/narration/trainer-pair-sent-out"] = 991,
+    ["battle/narration/no-running-from-trainer"] = 793,
+    ["battle/narration/cant-escape"] = 794,
+    ["battle/narration/ability-prevents-escape"] = 39,
+    ["battle/narration/wild-ability-prevents-escape"] = 40,
     ["battle/narration/player-sent-out"] = 979,
     ["battle/narration/player-sent-out-doubles"] = 978,
     ["battle/narration/trainer-withdrew"] = 989,
@@ -52,6 +58,7 @@ function T.battle_narration_records_keep_semantic_keys_and_source_bank_ids()
     ["battle/prompt/tutorial-throw/female-author"] = 1227,
     ["battle/narration/trainer-victory"] = 839,
     ["battle/narration/trainer-pair-victory"] = 953,
+    ["battle/narration/won-money-sent-to-mom"] = 1275,
     ["battle/narration/defeated-last-mon"] = 36,
     ["battle/narration/wild-lost-money"] = 34,
     ["battle/narration/trainer-lost-money"] = 35,
@@ -670,7 +677,7 @@ function T.transition_inventory_names_decoder_supported_payloads_by_source_role(
   end
   Assert.isTrue(has(0x3f, "palette", 12), "overlay 115 begins its parameter-selected quartet at palette member 0x3f")
   for memberId, kind in ipairs({ "palette", "texture", "cell", "animation" }) do
-    local sourceMember = ({ 1, 7, 9, 8 })[memberId]
+    local sourceMember = ({ 0, 7, 9, 8 })[memberId]
     Assert.isTrue(
       has(sourceMember, kind, 9),
       "overlay 119 selector 9 statically loads its source-confirmed sprite quartet member " .. sourceMember
@@ -694,6 +701,15 @@ function T.transition_inventory_names_decoder_supported_payloads_by_source_role(
       "overlay 115 record-selected palette member is typed for selector " .. (selector + 28)
     )
   end
+  -- EncounterEffect_LoadSpriteResources takes (plttMember, plttCount, ...):
+  -- every trainer, frontier/link and double effect loads palette member 0,
+  -- the Team Rocket grunt member 3, each with a one-palette count.
+  for _, selector in ipairs({ 6, 7, 8, 9, 10, 11, 37, 38 }) do
+    Assert.isTrue(has(0, "palette", selector), "selector " .. selector .. " loads palette member 0")
+    Assert.isFalse(has(1, "palette", selector), "selector " .. selector .. " never loads palette member 1")
+  end
+  Assert.isTrue(has(3, "palette", 39), "the Team Rocket grunt effect loads palette member 3")
+  Assert.isFalse(has(1, "palette", 39), "the Team Rocket grunt effect never loads palette member 1")
   Assert.isTrue(has(0xdf, "texture", 40), "overlay 117 selectors retain their source sprite quartet")
   Assert.isTrue(has(0xa8, "map", 45), "selector 45 retains the transition screen role")
   Assert.isFalse(has(0x97, "model", 29), "opaque model members stay outside the decoded resource catalog")
@@ -1181,7 +1197,7 @@ function T.transition_routes_preserve_verified_selector_context_and_resource_rol
     key = "fallback/water/late/trainer",
     role = "water-trainer-fallback",
     context = { terrain = "water", timeOfDay = "late", isTrainer = true },
-    sprite = { palette = 1, character = 7, cell = 9, animation = 8 },
+    sprite = { palette = 0, character = 7, cell = 9, animation = 8 },
   }, "fallback selector 9 resolves to its literal overlay tuple")
   Assert.deepEqual(routes[29], {
     family = "overlay-115",

@@ -344,8 +344,9 @@ end
 ---@param word string terminal result word behind the fabricated delivery
 ---@param trainerClass string? opponent class for trainer result messages
 ---@param money integer? detached reward/penalty amount from the commit owner
+---@param sentToMom boolean? launch savings choice behind a trainer win's payout
 ---@return table detached terminal delivery picturing the settled views
-local function terminalPacket(launchId, packetId, word, events, trainerClass, money)
+local function terminalPacket(launchId, packetId, word, events, trainerClass, money, sentToMom)
   local function side(records)
     return records
   end
@@ -402,6 +403,7 @@ local function terminalPacket(launchId, packetId, word, events, trainerClass, mo
     result.moneyLost = money or 0
   elseif word == "win" and trainerClass ~= nil then
     result.moneyGained = money or 0
+    result.sentToMom = sentToMom == true
   end
   return {
     launchId = launchId,
@@ -670,6 +672,39 @@ function T.trainer_win_uses_lose_speech_then_the_planned_prize()
   Assert.isTrue(rig.port.leave({}), "the settled trainer win returns without an acknowledgment")
   Assert.isTrue(foeSlide().visible, "the trainer stays on screen through the payout")
   rig.envelope:dispose()
+end
+
+-- subscript_0004_BattleWin _PRIZE_MONEY_MOM: an active savings choice
+-- prints msg 1275 with the full prize in place of msg 33.
+function T.trainer_win_with_savings_narrates_the_share_sent_to_mom()
+  local rig = openPresentedLaunch("trainer", "YOUNGSTER", "fastest")
+  rig.port.present(terminalPacket(rig.host.launchId, 1, "win", nil, "YOUNGSTER", 250, true))
+  for _ = 1, 900 do
+    rig.screen:updateFixed(TICK)
+    if rig.screen:status().mode == "outcome" then
+      break
+    end
+  end
+  local speechId = waitForCompleteOutcomeMessage(rig, "Trainer reacts to defeat.")
+  waitForCompleteOutcomeMessage(rig, "Sent some to Mom!", speechId)
+  local message = rig.screen:view().message
+  Assert.isTrue(message:find("MINT got $250 for winning!", 1, true) ~= nil, "msg 1275 names the player and full prize")
+  rig.envelope:dispose()
+
+  -- PayPrizeMoney is unconditional on the non-frontier trainer path: a $0
+  -- prize still prints msg 33.
+  local zero = openPresentedLaunch("trainer", "YOUNGSTER", "fastest")
+  zero.port.present(terminalPacket(zero.host.launchId, 1, "win", nil, "YOUNGSTER", 0))
+  for _ = 1, 900 do
+    zero.screen:updateFixed(TICK)
+    if zero.screen:status().mode == "outcome" then
+      break
+    end
+  end
+  local zeroSpeechId = waitForCompleteOutcomeMessage(zero, "Trainer reacts to defeat.")
+  waitForCompleteOutcomeMessage(zero, "for winning!", zeroSpeechId)
+  Assert.isTrue(zero.screen:view().message:find("MINT got $0", 1, true) ~= nil, "a $0 prize still prints msg 33")
+  zero.envelope:dispose()
 end
 
 -- subscript_0041_TrainerMessage behind the opening check: the opposing

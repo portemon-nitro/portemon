@@ -840,6 +840,35 @@ function T.play_music_across_player_slots_preserves_the_previous_sequence()
   Assert.equal(sound:currentMusic(), 1)
 end
 
+-- BGM_SaveStateAndPlayNew (trainer eyes-meet music) pauses the field BGM
+-- player instead of letting it play under the new sequence; a later field
+-- replay attaches a fresh, unpaused instance. While a fade is active the
+-- source stops the music instead of pausing it.
+function T.pause_music_and_play_holds_the_field_bgm_silent_under_the_new_sequence()
+  local sequences = defaultSequences()
+  sequences[6] = seq(6, "SEQ_TEST_EYES", 7, {
+    { op = "program", program = 0 },
+    { op = "end" },
+  })
+  local sound, player = newGameSound(sequences)
+  sound:playMusic("SEQ_TEST_BGM")
+  player:render(250)
+  sound:pauseMusicAndPlay("SEQ_TEST_EYES")
+  Assert.equal(sound:currentMusic(), 6, "the eyes-meet sequence becomes the current BGM")
+  Assert.isTrue(sound:isEffectPlaying("SEQ_TEST_BGM"), "the field BGM is paused, not stopped")
+  player:render(600)
+  Assert.equal(maxAbs(left(player:render(1000), 1000)), 0, "the paused field BGM is silent")
+  sound:playMusic("SEQ_TEST_BGM")
+  Assert.isTrue(maxAbs(left(player:render(1000), 1000)) > 0, "a later field replay is audible")
+
+  local fading, fadingPlayer = newGameSound(sequences)
+  fading:playMusic("SEQ_TEST_BGM")
+  fading:fadeMusicOut({ target = 0, durationTicks = 30 })
+  fading:pauseMusicAndPlay("SEQ_TEST_EYES")
+  Assert.isFalse(fading:isEffectPlaying("SEQ_TEST_BGM"), "a fading field BGM is stopped")
+  Assert.isFalse(fadingPlayer:isPlayerPlaying(1))
+end
+
 function T.reset_music_plays_the_map_header_reference()
   local sound, player = newGameSound(nil, {
     mapMusic = function()

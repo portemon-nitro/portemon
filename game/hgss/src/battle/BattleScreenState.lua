@@ -6392,8 +6392,12 @@ function BattleScreenState:_activateCommand(id)
     self:_openVoluntaryChild("party", "switch")
   elseif id == "run" then
     local fragment = self:_fragmentFor("run")
-    if fragment == nil then
-      self:_refuse(self:_runReason())
+    if fragment == nil and self._kind == "trainer" then
+      -- battle_controller_player.c SSI_STATE_11: a non-link trainer
+      -- battle prints msg_0197_00793 and returns to command selection.
+      self:_refuse(resolveBattleText(self, "battle/narration/no-running-from-trainer", {}))
+    elseif fragment == nil then
+      self:_refuse(self:_runRefusalText())
     else
       self:_seal(fragment)
     end
@@ -6423,6 +6427,45 @@ end
 ---@return string? kernel refusal reason for flight, nil when flight is legal
 function BattleScreenState:_runReason()
   return self:_roleReason("run")
+end
+
+-- battle_util.c::CantEscape selection messages: a trapping ability names
+-- its holder and ability (msg_0197_00039 for the player's side, 00040 for
+-- the wild side), and Bind, Mean Look, or Ingrain print msg_0197_00794.
+---@return string? refusal notice, or the kernel reason for other refusals
+function BattleScreenState:_runRefusalText()
+  local option = nil
+  local entry = self:_actorOptions()
+  if type(entry) == "table" and type(entry.choices) == "table" then
+    for _, choice in ipairs(entry.choices) do
+      if type(choice) == "table" and choice.role == "run" then
+        option = choice
+      end
+    end
+  end
+  if option == nil then
+    return nil
+  end
+  if option.reason == "trapped" then
+    return resolveBattleText(self, "battle/narration/cant-escape", {})
+  end
+  if option.reason ~= "ability_trap" then
+    return option.reason --[[@as string?]]
+  end
+  local trapper = nil
+  for _, battler in ipairs(self._timeline:battlers()) do
+    if battler.combatant == option.trapper then
+      trapper = battler
+    end
+  end
+  assert(trapper ~= nil and type(trapper.name) == "string", "a trapping ability names its live holder")
+  local ability = assert(self._monCatalog, "trapping abilities resolve through the mon catalog"):ability(
+    option.ability --[[@as string]]
+  )
+  assert(type(ability.name) == "string", "trapping abilities carry a localized name")
+  local key = trapper.side == 1 and "battle/narration/ability-prevents-escape"
+    or "battle/narration/wild-ability-prevents-escape"
+  return resolveBattleText(self, key, { trapper.name, ability.name })
 end
 
 -- Seals one special-context action through the kernel's matching role
@@ -7699,13 +7742,15 @@ function BattleScreenState:_outcomeTexts()
       type(moneyGained) == "number" and moneyGained % 1 == 0 and moneyGained >= 0,
       "trainer victory carries its planned payout"
     )
-    if moneyGained > 0 then
-      local playerName = assert(self._lastPlayerName, "trainer payout narration names the player")
-      messages[#messages + 1] = {
-        text = stagedBattleText(self._manifest, "battle/narration/won-money", { playerName, tostring(moneyGained) }),
-        holdTicks = 60,
-      }
-    end
+    assert(type(result.sentToMom) == "boolean", "trainer victory carries its savings choice")
+    -- PayPrizeMoney prints unconditionally on this path, even for $0;
+    -- msg 1275 replaces msg 33 while the launch's savings choice is active.
+    local playerName = assert(self._lastPlayerName, "trainer payout narration names the player")
+    local key = result.sentToMom and "battle/narration/won-money-sent-to-mom" or "battle/narration/won-money"
+    messages[#messages + 1] = {
+      text = stagedBattleText(self._manifest, key, { playerName, tostring(moneyGained) }),
+      holdTicks = 60,
+    }
     return messages
   end
   if result.word ~= "loss" then

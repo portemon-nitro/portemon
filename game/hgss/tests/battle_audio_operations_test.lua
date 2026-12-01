@@ -93,12 +93,17 @@ end
 ---@return table cue double with bound play and playCry
 local function richCueDouble(log)
   local controller = {}
+  -- Healthy voices park one query per start, then complete
+  -- (BattleVoiceDouble): only effect voices gate sound-task arming here.
+  local completeVoice, restartVoice = require("tests.support.BattleVoiceDouble").healthyWait()
   function controller:play(symbol)
     log[#log + 1] = { method = "play", receiver = self, symbol = symbol }
+    restartVoice(symbol)
     return true
   end
   function controller:playPanned(symbol, pan)
     log[#log + 1] = { method = "playPanned", receiver = self, symbol = symbol, pan = pan }
+    restartVoice(symbol)
     return true
   end
   function controller:stop(symbol)
@@ -115,9 +120,6 @@ local function richCueDouble(log)
   function controller:isFanfarePlaying()
     return false
   end
-  -- Healthy voices park one query, then complete (BattleVoiceDouble):
-  -- only effect voices gate sound-task arming here.
-  local completeVoice = require("tests.support.BattleVoiceDouble").healthyWait()
   function controller:isEffectWaitComplete(symbol)
     return completeVoice(symbol)
   end
@@ -1872,10 +1874,12 @@ return {
       -- with TACKLE, the wild CATERPIE answers with TACKLE or STRING_SHOT,
       -- and the wild CHIKORITA answers with TACKLE or GROWL. An unstaged
       -- key would pend behind a host that never stages instead of failing
-      -- with provenance, so the suite stages the full executed set.
+      -- with provenance, so the suite stages the full executed set,
+      -- including the stat-drop feedback STRING_SHOT and GROWL raise.
       "battle-effect:TACKLE",
       "battle-effect:STRING_SHOT",
       "battle-effect:GROWL",
+      "battle-effect:BATTLE_ANIMATION_STAT_DROP",
       -- The presented launch waits for the selected encounter track's own
       -- source bank before voicing it: the wild and ordinary-trainer tracks
       -- share one bank, the rival track lives in the next one, and the

@@ -89,6 +89,7 @@ local PlayerFaderTimeline = require("libs.hgss.src.audio.PlayerFaderTimeline")
 ---@field isMusicFadeActive fun(self: GameSound): boolean
 ---@field resetMusic fun(self: GameSound)
 ---@field temporaryMusic fun(self: GameSound, idOrSymbol: integer|string)
+---@field pauseMusicAndPlay fun(self: GameSound, idOrSymbol: integer|string): boolean
 ---@field updateSoundFrame fun(self: GameSound)
 ---@field moveSequenceVolume fun(self: GameSound, idOrSymbol: integer|string, target: integer, durationFrames: integer)
 ---@field stopSequenceWithFade fun(self: GameSound, idOrSymbol: integer|string, durationFrames: integer)
@@ -634,6 +635,24 @@ function GameSound:temporaryMusic(idOrSymbol)
   self:_stopRadioForBgm(sequence.id)
   self:_startResolvedSequence(sequence)
   self._currentMusic = sequence.id
+end
+
+-- BGM_SaveStateAndPlayNew (ScrCmd_EncounterMusic): the current BGM player is
+-- paused under the new sequence, or stopped while a music fade is running
+-- (Sound_PauseOrStopFieldBGM). The paused instance is never resumed here; a
+-- later field replay attaches a fresh instance.
+---@param idOrSymbol integer|string
+---@return boolean started true once the new BGM voice starts
+function GameSound:pauseMusicAndPlay(idOrSymbol)
+  if self._currentMusic ~= nil then
+    if self:isMusicFadeActive() then
+      self:_stopBgmPlayer()
+    else
+      local bgm = self._provider:sequence(self._currentMusic)
+      self._player:pauseHandle(self:_handleForPlayer(bgm.player.id))
+    end
+  end
+  return self:playMusic(idOrSymbol)
 end
 
 -- Advances the game-semantic audio state once per ordinary source frame: the

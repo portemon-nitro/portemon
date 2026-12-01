@@ -120,6 +120,7 @@ local function openScreen(launchId, options)
     windows = recordingWindows(),
     audio = audio,
     monIconProvider = extra.monIconProvider,
+    monCatalog = extra.monCatalog,
   })
   -- Preparation resolves on fixed updates, so the port acknowledges
   -- entry only after the holder reaches ready: settle first.
@@ -575,6 +576,76 @@ function T.restricted_bags_refuse_with_their_retail_message()
       "Items can’t be used here.",
       "the " .. case.label .. " Bag refuses with its asset-derived retail message"
     )
+    fixture.screen:dispose()
+  end
+end
+
+-- battle_controller_player.c SSI_STATE_11: a non-link trainer battle
+-- prints msg_0197_00793 for Run and returns to command selection.
+function T.trainer_run_refuses_with_the_no_running_message()
+  local fixture = openScreen("special-context-trainer-run")
+  Assert.isTrue(fixture.port.enter({ launchId = fixture.launchId, kind = "trainer" }), "setup: the trainer launch enters")
+  local choices = ordinaryChoices()
+  choices[2].enabled = false
+  choices[2].reason = "refused"
+  presentCommandPacket(fixture, choices)
+  driveToCommand(fixture, "trainer-run")
+  for _, direction in ipairs({ "left", "right", "down" }) do
+    fixture.screen:input({ { type = "navigate", direction = direction } })
+    for _ = 1, 10 do
+      fixture.screen:updateFixed(TICK)
+    end
+  end
+  Assert.equal(fixture.screen:view().selection, "run", "setup: the cursor rests on Run")
+  fixture.screen:input({ { type = "confirm" } })
+  for _ = 1, 10 do
+    fixture.screen:updateFixed(TICK)
+  end
+  Assert.equal(fixture.screen:status().mode, "command", "the refused Run keeps the command open")
+  Assert.equal(fixture.screen:view().message, "No! There’s no running\nfrom a Trainer battle!")
+  fixture.screen:dispose()
+end
+
+-- battle_util.c::CantEscape refuses a trapped wild runner at selection: a
+-- trapping ability names its wild holder (msg_0197_00040) and a volatile
+-- trap prints msg_0197_00794, each keeping the command open.
+function T.trapped_wild_run_refuses_with_the_source_escape_message()
+  local catalog = {
+    ability = function(_, key)
+      Assert.equal(key, "SHADOW_TAG", "the refusal names the trapping ability")
+      return { name = "Shadow Tag" }
+    end,
+  }
+  for _, case in ipairs({
+    {
+      option = { reason = "ability_trap", trapper = 3, ability = "SHADOW_TAG" },
+      message = "The wild FOEX prevents\nescape with Shadow Tag!",
+    },
+    { option = { reason = "trapped" }, message = "Can’t escape!" },
+  }) do
+    local fixture = openScreen("special-context-trapped-run", { monCatalog = catalog })
+    Assert.isTrue(fixture.port.enter({ launchId = fixture.launchId, kind = "wild" }), "setup: the wild launch enters")
+    local choices = ordinaryChoices()
+    choices[2].enabled = false
+    for key, value in pairs(case.option) do
+      choices[2][key] = value
+    end
+    presentCommandPacket(fixture, choices)
+    driveToCommand(fixture, "trapped-run")
+    for _, direction in ipairs({ "left", "right", "down" }) do
+      fixture.screen:input({ { type = "navigate", direction = direction } })
+      for _ = 1, 10 do
+        fixture.screen:updateFixed(TICK)
+      end
+    end
+    Assert.equal(fixture.screen:view().selection, "run", "setup: the cursor rests on Run")
+    fixture.screen:input({ { type = "confirm" } })
+    for _ = 1, 10 do
+      fixture.screen:updateFixed(TICK)
+    end
+    Assert.equal(fixture.screen:status().mode, "command", "the refused Run keeps the command open")
+    Assert.equal(fixture.screen:view().message, case.message)
+    Assert.equal(#fixture.submitted, 0, "the refusal spends no turn")
     fixture.screen:dispose()
   end
 end

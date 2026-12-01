@@ -67,6 +67,7 @@ function RecordingScriptHosts.new(options)
   function audio:stopMusic() end
   function audio:resetMusic() end
   function audio:temporaryMusic() end
+  function audio:pauseMusicAndPlay() end
   function audio:playCry() end
   function audio:playFanfare(fanfare)
     self.fanfarePollsRemaining = FANFARE_ACTIVE_POLLS

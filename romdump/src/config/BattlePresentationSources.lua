@@ -2356,6 +2356,8 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/trainer-withdrew"] = { bank = "scriptController", messageId = 989 },
   ["battle/narration/trainer-sent-out"] = { bank = "scriptController", messageId = 972 },
   ["battle/narration/trainer-sent-out-doubles"] = { bank = "scriptController", messageId = 973 },
+  ["battle/narration/trainer-pair-challenged"] = { bank = "scriptController", messageId = 992 },
+  ["battle/narration/trainer-pair-sent-out"] = { bank = "scriptController", messageId = 991 },
   ["battle/narration/player-withdrew/switch-out"] = { bank = "scriptController", messageId = 984 },
   ["battle/narration/player-withdrew/come-back"] = { bank = "scriptController", messageId = 985 },
   ["battle/narration/player-withdrew/ok"] = { bank = "scriptController", messageId = 986 },
@@ -2391,6 +2393,9 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   -- {2} {3}!" against two opposing trainers.
   ["battle/narration/trainer-pair-victory"] = { bank = "scriptController", messageId = 953 },
   ["battle/narration/won-money"] = { bank = "scriptController", messageId = 33 },
+  -- subscript_0004_BattleWin _PRIZE_MONEY_MOM: msg 33 plus "Sent some to
+  -- Mom!" while the battle's savings choice is active.
+  ["battle/narration/won-money-sent-to-mom"] = { bank = "scriptController", messageId = 1275 },
   ["battle/narration/defeated-last-mon"] = { bank = "scriptController", messageId = 36 },
   ["battle/narration/wild-lost-money"] = { bank = "scriptController", messageId = 34 },
   ["battle/narration/trainer-lost-money"] = { bank = "scriptController", messageId = 35 },
@@ -2451,6 +2456,10 @@ BattlePresentationSources.MESSAGE_RECORDS = {
   ["battle/narration/bag-guard-spec"] = { bank = "scriptController", messageId = 1204 },
   ["battle/narration/bag-getting-pumped"] = { bank = "scriptController", messageId = 1205 },
   ["battle/narration/item-could-not-be-used"] = { bank = "scriptController", messageId = 593 },
+  ["battle/narration/no-running-from-trainer"] = { bank = "scriptController", messageId = 793 },
+  ["battle/narration/cant-escape"] = { bank = "scriptController", messageId = 794 },
+  ["battle/narration/ability-prevents-escape"] = { bank = "scriptController", messageId = 39 },
+  ["battle/narration/wild-ability-prevents-escape"] = { bank = "scriptController", messageId = 40 },
   ["battle/narration/item-no-effect"] = { bank = "itemFeedback", messageId = 34 },
   ["battle/narration/pp-restored"] = { bank = "partyResult", messageId = 87 },
   -- Retail battle bag screen labels (battle_bag_menu.c PrintPocketMenuPage
@@ -3526,13 +3535,10 @@ for selector = 0, 11 do
     if selector <= 5 then
       route.wildCellOrders = "wild-cell-orders"
     end
-  elseif selector == 6 or selector == 8 or selector >= 10 then
-    route.sprite = { palette = 1, character = 4, cell = 6, animation = 5 }
-  elseif selector == 7 then
-    route.sprite = { palette = 1, character = 7, cell = 9, animation = 8 }
-  end
-  if selector == 9 then
-    route.sprite = { palette = 1, character = 7, cell = 9, animation = 8 }
+  elseif selector == 7 or selector == 9 then
+    route.sprite = { palette = 0, character = 7, cell = 9, animation = 8 }
+  else
+    route.sprite = { palette = 0, character = 4, cell = 6, animation = 5 }
   end
   addTransitionRoute(selector, route)
 end
@@ -3720,17 +3726,17 @@ end
 addTransitionRoute(37, {
   key = "trainer/generic",
   role = "generic-trainer-transition",
-  sprite = { palette = 1, character = 7, cell = 9, animation = 8 },
+  sprite = { palette = 0, character = 7, cell = 9, animation = 8 },
 })
 addTransitionRoute(38, {
   key = "wild/generic",
   role = "generic-wild-transition",
-  sprite = { palette = 1, character = 4, cell = 6, animation = 5 },
+  sprite = { palette = 0, character = 4, cell = 6, animation = 5 },
 })
 addTransitionRoute(39, {
   key = "trainer/team-rocket",
   role = "trainer-transition",
-  sprite = { palette = 1, character = 0x9c, cell = 0x9e, animation = 0x9d },
+  sprite = { palette = 3, character = 0x9c, cell = 0x9e, animation = 0x9d },
 })
 local rocketTrainerRecordIds = { 0xde, 0xe2, 0xe6, 0xea, 0xee }
 for selector = 40, 44 do
@@ -3761,7 +3767,7 @@ BattlePresentationSources.TRANSITION_RESOURCE_SETS = {
   {
     key = "transition/sprite-set/a",
     resources = {
-      { key = "palette", kind = "palette", member = 1 },
+      { key = "palette", kind = "palette", member = 0 },
       { key = "characters", kind = "texture", member = 7 },
       { key = "cells", kind = "cell", member = 9 },
       { key = "animation", kind = "animation", member = 8 },
@@ -3770,7 +3776,7 @@ BattlePresentationSources.TRANSITION_RESOURCE_SETS = {
   {
     key = "transition/sprite-set/b",
     resources = {
-      { key = "palette", kind = "palette", member = 1 },
+      { key = "palette", kind = "palette", member = 0 },
       { key = "characters", kind = "texture", member = 4 },
       { key = "cells", kind = "cell", member = 6 },
       { key = "animation", kind = "animation", member = 5 },
@@ -3779,7 +3785,7 @@ BattlePresentationSources.TRANSITION_RESOURCE_SETS = {
   {
     key = "transition/sprite-set/c",
     resources = {
-      { key = "palette", kind = "palette", member = 1 },
+      { key = "palette", kind = "palette", member = 3 },
       { key = "characters", kind = "texture", member = 156 },
       { key = "cells", kind = "cell", member = 158 },
       { key = "animation", kind = "animation", member = 157 },
@@ -3812,10 +3818,12 @@ local function addTransitionQuartet(palette, character, cell, animation, selecto
   addTransitionResource(animation, "animation", selectors)
 end
 
-addTransitionQuartet(1, 7, 9, 8, { 9, 37 })
-addTransitionQuartet(1, 4, 6, 5, { 38, 6, 8, 10, 11 })
-addTransitionQuartet(1, 156, 158, 157, { 39 })
-addTransitionResource(1, "palette", { 6, 7, 8, 10, 11 })
+-- EncounterEffect_LoadSpriteResources(narc, ..., plttMember, plttCount, char,
+-- cell, anim, ...): the count of one palette is not a member identity.
+addTransitionQuartet(0, 7, 9, 8, { 9, 37 })
+addTransitionQuartet(0, 4, 6, 5, { 38, 6, 8, 10, 11 })
+addTransitionQuartet(3, 156, 158, 157, { 39 })
+addTransitionResource(0, "palette", { 6, 7, 8, 10, 11 })
 addTransitionResource(7, "texture", { 7 })
 addTransitionResource(9, "cell", { 7 })
 addTransitionResource(8, "animation", { 7 })

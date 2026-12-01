@@ -414,6 +414,7 @@ local function displayedOf(record)
   local shown = {
     combatant = record.combatant,
     side = record.side,
+    participant = record.participant,
     hp = record.hp,
     maxHp = record.maxHp,
     visible = true,
@@ -1808,6 +1809,41 @@ local function firstTrainer(self)
   return nil
 end
 
+-- The opposing trainer that owns one foe combatant. Tag and multi
+-- battles pair each enemy battler with its own trainer, in participant
+-- order; a lone trainer owns every foe.
+---@param self BattleTimeline
+---@param combatant integer? foe combatant under lookup
+---@param record table<string, unknown>? event-time record carrying the participant
+---@return table<string, unknown>? owning trainer, nil outside trainer battles
+local function trainerOf(self, combatant, record)
+  local view = self._latest
+  local trainers = type(view) == "table" and view.foeTrainers or nil
+  if type(trainers) ~= "table" or #trainers == 0 then
+    return nil
+  end
+  if #trainers == 1 then
+    return trainers[1]
+  end
+  local participant = type(record) == "table" and record.participant or nil
+  if participant == nil and combatant ~= nil then
+    local shown = self._battlers[combatant]
+    participant = type(shown) == "table" and shown.participant or nil
+  end
+  assert(type(participant) == "number", "paired trainer narration resolves its battler's participant")
+  assert(type(view) == "table", "paired trainer narration resolves its battle view")
+  local index = 0
+  for _, entry in ipairs(assert(view.participants, "battle views carry the participant roster")) do
+    if entry.side == 2 and type(entry.controller) == "string" and entry.controller:match("^trainer:") then
+      index = index + 1
+      if entry.participant == participant then
+        return assert(trainers[index], "each foe trainer participant has its trainer record")
+      end
+    end
+  end
+  error("a paired trainer battle resolves each foe battler to its trainer", 0)
+end
+
 ---@param self BattleTimeline
 ---@param trainer table<string, unknown> trainer identity under narration
 ---@return string staged class label
@@ -1856,15 +1892,23 @@ function enqueueEncounterMessage(self, wild, foeName, secondFoeName)
       )
     end
   else
-    local trainer = assert(firstTrainer(self), "trainer encounters name their opponent")
+    local trainers = assert(self._latest.foeTrainers, "trainer encounters name their opponents")
+    local trainer = assert(trainers[1], "trainer encounters name their opponent")
     local trainerName = assert(trainer.name, "trainer encounters carry the opponent name")
-    enqueueMessage(
-      self,
-      messageText(self, "battle/narration/trainer-challenged", { trainerClassText(self, trainer), trainerName }),
-      false,
-      BattleTimeline.AUTO_SCROLL_TICKS + 30,
-      true
-    )
+    local text
+    if #trainers == 2 then
+      -- GetEncounterMessage: tag and multi battles print msg_0197_00992.
+      local partner = trainers[2]
+      text = messageText(self, "battle/narration/trainer-pair-challenged", {
+        trainerClassText(self, trainer),
+        trainerName,
+        trainerClassText(self, partner),
+        (assert(partner.name, "paired trainer encounters carry the partner name")),
+      })
+    else
+      text = messageText(self, "battle/narration/trainer-challenged", { trainerClassText(self, trainer), trainerName })
+    end
+    enqueueMessage(self, text, false, BattleTimeline.AUTO_SCROLL_TICKS + 30, true)
   end
 end
 
@@ -2893,7 +2937,7 @@ end
 function recallText(self, departed, event)
   local name = combatName(self, departed)
   if self._addressing[departed] ~= "own" then
-    local trainer = assert(firstTrainer(self), "opponent recall carries its trainer identity")
+    local trainer = assert(trainerOf(self, departed), "opponent recall carries its trainer identity")
     local trainerName = assert(trainer.name, "trainer recall carries the opponent name")
     return messageText(
       self,
@@ -2952,7 +2996,7 @@ function enqueueSendOut(self, incoming, event, switching, appearance)
     end
     enqueueMessage(self, messageText(self, key, { name }), false, 0)
   else
-    local trainer = firstTrainer(self)
+    local trainer = trainerOf(self, incoming, appearance)
     if trainer ~= nil then
       local trainerName = assert(trainer.name, "trainer send-outs carry the opponent name")
       local monName = combatName(self, incoming)
@@ -3073,8 +3117,37 @@ local function enqueueOpeningSendOutBatch(self, combatants, settleTicks, role, w
       )
     end
   else
-    local trainer = firstTrainer(self)
-    if trainer ~= nil then
+    local function arrivalRecord(combatant)
+      for _, record in ipairs(view.foes or {}) do
+        if type(record) == "table" and record.combatant == combatant then
+          return record
+        end
+      end
+      return nil
+    end
+    local trainer = trainerOf(self, combatants[1], arrivalRecord(combatants[1]))
+    local trainers = self._latest.foeTrainers
+    if trainer ~= nil and #combatants > 1 and #trainers == 2 then
+      -- GetFirstSendOutMessage: tag and multi battles print
+      -- msg_0197_00991, each battler beside its own trainer.
+      local partner = assert(
+        trainerOf(self, combatants[2], arrivalRecord(combatants[2])),
+        "paired send-outs name the partner trainer"
+      )
+      enqueueMessage(
+        self,
+        messageText(self, "battle/narration/trainer-pair-sent-out", {
+          trainerClassText(self, trainer),
+          (assert(trainer.name, "trainer send-outs carry the opponent name")),
+          combatName(self, combatants[1]),
+          trainerClassText(self, partner),
+          (assert(partner.name, "paired send-outs carry the partner name")),
+          combatName(self, combatants[2]),
+        }),
+        false,
+        0
+      )
+    elseif trainer ~= nil then
       local trainerName = assert(trainer.name, "trainer send-outs carry the opponent name")
       if #combatants > 1 then
         enqueueMessage(
@@ -3337,7 +3410,7 @@ local function translateItem(self, event, packet)
     -- once printing ends (battle_controller_opponent.c bag menu task).
     enqueueMessage(self, messageText(self, "battle/narration/bag-used-item", { itemText }), false, 30)
   else
-    local trainer = assert(firstTrainer(self), "trainer item use carries its trainer identity")
+    local trainer = assert(trainerOf(self, actor), "trainer item use carries its trainer identity")
     local trainerName = assert(trainer.name, "trainer item use carries the trainer name")
     -- The foe trainer scripts print their use line with
     -- WaitButtonABTime 30 (subscript_0267 and siblings).
@@ -6005,7 +6078,7 @@ local function startCue(self, cue)
     cue.flashing = false
     cue.openingStyle = "forced"
     cue.openEventTick = BattleTimeline.BALL_OPEN_SETUP_TICKS + BattleTimeline.BALL_OPEN_FLASH_TICKS
-    cue.openEndTick = BattleTimeline.BALL_IN_PLACE_ARC_TICKS + BattleTimeline.THROW_OPEN_TICKS
+    cue.openEndTick = BattleTimeline.THROW_OPEN_TICKS
   elseif cue.kind == "trainer-slide" then
     local state = assert(self._openingPresentation, "trainer slides follow an installed opening")
     local slide = assert(state.trainerSlides[cue.slideIndex], "trainer slides move an opening trainer")
@@ -6637,7 +6710,7 @@ local function tickTrainerExitCue(self, cue)
   assert(found, "trainer exit resolves to its source participant slide")
   -- The trainer walks off over its own twenty-one frames while the
   -- BallThrow task keeps opening the ball; the cue owns both.
-  return slideHidden and (cue.ballElapsed or 0) >= (cue.openEndTick or BattleTimeline.THROW_OPEN_TICKS)
+  return slideHidden and (cue.ballElapsed or 0) >= BattleTimeline.BALL_IN_PLACE_ARC_TICKS + cue.openEndTick --[[@as integer]]
 end
 
 local function tickBallThrowCue(self, cue)

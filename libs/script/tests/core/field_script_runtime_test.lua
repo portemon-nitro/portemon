@@ -1196,7 +1196,7 @@ function T.trainer_encounter_music_plays_the_catalog_sequence_and_yields_one_tic
       end,
     },
     audio = {
-      temporaryMusic = function(_, sequence)
+      pauseMusicAndPlay = function(_, sequence)
         played = sequence
       end,
     },

@@ -106,6 +106,7 @@ local PlayerData = require("libs.hgss.src.save.PlayerData")
 ---@field _roamerBattle boolean?
 ---@field _player table<string, unknown>?
 ---@field _pokegear table<string, unknown>?
+---@field _momsSavingsActive boolean source BattleSetup momsSavingsActive, fixed at launch
 ---@field _captures table<integer, table<string, unknown>>?
 ---@field _seed integer
 ---@field _seedExplicit boolean
@@ -427,6 +428,25 @@ local function declineCompletionDriver(inner, launchId)
   return port
 end
 
+-- BattleSetup_InitForBattle: the savings choice is active for the whole
+-- battle when Mom's savings are switched on and her balance is still below
+-- the ceiling at launch. Settlement itself is decided separately at commit.
+---@param pokegear table<string, unknown>?
+---@return boolean
+local function momsSavingsActive(pokegear)
+  if pokegear == nil or pokegear.savingsEnabled == false then
+    return false
+  end
+  local state = pokegear.state --[[@as table<string, unknown>?]]
+  if state == nil then
+    return false
+  end
+  local readPhone = state.readPhone --[[@as fun(self: table<string, unknown>): table<string, unknown>]]
+  local mom = readPhone(state).mom --[[@as table<string, unknown>]]
+  assert(type(mom) == "table" and type(mom.balance) == "number", "the savings choice reads the savings balance")
+  return mom.balance --[[@as integer]] < PhoneRewards.MOM_MAX
+end
+
 ---@param presentation unknown
 ---@param launchId string owning launch identity behind the completion binding
 ---@return BattlePresentationPort validated presentation port
@@ -499,6 +519,7 @@ function BattleRuntime.new(args)
     _roamerBattle = args.roamerBattle == true,
     _player = args.player,
     _pokegear = args.pokegear,
+    _momsSavingsActive = momsSavingsActive(args.pokegear),
     _captures = args.captures ~= nil and copyValue(args.captures) or nil,
     _seed = args.seed or hashIdentity(request.id --[[@as string]]),
     _seedExplicit = args.seed ~= nil,
@@ -867,6 +888,9 @@ function BattleRuntime:_publishFrame(frame, exposed)
         prize = prize + amount
       end
       context.result.moneyGained = prize
+      -- subscript_0004_BattleWin: BtlCmd_PayPrizeMoney exposes the launch's
+      -- momsSavingsActive, which selects msg 1275 over msg 33.
+      context.result.sentToMom = self._momsSavingsActive
     end
     if self._request.kind == "trainer" then
       context.result.trainerFormat = trainerFormatOf(assert(self._scenario, "trainer results read their scenario"))

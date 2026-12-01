@@ -7,6 +7,11 @@
 -- constant; compiler implementation versions are deliberately absent (producer
 -- freshness belongs to the romdump source fingerprint).
 --
+-- battlePresentation schema 19/cache v11: the trainer-victory payout
+-- carries msg 1275 ("Sent some to Mom!") beside msg 33. Stale v18 manifests
+-- without that narration record must fail readiness; only the identities
+-- change.
+--
 -- battlePresentation schema 18/cache v10: fixed trainer speeches resolve
 -- through speechSelector-and-kind suffixed entries, leader intros print
 -- pre-expanded per-trainer transition names through their name window,
@@ -645,8 +650,8 @@ DerivedAssetContract.trainerCatalog = {
 -- voices name shared audio sequence symbols instead of staging private
 -- sound payloads).
 DerivedAssetContract.battlePresentation = {
-  cacheFormat = "battle-presentation-cache-v10",
-  schema = "g4-battle-presentation-v18",
+  cacheFormat = "battle-presentation-cache-v11",
+  schema = "g4-battle-presentation-v19",
   trainerPictureSchema = "g4-battle-trainer-picture-v1",
   ballSchema = "g4-battle-ball-v5",
   evolutionSchema = "g4-battle-evolution-v2",

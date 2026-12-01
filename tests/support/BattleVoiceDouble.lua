@@ -11,16 +11,23 @@ local M = {}
 
 -- Returns a per-symbol wait query: false on the first query for each
 -- voice (the parked observation that arms the voice), true after that.
----@return fun(symbol: string): boolean
+-- The second return re-parks a symbol when the double starts it again, so
+-- a replayed voice arms its new sound task too.
+---@return fun(symbol: string): boolean wait
+---@return fun(symbol: string) restart
 function M.healthyWait()
   local armed = {}
-  return function(symbol)
+  local function wait(symbol)
     if armed[symbol] ~= true then
       armed[symbol] = true
       return false
     end
     return true
   end
+  local function restart(symbol)
+    armed[symbol] = nil
+  end
+  return wait, restart
 end
 
 return M

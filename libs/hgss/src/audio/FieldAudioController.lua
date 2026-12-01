@@ -978,6 +978,11 @@ function FieldAudioController:temporaryMusic(idOrSymbol)
   self._sound:temporaryMusic(idOrSymbol)
 end
 
+function FieldAudioController:pauseMusicAndPlay(idOrSymbol)
+  self._pendingFieldMusicPolicy = nil
+  self._sound:pauseMusicAndPlay(idOrSymbol)
+end
+
 ---@param species integer numeric species identity behind the cry voice
 ---@param pattern integer cry pattern behind the voice family
 ---@param form integer? the mon's form; nil plays the species bank

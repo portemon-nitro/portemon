@@ -35,7 +35,7 @@ end
 
 ---@class FieldRenderer.TransitionFrame
 ---@field blendAlpha number?
----@field wipe { rows: integer[][][], gatesBackgroundOnly: boolean? }? native scanline window; by default everything outside is black
+---@field wipe { rows: integer[][][], gatesBackgroundOnly: boolean?, gatesFieldOnly: boolean? }? native scanline window; by default everything outside is black, gatesFieldOnly leaves sprites above the cover
 ---@field sprites {visible: boolean, imageHandle: unknown?, position: {x: number, y: number}, affine: {translateX: number, translateY: number, scaleX: number, scaleY: number, rotation: number}, matrix: number[]?, image: {origin: {x: number, y: number}}, tint: {r: number, g: number, b: number}?, opacity: number?, paletteBlend: integer?}[] | nil
 ---@field affineValue number?
 ---@field motionBlur FieldRenderer.MotionBlur?
@@ -411,6 +411,14 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination, tex
           type(scanlineOffsets) == "table" and #scanlineOffsets == NativeDisplay.HEIGHT,
           "source HBlank transitions carry one horizontal offset per native scanline"
         )
+      end
+      -- BG0 holds the whole 3D field, map objects included, so its HBlank
+      -- scroll moves both captured planes.
+      local function drawFieldPlane(plane)
+        if scanlineOffsets == nil then
+          graphics.draw(plane, destination.x, destination.y, 0, captureScaleX, captureScaleY)
+          return
+        end
         local imageWidth = captureWidth
         local imageHeight = captureHeight
         local sampleScaleX = imageWidth / NativeDisplay.WIDTH
@@ -437,11 +445,11 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination, tex
           local firstWidth = imageWidth - sourceX
           local firstQuad = graphics.newQuad(sourceX, sourceY, firstWidth, groupHeight, imageWidth, imageHeight)
           local destinationY = destination.y + (y - 1) * (destination.height / NativeDisplay.HEIGHT)
-          graphics.draw(capture.world, firstQuad, destination.x, destinationY, 0, captureScaleX, captureScaleY)
+          graphics.draw(plane, firstQuad, destination.x, destinationY, 0, captureScaleX, captureScaleY)
           if sourceX > 0 then
             local secondQuad = graphics.newQuad(0, sourceY, sourceX, groupHeight, imageWidth, imageHeight)
             graphics.draw(
-              capture.world,
+              plane,
               secondQuad,
               destination.x + firstWidth * captureScaleX,
               destinationY,
@@ -452,12 +460,10 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination, tex
           end
           y = endY
         end
-      else
-        graphics.draw(capture.world, destination.x, destination.y, 0, captureScaleX, captureScaleY)
       end
+      drawFieldPlane(capture.world)
       if capture.objects ~= nil then
-        graphics.setColor(1, 1, 1, 1)
-        graphics.draw(capture.objects, destination.x, destination.y, 0, captureScaleX, captureScaleY)
+        drawFieldPlane(capture.objects)
       end
     end
     local blendBrightness = transitionFrame.blend and transitionFrame.blend.brightness
@@ -489,6 +495,9 @@ function FieldRenderer:drawTransition(capture, transitionFrame, destination, tex
       if wipe ~= nil and wipe.gatesBackgroundOnly then
         graphics.setStencilTest()
       end
+    end
+    if wipe ~= nil and wipe.gatesFieldOnly then
+      graphics.setStencilTest()
     end
     local particles = transitionFrame.particleSystem and transitionFrame.particleSystem.draw
     if particles ~= nil and not particles.aboveSprites then

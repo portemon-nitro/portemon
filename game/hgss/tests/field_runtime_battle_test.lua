@@ -1324,7 +1324,13 @@ end
 function T.trainer_launch_heal_byte_heals_and_restores_on_a_defeat()
   for _, resultWord in ipairs({ "loss", "draw" }) do
     local healed = 0
+    local resets = 0
     local runtime = fakeRuntime({
+      _encounters = {
+        resetStepCounters = function()
+          resets = resets + 1
+        end,
+      },
       monService = {
         partyRevision = function()
           return 7
@@ -1368,6 +1374,9 @@ function T.trainer_launch_heal_byte_heals_and_restores_on_a_defeat()
     Assert.isNil(coordinator._battleLaunch, "the returned field releases the launch")
     Assert.equal(coordinator._battleReceipt, launch, "the committed receipt names the launch")
     Assert.equal(healed, 1, "the heal never repeats across the return ticks")
+    -- src/encounter.c::Task_StartEncounter clears both step counters after
+    -- every battle, before it reads the result.
+    Assert.equal(resets, 1, "the settled " .. resultWord .. " clears the encounter step counters once")
   end
 
   local ordinaryHealed = 0

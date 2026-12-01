@@ -340,7 +340,7 @@ local function fullManifest()
     evolutionEmitters[#evolutionEmitters + 1] = emitter
   end
   local old = {
-    schema = "g4-battle-presentation-v18",
+    schema = "g4-battle-presentation-v19",
     version = { id = "soulsilver", language = "en" },
     scenes = {
       { key = "general/grass/day", background = "general", terrain = "grass", time = "day" },
@@ -1744,6 +1744,12 @@ local function fullManifest()
           "!",
         }),
         ["battle/narration/won-money"] = messageRecord({ false, " got $", false, " for winning!" }),
+        ["battle/narration/won-money-sent-to-mom"] = messageRecord({
+          false,
+          " got $",
+          false,
+          " for winning! Sent some to Mom!",
+        }),
         ["battle/trainer-speech/trainer-speech:684c5ef81ff6b4b3f804415f786cf50f7d6ccca1/1"] = messageRecord({
           "Partner reacts to defeat.",
         }),
@@ -1757,6 +1763,31 @@ local function fullManifest()
           "Trainer is down to one.",
         }),
         ["battle/narration/trainer-sent-out"] = messageRecord({ false, " ", false, " sent out ", false, "!" }),
+        ["battle/narration/trainer-pair-challenged"] = messageRecord({
+          "You are challenged by\n",
+          false,
+          " ",
+          false,
+          " and\f",
+          false,
+          " ",
+          false,
+          "!",
+        }),
+        ["battle/narration/trainer-pair-sent-out"] = messageRecord({
+          false,
+          " ",
+          false,
+          " sent\nout ",
+          false,
+          "!",
+          false,
+          " ",
+          false,
+          " sent\nout ",
+          false,
+          "!",
+        }),
         ["battle/narration/trainer-sent-out-doubles"] = messageRecord({
           false,
           " ",
@@ -1864,6 +1895,16 @@ local function fullManifest()
         ["battle/narration/no-stealing"] = messageRecord({ "Don't be a thief!" }),
         ["battle/narration/item-no-effect"] = messageRecord({ "It won’t do any good to use that!" }),
         ["battle/narration/item-could-not-be-used"] = messageRecord({ "Items can’t be used here." }),
+        ["battle/narration/no-running-from-trainer"] = messageRecord({ "No! There’s no running\nfrom a Trainer battle!" }),
+        ["battle/narration/cant-escape"] = messageRecord({ "Can’t escape!" }),
+        ["battle/narration/ability-prevents-escape"] = messageRecord({ false, " prevents\nescape with ", false, "!" }),
+        ["battle/narration/wild-ability-prevents-escape"] = messageRecord({
+          "The wild ",
+          false,
+          " prevents\nescape with ",
+          false,
+          "!",
+        }),
         ["battle/narration/pp-restored"] = messageRecord({ "PP was restored." }),
         -- Retail battle bag screen labels and failure messages (msg 0005).
         ["battle/bag/pocket/hp-pp"] = messageRecord({ "HP/PP" }),
@@ -2010,6 +2051,8 @@ local function fullManifest()
         ["battle/narration/player-withdrew/enough"] = messageRecord({ false, ", enough! Get back!" }),
         ["battle/narration/player-withdrew/good"] = messageRecord({ false, ", good! Come back!" }),
         ["battle/trainer-class/YOUNGSTER"] = messageRecord({ "Youngster" }),
+        ["battle/trainer-class/BUG_CATCHER"] = messageRecord({ "Bug Catcher" }),
+        ["battle/trainer-class/LASS"] = messageRecord({ "Lass" }),
         ["battle/trainer-class/LEADER_FALKNER"] = messageRecord({ "Leader" }),
         ["battle/trainer-class/PKMN_TRAINER_ETHAN"] = messageRecord({ "Trainer" }),
         ["battle/trainer-class/PKMN_TRAINER_LYRA"] = messageRecord({ "Trainer" }),

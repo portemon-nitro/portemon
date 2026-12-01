@@ -2104,7 +2104,7 @@ do
   local function handleTrainerEncounterMusic(node, run)
     local trainer = semanticsFor(run).evaluateValue(node.trainer, run)
     requireForeground(run, "trainer_encounter_music")
-    requireService(run, "audio"):temporaryMusic(trainerFor(run):encounterMusic(trainer))
+    requireService(run, "audio"):pauseMusicAndPlay(trainerFor(run):encounterMusic(trainer))
     return Runtime.OUTCOME_YIELD_TICK
   end
 

@@ -170,35 +170,52 @@ function T.factory_routes_fallback_and_rocket_and_red_roles_through_their_source
   Assert.equal(wild:frame().sourceWhite, true, "day fallback routes flash white")
   wild:dispose()
 
-  local trainerWipe = TransitionFamilyFactory.new({
-    key = "fallback/plain/day/trainer",
-    role = "water-trainer-fallback",
-    assetGroups = {
-      sprite = {
-        palette = "wipe-palette",
-        character = "wipe-character",
-        cell = "wipe-cell",
-        animation = "wipe-animation",
-      },
-    },
-  }, {
-    ["wipe-palette"] = { colors = { { r = 0, g = 0, b = 0 }, { r = 240, g = 220, b = 40 } } },
-    ["wipe-character"] = { depth = 3, tiles = string.rep(string.char(0x11), 32) },
-    ["wipe-cell"] = {
-      cells = { { objs = { { tile = 0, width = 8, height = 8, x = -4, y = -4, palette = 0 } } } },
-    },
-    ["wipe-animation"] = {
-      anims = {
-        {
-          frames = { { cell = 0, duration = 1, translateX = 0, translateY = 0, scaleX = 1, scaleY = 1, rotation = 0 } },
+  local trainerWipe = TransitionFamilyFactory.new(
+    {
+      key = "fallback/water/day/trainer",
+      role = "water-trainer-fallback",
+      assetGroups = {
+        sprite = {
+          palette = "wipe-palette",
+          character = "wipe-character",
+          cell = "wipe-cell",
+          animation = "wipe-animation",
         },
       },
     },
-  }, love.graphics, {}, {})
+    {
+      ["wipe-palette"] = { colors = { { r = 0, g = 0, b = 0 }, { r = 240, g = 220, b = 40 } } },
+      ["wipe-character"] = { depth = 3, tiles = string.rep(string.char(0x11), 32) },
+      ["wipe-cell"] = {
+        cells = { { objs = { { tile = 0, width = 8, height = 8, x = -4, y = -4, palette = 0 } } } },
+      },
+      ["wipe-animation"] = {
+        anims = {
+          {
+            frames = {
+              { cell = 0, duration = 1, translateX = 0, translateY = 0, scaleX = 1, scaleY = 1, rotation = 0 },
+            },
+          },
+        },
+      },
+    },
+    love.graphics,
+    {
+      camera = {
+        captureTransitionState = function()
+          return { distanceTiles = 10, angleXRaw = 0, angleYRaw = 0 }
+        end,
+        setDistanceTiles = function() end,
+        restoreTransitionState = function() end,
+      },
+    },
+    { kind = "trainer", terrain = "water", timeOfDay = "day" }
+  )
   trainerWipe:start()
   trainerWipe:stepSourceTick()
-  Assert.equal(trainerWipe:frame().family, "trainer-fallback", "trainer fallback routes run the affine worker")
-  Assert.equal(#trainerWipe:frame().sprites, 2, "trainer fallback routes own two wipe sprites")
+  Assert.equal(trainerWipe:frame().family, "trainer-fallback", "trainer fallback routes run overlay 119")
+  Assert.equal(trainerWipe:frame().effect, "ball-drop", "a day water trainer battle drops three balls")
+  Assert.equal(#trainerWipe:frame().sprites, 3, "the ball drop owns three ball sprites")
   trainerWipe:dispose()
 end
 

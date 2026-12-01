@@ -1816,14 +1816,33 @@ function T.tests.trainer_win_commits_mom_savings_with_the_prize()
     player = { trainerId = 99, trainerName = "MINT", language = "french", trainerClassKey = "PKMN_TRAINER_ETHAN" },
   })
   local pokegearState = PokegearState.new({ seed = 82 }, catalogRefs(record))
+  local terminalResult = nil ---@type table<string, unknown>?
   local battle = BattleRuntime.new({
     request = { id = "launch-mom-settlement", kind = "trainer", payload = { trainer = "rival-early" } },
     scenario = scenario,
+    presentation = {
+      enter = function()
+        return true
+      end,
+      present = function(packet)
+        if packet.result ~= nil then
+          terminalResult = packet.result
+        end
+      end,
+      ready = function()
+        return true
+      end,
+      leave = function()
+        return true
+      end,
+      dispose = function() end,
+    },
     party = owner,
     player = { record = playerRecord, context = playerContext },
     pokegear = {
       state = pokegearState,
       random = require("game.hgss.src.pokegear.PokegearRandom").new(82),
+      savingsEnabled = true,
       itemCatalog = TEST_ITEM_CATALOG,
       momPurchases = sourceMomPurchases(),
     },
@@ -1887,6 +1906,10 @@ function T.tests.trainer_win_commits_mom_savings_with_the_prize()
   Assert.equal((receipt.pokegear --[[@as table]]).transfer, 16, "the receipt carries the staged transfer")
   Assert.equal((pokegearState:readPhone().mom --[[@as table]]).balance, 16, "the commit banks the share")
   Assert.equal(playerRecord.profile.money, 3000, "staging never touches the input record")
+  -- BtlCmd_PayPrizeMoney: the active savings choice selects msg 1275.
+  local result = assert(terminalResult, "the terminal packet carries its result")
+  Assert.equal(result.moneyGained, 64, "the narrated prize is the full trainer prize before the savings share")
+  Assert.equal(result.sentToMom, true, "active savings narrate the share sent to Mom")
   battle:dispose()
 end
 

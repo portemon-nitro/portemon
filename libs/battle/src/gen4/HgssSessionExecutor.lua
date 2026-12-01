@@ -3034,6 +3034,90 @@ local function volatileTrapOf(state, combatantId, speciesFacts)
   return nil
 end
 
+-- src/battle/battle_util.c::CantEscape: the flight trap one combatant answers,
+-- in source order. Smoke Ball and Run Away bypass every trap; a trapping
+-- ability names its holder (msg_0197_00039), while Bind, Mean Look, and
+-- Ingrain hold without one (msg_0197_00794). Scenario-seeded traps hold like
+-- the volatile kinds.
+---@param state table<string, unknown> live battle state under read-only inspection
+---@param combatantId integer runner under the check
+---@param speciesFacts table<string, SpeciesFormFacts>? static species facts for ability typing
+---@return table<string, unknown>? trap carrying held and, for abilities, trapper and ability
+local function escapeTrapOf(state, combatantId, speciesFacts)
+  local combatant = BattleState.combatant(state, combatantId)
+  local bridge = NativePassiveBridge.wrap(state)
+  local item = bridge:effectiveHeldItem(combatantId)
+  local ability = bridge:abilityOf(combatantId)
+  if item == "SMOKE_BALL" or ability == "RUN_AWAY" then
+    return nil
+  end
+  local side = BattleState.participant(state, combatant.participant --[[@as integer]]).side
+  ---@param key string trapping ability under the scan
+  ---@param opposingOnly boolean true for CHECK_ABILITY_OPPOSING_SIDE_HP
+  ---@return integer? first living active holder in battler order
+  local function holderOf(key, opposingOnly)
+    for _, otherId in
+      ipairs(state.combatantOrder --[[@as integer[] ]])
+    do
+      local other = BattleState.combatant(state, otherId)
+      if otherId ~= combatantId and other.active ~= nil and other.hp > 0 then
+        local otherSide = BattleState.participant(state, other.participant --[[@as integer]]).side
+        if (not opposingOnly or otherSide ~= side) and bridge:abilityOf(otherId) == key then
+          return otherId
+        end
+      end
+    end
+    return nil
+  end
+  local shadowTag = holderOf("SHADOW_TAG", false)
+  if shadowTag ~= nil and ability ~= "SHADOW_TAG" then
+    return { held = true, trapper = shadowTag, ability = "SHADOW_TAG" }
+  end
+  ---@param wanted string semantic type under the check
+  ---@return boolean
+  local function hasType(wanted)
+    if speciesFacts == nil then
+      return false
+    end
+    for _, typeKey in ipairs(combatantTypes(combatant, speciesFacts, state)) do
+      if typeKey == wanted then
+        return true
+      end
+    end
+    return false
+  end
+  if speciesFacts ~= nil then
+    local arenaTrap = holderOf("ARENA_TRAP", true)
+    if arenaTrap ~= nil then
+      local gravity = false
+      for _, effect in ipairs(liveEffectBag(state):capture()) do
+        if effect.key == "gravity" and effect.scope.kind == "field" then
+          gravity = true
+        end
+      end
+      local grounded = gravity
+        or item == "IRON_BALL"
+        or (ability ~= "LEVITATE" and not bridge:hasVolatile(combatantId, "magnetrise") and not hasType("flying"))
+      if grounded then
+        return { held = true, trapper = arenaTrap, ability = "ARENA_TRAP" }
+      end
+    end
+    local magnetPull = holderOf("MAGNET_PULL", true)
+    if magnetPull ~= nil and hasType("steel") then
+      return { held = true, trapper = magnetPull, ability = "MAGNET_PULL" }
+    end
+  end
+  if combatant.trap ~= nil then
+    return combatant.trap --[[@as table<string, unknown>]]
+  end
+  for _, key in ipairs({ "bind", "trapped", "ingrain" }) do
+    if bridge:hasVolatile(combatantId, key) then
+      return { held = true }
+    end
+  end
+  return nil
+end
+
 ---@param typeMap table<integer, string[]>? semantic types per active combatant
 ---@param combatantId integer combatant identity under the poison typing check
 ---@return boolean whether the combatant has the poison type
@@ -7179,16 +7263,11 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     if type(staged) ~= "table" or type(staged.player) ~= "number" or type(staged.enemy) ~= "number" then
       error(BattleErrors.invalidState("flight carries its staged speeds", {}))
     end
-    local combatant = BattleState.combatant(state, actor.combatant --[[@as integer]])
-    -- Binding and trapping volatiles hold like scenario-seeded traps.
-    local trap = combatant.trap
-    if trap == nil then
-      trap = volatileTrapOf(state, actor.combatant --[[@as integer]], speciesFacts)
-    end
-    -- Assured flight answers through the live passives before any trap
-    -- or odds: an effective Smoke Ball or the running ability leaves
-    -- outright while suppressed holdings fall back to the odds roll, so
-    -- neither holds the runner.
+    -- BattleTryRun checks no trap: selection and submission already
+    -- refused a trapped runner through CantEscape. Assured flight answers
+    -- through the live passives before the odds: an effective Smoke Ball
+    -- or the running ability leaves outright while suppressed holdings
+    -- fall back to the odds roll.
     local assured = false
     local runAwaySource = nil
     local itemSource = nil
@@ -7210,12 +7289,8 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         end
       end
     end
-    if assured then
-      trap = nil
-    end
     local result = Escape.attempt({
       battleKind = battleKind,
-      trapped = trap,
       guaranteed = assured,
       speeds = { player = staged.player, enemy = staged.enemy },
       attempts = state.escapeAttempts,
@@ -10188,6 +10263,19 @@ local function checkChoiceBinding(state, choice, admitted, battleKind, staged, m
     if battleKind ~= "wild" then
       return BattleErrors.input("flight refuses trainer battles", {})
     end
+    -- battle_controller_player.c SSI_STATE_11 refuses a trapped runner at
+    -- selection through CantEscape, before any turn is spent.
+    local trap = escapeTrapOf(state, actor.combatant --[[@as integer]], speciesFacts)
+    if trap ~= nil then
+      if trap.trapper ~= nil then
+        return BattleErrors.input("the runner is held by a trapping ability", {
+          reason = "ability_trap",
+          trapper = trap.trapper,
+          ability = trap.ability,
+        })
+      end
+      return BattleErrors.input("the runner is trapped", { reason = "trapped" })
+    end
   end
   return nil
 end
@@ -10558,7 +10646,7 @@ local function probedOption(state, choice, id, role, display, admitted, battleKi
     speciesFacts,
     itemFacts
   )
-  return {
+  local option = {
     id = id,
     role = role,
     display = display,
@@ -10566,6 +10654,14 @@ local function probedOption(state, choice, id, role, display, admitted, battleKi
     reason = rejected == nil and nil or refusalReason(rejected),
     choice = choice,
   }
+  -- A trapping-ability refusal names its holder and ability for the
+  -- selection message (msg_0197_00039).
+  local context = type(rejected) == "table" and (rejected --[[@as table<string, unknown>]]).context or nil
+  if type(context) == "table" and context.reason == "ability_trap" then
+    option.trapper = context.trapper
+    option.ability = context.ability
+  end
+  return option
 end
 
 -- Sorted keys of the participant's bag stock not already reserved this turn.

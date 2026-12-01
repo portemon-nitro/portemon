@@ -6071,29 +6071,44 @@ function T.bound_entries_cannot_flee_or_voluntarily_switch()
   local held = SessionFixture.driveUntilSettled(session)
   Assert.equal(held.status, "waiting", "the bound turn asks for decisions")
   local runner = assert(requestFor(held, "alpha").actors[1], "the bound request addresses its lead")
-  local chaser = assert(requestFor(held, "beta").actors[1], "the chasing request addresses its lead")
-  local fled, fledErr = session:submit(SessionFixture.replyFor(requestFor(held, "alpha"), { runChoice(runner) }))
-  Assert.isTrue(fled, "the bound run is accepted as an attempt")
-  Assert.isNil(fledErr, "accepted runs carry no input error")
-  local chased, chasedErr = session:submit(
-    SessionFixture.replyFor(
-      requestFor(held, "beta"),
-      { SessionFixture.attackChoice(chaser, 0, SessionFixture.positionTarget(1)) }
-    )
-  )
-  Assert.isTrue(chased, "the chasing strike is accepted")
-  Assert.isNil(chasedErr, "accepted strikes carry no input error")
-  local flight = session:advance(64)
-  local trapped = false
-  for _, event in ipairs(flight.events or {}) do
-    if event.kind == "flee" then
-      local payload = event.payload --[[@as table<string, unknown>]]
-      if payload.escaped == false and payload.reason == "trapped" then
-        trapped = true
-      end
+  -- battle_controller_player.c SSI_STATE_11: CantEscape refuses the bound
+  -- runner at selection (msg_0197_00794), before any turn is spent.
+  local runOption = nil
+  for _, option in ipairs(session:decisionOptions(requestFor(held, "alpha").requestId).actors[1].choices) do
+    if option.role == "run" then
+      runOption = option
     end
   end
-  Assert.isTrue(trapped, "the bound run reports its trap")
+  Assert.notNil(runOption, "the bound request still projects its run option")
+  Assert.isFalse(runOption.enabled, "the bound runner cannot select flight")
+  Assert.equal(runOption.reason, "trapped", "the refusal names the volatile trap")
+  local fled = session:submit(SessionFixture.replyFor(requestFor(held, "alpha"), { runChoice(runner) }))
+  Assert.isFalse(fled, "submission refuses the bound run like its projection")
+  session:dispose()
+end
+
+-- CantEscape names a trapping ability's holder: a wild Shadow Tag holder
+-- refuses flight at selection with its combatant and ability.
+function T.shadow_tag_refuses_flight_naming_its_holder()
+  local contracts = SessionFixture.sessionContracts()
+  local content = actionContent()
+  local alphaLead = leveledCombatant(1, 11, "CHIKORITA", 20)
+  local betaLead = leveledCombatant(2, 23, "EEVEE", 20)
+  betaLead.mon.ability = "SHADOW_TAG"
+  local session = contracts.Battle.newSession(actionScenario(WILD_FORMAT, { alphaLead }, { betaLead }, nil), content)
+  local opening = SessionFixture.driveUntilSettled(session)
+  local alpha = requestFor(opening, "alpha")
+  local runOption = nil
+  for _, option in ipairs(session:decisionOptions(alpha.requestId).actors[1].choices) do
+    if option.role == "run" then
+      runOption = option
+    end
+  end
+  Assert.notNil(runOption, "the trapped request still projects its run option")
+  Assert.isFalse(runOption.enabled, "Shadow Tag holds the runner")
+  Assert.equal(runOption.reason, "ability_trap")
+  Assert.equal(runOption.trapper, 2, "the refusal names the Shadow Tag holder")
+  Assert.equal(runOption.ability, "SHADOW_TAG")
   session:dispose()
 end
 
