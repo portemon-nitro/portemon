@@ -2871,12 +2871,14 @@ function BattleScreenState:_snapshot(borrowStatic)
       if type(attributes.height) == "number" then
         derivedHeight = attributes.height
       end
+      -- The derived specimen carries no live battle identity: it owns
+      -- no combatant/activation so downstream rosters never mistake it
+      -- for a live foe slot. The portrait selector and staged height
+      -- already name its exact front art through the canonical owner.
       donor = {
         side = 2,
         portraitSelector = derived,
         sourceHeight = derivedHeight,
-        combatant = 3,
-        activation = 1,
       }
     end
     if portraitSelector == nil then
@@ -2921,7 +2923,7 @@ function BattleScreenState:_snapshot(borrowStatic)
         portraitSelector = portraitSelector,
         side = 2,
         sideType = row.sideType,
-        combatant = type(donorView.combatant) == "number" and donorView.combatant or 3,
+        combatant = donorView.combatant,
         activation = donorView.activation,
         sourceHeight = sourceHeight,
         entryDx = 128 - row.settledX,
@@ -3099,14 +3101,22 @@ function BattleScreenState:_snapshot(borrowStatic)
   -- intro, HUD, and effects retire; the single centered specimen owns
   -- the main. Explicit conditionals (never `cond and nil or fallback`,
   -- which cannot suppress a non-nil fallback in Lua) so no retired actor
-  -- leaks through. Read the unbaked intro plane directly so baked
-  -- terrain platforms and active effect replacements never leak into
-  -- the restored scene.
+  -- leaks through. Ordinary and outgoing frames keep the active
+  -- replacement BG3 so move-effect backgrounds stay visible; only the
+  -- incoming specimen scene restores the canonical base (unbaked intro
+  -- plane when staged, else the persistent base) so baked terrain
+  -- platforms and active effect replacements never leak into it.
   local retiredBackground = nil
-  if nicknameIncoming and self._scene:hasIntro() then
-    retiredBackground = self._scene:introRaster()
-  elseif self._scene:hasBackground() then
-    retiredBackground = self._scene:baseBackgroundRaster()
+  if self._scene:hasBackground() then
+    if nicknameIncoming then
+      if self._scene:hasIntro() then
+        retiredBackground = self._scene:introRaster()
+      else
+        retiredBackground = self._scene:baseBackgroundRaster()
+      end
+    else
+      retiredBackground = self._scene:backgroundRaster()
+    end
   end
   -- The retired opening keeps the renderer's visibility contract while
   -- hiding the old trainers and HUD gauges behind the specimen.

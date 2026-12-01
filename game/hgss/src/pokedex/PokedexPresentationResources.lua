@@ -200,6 +200,14 @@ local function checkDemand(demand, purpose)
       "pictures name their presentation mode"
     )
   end
+  if demand.nearPictures ~= nil then
+    assert(type(demand.nearPictures) == "table", "nearby portrait hints arrive as a list")
+    for _, picture in ipairs(demand.nearPictures) do
+      assert(type(picture) == "table", "nearby pictures arrive as records")
+      assert(type(picture.specimen) == "table", "nearby pictures carry detached specimen facts")
+      assert(picture.facing == "front", "nearby pictures request front sprites")
+    end
+  end
   assert(type(demand.text) == "table", "demands carry their semantic text")
   if demand.objects ~= nil then
     assert(type(demand.objects) == "table", "object intents arrive as a list")
@@ -344,10 +352,16 @@ local function newIconDemand(lease)
         derivedAssets = derived,
       })
       if ok and constructed ~= nil then
-        local demand = { _lease = lease, _provider = constructed, _wanted = {}, _released = false }
+        local demand = { _lease = lease, _provider = constructed, _wanted = {}, _committed = {}, _released = false }
         ---@param keys string[] ordered distinct icon keys
         function demand:setWanted(keys)
           local wanted, seen = {}, {}
+          for _, key in ipairs(self._committed) do
+            if not seen[key] then
+              seen[key] = true
+              wanted[#wanted + 1] = key
+            end
+          end
           for _, key in ipairs(keys) do
             if not seen[key] then
               seen[key] = true
@@ -380,6 +394,7 @@ local function newIconDemand(lease)
         function demand:commit(keys)
           local owned = assert(self._provider, "preparation leases own their icon demand")
           owned:prepareKeys(keys)
+          self._committed = keys
         end
         -- Prewarms one frame-1 quad per key during preparation so the
         -- draw pass only hits the provider quad cache and realizes
@@ -415,6 +430,7 @@ local function newIconDemand(lease)
             owned:release()
           end
           self._wanted = {}
+          self._committed = {}
         end
         return demand
       end
@@ -561,6 +577,35 @@ local function wantedPortraitPaths(lease, demand)
     end
   end
   return wanted, nil, pages
+end
+
+-- Gives every enabled front portrait on a visible list page near urgency.
+-- This is a cache hint only: the currently selected pictures below remain
+-- the readiness gate for publishing the page.
+---@param lease table<string, unknown>
+---@param demand table<string, unknown> demand selecting the visible page
+local function requestNearPortraits(lease, demand)
+  if type(demand.nearPictures) ~= "table" then
+    return
+  end
+  local owner = lease._owner
+  local requestPage = owner._derivedAssets.requestMonPortraitPage
+  if type(requestPage) ~= "function" then
+    return
+  end
+  local requested = lease._nearPortraitPages
+  for _, picture in ipairs(demand.nearPictures) do
+    local selector = pictureSelector(owner, picture.specimen, picture.facing, true)
+    if selector ~= nil then
+      local _, _, pageId = portraitPath(owner, selector)
+      if pageId ~= nil and requested[pageId] ~= true then
+        local ok, _, failure = pcall(requestPage, pageId, "near")
+        if ok and failure == nil then
+          requested[pageId] = true
+        end
+      end
+    end
+  end
 end
 
 -- Enrolls portrait interests under the shared budget, polls the pending
@@ -981,6 +1026,34 @@ local function requiredChromeRoles(manifest, pageRole)
         if failure ~= nil then
           return nil, failure
         end
+      end
+    end
+  end
+  if pageRole == "cover" or pageRole == "grid" or pageRole == "results" then
+    local atlas = manifest.numberAtlas
+    if type(atlas) ~= "table" or type(atlas.count) ~= "table" then
+      return nil, "the pokedex manifest carries no count-font atlas"
+    end
+    for _, role in ipairs(atlas.count) do
+      local failure = add(role)
+      if failure ~= nil then
+        return nil, failure
+      end
+    end
+    -- Count captions and quantities paint over their staged frame art:
+    -- the window backing roles ride the same closure as the digits.
+    local windowInventory = manifest.windows
+    if type(windowInventory) ~= "table" then
+      return nil, "the pokedex manifest carries no window inventory"
+    end
+    for _, key in ipairs({ "grid.seen-caption", "grid.caught-caption", "grid.seen-count", "grid.caught-count" }) do
+      local record = windowInventory[key]
+      if type(record) ~= "table" or type(record.backing) ~= "string" then
+        return nil, "the " .. pageRole .. " page names no backing behind " .. key
+      end
+      local failure = add(record.backing)
+      if failure ~= nil then
+        return nil, failure
       end
     end
   end
@@ -2039,6 +2112,12 @@ local function prepareSurfaces(lease, allowance)
         if not ok then
           return false, "the pokedex compositor cannot realize its serial surfaces: " .. tostring(canvas)
         end
+        -- Native BG/OBJ planes point-sample: the composite shader reads
+        -- these scratch surfaces through Texel, so a default linear canvas
+        -- would bleed cleared transparent black into every hard edge.
+        if type(canvas.setFilter) == "function" then
+          canvas:setFilter("nearest", "nearest")
+        end
         surface.canvas = canvas
         allowance.remaining = allowance.remaining - 1
       else
@@ -2409,6 +2488,7 @@ local function prepareBundle(owner, lease, demand)
     return nil, portraitCause
   end
   assert(portraitPages ~= nil, "resolved portrait paths carry their pages")
+  requestNearPortraits(lease, demand)
   local portraitsReady, portraitsFailure = preparePortraits(lease, wantedPortraits, portraitPages, allowance)
   if portraitsFailure ~= nil then
     return nil, portraitsFailure
@@ -2924,6 +3004,11 @@ function PokedexPresentationResources:advanceWarmup(remainingGpu)
           if not ok then
             return used, "the pokedex compositor cannot realize its serial surfaces: " .. tostring(canvas)
           end
+          -- Native BG/OBJ planes point-sample: keep the idle spare nearest
+          -- for the same composite-shader reason as the leased surfaces.
+          if type(canvas.setFilter) == "function" then
+            canvas:setFilter("nearest", "nearest")
+          end
           surface.canvas = canvas
           allowance = allowance - 1
           used = true
@@ -2985,6 +3070,7 @@ function PokedexPresentationResources:acquire(opts)
     _icons = nil,
     _portraitTokens = {},
     _portraitLeases = {},
+    _nearPortraitPages = {},
     _chromeTokens = {},
     _chromeLeases = {},
     _spritePartQuads = {},

@@ -370,7 +370,7 @@ local function browserDemandFor(Renderer, view)
         want(species .. "/f" .. math.floor(form))
       end
       for position = 1, 6 do
-        local variant = variants[row + position - 1]
+        local variant = variants[row + position - 2]
         if type(variant) == "table" then
           wantVariantIcon(variant.form)
         end
@@ -894,95 +894,59 @@ function T.native_panes_draw_both_information_and_controls_at_source_size(scope)
   end)
 end
 
--- Counts pixels inside one native box that differ from the authored
--- background oracle: a nonzero count proves live art over the
--- background rather than an empty backdrop-colored region.
----@param data table 8-bit pixel buffer behind the composed target
----@param origin table placement origin behind the pane
----@param box table native box behind the probe
----@param layers table authored background layers behind the pane
----@param priorities table authored priorities behind the pane
----@param backdrop table authored backdrop behind the pane
----@param pan table? scrolled layer behind the entry area
----@return integer pixels differing from the authored background
-local function boxInk(data, origin, box, layers, priorities, backdrop, pan)
-  local ink = 0
-  for y = box.y, box.y + box.height - 1 do
-    for x = box.x, box.x + box.width - 1 do
-      local er, eg, eb = expectedBackground(layers, priorities, backdrop, x, y, pan)
-      local ar, ag, ab = pixel(data, origin.x + x, origin.y + y)
-      if math.abs(ar - er) + math.abs(ag - eg) + math.abs(ab - eb) > 0 then
-        ink = ink + 1
+-- Finds the first opaque pixel of one decoded viewport, scanning
+-- outward from its center, so probes never land on transparent padding.
+---@param data table 8-bit pixel buffer behind the decoded image
+---@return integer, integer viewport-relative opaque offsets
+local function opaqueOffset(data, qx, qy, width, height)
+  local cx, cy = math.floor(width / 2), math.floor(height / 2)
+  for radius = 0, math.max(width, height) do
+    for dy = -radius, radius do
+      for dx = -radius, radius do
+        if math.max(math.abs(dx), math.abs(dy)) == radius then
+          local x, y = cx + dx, cy + dy
+          if x >= 0 and y >= 0 and x < width and y < height then
+            local _, _, _, a = pixel(data, qx + x, qy + y)
+            if a > 0 then
+              return x, y
+            end
+          end
+        end
       end
     end
   end
-  return ink
+  error("the decoded viewport carries no opaque pixel", 0)
 end
 
--- Resolves the painted rectangles behind one live intent from the
--- prepared bundle: the union over every frame of its bound animation,
--- so ink probes never guess art extents.
----@param intent table detached sprite intent behind the probe
----@param assets table ready bundle behind the draw
----@param role string manifest page role behind the pane
----@return table[] native boxes behind the intent
-local function intentBoxes(intent, assets, role)
-  local rects = {}
-  if intent.subject == "footprint" then
-    rects[#rects + 1] = { x = intent.x, y = intent.y, width = 16, height = 16 }
-    return rects
-  end
-  local manifest = assert(assets.manifest, "the ready bundle carries its compiled manifest")
-  local page = manifest.pages[role]
-  local subjects = page ~= nil and page.spriteSubjects or nil
-  if type(subjects) ~= "table" then
-    return rects
-  end
-  local subjectMap = subjects[intent.subject]
-  local binding = type(subjectMap) == "table" and subjectMap[intent.choice] or nil
-  if type(binding) ~= "table" then
-    return rects
-  end
-  local sprite = manifest.sprites[binding.sprite]
-  local animation = type(sprite) == "table" and manifest.animations[sprite.animation] or nil
-  if animation == nil then
-    return rects
-  end
-  for _, frame in ipairs(animation.frames) do
-    local cell = manifest.cells[frame.cell]
-    if type(cell) == "table" then
-      for _, part in ipairs(cell.parts) do
-        rects[#rects + 1] = {
-          x = intent.x + part.x,
-          y = intent.y + part.y,
-          width = part.source.width,
-          height = part.source.height,
-        }
+-- List sprite priority is a source template contract: the grid cursor,
+-- scrollbar, type, and icon family rides bgPriority 3. The manifest
+-- compiler propagates that template priority into every prepared part, so
+-- a cheap manifest smoke covers the pixel metadata pass below: if the
+-- source priority regresses, the prepared parts regress with it.
+function T.grid_sprites_keep_their_source_background_priority(scope)
+  local Renderer = requireRenderer("list sprite priorities")
+  requireOwner("prepared list sprite priorities")
+  local versionId = readyVersion()
+  local pool = SharedImagePoolFake.new()
+  withPool(pool, function()
+    local rig = graphicsRig(versionId, pool, scope)
+    local subjects = assert(
+      rig.manifest.pages.grid.spriteSubjects,
+      "the grid page binds its live subjects"
+    )
+    for _, subject in ipairs({ "cursor", "scrollbar", "type-1" }) do
+      local choices = assert(subjects[subject], "the grid binds " .. subject)
+      for choice, binding in pairs(choices) do
+        Assert.equal(
+          binding.priority,
+          3,
+          subject .. "/" .. tostring(choice) .. " keeps its priority-3 OBJ mode"
+        )
       end
     end
-  end
-  return rects
-end
-
--- Counts pixels inside one native box that differ between two composed
--- frames: a nonzero count proves motion between the draws.
----@param first table 8-bit pixel buffer behind the earlier frame
----@param second table 8-bit pixel buffer behind the later frame
----@param origin table placement origin behind the pane
----@param box table native box behind the probe
----@return integer pixels differing between the frames
-local function boxMotion(first, second, origin, box)
-  local moved = 0
-  for y = box.y, box.y + box.height - 1 do
-    for x = box.x, box.x + box.width - 1 do
-      local r1, g1, b1 = pixel(first, origin.x + x, origin.y + y)
-      local r2, g2, b2 = pixel(second, origin.x + x, origin.y + y)
-      if math.abs(r1 - r2) + math.abs(g1 - g2) + math.abs(b1 - b2) > 0 then
-        moved = moved + 1
-      end
-    end
-  end
-  return moved
+    rig.owner:release()
+    Assert.equal(pool:stats().outstandingLeases, 0, "the priority smoke returns every interest")
+  end)
 end
 
 -- The grid focus, arrows, and thumb paint at their native origins and
@@ -1059,6 +1023,122 @@ end
 -- bundle stages the beam, pan, and trainer art, the pans paint ink at
 -- their published positions, and two frames across a moving phase
 -- differ inside the scale region while the anchors stay fixed.
+-- The list thumb paints over its static center rail: the rail is the
+-- backdrop-side static sprite, so the longer-or-equal thumb must cover
+-- the rail where they overlap instead of the rail splitting the thumb.
+function T.list_scrollbar_thumb_covers_its_center_rail(scope)
+  local Renderer = requireRenderer("thumb over rail pixels")
+  local Interface = requireInterface("paired native hit resolution")
+  requireOwner("prepared bundles behind the live leg")
+  local versionId = readyVersion()
+  local pool = SharedImagePoolFake.new()
+  withPool(pool, function()
+    local rig = graphicsRig(versionId, pool, scope)
+    seedIcon(pool, "CHIKORITA/f0", 1, 1, 1)
+    seedIcon(pool, "EEVEE/f0", 0, 0, 0)
+    seedIcon(pool, "TOTODILE/f0", 1, 0, 0)
+    seedIcon(pool, "SPINDA/f0", 0, 1, 0)
+    seedChromeFor(pool, rig.cacheFs, rig.manifest, "grid")
+    local dexOwner = Fixture.ownerWithHistory(rig.monCatalog, rig.catalog)
+    local controller = Fixture.openController(dexOwner, rig.monCatalog, rig.catalog)
+    openGrid(controller)
+    local view = controller:view()
+    local demand = browserDemandFor(Renderer, view)
+    seedPortraits(pool, rig.cacheFs, rig.monCatalog, demand, true)
+    local lease = rig.owner:acquire({ purpose = "browser" })
+    local assets = prepareReady(rig, lease, demand)
+    local measurement = measurementFor("dualDisplay")
+    local plan = resolvePlan(Interface.browser(), measurement, planViewOf(view))
+    local data = drawPlan(
+      scope,
+      plan,
+      { graphics = love.graphics, renderer = assets.renderer },
+      preparedBrowserView(view, assets),
+      measurement.width,
+      measurement.height
+    )
+    local placement = placementOf(plan, "controls")
+    -- Four entries fill one page, so the longest thumb spans the track
+    -- center: the rail columns inside the thumb paint thumb blue. The
+    -- caught-count panel ends at x240 and the thumb art edges its own
+    -- white outline, so the pinned columns stay clear of both.
+    for _, x in ipairs({ 241, 243, 245, 247, 249 }) do
+      assertPixel(data, placement.origin.x + x, placement.origin.y + 76, 0x5A, 0x73, 0xFF, "the thumb covers its rail at x " .. x)
+    end
+    lease:release()
+    controller:dispose()
+    rig.owner:release()
+    Assert.equal(pool:stats().outstandingLeases, 0, "the thumb journey returns every borrowed interest")
+  end)
+end
+
+-- Compact slider thumbs paint over their track: the height editor's
+-- min/max thumbs cover the staged track at their published bounds
+-- instead of vanishing under it.
+function T.compact_slider_thumbs_cover_their_track(scope)
+  local Renderer = requireRenderer("compact slider pixels")
+  local Interface = requireInterface("compact plan geometry")
+  requireOwner("prepared bundles behind the compact panes")
+  local versionId = readyVersion()
+  local pool = SharedImagePoolFake.new()
+  withPool(pool, function()
+    local rig = graphicsRig(versionId, pool, scope)
+    seedIcon(pool, "CHIKORITA/f0", 1, 1, 1)
+    seedIcon(pool, "EEVEE/f0", 0, 0, 0)
+    seedIcon(pool, "TOTODILE/f0", 1, 0, 0)
+    seedIcon(pool, "SPINDA/f0", 0, 1, 0)
+    local dexOwner = Fixture.ownerWithHistory(rig.monCatalog, rig.catalog)
+    local controller = Fixture.openController(dexOwner, rig.monCatalog, rig.catalog)
+    openGrid(controller)
+    press(controller, { { type = "y" } })
+    idle(controller, 6)
+    press(controller, { { type = "activate", action = "criterion", value = "height" } })
+    waitForEditor(controller, "height")
+    idle(controller, 6)
+    local view = controller:view()
+    local demand = browserDemandFor(Renderer, view)
+    seedChromeFor(pool, rig.cacheFs, rig.manifest, "search.height")
+    seedPortraits(pool, rig.cacheFs, rig.monCatalog, demand, true)
+    local lease = rig.owner:acquire({ purpose = "browser" })
+    local assets = prepareReady(rig, lease, demand)
+    local measurement = measurementFor("nativeLike")
+    local plan = resolvePlan(Interface.browser(), measurement, planViewOf(view))
+    local compact = assert(plan.content.pokedexCompact, "the compact plan publishes its geometry record")
+    local sliders = assert(compact.sliders, "the height editor stages its compact sliders")
+    Assert.equal(#sliders, 2, "the height editor stages its min and max tracks")
+    local data = drawPlan(
+      scope,
+      plan,
+      { graphics = love.graphics, renderer = assets.renderer },
+      preparedBrowserView(view, assets),
+      256,
+      192
+    )
+    local info = placementOf(plan, "information")
+    for _, slider in ipairs(sliders) do
+      local rect = assert(slider.rect, "compact sliders carry their rectangle")
+      local thumbX = rect.x
+      if slider.target == "height-max" then
+        thumbX = rect.x + rect.width - 4
+      end
+      local inked = 0
+      for y = rect.y, rect.y + rect.height - 1 do
+        for x = thumbX, thumbX + 3 do
+          local r, g, b = pixel(data, info.origin.x + x, info.origin.y + y)
+          if r == 255 and g == 255 and b == 255 then
+            inked = inked + 1
+          end
+        end
+      end
+      Assert.isTrue(inked >= 10, slider.target .. " thumb paints over its track")
+    end
+    controller:dispose()
+    rig.owner:release()
+    lease:release()
+    Assert.equal(pool:stats().outstandingLeases, 0, "the slider journey returns every interest")
+  end)
+end
+
 function T.size_pans_track_the_published_beam(scope)
   local Renderer = requireRenderer("live size sprite pixels")
   local Interface = requireInterface("paired native hit resolution")
@@ -1069,7 +1149,7 @@ function T.size_pans_track_the_published_beam(scope)
     local rig = graphicsRig(versionId, pool, scope)
     seedIcon(pool, "CHIKORITA/f0", 1, 1, 1)
     seedIcon(pool, "EEVEE/f0", 0, 0, 0)
-    seedIcon(pool, "TOTODILE/f0", 1, 0, 0)
+    seedIcon(pool, "TOTODILE/f0", 1, 0, 1)
     seedIcon(pool, "SPINDA/f0", 0, 1, 0)
     seedChromeFor(pool, rig.cacheFs, rig.manifest, "entry.size")
     local dexOwner = Fixture.ownerWithHistory(rig.monCatalog, rig.catalog)
@@ -1114,8 +1194,8 @@ function T.size_pans_track_the_published_beam(scope)
     Assert.isTrue(moving == "tilt" or moving == "beam" or moving == "thrown", "the scale reaches its moving phase")
     idle(controller, 3)
     local second, _ = drawSize(controller:view())
-    local placement =
-      placementOf(resolvePlan(Interface.browser(), measurement, planViewOf(controller:view())), "controls")
+    local view = controller:view()
+    local placement = placementOf(resolvePlan(Interface.browser(), measurement, planViewOf(view)), "controls")
     Assert.isTrue(
       boxMotion(first, second, placement.origin, { x = 40, y = 40, width = 176, height = 120 }) > 0,
       "the pans swing between accepted updates"
@@ -1137,6 +1217,25 @@ function T.size_pans_track_the_published_beam(scope)
         "a pan paints at its published position"
       )
     end
+    local monY = nil
+    for _, figure in ipairs(assert(view.size.figures, "the size projects its figures")) do
+      if figure.side == "mon" then
+        monY = figure.y
+      end
+    end
+    Assert.notNil(monY, "the size projects the mon figure")
+    assertPixel(
+      second,
+      placement.origin.x + pans[1].x,
+      placement.origin.y + monY,
+      255,
+      0,
+      255,
+      "the mon icon paints over its main-screen pan with the source center coordinates"
+    )
+    local information = placementOf(resolvePlan(Interface.browser(), measurement, planViewOf(view)), "information")
+    local ir, ig, ib = pixel(second, information.origin.x + pans[1].x + 16, information.origin.y + monY + 16)
+    Assert.isTrue(ir ~= 255 or ig ~= 0 or ib ~= 255, "the standing mon icon does not paint on the information pane")
     controller:dispose()
     rig.owner:release()
     Assert.equal(pool:stats().outstandingLeases, 0, "the journey returns every borrowed interest")
@@ -1288,6 +1387,7 @@ function T.compact_single_display_paints_fifteen_icons_portrait_and_footer(scope
       seedIcon(pool, species .. "/f0", shade / 255, 0, 0)
     end
     seedChromeFor(pool, rig.cacheFs, rig.manifest, "grid")
+    seedPortraits(pool, rig.cacheFs, rig.monCatalog, demand, true)
     local lease = rig.owner:acquire({ purpose = "browser" })
     local assets = prepareReady(rig, lease, demand)
     local measurement = measurementFor("nativeLike")
@@ -1365,20 +1465,22 @@ function T.compact_single_display_paints_fifteen_icons_portrait_and_footer(scope
     end
     Assert.notNil(selectedSlot, "the selection stages on the visible grid")
     local selectedSpecies = assert(view.selection.species, "the compact portrait selects a species")
-    local expectedPortrait = nil
-    for index, species in ipairs(staged) do
-      if species == selectedSpecies then
-        expectedPortrait = (index * 37) % 200 + 55
-      end
-    end
-    Assert.notNil(expectedPortrait, "the selected species carries its seeded color")
+    local record = assert(assets.pictures[0], "the compact bundle carries the selected portrait")
+    local quad = assert(record.quad, "the compact portrait carries its viewport")
+    local qx, qy, qw, qh = quad:getViewport()
+    local selector = portraitSelectorFor(rig.monCatalog, demand.pictures[1].specimen, "front", true)
+    local baseData = decodePage(
+      rig.cacheFs,
+      MonCache.portraitPagePath(assert(portraitEntryFor(rig.cacheFs, selector), "the portrait resolves").pageId)
+    )
+    local expectedR, expectedG, expectedB = pixel(baseData, qx + math.floor(qw / 2), qy + math.floor(qh / 2))
     assertPixel(
       data,
       info.origin.x + portrait.x + 40,
       info.origin.y + portrait.y + 40,
-      expectedPortrait,
-      0,
-      0,
+      expectedR,
+      expectedG,
+      expectedB,
       "the compact portrait paints the selected specimen"
     )
     local footer = assert(compact.footer, "the compact record carries its footer")
@@ -1737,13 +1839,14 @@ function T.spinda_spots_match_the_authored_masks(scope)
     seedIcon(pool, "EEVEE/f0", 0, 0, 0)
     seedIcon(pool, "TOTODILE/f0", 1, 0, 0)
     seedIcon(pool, "SPINDA/f0", 0, 1, 0)
-    seedChromeFor(pool, rig.cacheFs, rig.manifest, "entry.area")
+    seedChromeFor(pool, rig.cacheFs, rig.manifest, "entry.forms")
     local dexOwner = Fixture.ownerWithHistory(rig.monCatalog, rig.catalog)
     Assert.isTrue(dexOwner:isCaught("SPINDA"), "the spot legs browse a caught Spinda history")
     local controller = Fixture.openController(dexOwner, rig.monCatalog, rig.catalog)
     openGrid(controller)
     selectSpecies(controller, "SPINDA")
     openEntry(controller)
+    openTab(controller, "forms")
     local view = controller:view()
     local demand = browserDemandFor(Renderer, view)
     -- Entry strings resolve through the real banks behind the
@@ -2765,6 +2868,22 @@ seedChromeFor = function(pool, cacheFs, manifest, role)
       end
     end
   end
+  if role == "cover" or role == "grid" or role == "results" then
+    local atlas = assert(manifest.numberAtlas, "the manifest carries its count-font atlas")
+    for _, chromeRole in ipairs(atlas.count) do
+      seedRole(chromeRole)
+    end
+  end
+  -- Count captions and quantities paint over their staged frame art:
+  -- seed every window backing the drawn page references.
+  if type(page.windows) == "table" then
+    for _, key in ipairs(page.windows) do
+      local record = assert(manifest.windows[key], "the window inventory carries " .. key)
+      if type(record.backing) == "string" then
+        seedRole(record.backing)
+      end
+    end
+  end
   if type(page.cells) == "table" then
     for _, cellRole in ipairs(page.cells) do
       seedCell(cellRole)
@@ -2808,28 +2927,69 @@ seedChromeFor = function(pool, cacheFs, manifest, role)
   end
 end
 
--- Finds the first opaque pixel of one decoded portrait quad, scanning
--- outward from its center, so probes never land on transparent padding.
----@param data table 8-bit pixel buffer behind the decoded portrait page
----@return integer, integer quad-relative opaque offsets
-local function opaqueOffset(data, qx, qy, width, height)
-  local cx, cy = math.floor(width / 2), math.floor(height / 2)
-  for radius = 0, math.max(width, height) do
-    for dy = -radius, radius do
-      for dx = -radius, radius do
-        if math.max(math.abs(dx), math.abs(dy)) == radius then
-          local x, y = cx + dx, cy + dy
-          if x >= 0 and y >= 0 and x < width and y < height then
-            local _, _, _, a = pixel(data, qx + x, qy + y)
-            if a > 0 then
-              return x, y
-            end
-          end
-        end
-      end
-    end
-  end
-  error("the portrait quad carries no opaque pixel", 0)
+-- The height comparison portrait is an affine SUB BG in the retail
+-- source: its 80x80 tilemap starts at (88,88), the BG reference is
+-- (56,16-y), so the unscaled screen rectangle starts at (32,72+y).
+function T.size_height_portrait_uses_the_native_affine_origin(scope)
+  local Renderer = requireRenderer("size portrait affine origin")
+  local Interface = requireInterface("size native layout")
+  requireOwner("prepared size portrait")
+  local versionId = readyVersion()
+  local pool = SharedImagePoolFake.new()
+  withPool(pool, function()
+    local rig = graphicsRig(versionId, pool, scope)
+    seedIcon(pool, "TOTODILE/f0", 1, 0, 0)
+    seedChromeFor(pool, rig.cacheFs, rig.manifest, "entry.size")
+    local dexOwner = Fixture.ownerWithHistory(rig.monCatalog, rig.catalog)
+    local controller = Fixture.openController(dexOwner, rig.monCatalog, rig.catalog)
+    openGrid(controller)
+    selectSpecies(controller, "TOTODILE")
+    openEntry(controller)
+    openTab(controller, "size")
+    local view = controller:view()
+    local demand = browserDemandFor(Renderer, view)
+    seedDemandPortraitsOnce(pool, rig.cacheFs, rig.monCatalog, demand, true, {})
+    local lease = rig.owner:acquire({ purpose = "browser" })
+    local assets = prepareReady(rig, lease, demand)
+    local measurement = measurementFor("dualDisplay")
+    local plan = resolvePlan(Interface.browser(), measurement, planViewOf(view))
+    local data = drawPlan(
+      scope,
+      plan,
+      { graphics = love.graphics, renderer = assets.renderer },
+      preparedBrowserView(view, assets),
+      measurement.width,
+      measurement.height
+    )
+    local record = assert(assets.pictures[0], "the size bundle carries its height portrait")
+    local quad = assert(record.quad, "the height portrait carries its viewport")
+    local qx, qy, qw, qh = quad:getViewport()
+    local selector = portraitSelectorFor(rig.monCatalog, demand.pictures[1].specimen, "front", true)
+    local baseData = decodePage(
+      rig.cacheFs,
+      MonCache.portraitPagePath(assert(portraitEntryFor(rig.cacheFs, selector), "the portrait resolves").pageId)
+    )
+    local dx, dy = opaqueOffset(baseData, qx, qy, qw, qh)
+    local information = placementOf(plan, "information")
+    local height = view.size.height
+    local factor = assert(height.scale, "the size view carries its affine scale").mon
+    local yOffset = height.mon.yOffset
+    local sampleX = math.floor(128 + (32 + dx + 0.5 - 128) * factor)
+    local sampleY = math.floor(128 + (72 + yOffset + dy + 0.5 - 128) * factor)
+    assertPixel(
+      data,
+      information.origin.x + sampleX,
+      information.origin.y + sampleY,
+      0,
+      0,
+      0,
+      "the height portrait paints as a black silhouette at its native affine origin"
+    )
+    lease:release()
+    controller:dispose()
+    rig.owner:release()
+    Assert.equal(pool:stats().outstandingLeases, 0, "the size portrait journey returns every interest")
+  end)
 end
 
 -- Reads the published SUB BG0 scroll behind one pane: only the
@@ -3295,6 +3455,7 @@ function T.cover_paints_counts_and_hides_the_locked_mode_switch(scope)
       stripped[key] = value
     end
     stripped.text = {}
+    stripped.counts = { seen = 0, caught = 0 }
     stripped.key = view.key + 1000
     local blank, blankControls = drawCover(stripped)
     local function differing(x0, y0, width, height)
@@ -3403,7 +3564,7 @@ function T.area_map_paints_settled_and_travelling_region_scrolls(scope)
     local rig = graphicsRig(versionId, pool, scope)
     seedIcon(pool, "CHIKORITA/f0", 1, 1, 1)
     seedIcon(pool, "EEVEE/f0", 0, 0, 0)
-    seedIcon(pool, "TOTODILE/f0", 1, 0, 0)
+    seedIcon(pool, "TOTODILE/f0", 1, 0, 1)
     seedIcon(pool, "SPINDA/f0", 0, 1, 0)
     seedChromeFor(pool, rig.cacheFs, rig.manifest, "grid")
     seedChromeFor(pool, rig.cacheFs, rig.manifest, "entry.area")
@@ -3436,14 +3597,39 @@ function T.area_map_paints_settled_and_travelling_region_scrolls(scope)
       assertNativeBackgrounds(Renderer, scope, rig, view, assets, "entry.area", plan, data)
       assertAreaMapPan(Renderer, rig, view, assets, plan, data)
       lease:release()
-      return view
+      return view, data
     end
     -- The settled Johto pan rests at the native scroll with its entry
     -- windows inked over the shifted map.
     do
-      local view = drawAreaStage("the fresh entry")
+      local view, data = drawAreaStage("the fresh entry")
       Assert.equal(view.areaPan.region, 0, "the fresh entry views the johto region")
       Assert.equal(view.areaPan.offset, -72, "the fresh entry rests on the settled johto scroll")
+      local plan = resolvePlan(Interface.browser(), measurementFor("dualDisplay"), planViewOf(view))
+      local information = placementOf(plan, "information")
+      assertPixel(
+        data,
+        information.origin.x + 36,
+        information.origin.y + 112,
+        255,
+        0,
+        255,
+        "the area page paints the selected species icon at its native center"
+      )
+      local layers = bgLayersFor(rig.cacheFs, rig.manifest, "entry.area", "information")
+      local priorities = Renderer.layerPrioritiesOf(rig.manifest, "entry.area", "information")
+      local backdrop = Renderer.backdropOf(rig.manifest, "entry.area", "information")
+      local pan = backgroundShift("entry.area", "information", view, rig.manifest)
+      local er, eg, eb = expectedBackground(layers, priorities, backdrop, 48, 72, pan)
+      assertPixel(
+        data,
+        information.origin.x + 48,
+        information.origin.y + 72,
+        er,
+        eg,
+        eb,
+        "the area map does not carry the grid's selected portrait"
+      )
     end
     -- Switching regions travels toward the Kanto scroll; the smoke keeps
     -- the settled endpoints (fresh Johto, settled Kanto) and skips the
@@ -3461,6 +3647,57 @@ function T.area_map_paints_settled_and_travelling_region_scrolls(scope)
     controller:dispose()
     rig.owner:release()
     Assert.equal(pool:stats().outstandingLeases, 0, "the journey returns every borrowed interest")
+  end)
+end
+
+-- Form-list icons use SetMonIcon directly in the retail source, even for
+-- a seen-only entry; they do not take the list grid's translucent mode.
+function T.seen_only_forms_icons_keep_the_source_opaque_sprite_mode(scope)
+  local Renderer = requireRenderer("seen-only forms icon pixels")
+  local Interface = requireInterface("forms native layout")
+  requireOwner("prepared forms bundle")
+  local versionId = readyVersion()
+  local pool = SharedImagePoolFake.new()
+  withPool(pool, function()
+    local rig = graphicsRig(versionId, pool, scope)
+    seedIcon(pool, "CHIKORITA/f0", 1, 0, 1)
+    seedChromeFor(pool, rig.cacheFs, rig.manifest, "entry.forms")
+    local dexOwner = Fixture.ownerWithHistory(rig.monCatalog, rig.catalog)
+    local controller = Fixture.openController(dexOwner, rig.monCatalog, rig.catalog)
+    openGrid(controller)
+    selectSpecies(controller, "CHIKORITA")
+    openEntry(controller)
+    openTab(controller, "forms")
+    local view = controller:view()
+    Assert.isFalse(view.selection.caught, "the fixture entry is seen-only")
+    local demand = browserDemandFor(Renderer, view)
+    seedDemandPortraitsOnce(pool, rig.cacheFs, rig.monCatalog, demand, true, {})
+    local lease = rig.owner:acquire({ purpose = "browser" })
+    local assets = prepareReady(rig, lease, demand)
+    local measurement = measurementFor("dualDisplay")
+    local plan = resolvePlan(Interface.browser(), measurement, planViewOf(view))
+    local data = drawPlan(
+      scope,
+      plan,
+      { graphics = love.graphics, renderer = assets.renderer },
+      preparedBrowserView(view, assets),
+      measurement.width,
+      measurement.height
+    )
+    local controls = placementOf(plan, "controls")
+    assertPixel(
+      data,
+      controls.origin.x + 48,
+      controls.origin.y + 62,
+      255,
+      0,
+      255,
+      "the seen-only form icon paints opaque at the native centered row"
+    )
+    lease:release()
+    controller:dispose()
+    rig.owner:release()
+    Assert.equal(pool:stats().outstandingLeases, 0, "the forms journey returns every borrowed interest")
   end)
 end
 
@@ -3871,7 +4108,7 @@ function T.search_shape_grid_paints_placed_choice_art(scope)
         placed[#placed + 1] = { role = spriteRole, record = record }
       end
     end
-    Assert.equal(#placed, 15, "the shape page places its fourteen choice sprites and scrollbar track")
+    Assert.equal(#placed, 14, "the shape page places its fourteen choice sprites with no scrollbar rail")
     local decoded = {}
     local function chromeData(role)
       if decoded[role] == nil then
@@ -4081,7 +4318,7 @@ function T.prepared_page_sprites_draw_without_realizing_new_objects(scope)
           placed[#placed + 1] = { role = spriteRole, record = record }
         end
       end
-      Assert.equal(#placed, 15, "the shape page places its fourteen choice sprites and scrollbar track")
+      Assert.equal(#placed, 14, "the shape page places its fourteen choice sprites with no scrollbar rail")
       local shapeParts = assert(shapeAssets.spriteParts, "the shape bundle publishes its prepared sprite parts")
       for _, entry in ipairs(placed) do
         local frames = assert(shapeParts[entry.role], entry.role .. " publishes its prepared frame")
@@ -4138,8 +4375,7 @@ function T.prepared_page_sprites_draw_without_realizing_new_objects(scope)
       local bannerAnimation =
         assert(rig.manifest.animations[banner.record.animation], banner.role .. " resolves its animation")
       local bannerFrame = assert(bannerAnimation.frames[1], banner.role .. " resolves its resting frame")
-      local bannerCell =
-        assert(rig.manifest.cells[bannerFrame.cell], banner.role .. " resolves its resting cell")
+      local bannerCell = assert(rig.manifest.cells[bannerFrame.cell], banner.role .. " resolves its resting cell")
       local bannerPart = assert(bannerCell.parts[1], banner.role .. " carries its first part")
       local bannerFrameOx = type(bannerFrame.offsetX) == "number" and bannerFrame.offsetX or 0
       local bannerFrameOy = type(bannerFrame.offsetY) == "number" and bannerFrame.offsetY or 0
@@ -4556,15 +4792,33 @@ function T.caught_results_paint_their_prepared_mark(scope)
     Assert.notNil(mark, "the caught result projects its mark")
     local demand = browserDemandFor(Renderer, view)
     Assert.equal(demand.pageRole, "results", "the results demand reads its own page role")
+    Assert.isTrue(type(view.selection.species) == "string", "the focused result has a known species")
+    Assert.equal(view.visual.priorityVariant, "detail", "a known result brings entry details forward")
     seedDemandPortraitsOnce(pool, rig.cacheFs, rig.monCatalog, demand, true, {})
     local lease = rig.owner:acquire({ purpose = "browser" })
     local assets = prepareReady(rig, lease, demand)
     local page = assert(rig.manifest.pages.results, "the manifest closes the results page")
+    for _, pane in ipairs({ "information", "controls" }) do
+      for _, background in ipairs(assert(page.backgrounds[pane], "the results page binds " .. pane .. " backgrounds")) do
+        Assert.isTrue(
+          not (background.layer == 0),
+          "the results composition leaves the search-cleared " .. pane .. " BG0 plane blank"
+        )
+      end
+    end
+    local criteriaBackground = nil
+    for _, background in ipairs(page.backgrounds.information) do
+      if background.layer == 2 then
+        criteriaBackground = background
+      end
+    end
+    Assert.notNil(criteriaBackground, "the results information pane retains the search criteria plane")
     local subjects = assert(page.spriteSubjects, "the results page binds its live subjects")
     local binding = assert(
       assert(subjects["caught-mark"], "the results page binds its caught mark")[mark.choice],
       "the results mark binds its shown choice"
     )
+    Assert.equal(binding.priority, 2, "the result entry task overrides its mark to OBJ priority 2")
     local sprite = assert(rig.manifest.sprites[binding.sprite], "the mark resolves its sprite role")
     local animation = assert(rig.manifest.animations[sprite.animation], "the mark resolves its animation")
     local cell = assert(rig.manifest.cells[animation.frames[1].cell], "the mark resolves its resting cell")
@@ -4576,9 +4830,167 @@ function T.caught_results_paint_their_prepared_mark(scope)
     local measurement = measurementFor("dualDisplay")
     local plan = resolvePlan(Interface.browser(), measurement, planViewOf(view))
     local resources = { graphics = love.graphics, renderer = assets.renderer }
-    local data =
-      drawPlan(scope, plan, resources, preparedBrowserView(view, assets), measurement.width, measurement.height)
-    local infoPane = placementOf(plan, "information")
+    -- Exercise the retail browser compositor here. Compact footer controls
+    -- intentionally paint over the native tilemap buttons and would hide
+    -- the palette state this regression is checking.
+    local nativePreparedView = { view = view, assets = assets }
+    local data = drawPlan(scope, plan, resources, nativePreparedView, measurement.width, measurement.height)
+    local enabledControls = assert(assets.surfaces[3].canvas, "the controls page realizes BG2"):newImageData()
+    local summaryView = {}
+    for key, value in pairs(view) do
+      summaryView[key] = value
+    end
+    summaryView.selection = {}
+    for key, value in pairs(view.selection) do
+      summaryView.selection[key] = value
+    end
+    summaryView.selection.species = nil
+    summaryView.selection.detailVariant = "summary"
+    summaryView.visual = {}
+    for key, value in pairs(view.visual) do
+      summaryView.visual[key] = value
+    end
+    summaryView.visual.priorityVariant = "summary"
+    local summaryData = drawPlan(scope, plan, resources, { view = summaryView, assets = assets }, measurement.width, measurement.height)
+    local controlsPaneRecord, informationPaneRecord = nil, nil
+    for _, pane in ipairs(plan.panes) do
+      if pane.id == "controls" then
+        controlsPaneRecord = pane
+      elseif pane.id == "information" then
+        informationPaneRecord = pane
+      end
+    end
+    local controlsPane = assert(controlsPaneRecord, "the plan carries its controls pane").placement
+    local informationPane = assert(informationPaneRecord, "the plan carries its information pane").placement
+    local isolatedPlan = {}
+    for key, value in pairs(plan) do
+      isolatedPlan[key] = value
+    end
+    isolatedPlan.panes = { controlsPaneRecord }
+    local enabledControlsView = { view = view, assets = assets }
+    local enabledControls = drawPlan(
+      scope,
+      isolatedPlan,
+      resources,
+      enabledControlsView,
+      measurement.width,
+      measurement.height
+    )
+    local disabledControls = drawPlan(
+      scope,
+      isolatedPlan,
+      resources,
+      { view = summaryView, assets = assets },
+      measurement.width,
+      measurement.height
+    )
+    local changedFooterPixels = 0
+    for y = controlsPane.origin.y + 152, controlsPane.origin.y + 191 do
+      for x = controlsPane.origin.x, controlsPane.origin.x + 255 do
+        local sr, sg, sb = pixel(summaryData, x, y)
+        local dr, dg, db = pixel(data, x, y)
+        if sr ~= dr or sg ~= dg or sb ~= db then
+          changedFooterPixels = changedFooterPixels + 1
+        end
+      end
+    end
+    Assert.isTrue(changedFooterPixels > 0, "the special return slot dims Cry/Detail while a known result enables them")
+    isolatedPlan.panes = { informationPaneRecord }
+    local knownTop = drawPlan(scope, isolatedPlan, resources, enabledControlsView, measurement.width, measurement.height)
+    local summaryTop = drawPlan(
+      scope,
+      isolatedPlan,
+      resources,
+      { view = summaryView, assets = assets },
+      measurement.width,
+      measurement.height
+    )
+    local resultInformation = assert(assets.manifest.pages.results, "the result bundle carries its page")
+    local summaryBackground = nil
+    for _, entry in ipairs(resultInformation.backgrounds.information) do
+      if entry.layer == 3 then
+        summaryBackground = entry.variants and entry.variants.summary
+      end
+    end
+    summaryBackground = assert(summaryBackground, "the return slot binds the search criteria background")
+    local summaryChrome = assert(assets.manifest.chrome[summaryBackground], "the criteria background is staged")
+    local summaryBackgroundData = decodePage(rig.cacheFs, summaryChrome.path)
+    local resultsCriteria = nil
+    for _, entry in ipairs(resultInformation.backgrounds.information) do
+      if entry.layer == 2 then
+        resultsCriteria = entry
+      end
+    end
+    local criteriaLayer = assert(resultsCriteria, "the result pane retains its search criteria layer")
+    local criteriaChrome = assert(assets.manifest.chrome[criteriaLayer.chrome], "the criteria layer is staged")
+    local criteriaBackgroundData = decodePage(rig.cacheFs, criteriaChrome.path)
+    local matchesCriteriaBackground = false
+    for y = 144, 157 do
+      for x = 0, 255 do
+        local _, _, _, alpha = pixel(summaryBackgroundData, x, y)
+        local _, _, _, criteriaAlpha = pixel(criteriaBackgroundData, x, y)
+        if alpha == 255 and criteriaAlpha == 0 then
+          local expectedR, expectedG, expectedB = pixel(summaryBackgroundData, x, y)
+          local actualR, actualG, actualB = pixel(
+            summaryTop,
+            informationPane.origin.x + x,
+            informationPane.origin.y + y
+          )
+          if expectedR == actualR and expectedG == actualG and expectedB == actualB then
+            matchesCriteriaBackground = true
+            break
+          end
+        end
+      end
+      if matchesCriteriaBackground then
+        break
+      end
+    end
+    Assert.isTrue(matchesCriteriaBackground, "the focused return slot paints the search criteria background")
+    local changedTopPixels = 0
+    for y = informationPane.origin.y, informationPane.origin.y + 191 do
+      for x = informationPane.origin.x, informationPane.origin.x + 255 do
+        local sr, sg, sb = pixel(summaryTop, x, y)
+        local dr, dg, db = pixel(knownTop, x, y)
+        if sr ~= dr or sg ~= dg or sb ~= db then
+          changedTopPixels = changedTopPixels + 1
+        end
+      end
+    end
+    Assert.isTrue(changedTopPixels > 0, "the return slot shows search criteria while a known result shows entry details")
+    local infoPane = informationPane
+    local metadataCanvas = scope:own(love.graphics.newCanvas(256, 192))
+    local informationPane = nil
+    for _, pane in ipairs(plan.panes) do
+      if pane.id == "information" then
+        informationPane = pane
+        break
+      end
+    end
+    Assert.notNil(informationPane, "the results plan carries its information pane")
+    love.graphics.setCanvas(metadataCanvas)
+    love.graphics.clear(0, 0, 0, 0)
+    assets.renderer:drawBrowser(preparedBrowserView(view, assets), {
+      panes = { informationPane },
+      content = plan.content,
+    })
+    love.graphics.setCanvas()
+    local metadata = assert(assets.surfaces[6].canvas, "the results pass realizes metadata"):newImageData()
+    local _, markPriority = pixel(metadata, mark.x + part.x + dx, mark.y + part.y + dy)
+    Assert.equal(markPriority, 2, "the results caught mark paints with its task-overridden priority")
+
+    local picture = assert(assets.pictures[0], "the results bundle carries its selected portrait")
+    local pictureQuad = assert(picture.quad, "the results portrait carries its viewport")
+    local qx, qy, qw, qh = pictureQuad:getViewport()
+    local selector = portraitSelectorFor(rig.monCatalog, demand.pictures[1].specimen, "front", true)
+    local portraitData = decodePage(
+      rig.cacheFs,
+      MonCache.portraitPagePath(assert(portraitEntryFor(rig.cacheFs, selector), "the portrait resolves").pageId)
+    )
+    local px, py = opaqueOffset(portraitData, qx, qy, qw, qh)
+    local _, portraitPriority =
+      pixel(metadata, Renderer.SELECTED_PICTURE_RECT.x + px, Renderer.SELECTED_PICTURE_RECT.y + py)
+    Assert.equal(portraitPriority, 2, "the results selected portrait keeps the entry task's OBJ priority 2")
     -- The detail layer order parks the entry background ahead of the
     -- caught mark, so the composed pixel carries the staged background
     -- art at the mark position instead of the mark ink.
@@ -4727,7 +5139,7 @@ function T.entry_rows_and_slider_values_paint_their_prepared_source_content(scop
     openEntry(controller)
     do
       local assets, view = drawCurrent("entry.area")
-      Assert.notNil(assets.messages["area.row-2"], "the first legal area window paints its region entry")
+      Assert.notNil(assets.messages["area.row-3"], "the centered area window paints its region entry")
       local compactPlan = resolvePlan(Interface.browser(), measurementFor("nativeLike"), planViewOf(view))
       local compact = assert(compactPlan.content.pokedexCompact, "the area plan publishes its compact rows")
       for _, row in ipairs(assert(compact.rows, "the compact record carries its rows")) do
@@ -4774,6 +5186,9 @@ function T.header_font_pages_converge_behind_the_icon_provider(scope)
           return true
         end,
         requestIconPage = function(_, _)
+          return true
+        end,
+        requestMonPortraitPage = function(_, _)
           return true
         end,
       },
@@ -4944,9 +5359,10 @@ function T.information_portraits_ignore_the_retract_mask_outside_the_move_phase(
     press(controller, { { type = "navigate", direction = "down" } })
     idle(controller, 2)
     press(controller, { { type = "activate", action = "compare" } })
-    idle(controller, 2)
+    idle(controller, 6)
     local view = controller:view()
     Assert.equal(view.page, "forms", "the comparison rests on its forms page")
+    Assert.notNil(view.forms.comparison, "the compare flash commits the comparison")
     Assert.equal(#view.pictures, 2, "the comparison projects exactly two specimens")
     local demand = browserDemandFor(Renderer, view)
     -- A synthetic live subject inside the retract band rides the real
@@ -4958,8 +5374,8 @@ function T.information_portraits_ignore_the_retract_mask_outside_the_move_phase(
       choice = "TOTODILE",
       pane = "information",
       priority = 0,
-      x = 100,
-      y = 170,
+      x = 12,
+      y = 184,
       age = 0,
       visible = true,
     }
@@ -4968,46 +5384,95 @@ function T.information_portraits_ignore_the_retract_mask_outside_the_move_phase(
     local lease = rig.owner:acquire({ purpose = "browser" })
     local assets = prepareReady(rig, lease, demand)
     Assert.notNil(assets.footprintParts["TOTODILE"], "the bundle stages the band probe")
+    local isolatedAssets = {}
+    for key, value in pairs(assets) do
+      isolatedAssets[key] = value
+    end
+    isolatedAssets.pictures = {}
+    local isolatedManifest = {}
+    for key, value in pairs(assets.manifest) do
+      isolatedManifest[key] = value
+    end
+    local isolatedPages = {}
+    for key, value in pairs(assets.manifest.pages) do
+      isolatedPages[key] = value
+    end
+    local comparePage = {}
+    for key, value in pairs(isolatedPages["entry.compare"]) do
+      comparePage[key] = value
+    end
+    comparePage.windows = {}
+    comparePage.backdrop = {
+      information = { r = 255, g = 255, b = 255, a = 255 },
+      controls = { r = 255, g = 255, b = 255, a = 255 },
+    }
+    comparePage.backgrounds = { information = {}, controls = {} }
+    isolatedPages["entry.compare"] = comparePage
+    isolatedManifest.pages = isolatedPages
+    isolatedAssets.manifest = isolatedManifest
     local measurement = measurementFor("dualDisplay")
     local plan = resolvePlan(Interface.browser(), measurement, planViewOf(view))
     local info = placementOf(plan, "information")
     local resources = { graphics = love.graphics, renderer = assets.renderer }
-    local layers = bgLayersFor(rig.cacheFs, rig.manifest, "entry.compare", "information")
-    local priorities = Renderer.layerPrioritiesOf(rig.manifest, "entry.compare", "information")
-    local backdrop = Renderer.backdropOf(rig.manifest, "entry.compare", "information")
     -- Independent oracle: the staged footprint atlas behind the
     -- manifest source rect, never a production surface.
     local chrome = assert(rig.manifest.chrome.footprints, "the manifest carries the footprint atlas")
     local atlas = decodePage(rig.cacheFs, assert(chrome.path, "the footprint atlas carries its path"))
     local rect = assert(rig.manifest.footprints["TOTODILE"].source, "the manifest carries the probe rect")
-    local probe = nil
-    for dy = 0, 15 do
-      for dx = 0, 15 do
-        local r, g, b, a = pixel(atlas, rect.x + dx, rect.y + dy)
-        if a > 0 then
-          local er, eg, eb = expectedBackground(layers, priorities, backdrop, 100 + dx, 170 + dy)
-          if r ~= er or g ~= eg or b ~= eb then
-            probe = { dx = dx, dy = dy, r = r, g = g, b = b }
-            break
-          end
-        end
-      end
-      if probe ~= nil then
-        break
-      end
-    end
-    Assert.notNil(probe, "the band probe offers an opaque texel over background")
     local objects = { demand.objects[#demand.objects] }
-    local px = info.origin.x + 100 + probe.dx
-    local py = info.origin.y + 170 + probe.dy
     -- NOTE: the probe draws through the same browser passes with only
     -- the intent overridden; the page itself projects no live art here.
+    local baseline = {}
+    for key, value in pairs(view) do
+      baseline[key] = value
+    end
+    baseline.objects = {}
+    local baselineData = drawPlan(scope, plan, resources, { view = baseline, assets = isolatedAssets }, 512, 384)
     local probed = {}
     for key, value in pairs(view) do
       probed[key] = value
     end
     probed.objects = objects
-    local probedData = drawPlan(scope, plan, resources, preparedBrowserView(probed, assets), 512, 384)
+    local probedData = drawPlan(scope, plan, resources, { view = probed, assets = isolatedAssets }, 512, 384)
+    -- The armed mask still excludes the same band: the machinery is
+    -- gated, never deleted.
+    local masked = {}
+    for key, value in pairs(view) do
+      masked[key] = value
+    end
+    masked.visual = { informationClip = true }
+    masked.objects = objects
+    local maskedData = drawPlan(scope, plan, resources, { view = masked, assets = isolatedAssets }, 512, 384)
+    local selected = nil
+    for dy = 0, 15 do
+      for dx = 0, 15 do
+        local r, g, b, a = pixel(atlas, rect.x + dx, rect.y + dy)
+        if a > 0 then
+          local br, bg, bb = pixel(baselineData, info.origin.x + 4 + dx, info.origin.y + 176 + dy)
+          local pr, pg, pb = pixel(probedData, info.origin.x + 4 + dx, info.origin.y + 176 + dy)
+          local mr, mg, mb = pixel(maskedData, info.origin.x + 4 + dx, info.origin.y + 176 + dy)
+          if
+            pr == r
+            and pg == g
+            and pb == b
+            and mr == br
+            and mg == bg
+            and mb == bb
+            and (r ~= br or g ~= bg or b ~= bb)
+          then
+            selected = { dx = dx, dy = dy, r = r, g = g, b = b, br = br, bg = bg, bb = bb }
+            break
+          end
+        end
+      end
+      if selected ~= nil then
+        break
+      end
+    end
+    Assert.notNil(selected, "the band offers an unobscured footprint texel for the mask probe")
+    local probe = assert(selected, "the isolated band probe resolves")
+    local px = info.origin.x + 4 + probe.dx
+    local py = info.origin.y + 176 + probe.dy
     assertPixel(
       probedData,
       px,
@@ -5017,19 +5482,7 @@ function T.information_portraits_ignore_the_retract_mask_outside_the_move_phase(
       probe.b,
       "live subjects ignore the retract mask outside the move phase"
     )
-    -- The armed mask still excludes the same band: the machinery is
-    -- gated, never deleted.
-    local masked = {}
-    for key, value in pairs(view) do
-      masked[key] = value
-    end
-    masked.visual = { informationClip = true }
-    masked.objects = objects
-    local maskedData = drawPlan(scope, plan, resources, preparedBrowserView(masked, assets), 512, 384)
-    do
-      local er, eg, eb = expectedBackground(layers, priorities, backdrop, 100 + probe.dx, 170 + probe.dy)
-      assertPixel(maskedData, px, py, er, eg, eb, "the armed move-phase mask excludes the retract band")
-    end
+    assertPixel(maskedData, px, py, probe.br, probe.bg, probe.bb, "the armed move-phase mask excludes the retract band")
     lease:release()
     controller:dispose()
     rig.owner:release()
@@ -5500,10 +5953,11 @@ function T.page_turn_moves_icon_ink_vertically_without_horizontal_drift(scope)
     Assert.equal(controller:view().grid.lastPage, 1, "the observed history spans two pages")
     seedChromeFor(pool, rig.cacheFs, rig.manifest, "grid")
     local measurement = measurementFor("dualDisplay")
+    local seeded = {}
     local function drawTurnFrame()
       local view = controller:view()
       local demand = browserDemandFor(Renderer, view)
-      seedPortraits(pool, rig.cacheFs, rig.monCatalog, demand, true)
+      seedDemandPortraitsOnce(pool, rig.cacheFs, rig.monCatalog, demand, true, seeded)
       local lease = rig.owner:acquire({ purpose = "browser" })
       local assets = prepareReady(rig, lease, demand)
       local plan = resolvePlan(Interface.browser(), measurement, planViewOf(view))
@@ -5987,7 +6441,6 @@ function T.area_background_follows_the_national_unlock_behind_the_same_list_mode
     Assert.equal(pool:stats().outstandingLeases, 0, "the journey returns every borrowed interest")
   end)
 end
-
 local suite = GraphicsSmoke.suite(T)
 suite.metadata.capabilities = { "graphics", "rom_dump" }
 suite.metadata.derivedAssets = {

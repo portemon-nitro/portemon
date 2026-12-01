@@ -325,6 +325,63 @@ function T.refresh_rebuilds_markers_and_restores_with_pulse()
   controller:dispose()
 end
 
+-- Content swaps publish a new resource generation: the marker pulse
+-- changes the prepared sprite role (not just visibility), and a
+-- region/time refresh replaces habitat rows and marker choices at its
+-- midpoint. Both edges need a fresh prepared closure so a lease replaces
+-- the old bank before the next draw.
+function T.area_content_swaps_publish_a_new_resource_generation()
+  local PokedexController = requirePresent("marker pulse resource generation")
+  local monCatalog, catalog = catalogs()
+  local owner = enabledOwner(monCatalog, catalog, true)
+  catch(owner, monCatalog, { species = "EEVEE", personality = 31 })
+  local controller = newBrowser(PokedexController, owner, monCatalog, catalog)
+  openArea(controller, "EEVEE")
+  local before = controller:view()
+  local signature = {}
+  for _, intent in ipairs(assert(before.objects, "the area carries marker intents")) do
+    if intent.subject == "marker" then
+      signature[#signature + 1] = intent.choice
+    end
+  end
+  local changed = false
+  for _ = 1, 31 do
+    local previousKey = controller:view().key
+    tick(controller)
+    local view = controller:view()
+    local nextSignature = {}
+    for _, intent in ipairs(assert(view.objects, "the area carries marker intents")) do
+      if intent.subject == "marker" then
+        nextSignature[#nextSignature + 1] = intent.choice
+      end
+    end
+    if table.concat(nextSignature, ",") ~= table.concat(signature, ",") then
+      changed = true
+      Assert.isTrue(view.key ~= before.key, "the marker bank change publishes a new resource generation")
+      break
+    end
+    Assert.equal(view.key, previousKey, "pure marker animation ticks keep the resource generation quiet")
+  end
+  Assert.isTrue(changed, "the fixture reaches the next marker bank")
+  -- A region/time refresh replaces habitat rows and marker choices at its
+  -- midpoint on the same browser: that content swap also needs a fresh
+  -- prepared closure without paying for a second fixture.
+  tick(controller, { { type = "activate", action = "area-time", value = 1 } })
+  local requestedKey = controller:view().key
+  local rebuilt = false
+  for _ = 1, 20 do
+    tick(controller)
+    local view = controller:view()
+    if view.area.time == 1 then
+      rebuilt = true
+      Assert.isTrue(view.key ~= requestedKey, "the refresh midpoint publishes its replacement resource generation")
+      break
+    end
+  end
+  Assert.isTrue(rebuilt, "the fixture reaches the refresh midpoint")
+  controller:dispose()
+end
+
 function T.player_and_habitat_thresholds_stay_distinct()
   local PokedexController = requirePresent("typed area lists and region/time travel")
   local monCatalog, catalog = catalogs()

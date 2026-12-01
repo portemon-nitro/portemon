@@ -1134,6 +1134,9 @@ function T.compact_parent_honors_safe_area_and_unfit_selects_no_controls()
   end
 end
 
+-- Compact footers share one visible record: grid actions map at their
+-- drawn rectangles, and the search footer keeps the native
+-- reset/run/back order with left-to-right placement and native labels.
 function T.compact_footer_buttons_carry_one_shared_visible_record()
   local Interface = requirePresent("single-record compact actions")
   local set = Interface.browser()
@@ -1178,6 +1181,23 @@ function T.compact_footer_buttons_carry_one_shared_visible_record()
   )
   session:mapInput({ hostTap(firstPlan, "controls", "pointer_up", prevButton.x + 1, prevButton.y + 1, 401) }, firstPage)
   Assert.equal(#prevTap, 0, "the disabled previous-page action stays semantically inert")
+  -- The same shared record covers the search footer: reset/run/back in
+  -- native order, left-to-right, with native labels.
+  local criteria = viewOn(stubView(), "search")
+  criteria.search = { criteria = {}, focus = "order", previousColumn = "criteria" }
+  local searchPlan = session:resolve(measurementFor("compact"), sessionView(criteria))
+  local searchCompact = assert(searchPlan.content.pokedexCompact, "the search plan publishes its geometry record")
+  local searchFooter = assert(searchCompact.footer, "the search record carries its footer")
+  local searchButtons = assert(searchFooter.buttons, "the search footer carries its buttons")
+  Assert.equal(#searchButtons, 3, "the search footer exposes the reset/run/back triple")
+  Assert.equal(searchButtons[1].id, "search-reset", "the left search footer button resets")
+  Assert.equal(searchButtons[2].id, "search-run", "the center search footer button runs")
+  Assert.equal(searchButtons[3].id, "back", "the right search footer button goes back")
+  Assert.isTrue(searchButtons[1].x < searchButtons[2].x, "reset sits left of run")
+  Assert.isTrue(searchButtons[2].x < searchButtons[3].x, "run sits left of back")
+  Assert.equal(searchButtons[1].labelRole, "search.button-reset", "reset paints its native label")
+  Assert.equal(searchButtons[2].labelRole, "search.button-run", "run paints its native label")
+  Assert.equal(searchButtons[3].labelRole, "search.button-back", "back paints its native label")
 end
 
 function T.compact_rows_stay_inside_the_information_pane()

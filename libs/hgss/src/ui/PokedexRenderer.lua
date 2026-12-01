@@ -39,6 +39,10 @@ PokedexRenderer.SURFACE_NAMES = { "bg0", "bg1", "bg2", "bg3", "objColor", "objMe
 
 -- Authored native geometry, in half-open pane pixels.
 PokedexRenderer.SELECTED_PICTURE_RECT = { x = 8, y = 32, width = 80, height = 80 }
+-- The size page paints its portrait through SUB BG3: the 80x80 tilemap
+-- begins at (88,88) and the affine reference is (56,16-y), giving the
+-- unscaled screen origin (32,72+y).
+PokedexRenderer.SIZE_HEIGHT_PICTURE_RECT = { x = 32, y = 72, width = 80, height = 80 }
 -- The registration picture is an 80x80 specimen quad addressed by its
 -- source center: top-left is (pictureX - 40, 32), sliding from center 48
 -- to center 128 over departure.
@@ -59,9 +63,13 @@ PokedexRenderer.INFORMATION_WINDOW = { left = 0, top = 152, right = 255, bottom 
 -- coefficients, independent of the pane blend table.
 PokedexRenderer.SEEN_BLEND_EVA = 6
 PokedexRenderer.SEEN_BLEND_EVB = 10
--- OBJ template priority carried in the metadata surface: pictures and
--- icons resolve in front of every BG plane and win ties against BG.
-PokedexRenderer.OBJ_PRIORITY = 0
+-- List/results portraits and mon icons use the retail template's
+-- bgPriority 3. Area/size icons and forms portraits use their own
+-- priority-0 templates, so their call sites override this explicitly.
+PokedexRenderer.OBJ_PRIORITY = 3
+-- Search result entry sprites are explicitly reprioritized to 2 after
+-- creation, unlike the ordinary list's priority-3 entry art.
+PokedexRenderer.RESULT_ENTRY_OBJ_PRIORITY = 2
 
 -- The final pane shader. It samples the six serial surfaces at the pane
 -- UV, resolves BG ties by (priority, original layer order), compares the
@@ -697,10 +705,11 @@ end
 -- across families without source task evidence. `clip` optionally bounds the
 -- command to its caller scissor. `bare` fills paint color only, like the
 -- slider tracks and selection rings that never carried metadata.
--- Resolves the effective OAM priority behind one placed part: an explicit
--- intent override wins where the source task overrides it, otherwise the
--- authored per-part priority stands, falling back to the enclosing
--- template/binding priority only when the part carries none.
+-- Resolves the effective OAM priority behind one placed part. The
+-- ManagedSprite template overwrites every NCER part priority; an explicit
+-- live intent override wins where the source task calls SetPriority,
+-- otherwise the enclosing template/binding priority stands. The decoded
+-- part priority remains source data but cannot override the renderer.
 ---@param templatePriority integer? enclosing sprite/binding priority
 ---@param partPriority integer? authored per-part OAM priority
 ---@param overridePriority integer? live intent override
@@ -709,11 +718,11 @@ local function effectivePartPriority(templatePriority, partPriority, overridePri
   if type(overridePriority) == "number" then
     return overridePriority
   end
-  if type(partPriority) == "number" then
-    return partPriority
+  if type(templatePriority) == "number" then
+    return templatePriority
   end
-  assert(type(templatePriority) == "number", "placed parts resolve an OAM priority")
-  return templatePriority
+  assert(type(partPriority) == "number", "placed parts resolve an OAM priority")
+  return partPriority
 end
 ---@param commands table[] draw-local OBJ command buffer behind one pane
 ---@param cmd table<string, unknown> one fill, part, or text command
@@ -782,6 +791,18 @@ end
 ---@param cmd table<string, unknown> placed part command behind the flush
 local function paintPartColor(graphics, cmd)
   withPartPlacement(graphics, cmd, function()
+    if type(cmd.tint) == "table" then
+      local tint = cmd.tint --[[@as { r: number, g: number, b: number }]]
+      assert(type(graphics.setColor) == "function", "tinted parts set their color")
+      graphics.setColor(tint.r / 255, tint.g / 255, tint.b / 255, 1)
+      if cmd.hasExtra == true then
+        ImageSampling.draw(graphics, cmd.handle, cmd.quad, cmd.x, cmd.y, cmd.r, cmd.sx, cmd.sy, cmd.ox, cmd.oy)
+      else
+        ImageSampling.draw(graphics, cmd.handle, cmd.quad, cmd.x, cmd.y)
+      end
+      graphics.setColor(1, 1, 1, 1)
+      return
+    end
     if cmd.hasExtra == true then
       drawSampled(graphics, cmd.handle, cmd.quad, cmd.x, cmd.y, cmd.r, cmd.sx, cmd.sy, cmd.ox, cmd.oy)
     else
@@ -864,7 +885,10 @@ end
 -- contributor last so ordinary alpha blending resolves the single
 -- winning color, and the identical order with alpha-tested metadata
 -- sampling resolves the matching class and priority. Native panes sort
--- back-to-front by (priority, collection order); compact panes keep
+-- back-to-front by (priority, collection order): later-collected live
+-- subjects paint over earlier static art on ties, matching the source
+-- OAM order where a lower sprite index wins (the list thumb covers its
+-- static center rail, the cursor covers its icon). Compact panes keep
 -- their deliberate collection order. Text and bare fills paint color
 -- only; every other command paints both surfaces.
 ---@param graphics table<string, unknown> host graphics namespace
@@ -879,7 +903,7 @@ local function flushObjCommands(graphics, metaShader, commands, surfaces, sorted
       if left.priority ~= right.priority then
         return left.priority > right.priority
       end
-      return left.order > right.order
+      return left.order < right.order
     end)
   end
   -- The flush owns its native raster scope: callers may carry a scaled
@@ -1018,8 +1042,8 @@ end
 -- Selects the state-bound background variant behind one background
 -- entry: the area unlock, the single-observed-form patch, and the
 -- list detail state resolve through the producer-bound variant map.
--- States without a bound role keep the base chrome; the summary state
--- reads the base detail composition until its source screen is bound.
+-- States without a bound role keep the base chrome; the result summary
+-- binds the lower-screen criteria art over the ordinary detail plane.
 ---@param view table<string, unknown> detached projection carrying the published state
 ---@param role string manifest page role behind the pane
 ---@param entry table<string, unknown> authored background record
@@ -1030,16 +1054,50 @@ local function backgroundVariantFor(view, role, entry)
     return nil
   end
   local pick = nil
-  if role == "entry.area" then
-    if view.nationalUnlocked == true then
-      pick = "national"
+  if role == "entry.area" or role == "entry.size" or role == "entry.forms" or role == "entry.return" then
+    -- Seen-only entries dim the Size tab to bank 11 like the native
+    -- cell-tile edit; caught entries keep the base strip.
+    local selection = view.selection
+    if type(selection) == "table" and selection.caught ~= true and type(variants.uncaught) == "string" then
+      return variants.uncaught
     end
-  elseif role == "entry.forms" then
-    local forms = view.forms
-    if type(forms) == "table" and forms.singleForm == true then
-      pick = "single"
+    if role == "entry.area" then
+      if view.nationalUnlocked == true then
+        pick = "national"
+      end
+      -- The empty area list raises the native unknown banner over the
+      -- text plane: the same row condition that publishes the unknown
+      -- label selects the composed banner variant behind it.
+      local area = view.area
+      if
+        type(area) == "table"
+        and type(area.rows) == "table"
+        and #area.rows <= 1
+        and type(variants.unknown) == "string"
+      then
+        return variants.unknown
+      end
+    elseif role == "entry.forms" then
+      local forms = view.forms
+      if type(forms) == "table" and forms.singleForm == true then
+        pick = "single"
+      end
     end
   elseif role == "grid" or role == "results" then
+    -- Cry/Detail buttons dim to bank 11 for an empty slot or the special
+    -- results return slot, matching UpdateSearchResultButtonsEnabled;
+    -- the return slot can retain the previous species selection.
+    if entry.layer == 2 and type(variants.disabled) == "string" then
+      local selection = view.selection
+      if
+        type(selection) ~= "table"
+        or type(selection.species) ~= "string"
+        or (role == "results" and selection.detailVariant == "summary")
+      then
+        return variants.disabled
+      end
+      return nil
+    end
     local selection = view.selection
     local detail = type(selection) == "table" and selection.detailVariant or nil
     if detail == "native" or detail == "foreign" or detail == "empty" or detail == "summary" then
@@ -1142,8 +1200,22 @@ local function withClip(graphics, rect, fn)
   if type(graphics.getScissor) == "function" then
     previous = { graphics.getScissor() }
   end
+  -- Intersect nested text clips with the outer transfer cell clip:
+  -- replacing the scissor would let SUB criterion text paint in the
+  -- footer while its background stays clipped above it.
+  local clipped = rect
+  if previous ~= nil and previous[1] ~= nil then
+    local px, py, pw, ph = previous[1], previous[2], previous[3], previous[4]
+    if type(px) == "number" and type(py) == "number" and type(pw) == "number" and type(ph) == "number" then
+      local x1 = math.max(rect.x, px)
+      local y1 = math.max(rect.y, py)
+      local x2 = math.min(rect.x + rect.width, px + pw)
+      local y2 = math.min(rect.y + rect.height, py + ph)
+      clipped = { x = x1, y = y1, width = math.max(0, x2 - x1), height = math.max(0, y2 - y1) }
+    end
+  end
   if type(graphics.setScissor) == "function" then
-    graphics.setScissor(rect.x, rect.y, rect.width, rect.height)
+    graphics.setScissor(clipped.x, clipped.y, clipped.width, clipped.height)
   end
   fn()
   if type(graphics.setScissor) == "function" then
@@ -1193,6 +1265,13 @@ local function drawWindowText(graphics, assets, window, key, text, surfaces, dy,
   )
   withClip(graphics, { x = x0, y = y0, width = window.width, height = window.height }, function()
     graphics.setCanvas(surface.canvas)
+    -- Count windows paint over their native frame art before any glyph
+    -- lands, so staged captions never float over the bare plane.
+    if window.backing ~= nil then
+      local chrome = assert(assets.chrome, "backed windows borrow their prepared chrome")
+      local handle = assert(chrome[window.backing], "prepared bundles carry the window backing " .. tostring(key))
+      drawSampled(graphics, handle, nil, x0, y0)
+    end
     local background = window.background
     if type(background) == "table" and (background.a or 0) > 0 then
       assert(type(graphics.setColor) == "function", "window passes paint their background")
@@ -1285,7 +1364,7 @@ local function drawPageWindowsAndText(graphics, assets, role, paneId, surfaces, 
     assert(type(window) == "table", "window records stay records")
     if window.pane == contentPane then
       local text = byWindow[window.textRole or key]
-      if text ~= nil then
+      if text ~= nil and key ~= "grid.seen-count" and key ~= "grid.caught-count" then
         assert(type(text) == "string", "prepared window strings stay strings")
         local dy = 0
         if type(view) == "table" then
@@ -1400,6 +1479,74 @@ local function drawListNumbers(graphics, assets, view, role, paneId, surfaces)
   end)
 end
 
+-- Draws the seen/caught quantities with MessagePrinter's dedicated font
+-- member rather than the window body font. The three 8x8 glyphs print at
+-- the native count-window origin; cover quantities ride the scrolling
+-- MAIN0/SUB0 plane. Ordinary grid pages show per-species numbers on BG3,
+-- not seen/caught totals. Each cover quantity paints over its native
+-- frame backing first.
+---@param graphics table<string, unknown> host graphics namespace
+---@param assets table<string, unknown> prepared bundle with chrome and the manifest
+---@param view table<string, unknown> detached projection carrying the counts and cover offset
+---@param role string manifest page role behind the pane
+---@param paneId string browser pane identity
+---@param surfaces table[] six realized serial surfaces in compositor order
+local function drawCountNumbers(graphics, assets, view, role, paneId, surfaces)
+  if paneId ~= "controls" or role ~= "cover" then
+    return
+  end
+  local manifest = assert(assets.manifest, "prepared bundles carry their compiled manifest")
+  local atlas = assert(manifest.numberAtlas, "the manifest carries its number atlas")
+  local chrome = assert(assets.chrome, "prepared bundles carry their chrome handles")
+  local digits = {}
+  for index = 1, atlas.digits do
+    digits[index] = assert(chrome[atlas.count[index]], "prepared bundles carry count-font digits")
+  end
+  local counts = view.counts
+  assert(type(counts) == "table", "count drawing reads the published quantities")
+  local dx = 0
+  if role == "cover" then
+    local visual = view.visual
+    if type(visual) == "table" and type(visual.coverOffset) == "number" then
+      dx = -visual.coverOffset
+    end
+  end
+  local surface = assert(surfaces[1], "count Font5 glyphs ride MAIN0")
+  graphics.setCanvas(surface.canvas)
+  for _, item in ipairs({
+    { key = "grid.seen-count", value = counts.seen },
+    { key = "grid.caught-count", value = counts.caught },
+  }) do
+    local window = assert(manifest.windows[item.key], "the manifest carries its count window")
+    local numeric = assert(item.value, "counts stay numeric")
+    assert(type(numeric) == "number", "counts stay numeric")
+    local value = math.min(999, math.max(0, math.floor(numeric)))
+    local text = string.format("%03d", value)
+    local x, y = window.x + dx + window.printX, window.y + window.printY
+    withClip(graphics, { x = window.x + dx, y = window.y, width = window.width, height = window.height }, function()
+      if window.backing ~= nil then
+        drawSampled(
+          graphics,
+          assert(chrome[window.backing], "prepared bundles carry the count backing"),
+          nil,
+          window.x + dx,
+          window.y
+        )
+      end
+      for position = 1, 3 do
+        local digit = tonumber(text:sub(position, position)) + 1
+        drawSampled(
+          graphics,
+          assert(digits[digit], "the count-font row carries its digit"),
+          nil,
+          x + (position - 1) * 8,
+          y
+        )
+      end
+    end)
+  end
+end
+
 -- Selects the visible animation frame for an accepted source age: a
 -- single frame stays put, a one-shot rests on its last frame, and a
 -- loop runs its prefix once before cycling from the authored loop
@@ -1463,10 +1610,9 @@ end
 -- Collects the page-local placed sprites as OBJ commands: records
 -- anchored off the unplaced origin sentinel paint their evidenced
 -- animation frame at the authored center with per-part flips, sharing
--- the live transform path. Effective priority is the authored per-part
--- priority (the source OAM priority), falling back to the enclosing
--- sprite template only when the part carries none; collection follows
--- the manifest OAM order so equal-priority ties resolve deterministically.
+-- the live transform path. The ManagedSprite template priority overwrites
+-- every cell part priority; collection follows the manifest OAM order so
+-- equal-priority ties resolve deterministically.
 -- Records without an authored anchor stay uncollected: state-driven art
 -- (cursors, arrows, scrollbars, tab cursors, digits, type/footprint/
 -- mon-picture art, language icons) has no static placement and must never
@@ -1606,7 +1752,8 @@ local function drawDynamicSprites(assets, view, role, paneId, commands)
         assert(type(anchorX) == "number", "footprint anchors stay numeric for " .. tostring(choice))
         local anchorY = assert(part.anchorY, "footprint parts carry their center anchor for " .. tostring(choice))
         assert(type(anchorY) == "number", "footprint anchors stay numeric for " .. tostring(choice))
-        local footprintPriority = type(intent.priority) == "number" and intent.priority or 3
+        local footprintPriority = type(intent.priority) == "number" and intent.priority
+          or (role == "results" and PokedexRenderer.RESULT_ENTRY_OBJ_PRIORITY or 3)
         submitObjCommand(commands, {
           kind = "part",
           handle = assert(part.handle, "footprint parts carry their handle"),
@@ -1654,8 +1801,8 @@ local function drawDynamicSprites(assets, view, role, paneId, commands)
         -- Area markers blink through their source translucency; every
         -- other live subject covers opaquely like its static anchor.
         -- The task override wins where the source task overrides it;
-        -- otherwise the authored per-part OAM priority stands, falling
-        -- back to the binding template only when the part carries none.
+        -- otherwise the ManagedSprite template priority overwrites the
+        -- priority stored in each NCER part.
         local blendClass = subject == "marker" and 1 or 0
         local overridePriority = type(intent.priority) == "number" and intent.priority or nil
         for index, part in ipairs(cell.parts) do
@@ -1712,7 +1859,7 @@ local function drawIconAt(icons, key, rect, caught, commands, priority, clip)
   end
   local objPriority = priority
   if objPriority == nil then
-    objPriority = 3
+    objPriority = PokedexRenderer.OBJ_PRIORITY
   end
   local blendClass = 1
   if caught == true then
@@ -1756,6 +1903,22 @@ local function selectionIconKey(selection)
     form = math.floor(selection.form)
   end
   return selection.species .. "/f" .. form
+end
+
+-- Area screen: the selected species icon sits above its bottom-left
+-- name window at the native SUB OBJ center (36,112). It is ordinary
+-- icon art, not the seen-only list blend.
+---@param assets table<string, unknown> prepared bundle with the lease-owned icons
+---@param view table<string, unknown> detached browser projection
+---@param commands table[] draw-local OBJ command buffer behind one pane
+local function drawAreaIcon(assets, view, commands)
+  local key = selectionIconKey(view.selection)
+  if key == nil then
+    return
+  end
+  local icons = assets.icons
+  assert(type(icons) == "table", "area icon drawing borrows the lease-owned provider")
+  drawIconAt(icons, key, { x = 20, y = 96, width = 32, height = 32 }, true, commands, 0)
 end
 
 -- Collects the controls icon grid as OBJ commands: caught icons opaque,
@@ -1828,7 +1991,9 @@ local function drawFormsIcons(assets, view, role, commands)
   if type(species) ~= "string" then
     return
   end
-  local caught = selection.caught == true
+  -- SetFormListIcon and SetCompareFormIcon call SetMonIcon directly;
+  -- unlike the browser grid, the source does not make these translucent.
+  local caught = true
   local icons = assets.icons
   assert(type(icons) == "table", "forms icon drawing borrows the lease-owned provider")
   assert(type(icons.handleFor) == "function", "forms icon drawing resolves prepared handles")
@@ -1850,7 +2015,8 @@ local function drawFormsIcons(assets, view, role, commands)
             species .. "/f" .. math.floor(variant.form),
             { x = spots[side].x, y = spots[side].y, width = 32, height = 32 },
             caught,
-            commands
+            commands,
+            PokedexRenderer.OBJ_PRIORITY
           )
         end
       end
@@ -1870,14 +2036,14 @@ local function drawFormsIcons(assets, view, role, commands)
     iconOffset = forms.scroll.iconOffset
   end
   for position = 1, 6 do
-    local variant = variants[row + position - 1]
+    local variant = variants[row + position - 2]
     if type(variant) == "table" and type(variant.form) == "number" then
       drawIconAt(icons, species .. "/f" .. math.floor(variant.form), {
         x = FORMS_ICON_X,
         y = FORMS_ICON_FIRST_Y + (position - 1) * FORMS_ICON_STEP_Y + iconOffset,
         width = 32,
         height = 32,
-      }, caught, commands)
+      }, caught, commands, PokedexRenderer.OBJ_PRIORITY)
     end
   end
 end
@@ -1891,7 +2057,8 @@ end
 ---@param assets table<string, unknown> prepared bundle with the lease-owned icons
 ---@param view table<string, unknown> detached projection carrying the size simulation
 ---@param commands table[] draw-local OBJ command buffer behind one pane
-local function drawSizeFigures(assets, view, commands)
+---@param paneId string native pane receiving the main figure or thrown copy
+local function drawSizeFigures(assets, view, commands, paneId)
   local size = view.size
   if type(size) ~= "table" then
     return
@@ -1917,13 +2084,20 @@ local function drawSizeFigures(assets, view, commands)
   if type(figureY) ~= "number" or visible ~= true then
     return
   end
+  local copy = paneId == "information"
+  for _, figure in ipairs(figures) do
+    if figure.side == "mon" and copy and figure.thrown ~= true then
+      return
+    end
+  end
+  local y = figureY + (copy and 192 or 0)
   local icons = assets.icons
   assert(type(icons) == "table", "size figure drawing borrows the lease-owned provider")
   assert(type(icons.handleFor) == "function", "size figure drawing resolves prepared handles")
   drawIconAt(
     icons,
     species .. "/f" .. form,
-    { x = math.floor(pans[1].x), y = math.floor(figureY), width = 32, height = 32 },
+    { x = math.floor(pans[1].x) - 16, y = math.floor(y) - 16, width = 32, height = 32 },
     true,
     commands,
     0
@@ -1931,10 +2105,9 @@ local function drawSizeFigures(assets, view, commands)
 end
 
 -- Selects the authored information rectangle for one picture slot: the
--- selected portrait on ordinary pages, the forms pair on the forms page,
--- and the comparison pair strictly by slot side, never by facing. Facing
--- selects which prepared portrait handle the bundle carries, not which
--- side receives the image.
+-- selected portrait on list/results pages, the forms pair on the forms
+-- page, and the comparison pair strictly by slot side. Area and return
+-- pages carry no portrait; facing selects the prepared handle, not side.
 ---@param role string manifest page role behind the pane
 ---@param slot string|integer picture slot behind the record
 ---@param facing string front or back facing behind the record
@@ -1962,6 +2135,9 @@ local function informationRectFor(role, slot, facing, backYOffset)
     end
     return PokedexRenderer.FORMS_FRONT_RECT
   end
+  if role ~= "grid" and role ~= "results" then
+    return nil
+  end
   if facing == "back" then
     return nil
   end
@@ -1975,7 +2151,9 @@ end
 ---@param rect { x: integer, y: integer, width: integer, height: integer } destination rectangle
 ---@param commands table[] draw-local OBJ command buffer behind one pane
 ---@param owner table<string, unknown>? owner pose behind a scaled portrait
-local function drawPictureRecordAt(record, rect, commands, owner)
+---@param priority integer? native OBJ priority, defaulting to the picture sprite's front priority
+---@param tint { r: number, g: number, b: number }? optional exact-color tint behind a sampled portrait
+local function drawPictureRecordAt(record, rect, commands, owner, priority, tint)
   if record.mode == "silhouette" then
     return
   end
@@ -1994,18 +2172,17 @@ local function drawPictureRecordAt(record, rect, commands, owner)
     x = rect.x,
     y = rect.y,
     owner = owner,
+    tint = tint,
     blendClass = 0,
-    priority = 3,
+    priority = priority or 0,
   })
 end
 
 -- Draws the height-comparison mon portrait from sourced geometry: the
--- prepared front portrait scaled by the catalog magnification factor
--- (256 native units per 1x, staged per species and trainer gender)
--- about the authored portrait rect's bottom center, then shifted up by the
--- catalog mon y offset (the native BG scroll is 0x10 - ypos). Absent or
--- identity geometry draws the fixed authored rect exactly, so weight-only
--- projections never change.
+-- prepared front portrait uses the native SUB BG3 tilemap/reference
+-- origin, then scales about the native (128,128) affine reference point
+-- with the catalog y offset. BG3's native priority sits between
+-- the entry windows and the size background.
 ---@param assets table<string, unknown> prepared bundle with the entry pictures
 ---@param view table<string, unknown> detached projection carrying the size simulation
 ---@param commands table[] draw-local OBJ command buffer behind one pane
@@ -2028,10 +2205,10 @@ local function drawSizeHeightPortrait(assets, view, commands)
     factor = scale.mon
   end
   local rect = {
-    x = PokedexRenderer.SELECTED_PICTURE_RECT.x,
-    y = PokedexRenderer.SELECTED_PICTURE_RECT.y - yOffset,
-    width = PokedexRenderer.SELECTED_PICTURE_RECT.width,
-    height = PokedexRenderer.SELECTED_PICTURE_RECT.height,
+    x = PokedexRenderer.SIZE_HEIGHT_PICTURE_RECT.x,
+    y = PokedexRenderer.SIZE_HEIGHT_PICTURE_RECT.y + yOffset,
+    width = PokedexRenderer.SIZE_HEIGHT_PICTURE_RECT.width,
+    height = PokedexRenderer.SIZE_HEIGHT_PICTURE_RECT.height,
   }
   local owner = nil
   if factor ~= 1 then
@@ -2040,11 +2217,11 @@ local function drawSizeHeightPortrait(assets, view, commands)
       y = 0,
       rotation = nil,
       scale = factor,
-      pivotX = rect.x + rect.width / 2,
-      pivotY = rect.y + rect.height,
+      pivotX = 128,
+      pivotY = 128,
     }
   end
-  drawPictureRecordAt(record, rect, commands, owner)
+  drawPictureRecordAt(record, rect, commands, owner, 2, { r = 0, g = 0, b = 0 })
 end
 
 -- Collects the information picture slots as OBJ commands through their
@@ -2081,7 +2258,9 @@ local function drawInformationPictures(pictures, role, commands)
       end
       local rect = informationRectFor(role, slot, facing, backYOffset)
       if rect ~= nil then
-        drawPictureRecordAt(record, rect, commands, nil)
+        local priority = role == "results" and PokedexRenderer.RESULT_ENTRY_OBJ_PRIORITY
+          or ((role == "grid") and PokedexRenderer.OBJ_PRIORITY or 0)
+        drawPictureRecordAt(record, rect, commands, nil, priority)
       end
     end
   end
@@ -2914,9 +3093,10 @@ local function drawRetractCells(graphics, assets, view, role, paneId, surfaces, 
   end
   -- The clear covers the whole pane: the vacated rows below the moving
   -- cells show the underlying planes, so any settled copy left outside
-  -- the cell band would survive as a ghost. The displaced replay paints
-  -- whatever lands on-pane under the same clip; SUB content enters from
-  -- below through its shifted displacement.
+  -- the cell band would survive as a ghost. Native cells 11/12 (SUB)
+  -- clip the displaced replay to rows 0-18 (152px) while MAIN cells
+  -- carry no row clip; SUB content enters from below through its
+  -- shifted displacement.
   local paneDy = dy
   if paneId == "information" then
     paneDy = 192 + dy
@@ -2935,20 +3115,38 @@ local function drawRetractCells(graphics, assets, view, role, paneId, surfaces, 
       for _, layer in ipairs(layers) do
         clearSurface(graphics, assert(surfaces[layer + 1], "retract cells address their serial surface"))
       end
-      local backgrounds = page.backgrounds
-      -- The SUB retract carries the transferred MAIN snapshot, not the
-      -- settled SUB art: replay MAIN (controls) backgrounds onto SUB.
-      local contentPane = paneId
-      if paneId == "registration" then
-        contentPane = "information"
-      elseif paneId == "information" then
-        contentPane = "controls"
+      if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
+        graphics.setBlendMode(previousMode[1], previousMode[2])
       end
-      local entries = type(backgrounds) == "table" and backgrounds[contentPane] or nil
-      if type(entries) == "table" then
-        for _, entry in ipairs(entries) do
-          local targetLayer = entry.layer
-          if paneId == "information" and targetLayer == 0 then
+    end
+  )
+  local function drawRetractBody()
+    local previousMode = nil
+    if type(graphics.getBlendMode) == "function" then
+      previousMode = { graphics.getBlendMode() }
+    end
+    if type(graphics.setBlendMode) == "function" then
+      graphics.setBlendMode("replace")
+    end
+    local backgrounds = page.backgrounds
+    -- The SUB retract carries the transferred MAIN snapshot, not the
+    -- settled SUB art: replay MAIN (controls) backgrounds onto SUB.
+    -- Finite source-to-destination mapping: controls 0->0, 2->2;
+    -- information 0->1, 2->2. Filter the source before remapping so a
+    -- source MAIN BG1 button strip never passes as a transferred cell.
+    local contentPane = paneId
+    if paneId == "registration" then
+      contentPane = "information"
+    elseif paneId == "information" then
+      contentPane = "controls"
+    end
+    local entries = type(backgrounds) == "table" and backgrounds[contentPane] or nil
+    if type(entries) == "table" then
+      for _, entry in ipairs(entries) do
+        local sourceLayer = entry.layer
+        if sourceLayer == 0 or sourceLayer == 2 then
+          local targetLayer = sourceLayer
+          if paneId == "information" and sourceLayer == 0 then
             targetLayer = 1
           end
           if layerSet[targetLayer] == true then
@@ -2963,32 +3161,57 @@ local function drawRetractCells(graphics, assets, view, role, paneId, surfaces, 
           end
         end
       end
-      local keys = page.windows
-      if type(keys) == "table" then
-        -- The retract runs on the search pages, which carry no cover
-        -- offset; the displaced windows ride the published row offset
-        -- exactly like the row-scrolled entry windows do.
-        for _, key in ipairs(keys) do
-          local window = assert(inventory[key], "the window inventory carries " .. tostring(key))
-          local matchesPane = window.pane == contentPane or (paneId == "information" and window.pane == "controls")
+    end
+    local keys = page.windows
+    if type(keys) == "table" then
+      -- The retract runs on the search pages, which carry no cover
+      -- offset; the displaced windows ride the published row offset
+      -- exactly like the row-scrolled entry windows do. Filter the
+      -- source layer first, then draw text into the actual destination
+      -- layer via a shallow placement override.
+      for _, key in ipairs(keys) do
+        local window = assert(inventory[key], "the window inventory carries " .. tostring(key))
+        if window.pane == contentPane and (window.layer == 0 or window.layer == 2) then
           local targetLayer = window.layer
           if paneId == "information" and window.pane == "controls" and targetLayer == 0 then
             targetLayer = 1
           end
-          if matchesPane and layerSet[targetLayer] == true then
+          if layerSet[targetLayer] == true then
             local text = byWindow[window.textRole or key]
             if text ~= nil then
               assert(type(text) == "string", "prepared window strings stay strings")
-              drawWindowText(graphics, assets, window, key, text, surfaces, paneDy, 0)
+              local placed = {
+                x = window.x,
+                y = window.y,
+                width = window.width,
+                height = window.height,
+                layer = targetLayer,
+                pane = window.pane,
+                printX = window.printX,
+                printY = window.printY,
+                lineAdvance = window.lineAdvance,
+                font = window.font,
+                align = window.align,
+                foreground = window.foreground,
+                shadow = window.shadow,
+                background = window.background,
+                textRole = window.textRole,
+              }
+              drawWindowText(graphics, assets, placed, key, text, surfaces, paneDy, 0)
             end
           end
         end
       end
-      if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
-        graphics.setBlendMode(previousMode[1], previousMode[2])
-      end
     end
-  )
+    if type(graphics.setBlendMode) == "function" and previousMode ~= nil then
+      graphics.setBlendMode(previousMode[1], previousMode[2])
+    end
+  end
+  if paneId == "information" then
+    withClip(graphics, { x = 0, y = 0, width = PokedexRenderer.SURFACE_WIDTH, height = 152 }, drawRetractBody)
+  else
+    drawRetractBody()
+  end
 end
 
 -- Pressed-control flash drawing: the retail button palettes swap
@@ -3096,6 +3319,7 @@ local function runSerialPasses(graphics, assets, view, role, paneId, surfaces, c
     drawDexModeLabel(graphics, assets, view, role, paneId, surfaces)
     drawPageWindowsAndText(graphics, assets, role, paneId, surfaces, view)
     drawListNumbers(graphics, assets, view, role, paneId, surfaces)
+    drawCountNumbers(graphics, assets, view, role, paneId, surfaces)
     local manifest = assert(assets.manifest, "prepared bundles carry their compiled manifest")
     local manifestPages = assert(manifest.pages, "the compiled manifest carries its page roles")
     local page = assert(manifestPages[role], "the compiled manifest carries the drawn page role " .. tostring(role))
@@ -3107,6 +3331,9 @@ local function runSerialPasses(graphics, assets, view, role, paneId, surfaces, c
       if not hideSprites then
         drawControlIcons(assets, view.grid, commands)
         drawFormsIcons(assets, view, role, commands)
+        if role == "entry.size" then
+          drawSizeFigures(assets, view, commands, "controls")
+        end
       end
       -- Pressed-control feedback is a source palette-bank mutation on the
       -- tile layer, never an opaque overlay: the producer stages the
@@ -3156,12 +3383,15 @@ local function runSerialPasses(graphics, assets, view, role, paneId, surfaces, c
       if role == "entry.size" then
         if not hideSprites then
           drawSizeHeightPortrait(assets, view, commands)
-          drawSizeFigures(assets, view, commands)
+          drawSizeFigures(assets, view, commands, "information")
         end
       else
         local pictures = assets.pictures
         if type(pictures) == "table" and not hideSprites then
           drawInformationPictures(pictures, role, commands)
+        end
+        if role == "entry.area" and not hideSprites then
+          drawAreaIcon(assets, view, commands)
         end
       end
       local retractDy = retractCellOffset(view)
@@ -3544,6 +3774,11 @@ function PokedexRenderer:prepareSpindaPicture(spec)
   if graphics ~= nil and type(graphics.newCanvas) == "function" then
     local ok, canvas = pcall(graphics.newCanvas, 80, 80)
     if ok then
+      -- Point-sampled like every other pixel-authored surface: one path
+      -- draws this canvas raw without the shared sampler normalization.
+      if type(canvas.setFilter) == "function" then
+        canvas:setFilter("nearest", "nearest")
+      end
       record.canvas = canvas
       local completed, failure = pcall(function()
         assert(type(graphics.push) == "function", "spinda preparation preserves its graphics state")

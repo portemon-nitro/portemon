@@ -137,7 +137,7 @@ local function sampleAngle(controller, seen)
   seen[#seen + 1] = weightOf(controller).beamAngle
 end
 
-local CLASS_DELTAS = { 0, 1, 2, 3, 4, 5, 6, 7, 10, 20, 40, 60, 90, 130, 200, 300, 400 }
+local CLASS_DELTAS = { 0, 10, 20, 30, 40, 50, 60, 70, 100, 200, 400, 600, 900, 1300, 2000, 3000, 4000 }
 local CLASS_SOUNDS = {
   "SEQ_SE_GS_ZUKAN01",
   "SEQ_SE_GS_ZUKAN01",
@@ -168,6 +168,54 @@ local function runUntilSettled(controller, limit)
     sampleAngle(controller, angles)
   end
   return angles
+end
+
+-- A thrown figure also has the retail SUB-screen copy at main-y + 192.
+-- The projection marks only that figure, and the trainer copy follows its
+-- right pan while a thrown mon copy is rendered from icon art.
+function T.thrown_figures_publish_their_subscreen_copy()
+  local PokedexController = requirePresent("thrown figure subscreen copies")
+  for _, weightHg in ipairs({ 200, 600 }) do
+    local monCatalog, catalog = catalogs()
+    pinEeveeWeight(catalog, weightHg)
+    local owner = enabledOwner(monCatalog, catalog)
+    catch(owner, monCatalog, "EEVEE", 31)
+    local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
+    openSize(controller)
+    for _ = 1, 200 do
+      tick(controller)
+      local phase = weightOf(controller).phase
+      if phase == "thrown" or phase == "escape" then
+        break
+      end
+    end
+    local view = controller:view()
+    local phase = view.size.weight.phase
+    Assert.isTrue(phase == "thrown" or phase == "escape", "the pinned weight reaches a throw")
+    local thrown = nil
+    for _, figure in ipairs(assert(view.size.figures, "the size projects its figures")) do
+      if figure.thrown == true then
+        thrown = figure
+      end
+    end
+    Assert.notNil(thrown, "exactly the active thrown figure is marked")
+    thrown = assert(thrown, "the active thrown figure is present")
+    local copy = nil
+    for _, intent in ipairs(assert(view.objects, "the size projects its subjects")) do
+      if intent.subject == "trainer-copy" then
+        copy = intent
+      end
+    end
+    if thrown.side == "trainer" then
+      Assert.notNil(copy, "the thrown trainer publishes its lower-screen copy")
+      Assert.equal(copy.pane, "information", "the trainer copy paints on the subscreen")
+      Assert.equal(copy.x, view.size.pans[2].x, "the trainer copy follows the right pan")
+      Assert.equal(copy.y, thrown.y + 192, "the trainer copy keeps the native vertical offset")
+    else
+      Assert.isNil(copy, "a thrown mon uses its icon copy instead of a trainer subject")
+    end
+    controller:dispose()
+  end
 end
 
 function T.quantized_trigonometry_matches_every_pinned_anchor()
@@ -213,11 +261,12 @@ function T.every_class_runs_the_contact_drop_then_its_sound()
         break
       end
     end
-    Assert.equal(dropMoves, 15, "class " .. class .. " runs the contact drop movement updates")
-    Assert.equal(previousFx, 15 * 0x400, "class " .. class .. " rests at the full drop velocity")
+    Assert.equal(dropMoves, 30, "class " .. class .. " falls until the source pan-contact update")
+    Assert.equal(previousFx, 30 * 0x400, "class " .. class .. " keeps the accumulated source drop velocity")
     local pans = controller:view().size.pans
-    for index, figure in ipairs(controller:view().size.figures) do
-      Assert.equal(figure.y, pans[index].y - 16, "class " .. class .. " places each figure on its pan")
+    for _, figure in ipairs(controller:view().size.figures) do
+      local pan = pans[figure.side == "trainer" and 2 or 1]
+      Assert.equal(figure.y, pan.y - 16, "class " .. class .. " places each figure on its retail pan")
     end
     Assert.equal(weightOf(controller).class, class, "class " .. class .. " resolves from its difference bucket")
     local sounded = false

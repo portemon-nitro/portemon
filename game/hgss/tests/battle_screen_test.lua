@@ -3518,6 +3518,82 @@ function T.no_donor_derives_exact_front_art_instead_of_guessing()
   Assert.notNil(specimen, "the no-donor scene stages its specimen")
   assert(specimen ~= nil, "the no-donor specimen exists")
   Assert.equal(specimen.portraitSelector, selector, "the no-donor specimen uses the exact derived art")
+  Assert.isNil(specimen.combatant, "the derived specimen carries no live combatant")
+  Assert.isNil(specimen.activation, "the derived specimen carries no live activation")
+  screen:dispose()
+  rig.battle:dispose()
+end
+
+-- Ordinary battles keep the active replacement BG3 while the incoming
+-- specimen restores the canonical base: a move-effect background must
+-- stay visible outside the capture handoff and never leak into it.
+function T.ordinary_battle_keeps_active_replacement_behind_capture_restore()
+  local modules = battleScreenModules("capture background locality", STATE_MODULE)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-bg-locality",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("EEVEE", 20, 0x5EED0002)
+  )
+  driveToMode(rig, "command", 600)
+  local screen = rig.screen
+  local scene = screen._scene
+  local activeSentinel = { pixels = "active-replacement" }
+  local baseSentinel = { pixels = "canonical-base" }
+  local introSentinel = { pixels = "unbaked-intro" }
+  local originalBackground = scene.backgroundRaster
+  local originalBase = scene.baseBackgroundRaster
+  local originalIntro = scene.introRaster
+  local originalHasIntro = scene.hasIntro
+  local originalHasBackground = scene.hasBackground
+  local function restoreScene()
+    scene.backgroundRaster = originalBackground
+    scene.baseBackgroundRaster = originalBase
+    scene.introRaster = originalIntro
+    scene.hasIntro = originalHasIntro
+    scene.hasBackground = originalHasBackground
+  end
+  scene.backgroundRaster = function(_)
+    return activeSentinel
+  end
+  scene.baseBackgroundRaster = function(_)
+    return baseSentinel
+  end
+  scene.introRaster = function(_)
+    return introSentinel
+  end
+  scene.hasIntro = function(_)
+    return true
+  end
+  scene.hasBackground = function(_)
+    return true
+  end
+  local ordinary = screen:_snapshot()
+  local ok, failure = pcall(function()
+    Assert.equal(ordinary.backgroundRaster, activeSentinel, "the ordinary battle shows its active replacement")
+    screen._outcomeDone = true
+    screen._completion = {
+      completionId = "repeat:bg-locality",
+      kind = "capture_nickname",
+      stage = "question",
+      subject = { species = "EEVEE", form = 0 },
+    }
+    screen._cardFade = 16
+    screen._restoredFadeArmed = true
+    screen._cardFadeSub = 0
+    screen._capturePokepic = 16
+    Assert.isTrue(screen:_postCatchIncomingActive(), "the black hold replaces with the specimen scene")
+    local incoming = screen:_snapshot()
+    Assert.isTrue(incoming.backgroundRaster ~= activeSentinel, "the specimen scene drops the active replacement")
+    Assert.equal(incoming.backgroundRaster, introSentinel, "the specimen scene restores the unbaked background")
+  end)
+  restoreScene()
+  if not ok then
+    screen:dispose()
+    rig.battle:dispose()
+    error(failure, 0)
+  end
   screen:dispose()
   rig.battle:dispose()
 end

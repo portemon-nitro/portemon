@@ -387,6 +387,8 @@ local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
 local PngReader = require("tests.support.PngReader")
 
 local GRAPHICS_PATH = "a/0/6/8"
+local FOOTPRINTS_PATH = "a/0/6/9"
+local FONT_PATH = "a/0/1/6"
 
 local function openGraphicsArchive(romFs, versionId)
   local bytes = romFs:readSourcePath(GRAPHICS_PATH)
@@ -474,6 +476,111 @@ local function backgroundPng(manifest, sink, role, pane, layer, versionId)
     end
   end
   error(versionId .. " binds no " .. pane .. " layer " .. layer .. " on " .. role, 0)
+end
+
+-- Count art reproduces its native source in one compilation: captions and
+-- quantities paint over their frame backing (DrawCountLabel blits) and the
+-- count digits reproduce the MessagePrinter font member, all under the
+-- shared count palette bank.
+function T.count_art_reproduces_native_source(romFs, versionId)
+  local archive = openGraphicsArchive(romFs, versionId)
+  local manifest, sink = compiledChrome(romFs, versionId)
+  local char = assert(
+    G2dDecoder.decodeChar(unpackMember(archive, 1, versionId), { label = "oracle-count-frame" }),
+    versionId .. " decodes the count frame characters"
+  )
+  local palette = assert(
+    G2dDecoder.decodePalette(unpackMember(archive, 2, versionId), { label = "oracle-count-palette" }),
+    versionId .. " decodes the count window palette"
+  )
+  local colors = {}
+  for index = 1, 16 do
+    colors[index] = assert(palette.colors[9 * 16 + index], versionId .. " exposes the count bank")
+  end
+  local function tileBytes(tileIndex)
+    return char.tiles:sub(tileIndex * 32 + 1, (tileIndex + 1) * 32)
+  end
+  local function tileRow(bytes, py)
+    local parts = {}
+    for px = 0, 7 do
+      local byte = string.byte(bytes, py * 4 + math.floor(px / 2) + 1)
+      local nibble = (px % 2 == 0) and byte % 16 or math.floor(byte / 16)
+      if nibble == 0 then
+        parts[#parts + 1] = "\0\0\0\0"
+      else
+        local color = assert(colors[nibble + 1], versionId .. " resolves the frame palette entry")
+        parts[#parts + 1] = string.char(color.r, color.g, color.b, 255)
+      end
+    end
+    return table.concat(parts)
+  end
+  local function backingRgba(topTile, bottomTile, columns)
+    local top, bottom = tileBytes(topTile), tileBytes(bottomTile)
+    local rows = {}
+    for py = 0, 7 do
+      rows[#rows + 1] = string.rep(tileRow(top, py), columns)
+    end
+    for py = 0, 7 do
+      rows[#rows + 1] = string.rep(tileRow(bottom, py), columns)
+    end
+    return table.concat(rows)
+  end
+  local cases = {
+    { key = "grid.seen-caption", width = 96, top = 1, bottom = 1, columns = 12 },
+    { key = "grid.caught-caption", width = 96, top = 1, bottom = 1, columns = 12 },
+    { key = "grid.seen-count", width = 24, top = 24, bottom = 1, columns = 3 },
+    { key = "grid.caught-count", width = 24, top = 24, bottom = 1, columns = 3 },
+  }
+  for _, case in ipairs(cases) do
+    local record = assert(manifest.windows[case.key], versionId .. " inventories " .. case.key)
+    Assert.notNil(record.backing, versionId .. " " .. case.key .. " binds its frame backing")
+    local chrome = assert(manifest.chrome[record.backing], versionId .. " stages " .. case.key .. " art")
+    local bytes = assert(sink.assets[chrome.path], versionId .. " emits " .. case.key .. " pixels")
+    local width, height, rgba = PngReader.rgba(bytes)
+    Assert.equal(width, case.width, versionId .. " " .. case.key .. " backing keeps its native width")
+    Assert.equal(height, 16, versionId .. " " .. case.key .. " backing keeps its native height")
+    Assert.equal(
+      rgba,
+      backingRgba(case.top, case.bottom, case.columns),
+      versionId .. " " .. case.key .. " backing reproduces the native frame blits"
+    )
+  end
+
+  -- The same compilation carries the count digits: reuse the shared
+  -- archive, manifest, and palette instead of recompiling for a second test.
+  local fontArchive = openArchive(romFs, FONT_PATH, versionId)
+  local fontChar = assert(
+    G2dDecoder.decodeChar(unpackMember(fontArchive, 5, versionId), { label = "oracle-count-font" }),
+    versionId .. " decodes MessagePrinter font member 5"
+  )
+  Assert.equal(fontChar.depth, 3, versionId .. " count font stays 4bpp")
+  local atlas = assert(manifest.numberAtlas, versionId .. " carries its number atlas")
+  local remap = { [0] = 7, [1] = 15, [2] = 8 }
+  for digit = 0, 9 do
+    local role = assert(atlas.count[digit + 1], versionId .. " carries count digit " .. digit)
+    local record = assert(manifest.chrome[role], versionId .. " resolves count digit chrome")
+    local bytes = assert(sink.assets[record.path], versionId .. " stages count digit " .. digit)
+    local width, height, rgba = PngReader.rgba(bytes)
+    Assert.equal(width, 8, versionId .. " count digit " .. digit .. " keeps its native width")
+    Assert.equal(height, 8, versionId .. " count digit " .. digit .. " keeps its native height")
+    local tile = fontChar.tiles:sub(digit * 32 + 1, (digit + 1) * 32)
+    local mismatches = 0
+    for y = 0, 7 do
+      for x = 0, 7 do
+        local byte = string.byte(tile, y * 4 + math.floor(x / 2) + 1)
+        local nibble = (x % 2 == 0) and byte % 16 or math.floor(byte / 16)
+        local paletteIndex = assert(remap[nibble], versionId .. " count font uses a known glyph class")
+        local color =
+          assert(palette.colors[9 * 16 + paletteIndex + 1], versionId .. " count palette resolves its class")
+        local offset = (y * width + x) * 4 + 1
+        local r, g, b, a = rgba:byte(offset, offset + 3)
+        if r ~= color.r or g ~= color.g or b ~= color.b or a ~= 255 then
+          mismatches = mismatches + 1
+        end
+      end
+    end
+    Assert.equal(mismatches, 0, versionId .. " count digit " .. digit .. " reproduces MessagePrinter source pixels")
+  end
 end
 
 function T.presentation_backgrounds_reproduce_source_screen_maps(romFs, versionId)
@@ -632,11 +739,29 @@ function T.presentation_pages_bind_distinct_source_families(romFs, versionId)
     return roles
   end
   -- The list loader family serves cover, grid and results identically on
-  -- the scroll plane; the MAIN2 bottom-strip cells differ per page.
-  Assert.deepEqual(
-    chromeRoles("results", "information"),
-    chromeRoles("cover", "information"),
-    "results and cover share their native loader family"
+  -- the scroll plane; the MAIN2 bottom-strip cells differ per page. The
+  -- results page retains the search SUB2 criteria background under its
+  -- entry details so the return slot can park SUB2 in front (teal
+  -- summary) while entry slots park SUB3 in front (red details).
+  local coverInfo = chromeRoles("cover", "information")
+  local resultsInfo = chromeRoles("results", "information")
+  local coverSet = {}
+  for _, role in ipairs(coverInfo) do
+    coverSet[role] = true
+  end
+  for _, role in ipairs(coverInfo) do
+    local found = false
+    for _, candidate in ipairs(resultsInfo) do
+      if candidate == role then
+        found = true
+        break
+      end
+    end
+    Assert.isTrue(found, "results retains the cover scroll family: " .. role)
+  end
+  Assert.isTrue(
+    #resultsInfo == #coverInfo + 1,
+    "results adds the retained search SUB2 criteria background"
   )
   Assert.deepEqual(
     chromeRoles("grid", "information"),
@@ -839,7 +964,9 @@ end
 -- static anchors (the fourteen shape-grid slots on their editor page
 -- plus the registration banner emblem) and leaves every other page
 -- sprite on the unplaced origin sentinel, so the renderer never
--- invents positions for state-driven art.
+-- invents positions for state-driven art. The list scrollbar rail lives
+-- on grid/results only: CreateSearchSprites builds no rail behind the
+-- criteria or editor pages, so no search page places a rail sprite.
 function T.presentation_sprites_bind_only_the_authored_static_anchors(romFs, versionId)
   local PokedexCatalogCompiler, PokedexAssetCompiler = requireProducer()
   local catalog = compileCatalog(romFs, versionId, PokedexCatalogCompiler)
@@ -853,10 +980,6 @@ function T.presentation_sprites_bind_only_the_authored_static_anchors(romFs, ver
   end
   expected["sprite-grid-5"] = { x = 242, y = 76, pane = "controls" }
   expected["sprite-results-5"] = { x = 242, y = 76, pane = "controls" }
-  for _, slug in ipairs({ "criteria", "order", "name", "type", "height", "weight", "area" }) do
-    expected["sprite-search-" .. slug .. "-5"] = { x = 242, y = 76, pane = "controls" }
-  end
-  expected["sprite-search-shape-5"] = { x = 242, y = 76, pane = "controls" }
   expected["sprite-entry-area-27"] = { x = 32, y = 108, pane = "controls" }
   expected["sprite-entry-area-64"] = { x = 242, y = 96, pane = "controls" }
   expected["sprite-entry-forms-64"] = { x = 242, y = 64, pane = "controls" }
@@ -1400,9 +1523,64 @@ function T.presentation_pages_carry_explicit_native_priorities(romFs, versionId)
   end
 end
 
--- Native footprint geometry: every staged footprint carries the
--- cell-derived anchor that centers the 16x16 assembly on the published
--- specimen center instead of pinning its top-left there.
+-- Native footprint geometry and pixels: every staged footprint carries
+-- the cell-derived anchor that centers the 16x16 assembly on the published
+-- specimen center, and its atlas texels reproduce the decoded NCGR payload
+-- after the retail 8x16-half swap. Container headers are never pixel data.
+function T.presentation_footprints_reproduce_decoded_source_tiles(romFs, versionId)
+  local manifest, sink = compiledChrome(romFs, versionId)
+  local archive = openArchive(romFs, FOOTPRINTS_PATH, versionId)
+  local palette = assert(
+    G2dDecoder.decodePalette(unpackMember(archive, 0, versionId), { label = "oracle-footprint-palette" }),
+    versionId .. " decodes the footprint palette"
+  )
+  local chrome = assert(manifest.chrome.footprints, versionId .. " stages its footprint atlas")
+  local bytes = assert(sink.assets[chrome.path], versionId .. " stages the footprint PNG")
+  local width, height, rgba = PngReader.rgba(bytes)
+  local count = 0
+  for key, record in pairs(assert(manifest.footprints, versionId .. " stages its footprints")) do
+    count = count + 1
+    Assert.equal(record.anchorX, -8, versionId .. " footprint " .. key .. " anchors its native center x")
+    Assert.equal(record.anchorY, -8, versionId .. " footprint " .. key .. " anchors its native center y")
+    local speciesId = assert(MonSources.speciesId(key), versionId .. " resolves footprint species " .. key)
+    local char = assert(
+      G2dDecoder.decodeChar(unpackMember(archive, speciesId + 3, versionId), { label = "oracle-footprint-char" }),
+      versionId .. " decodes footprint NCGR member " .. speciesId
+    )
+    Assert.equal(char.depth, 3, versionId .. " footprint " .. key .. " stays 4bpp")
+    Assert.isTrue(#char.tiles >= 0xC0, versionId .. " footprint " .. key .. " carries a full 16x16 tile pair")
+    local halves = char.tiles:sub(0x81, 0xC0) .. char.tiles:sub(1, 0x40)
+    local rect = assert(record.source, versionId .. " footprint " .. key .. " carries its atlas rect")
+    local mismatches = 0
+    local first = nil
+    for y = 0, 15 do
+      for x = 0, 15 do
+        local tile = (y >= 8 and 2 or 0) + (x >= 8 and 1 or 0)
+        local px, py = x % 8, y % 8
+        local byte = string.byte(halves, tile * 32 + py * 4 + math.floor(px / 2) + 1)
+        local nibble = (px % 2 == 0) and byte % 16 or math.floor(byte / 16)
+        local er, eg, eb, ea = 0, 0, 0, 0
+        if nibble ~= 0 then
+          local color = assert(palette.colors[nibble + 1], versionId .. " footprint palette covers its texel")
+          er, eg, eb, ea = color.r, color.g, color.b, 255
+        end
+        local offset = ((rect.y + y) * width + rect.x + x) * 4 + 1
+        local ar, ag, ab, aa = rgba:byte(offset, offset + 3)
+        if ar ~= er or ag ~= eg or ab ~= eb or aa ~= ea then
+          mismatches = mismatches + 1
+          first = first or string.format("(%d,%d)", x, y)
+        end
+      end
+    end
+    Assert.equal(
+      mismatches,
+      0,
+      versionId .. " footprint " .. key .. " reproduces decoded source texels at " .. tostring(first)
+    )
+  end
+  Assert.isTrue(count > 0, versionId .. " stages its footprint atlas")
+end
+
 -- The list details background is a language state, not a dump-language
 -- build flag: grid and results each bind distinct native, foreign, and
 -- empty roles on information layer 3, and the results page carries the
@@ -1493,18 +1671,11 @@ function T.area_background_follows_the_national_unlock(romFs, versionId)
   Assert.isTrue(#roles >= 2, versionId .. " binds the national area variant beside its johto base, found " .. #roles)
 end
 
-function T.presentation_footprints_anchor_the_native_center(romFs, versionId)
-  local PokedexCatalogCompiler = requireProducer()
-  void(PokedexCatalogCompiler)
-  local manifest = compiledChrome(romFs, versionId)
-  local count = 0
-  for key, record in pairs(assert(manifest.footprints, versionId .. " stages its footprints")) do
-    count = count + 1
-    Assert.equal(record.anchorX, -8, versionId .. " footprint " .. key .. " anchors its native center x")
-    Assert.equal(record.anchorY, -8, versionId .. " footprint " .. key .. " anchors its native center y")
-  end
-  Assert.isTrue(count > 0, versionId .. " stages its footprint atlas")
-end
+-- The unknown banner cell placement is covered cheaply by the producer
+-- config test (screen 88 at tile 10,11 over screen 84); exact background
+-- pixel composition is already proven by the representative background
+-- reproduction test above, so no dedicated ROM banner composition test is
+-- needed.
 
 local suite = RomSuite.fromFacts(T)
 suite.metadata.capabilities = { "rom_dump" }

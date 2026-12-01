@@ -148,7 +148,7 @@ local function buildDemand(view)
   local iconKeys, seenIcons = closureIconKeys(view)
   -- Forms and compare pages stage their per-variant mon icons beside
   -- the rows: the six list rows around the cursor (the same
-  -- cursor - 1 .. cursor + 4 window the plan lists) and the compared
+  -- cursor - 2 .. cursor + 3 window the source draws) and the compared
   -- pair on the compare page. Icon art resolves outside the native
   -- sprite archive, so the variant keys ride the icon demand directly
   -- instead of a native subject binding. The grid keeps its own
@@ -177,7 +177,7 @@ local function buildDemand(view)
         end
       end
       for position = 1, 6 do
-        local variant = variants[row + position - 1]
+        local variant = variants[row + position - 2]
         if type(variant) == "table" then
           wantVariantIcon(variant.form)
         end
@@ -207,6 +207,39 @@ local function buildDemand(view)
           facing = picture.facing,
           mode = picture.mode,
         }
+      end
+    end
+  end
+  local nearPictures = {}
+  if (view.page == "grid" or view.page == "results") and type(view.grid) == "table" then
+    local buffers = view.grid.buffers
+    if type(buffers) == "table" then
+      local seen = {}
+      for _, buffer in ipairs(buffers) do
+        if type(buffer) == "table" and type(buffer.entries) == "table" then
+          for _, entry in ipairs(buffer.entries) do
+            if type(entry) == "table" and entry.seen == true and type(entry.species) == "string" then
+              local iconKey = entry.iconKey
+              local form = type(iconKey) == "string" and tonumber(iconKey:match("/f(%d+)$")) or 0
+              local key = entry.species .. "/f" .. tostring(form)
+              if not seen[key] then
+                seen[key] = true
+                nearPictures[#nearPictures + 1] = {
+                  specimen = {
+                    species = entry.species,
+                    form = form,
+                    gender = "genderless",
+                    personality = 0,
+                    shiny = false,
+                    isEgg = false,
+                    language = "native",
+                  },
+                  facing = "front",
+                }
+              end
+            end
+          end
+        end
       end
     end
   end
@@ -243,6 +276,7 @@ local function buildDemand(view)
     profile = "base",
     iconKeys = iconKeys,
     pictures = pictures,
+    nearPictures = nearPictures,
     text = text,
     objects = objects,
   }

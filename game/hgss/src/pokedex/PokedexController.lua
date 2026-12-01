@@ -51,7 +51,7 @@ local PokedexSize = require("game.hgss.src.pokedex.PokedexSize")
 ---@field _coverSlide { target: integer }? snapping cover/list offset
 ---@field _held { left: boolean, right: boolean, touch: boolean } last held snapshot
 ---@field _transition { phase: string, tick: integer, ticks?: integer, inTicks?: integer, kind?: string, targetPage?: integer, targetCursor?: integer, direction?: integer, step?: integer, apply?: fun() } named visual phase and tick
----@field _flash { id: string, tick: integer, pendingEditor: string?, pendingPage: string?, pendingEditorClose: string? }? pressed-control flash owning its deferred editor or page switch atomically
+---@field _flash { id: string, tick: integer, pendingEditor: string?, pendingPage: string?, pendingEditorClose: string?, pendingClose: boolean?, pendingOpen: { species: string, tab: string?, origin: string }? }? pressed-control flash owning its deferred editor or page switch atomically
 local PokedexController = {}
 PokedexController.__index = PokedexController
 
@@ -66,6 +66,7 @@ PokedexController.FEED_LABEL_TICKS = 28
 PokedexController.FEED_RISE_TICKS = 52
 PokedexController.FEED_HOLD_TICKS = 32
 PokedexController.FEED_MOVE_TICKS = 24
+PokedexController.FEED_BUTTONS_TICKS = 5
 PokedexController.FEED_RETRACT_TICKS = 20
 PokedexController.FEED_TIMEOUT_TICKS = 60
 
@@ -451,7 +452,9 @@ end
 ---@param pendingEditor string? deferred criterion editor owned by this flash
 ---@param pendingPage string? deferred page switch owned by this flash (source flash completes first)
 ---@param pendingEditorClose string? deferred editor dismissal ("commit" or "cancel") owned by this flash
-function PokedexController:_startFlash(id, pendingEditor, pendingPage, pendingEditorClose)
+---@param pendingClose boolean? deferred browser close owned by this flash
+---@param pendingOpen { species: string, tab: string?, origin: "grid"|"results" }? deferred entry open owned by this flash
+function PokedexController:_startFlash(id, pendingEditor, pendingPage, pendingEditorClose, pendingClose, pendingOpen)
   if type(id) ~= "string" or id == "" then
     return
   end
@@ -464,13 +467,60 @@ function PokedexController:_startFlash(id, pendingEditor, pendingPage, pendingEd
   if pendingEditorClose ~= nil and pendingEditorClose ~= "commit" and pendingEditorClose ~= "cancel" then
     return
   end
+  if pendingClose ~= nil and pendingClose ~= true then
+    return
+  end
+  if pendingOpen ~= nil then
+    if type(pendingOpen) ~= "table" or type(pendingOpen.species) ~= "string" then
+      return
+    end
+    if pendingOpen.tab ~= nil and type(pendingOpen.tab) ~= "string" then
+      return
+    end
+    if pendingOpen.origin ~= "grid" and pendingOpen.origin ~= "results" then
+      return
+    end
+  end
+  local pendingCount = 0
+  if pendingEditor ~= nil then
+    pendingCount = pendingCount + 1
+  end
+  if pendingPage ~= nil then
+    pendingCount = pendingCount + 1
+  end
+  if pendingEditorClose ~= nil then
+    pendingCount = pendingCount + 1
+  end
+  if pendingClose ~= nil then
+    pendingCount = pendingCount + 1
+  end
+  if pendingOpen ~= nil then
+    pendingCount = pendingCount + 1
+  end
+  assert(pendingCount <= 1, "a flash owns at most one deferred destination")
   self._flash = {
     id = id,
     tick = 0,
     pendingEditor = pendingEditor,
     pendingPage = pendingPage,
     pendingEditorClose = pendingEditorClose,
+    pendingClose = pendingClose,
+    pendingOpen = pendingOpen,
   }
+end
+
+-- Whether a deferred flash owns its interval: fresh semantic edges are
+-- denied while owned lifetime continuations (held/drag) still settle.
+---@return boolean
+function PokedexController:_deferredFlashPending()
+  return self._flash ~= nil
+    and (
+      self._flash.pendingEditor ~= nil
+      or self._flash.pendingPage ~= nil
+      or self._flash.pendingEditorClose ~= nil
+      or self._flash.pendingClose ~= nil
+      or self._flash.pendingOpen ~= nil
+    )
 end
 
 -- Starts the entry fade envelope around a tab switch or size restart.
@@ -486,11 +536,30 @@ end
 ---@param pendingPage string deferred destination page behind the flash
 function PokedexController:_commitFlashNavigation(pendingPage)
   if pendingPage == "grid" then
-    if self._page == "search" then
+    if self._page == "results" then
+      self._page = "grid"
+      self._coverOffset = 256
+      self:_restoreSelection(self._resumeSelection)
+      self:_startEntryFade()
+      self:_bumpKey()
+    elseif self._page == "search" then
       self._page = "grid"
       self._coverOffset = 256
       self:_startEntryFade()
       self:_bumpKey()
+    elseif self._page == "cover" then
+      -- The cover OPEN flash completes on the source before the slide:
+      -- the list art is already loaded under the cover, so publish the
+      -- grid generation before the 512-wide plane slides.
+      self._page = "grid"
+      self:_bumpKey()
+      self:_beginCoverSlide(256)
+    end
+    return
+  end
+  if pendingPage == "search" then
+    if self._page == "cover" or self._page == "grid" or self._page == "results" then
+      self:_openSearch()
     end
     return
   end
@@ -499,6 +568,24 @@ function PokedexController:_commitFlashNavigation(pendingPage)
     self:_applyEntryTab(tab)
     return
   end
+end
+
+-- Commits a flash-owned deferred browser close at the native 4-tick edge:
+-- the cancel tone already played at press time, so the closing transition
+-- and result apply atomically with a demand bump.
+function PokedexController:_commitFlashClose()
+  if self._closing == true then
+    return
+  end
+  if self._page ~= "cover" and self._page ~= "grid" and self._page ~= "results" then
+    return
+  end
+  self._closing = true
+  self._transition = { phase = "close", tick = 0 }
+  self:_emitResume()
+  self:_emitMusic("restore")
+  self._result = { kind = "close" }
+  self:_bumpKey()
 end
 
 -- Applies an entry-tab page switch selected from a completed tab flash.
@@ -1062,9 +1149,20 @@ function PokedexController:updateFixed(events, preparation)
   end
   local cancel = findCancel(events)
   if cancel ~= nil then
-    self:_handleCancel()
-    return
+    -- A repeated cancel while its own close/return flash is already
+    -- active never restarts the interval: drop the edge here so the
+    -- pending flash still advances below instead of slipping forever.
+    if self._flash ~= nil and (self._flash.pendingClose ~= nil or self._flash.pendingPage == "grid") then
+      -- Fall through to flash and phase advancement.
+    else
+      self:_handleCancel()
+      return
+    end
   end
+  -- The flash interval advances even while a bundle is pending, so a
+  -- deferred close/return still commits instead of stalling on the
+  -- stale preparation below.
+  self:_advanceFlash()
   if self:_isReady(preparation) ~= true then
     -- A captured slider gesture is a lifetime event, not newly admitted
     -- navigation: its move/end/cancel settles the owned search
@@ -1098,10 +1196,7 @@ function PokedexController:updateFixed(events, preparation)
   -- editor dismissal, or page switch is pending, fresh inputs are
   -- dropped so no second action, run/START, or cancel interleaves
   -- before the edge commits or discards the pair.
-  if
-    self._flash ~= nil
-    and (self._flash.pendingEditor ~= nil or self._flash.pendingPage ~= nil or self._flash.pendingEditorClose ~= nil)
-  then
+  if self:_deferredFlashPending() then
     return
   end
   if
@@ -1125,32 +1220,32 @@ function PokedexController:updateFixed(events, preparation)
     if type(event) ~= "table" then
       fail("browser events are records", {})
     end
-    -- Once an exclusive flash phase is created mid-batch, stop
-    -- dispatching fresh semantic edges (still settle gesture lifetime).
-    -- This keeps a criterion activation and a later editor-choice in the
-    -- same public batch from overwriting the deferred criterion.
-    if
-      self._flash ~= nil
-      and (self._flash.pendingEditor ~= nil or self._flash.pendingPage ~= nil or self._flash.pendingEditorClose ~= nil)
-      and event.type ~= "drag"
-      and event.type ~= "held"
-    then
-      break
-    end
-    if event.type == "held" then
-      self._held = { left = event.left == true, right = event.right == true, touch = event.touch == true }
-      if event.left ~= true and event.right ~= true and event.touch ~= true then
-        self._search:resetOpCount()
-      end
-    elseif event.type == "drag" then
-      self:_handleDrag(event)
-    elseif consumesTransition(event) and transitionTaken == true then
-      -- At most one navigation or transition per batch; later edges drop.
-    else
+    -- Once an exclusive flash phase is created mid-batch, skip fresh
+    -- semantic edges but still settle owned gesture lifetime: a later
+    -- held/drag end in the same batch must still visit so captures
+    -- never stick. This keeps a criterion activation and a later
+    -- editor-choice in the same public batch from overwriting the
+    -- deferred criterion.
+    if self:_deferredFlashPending() and event.type ~= "drag" and event.type ~= "held" then
       if consumesTransition(event) then
         transitionTaken = true
       end
-      self:_handleEvent(event)
+    else
+      if event.type == "held" then
+        self._held = { left = event.left == true, right = event.right == true, touch = event.touch == true }
+        if event.left ~= true and event.right ~= true and event.touch ~= true then
+          self._search:resetOpCount()
+        end
+      elseif event.type == "drag" then
+        self:_handleDrag(event)
+      elseif consumesTransition(event) and transitionTaken == true then
+        -- At most one navigation or transition per batch; later edges drop.
+      else
+        if consumesTransition(event) then
+          transitionTaken = true
+        end
+        self:_handleEvent(event)
+      end
     end
   end
 end
@@ -1167,16 +1262,26 @@ function PokedexController:_handleCancel()
   -- comparison dismissal, and entry return all funnel through here.
   -- One policy owns the flash: any interrupted flash is discarded
   -- regardless of source page so stale feedback never survives its
-  -- owning page.
+  -- owning page. A repeated cancel while its own close/return flash is
+  -- already active never restarts the interval, so the edge still
+  -- commits instead of slipping forever.
+  if self._flash ~= nil and (self._flash.pendingClose ~= nil or self._flash.pendingPage == "grid") then
+    return
+  end
   self:_emitSound("SEQ_SE_GS_GEARCANCEL")
   self._flash = nil
   if self._page == "cover" or self._page == "grid" then
-    self._closing = true
-    self._transition = { phase = "close", tick = 0 }
-    self:_emitResume()
-    self:_emitMusic("restore")
-    self._result = { kind = "close" }
-    self:_bumpKey()
+    -- The bottom-right CANCEL button flashes before the close, like the
+    -- native FlashBottomButton(24,8) then close: hold the source page
+    -- through the flash interval and close at the edge.
+    self:_startFlash("cancel", nil, nil, nil, true)
+    return
+  end
+  if self._page == "results" then
+    -- The results CANCEL button flashes before returning to the list,
+    -- like the native FlashBottomButton(24,8) then slide: hold the
+    -- results through the flash interval and return at the edge.
+    self:_startFlash("cancel", nil, "grid")
     return
   end
   if self._page == "search" then
@@ -1191,14 +1296,6 @@ function PokedexController:_handleCancel()
       self:_startEntryFade()
       self:_bumpKey()
     end
-    return
-  end
-  if self._page == "results" then
-    self._page = "grid"
-    self._coverOffset = 256
-    self:_restoreSelection(self._resumeSelection)
-    self:_startEntryFade()
-    self:_bumpKey()
     return
   end
   if self._page == "forms" and self._forms ~= nil and self._forms:comparison() ~= nil then
@@ -1221,9 +1318,10 @@ function PokedexController:_handleStart()
     return
   end
   if self._page == "cover" then
-    -- The cover START mirrors its A key: the decide tone, then the
-    -- cursor entry directly.
-    self:_openCoverEntry()
+    -- The cover START mirrors its A key: the decide tone, then the flash,
+    -- then the source slide into the sparse grid at the flash edge.
+    self:_emitSound("SEQ_SE_GS_BUTTON01")
+    self:_startFlash("open", nil, "grid")
     return
   end
   if self._page == "grid" then
@@ -1296,22 +1394,40 @@ function PokedexController:_advanceFeedback()
   if feedback.phase == "hold" then
     if feedback.tick >= PokedexController.FEED_HOLD_TICKS then
       -- The results-found chime fires after the hold, before the
-      -- results page slides in.
+      -- results page slides in. Publish the result-grid demand before
+      -- movement so the settled summary art owns the endpoint pixels
+      -- and the move cannot jump at commit.
       self:_emitSound("SEQ_SE_GS_ZUKAN06")
-      self._feedback = { phase = "move", tick = 0, wait = 0, list = feedback.list }
+      self._results = feedback.list or {}
+      self._cursor = 0
+      self._pageIndex = 0
+      self._origin = "search"
+      self:_refreshResultsSelection()
+      self._feedback = { phase = "move", tick = 0, wait = 0, list = self._results }
+      self:_bumpKey()
     end
     return
   end
   if feedback.phase == "move" then
     if feedback.tick >= PokedexController.FEED_MOVE_TICKS then
-      self._results = feedback.list or {}
+      self._results = feedback.list or self._results or {}
       self._cursor = 0
       self._pageIndex = 0
       self._origin = "search"
       self._page = "results"
       self._coverOffset = 256
-      self._feedback = nil
+      -- The result buttons slide in over five ticks after the move;
+      -- controls stay gated until the strip settles.
+      self._feedback = { phase = "buttons", tick = 0, wait = 0, list = self._results }
       self:_refreshResultsSelection()
+      self:_bumpKey()
+    end
+    return
+  end
+  if feedback.phase == "buttons" then
+    if feedback.tick >= PokedexController.FEED_BUTTONS_TICKS then
+      self._feedback = nil
+      self._page = "results"
       self:_bumpKey()
     end
     return
@@ -1373,6 +1489,43 @@ function PokedexController:_advanceAreaPan()
   self._areaPanOffset = offset
 end
 
+-- Ticks the pressed-control flash independent of bundle readiness: the
+-- flash owns its 4-tick interval and deferred destination atomically,
+-- so the edge commits even while a pending bundle holds the display.
+-- Starting a new flash discards a previous pending destination.
+function PokedexController:_advanceFlash()
+  if self._flash == nil then
+    return
+  end
+  self._flash.tick = self._flash.tick + 1
+  if self._flash.tick < PokedexController.FLASH_TICKS then
+    return
+  end
+  local pendingEditor = self._flash.pendingEditor
+  local pendingPage = self._flash.pendingPage
+  local pendingEditorClose = self._flash.pendingEditorClose
+  local pendingClose = self._flash.pendingClose
+  local pendingOpen = self._flash.pendingOpen
+  self._flash = nil
+  if pendingEditorClose ~= nil then
+    if pendingEditorClose == "commit" then
+      self:_finishEditorCommit()
+    elseif pendingEditorClose == "cancel" then
+      self:_finishEditorCancel()
+    end
+  elseif pendingEditor ~= nil and self._page == "search" and not self._search:isEditorOpen() then
+    self._search:openEditor(pendingEditor)
+    self:_startEntryFade()
+    self:_bumpKey()
+  elseif pendingPage ~= nil then
+    self:_commitFlashNavigation(pendingPage)
+  elseif pendingClose == true then
+    self:_commitFlashClose()
+  elseif pendingOpen ~= nil then
+    self:_openEntry(pendingOpen.species, pendingOpen.origin, pendingOpen.tab)
+  end
+end
+
 -- The accepted source clock behind live sprite intents: bumped once per
 -- accepted fixed update, never on projections or draws. A feedback phase
 -- change installs new animation art, so it advances the demand key while
@@ -1399,32 +1552,6 @@ function PokedexController:_advancePhases()
     end
     if offset == target then
       self._coverSlide = nil
-    end
-  end
-  -- Pressed-control flashes own their deferred action atomically: the
-  -- flash and its pending editor or page switch commit together at the
-  -- native 4-tick edge on the still-owning source page. Leaving search
-  -- or starting an unrelated flash discards the pair together.
-  if self._flash ~= nil then
-    self._flash.tick = self._flash.tick + 1
-    if self._flash.tick >= PokedexController.FLASH_TICKS then
-      local pendingEditor = self._flash.pendingEditor
-      local pendingPage = self._flash.pendingPage
-      local pendingEditorClose = self._flash.pendingEditorClose
-      self._flash = nil
-      if pendingEditorClose ~= nil then
-        if pendingEditorClose == "commit" then
-          self:_finishEditorCommit()
-        elseif pendingEditorClose == "cancel" then
-          self:_finishEditorCancel()
-        end
-      elseif pendingEditor ~= nil and self._page == "search" and not self._search:isEditorOpen() then
-        self._search:openEditor(pendingEditor)
-        self:_startEntryFade()
-        self:_bumpKey()
-      elseif pendingPage ~= nil then
-        self:_commitFlashNavigation(pendingPage)
-      end
     end
   end
   local visual = self._transition
@@ -1477,7 +1604,10 @@ function PokedexController:_advancePhases()
   end
   self:_advanceAreaPan()
   if self._area ~= nil and (self._page == "area" or self._page == "size" or self._page == "forms") then
-    self._area:update()
+    local areaChanged = self._area:update()
+    if areaChanged and self._page == "area" then
+      self:_bumpKey()
+    end
   end
   if self._size ~= nil and self._page == "size" then
     self._size:update()
@@ -1616,6 +1746,7 @@ function PokedexController:_handleDrag(event)
       if count > 0 then
         if self._area:goRow(math.floor(fraction * count)) then
           self:_emitSound("SEQ_SE_GS_ZKN03")
+          self:_bumpKey()
         end
       end
     elseif target == "forms-scroll" and self._page == "forms" and self._forms ~= nil then
@@ -1643,25 +1774,28 @@ function PokedexController:_handleEvent(event)
   -- A pending deferred flash owns its interval: fresh semantic edges
   -- are dropped so a later activate cannot overwrite the pending
   -- editor or page switch with an unrelated visual-only flash.
-  if
-    self._flash ~= nil
-    and (self._flash.pendingEditor ~= nil or self._flash.pendingPage ~= nil or self._flash.pendingEditorClose ~= nil)
-  then
+  if self:_deferredFlashPending() then
     return
   end
   -- Touch presses flash their control for 4 ticks through the visual
   -- pipeline; key and navigation edges never start a flash. Only
   -- validated admitted actions start a flash: the page handlers below
   -- own their deferred flashes, while this generic path covers
-  -- visual-only presses that name no deferred demand.
+  -- visual-only presses that name no deferred demand. A rejected
+  -- disabled control never flashes: the Size tab stays inert while
+  -- seen-only, so validating before flashing keeps feedback unchanged.
   if event.type == "activate" then
     local action = event.action
     if type(action) == "string" then
-      local id = action
-      if type(event.value) == "string" or type(event.value) == "number" then
-        id = action .. ":" .. tostring(event.value)
+      local disabledSizeTab = action == "entry-tab" and event.value == "size" and self._size == nil
+      local disabledEntryTab = action == "entry-tab" and self._entrySpecies == nil
+      if not disabledSizeTab and not disabledEntryTab then
+        local id = action
+        if type(event.value) == "string" or type(event.value) == "number" then
+          id = action .. ":" .. tostring(event.value)
+        end
+        self:_startFlash(id)
       end
-      self:_startFlash(id)
     end
   end
   if self._page == "cover" then
@@ -1683,26 +1817,28 @@ function PokedexController:_handleEvent(event)
   end
 end
 
--- Opens the cursor entry straight from the cover like the retail
--- cover confirm/START slide: the decide tone, then the entry of the
--- cursor species with the grid origin saved for the return. A blank
--- or unseen cursor slot stays on the cover silently.
-function PokedexController:_openCoverEntry()
-  local species = self:_gridSlotSpecies(self._pageIndex * PokedexController.RESULT_SLOTS + self._cursor)
-  if species == nil then
-    return
-  end
+-- Opens the sparse grid from the cover like the retail cover
+-- confirm/START path. The list art is already loaded under the cover,
+-- so publish the grid generation before the 512-wide plane slides.
+-- The page flip changes the demanded sprite closure (the grid projects
+-- selection art the cover never demands), so the splice advances the
+-- demand key: reusing the cover generation would pair the grid view
+-- with the committed cover bundle, which carries none of its parts.
+function PokedexController:_openCoverGrid()
   self:_emitSound("SEQ_SE_GS_BUTTON01")
-  self:_select(species)
-  self._originGrid = { page = self._pageIndex, cursor = self._cursor }
-  self._coverOffset = 256
-  self:_openEntry(species, "grid")
+  self._page = "grid"
+  self:_bumpKey()
+  self:_beginCoverSlide(256)
 end
 
 ---@param event table<string, unknown>
 function PokedexController:_handleCover(event)
   if event.type == "confirm" then
-    self:_openCoverEntry()
+    -- The center OPEN button flashes before the slide, like the native
+    -- FlashBottomButton(8,16) then slide: hold the cover through the
+    -- flash interval and slide at the edge.
+    self:_emitSound("SEQ_SE_GS_BUTTON01")
+    self:_startFlash("open", nil, "grid")
   elseif event.type == "navigate" then
     if event.direction == "left" then
       if self._nationalUnlocked == true and self._mode ~= "national" then
@@ -1721,7 +1857,7 @@ function PokedexController:_handleCover(event)
     end
   elseif event.type == "y" then
     self:_emitSound("SEQ_SE_GS_ZKN04")
-    self:_openSearch()
+    self:_startFlash("search", nil, "search")
   elseif event.type == "activate" and event.action == "mode" then
     if event.value == "national" and self._nationalUnlocked == true then
       if self._mode ~= "national" then
@@ -1740,7 +1876,7 @@ function PokedexController:_handleCover(event)
     end
   elseif event.type == "activate" and event.action == "search" then
     self:_emitSound("SEQ_SE_GS_ZKN04")
-    self:_openSearch()
+    self:_startFlash("search", nil, "search")
   end
 end
 
@@ -1851,10 +1987,11 @@ function PokedexController:_handleGrid(event)
     local species = self:_gridSlotSpecies(self._pageIndex * PokedexController.RESULT_SLOTS + self._cursor)
     if species ~= nil then
       self:_emitCry(species, self:_cryForm(species))
+      self:_startFlash("cry")
     end
   elseif event.type == "y" then
     self:_emitSound("SEQ_SE_GS_ZKN04")
-    self:_openSearch()
+    self:_startFlash("search", nil, "search")
   elseif event.type == "select" then
     self:_cycleLanguage()
   elseif event.type == "l" then
@@ -1899,17 +2036,26 @@ function PokedexController:_handleGridActivate(event)
     self:_emitSound("SEQ_SE_GS_ZKN04")
     self:_select(species)
     self._originGrid = { page = self._pageIndex, cursor = self._cursor }
-    self:_openEntry(species, "grid", event.value)
+    self:_startFlash("entry-tab:" .. tostring(event.value), nil, nil, nil, nil, {
+      species = species,
+      tab = event.value,
+      origin = "grid",
+    })
   elseif event.action == "cry" then
     local species = self:_gridSlotSpecies(self._pageIndex * PokedexController.RESULT_SLOTS + self._cursor)
     if species ~= nil then
       self:_emitCry(species, self:_cryForm(species))
+      -- Visual-only flash: no navigation, so the generic touch flash
+      -- already owns the interval; keyboard paths start it here.
+      if self._flash == nil then
+        self:_startFlash("cry")
+      end
     end
   elseif event.action == "language" then
     self:_cycleLanguage()
   elseif event.action == "search" then
     self:_emitSound("SEQ_SE_GS_ZKN04")
-    self:_openSearch()
+    self:_startFlash("search", nil, "search")
   elseif event.action == "cover" then
     self:_emitSound("SEQ_SE_GS_ZKN04")
     self:_beginCoverSlide(0)
@@ -2298,13 +2444,12 @@ function PokedexController:_handleResults(event)
       local key = self._results[self._pageIndex * PokedexController.RESULT_SLOTS + self._cursor]
       if type(key) == "string" then
         self:_emitCry(key, self:_cryForm(key))
+        self:_startFlash("cry")
       end
     end
   elseif event.type == "y" then
     self:_emitSound("SEQ_SE_GS_ZKN04")
-    self._page = "search"
-    self:_startEntryFade()
-    self:_bumpKey()
+    self:_startFlash("search", nil, "search")
   elseif event.type == "select" then
     self:_cycleLanguage()
   elseif event.type == "l" then
@@ -2348,8 +2493,7 @@ function PokedexController:_handleResults(event)
     -- page arrows act on the current result page.
     if event.action == "search" then
       self:_emitSound("SEQ_SE_GS_ZKN04")
-      self._page = "search"
-      self:_bumpKey()
+      self:_startFlash("search", nil, "search")
     elseif event.action == "cover" then
       self:_emitSound("SEQ_SE_GS_ZKN04")
       self:_beginCoverSlide(0)
@@ -2359,6 +2503,9 @@ function PokedexController:_handleResults(event)
         local key = self._results[self._pageIndex * PokedexController.RESULT_SLOTS + self._cursor]
         if type(key) == "string" then
           self:_emitCry(key, self:_cryForm(key))
+          if self._flash == nil then
+            self:_startFlash("cry")
+          end
         end
       end
     elseif event.action == "language" then
@@ -2391,7 +2538,11 @@ function PokedexController:_handleResults(event)
             page = self._pageIndex,
           }
           self:_select(key)
-          self:_openEntry(key, "results", event.value)
+          self:_startFlash("entry-tab:" .. tostring(event.value), nil, nil, nil, nil, {
+            species = key,
+            tab = event.value,
+            origin = "results",
+          })
         end
       end
     end
@@ -2791,10 +2942,11 @@ end
 ---@param form integer resolved physical form
 ---@param gender string picture gender
 ---@param personality integer picture personality
+---@param species string? picture species, defaulting to the open entry
 ---@return { species: string?, form: integer, gender: string, personality: integer, language: string, isEgg: boolean, shiny: boolean } detached semantic specimen for one picture
-function PokedexController:_specimen(form, gender, personality)
+function PokedexController:_specimen(form, gender, personality, species)
   return {
-    species = self._entrySpecies,
+    species = species or self._entrySpecies,
     form = form,
     gender = gender,
     personality = personality,
@@ -2834,6 +2986,26 @@ function PokedexController:_heightScale()
     return nil
   end
   return { mon = 256 / gendered.mon, trainer = 256 / gendered.trainer }
+end
+
+---@return { slot: integer, specimen: table<string, unknown>, facing: string, mode: string }[] front portrait for the highlighted list/result species
+function PokedexController:_selectionPictures()
+  local selection = self:_selectionView()
+  if type(selection.species) ~= "string" or selection.seen ~= true then
+    return {}
+  end
+  local personality = tryDex(self._dex, "firstPersonality", selection.species)
+  if type(personality) ~= "number" then
+    personality = 0
+  end
+  return {
+    {
+      slot = 0,
+      specimen = self:_specimen(selection.form, selection.gender, personality, selection.species),
+      facing = "front",
+      mode = "portrait",
+    },
+  }
 end
 
 ---@return { slot: integer, specimen: table<string, unknown>, facing: string, mode: string }[] picture slots for the open entry
@@ -3010,9 +3182,7 @@ local function appendCompactListActions(controller, slots)
   appendUiSlot(slots, "compact.action-cover", searchText.returnCancel, language)
 end
 
--- The two count captions and their zero-padded quantities: the cover and
--- the grid/results pages share the native list-family windows, so every
--- page that paints them publishes the same four slots.
+-- The cover's two count captions and their zero-padded quantities.
 ---@param controller PokedexController browser controller under construction of its text slots
 ---@param slots table[] detached semantic text slot requests under construction
 local function appendCountSlots(controller, slots)
@@ -3382,7 +3552,7 @@ local function appendAreaRows(controller, slots, entryText, areaView)
   local language = controller._nativeLanguage
   local geometry = checkTable(controller._catalog.areaGeometry, "area geometry")
   for position = 1, 6 do
-    local row = areaView.rows[areaView.row + position - 1]
+    local row = areaView.rows[areaView.row + position - 2]
     if row ~= nil then
       local role = position == 1 and "area.location" or "area.row-" .. position
       if row.kind == "all" then
@@ -3540,7 +3710,7 @@ local function appendFormsSlots(controller, slots, entryText, formNames, species
     appendUiSlot(slots, "forms.caption", entryText.formsCaption, native)
   end
   for position = 1, 6 do
-    local variant = formsView.variants[formsView.row + position - 1]
+    local variant = formsView.variants[formsView.row + position - 2]
     if variant ~= nil then
       appendFormNameSlot(slots, "forms.row-" .. position, species, variant, language, formNames)
     end
@@ -3559,9 +3729,12 @@ end
 local function appendListInfo(controller, slots, listText, language)
   -- Slot validity, not species presence, drives the INFO label: an unseen
   -- hole inside the extent keeps the native INFO label, while slots beyond
-  -- the extent clear it. During a page turn the selected-name window hides.
+  -- the extent clear it. The search return slot shows only the criteria
+  -- recap: entry details stay cleared like the native ClearSearchEntryWindows
+  -- path, so no INFO label travels with the summary state. During a page
+  -- turn the selected-name window hides.
   local detailVariant = controller:_detailVariant(controller._selection)
-  if detailVariant == "empty" then
+  if detailVariant == "empty" or detailVariant == "summary" then
     return
   end
   if controller._transition.phase == "turn" then
@@ -3685,7 +3858,6 @@ function PokedexController:_textSlots()
   elseif self._page == "grid" then
     local text = searchTextBindings(self)
     local listText = checkTable(text.list, "list text bindings")
-    appendCountSlots(self, slots)
     local language = self._selection.language
     if type(language) ~= "string" then
       language = self._nativeLanguage
@@ -3712,9 +3884,19 @@ function PokedexController:_textSlots()
   elseif self._page == "results" then
     local text = searchTextBindings(self)
     local listText = checkTable(text.list, "list text bindings")
-    slots[#slots + 1] =
-      { role = "search.results", kind = "ui", messageId = listText.info, language = self._nativeLanguage }
-    appendCountSlots(self, slots)
+    -- The return slot shows the search criteria recap with no INFO header:
+    -- publish the results INFO label only behind a real entry highlight,
+    -- matching the native ClearSearchEntryWindows path and the grid
+    -- empty-slot suppression in appendListInfo.
+    local resultsVariant = self:_detailVariant(self._selection)
+    if resultsVariant == "native" or resultsVariant == "foreign" then
+      slots[#slots + 1] =
+        { role = "search.results", kind = "ui", messageId = listText.info, language = self._nativeLanguage }
+    end
+    -- The search results screen carries no seen/obtained totals: the native
+    -- list count windows belong to the list cover, and the results grid
+    -- must never paint them over its icons. Result quantities travel
+    -- through the search feedback and return-cell paths instead.
     local language = self._selection.language
     if type(language) ~= "string" then
       language = self._nativeLanguage
@@ -4166,9 +4348,18 @@ local function projectGridObjects(self, objects, pageKey)
     ageOf("scrollbar", "size" .. (bucket - 1))
   )
   local selection = self:_selectionView()
+  -- The leading return slot carries its own arrow over the first grid cell
+  -- (sprite 25 at 48,24 on page 0, hidden once the list pages). It tracks
+  -- the settled page only; page turns hide it like the cursor overlay.
+  if self._page == "results" and self._pageIndex == 0 and not turning then
+    emitIntent(objects, "return", "shown", "controls", 48, 24, ageOf("return", "shown"))
+  end
   if self._nationalUnlocked == true and not turning then
+    -- The switch sprite belongs to the sliding list cover: it tracks
+    -- the published cover offset so the settled list parks it on the
+    -- left edge like the source plane move.
     local x = self._mode == "johto" and 144 or 112
-    emitIntent(objects, "dex-mode", "shown", "controls", x, 128, ageOf("dex-mode", "shown"))
+    emitIntent(objects, "dex-mode", "shown", "controls", x - self._coverOffset, 128, ageOf("dex-mode", "shown"))
   end
   -- Placeholder only for valid unseen holes inside the extent; slots
   -- beyond the extent use the empty end with no placeholder art.
@@ -4331,21 +4522,35 @@ end
 ---@param pageKey integer demand generation behind the projection
 local function projectSearchObjects(self, objects, pageKey)
   projectSearchCursor(self, objects, pageKey)
-  if self._nationalUnlocked == true then
-    local x = self._mode == "johto" and 144 or 112
-    emitIntent(objects, "dex-mode", "shown", "controls", x, 128, self:_trackObjectAge(pageKey, "dex-mode", "shown"))
+  -- No dex-mode switch on search pages: retail creates no switch sprite
+  -- behind the criteria or editor pages (the switch belongs to the
+  -- sliding list cover and the return journey only).
+  -- The successful search moves its SUB summary sprites with the same
+  -- progress as the BG cells: the feedback and body icon ride the
+  -- published row offset instead of pinning to fixed page positions.
+  local moveDy = 0
+  if self._feedback ~= nil and self._feedback.phase == "move" then
+    moveDy = -8 * self._feedback.tick
   end
   if self._feedback ~= nil and self._feedback.phase ~= "wait" then
     local phase = self._feedback.phase
     local choice = phase == "label" and "label" or (phase == "retract" and "retract" or "rise")
-    emitIntent(objects, "feedback", choice, "information", 128, 80, self:_trackObjectAge(pageKey, "feedback", choice))
+    emitIntent(
+      objects,
+      "feedback",
+      choice,
+      "information",
+      128,
+      80 + moveDy,
+      self:_trackObjectAge(pageKey, "feedback", choice)
+    )
   end
   local editor = self._search:editorView()
   local shape = self._search:criteria().shape
   if shape ~= nil and (editor == nil or editor.kind == "shape") then
-    local x, y = 224, 72
+    local x, y = 224, 72 + moveDy
     if editor ~= nil then
-      x, y = 152, 20
+      x, y = 152, 20 + moveDy
     end
     emitIntent(objects, "body-icon", shape, "controls", x, y, self:_trackObjectAge(pageKey, "body-icon", shape))
   end
@@ -4439,7 +4644,7 @@ local function projectAreaObjects(self, objects, pageKey, area)
     visible = area.player.visible == true,
   }
   objects[#objects + 1] = record
-  emitIntent(objects, "time-cursor", "active", "information", 32, 76 + 32 * area.time, ageOf("time-cursor", "active"))
+  emitIntent(objects, "time-cursor", "active", "controls", 32, 76 + 32 * area.time, ageOf("time-cursor", "active"))
   local instance = 0
   for position = 2, #area.rows do
     local marker = area.markers[position - 1]
@@ -4537,9 +4742,11 @@ local function projectEntryObjects(self, objects, pageKey)
       beamAngle = size.weight.beamAngle
     end
     local beamBottom = objects[#objects]
-    -- The source rotates the pivot art about (0, -4) with the beam angle.
-    beamBottom.rotation = -2 * math.pi * beamAngle / 65536
-    beamBottom.pivotY = -4
+    -- Sprite 7 rotates by the source angle; its affine matrix then
+    -- translates the rendered art four pixels up without moving that
+    -- rotation center. The separate top pivot stays at (128,104).
+    beamBottom.rotation = 2 * math.pi * beamAngle / 65536
+    beamBottom.y = 100
     local gender = self._playerGender == "female" and "female" or "male"
     local yOffset = 0
     local trainerScale = 1
@@ -4553,9 +4760,8 @@ local function projectEntryObjects(self, objects, pageKey)
     end
     emitIntent(objects, "trainer", gender, "information", 184, 112 + yOffset, ageOf("trainer", gender))
     objects[#objects].scale = trainerScale
-    -- The weight figure rides its pan: sprite 2 over pan 8 while the
-    -- height portrait above stays fixed. The mon figure beside it is
-    -- icon art the renderer draws from the selected icon bundle.
+    -- The weight figure rides its pan: the player is on the right and
+    -- the mon icon is on the left.
     if type(size.figures) == "table" and type(size.pans) == "table" and size.pans[2] ~= nil then
       for _, figure in ipairs(size.figures) do
         if figure.side == "trainer" and figure.visible ~= false then
@@ -4563,11 +4769,22 @@ local function projectEntryObjects(self, objects, pageKey)
             objects,
             "trainer-figure",
             gender,
-            "information",
+            "controls",
             size.pans[2].x,
             figure.y,
             ageOf("trainer-figure", gender)
           )
+          if figure.thrown == true then
+            emitIntent(
+              objects,
+              "trainer-copy",
+              gender,
+              "information",
+              size.pans[2].x,
+              figure.y + 192,
+              ageOf("trainer-copy", gender)
+            )
+          end
         end
       end
     end
@@ -4801,6 +5018,7 @@ function PokedexController:view()
       scrollbar = self:_scrollbar(self:_sparseLength(), self:_gridLastPage(), self._pageIndex),
       turn = turn,
     }
+    snapshot.pictures = self:_selectionPictures()
   elseif self._page == "search" then
     snapshot.search = {
       criteria = self._search:criteria(),
@@ -4844,13 +5062,13 @@ function PokedexController:view()
       scrollbar = self:_scrollbar(#self._results + 1, self:_resultsLastPage(), self._pageIndex),
       turn = turn,
     }
+    snapshot.pictures = self:_selectionPictures()
   elseif self._page == "area" and self._area ~= nil then
     snapshot.area = self._area:view()
     snapshot.area.scrollbar = areaScrollbarOf(snapshot.area)
     if self._transition.phase == "rows" and self._transition.kind == "area" then
       snapshot.area.scroll = { offset = -self._transition.step * self._transition.tick }
     end
-    snapshot.pictures = self:_entryPictures()
   elseif self._page == "size" and self._size ~= nil then
     snapshot.size = self._size:view()
     local scale = self:_heightScale()
@@ -4869,7 +5087,6 @@ function PokedexController:view()
     snapshot.pictures = self:_entryPictures()
   elseif self._page == "return" then
     snapshot.returnPanel = { focused = true }
-    snapshot.pictures = self:_entryPictures()
   end
   snapshot.text = self:_textSlots()
   local objects = {}

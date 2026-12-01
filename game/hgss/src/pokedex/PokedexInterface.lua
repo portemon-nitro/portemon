@@ -1126,8 +1126,8 @@ local function compactFooterButtons(view, page)
     add("editor-ok", 0, 128, { labelRole = "search.button-ok" })
     add("editor-cancel", 128, 128, { labelRole = "search.button-cancel" })
   elseif page == "search" then
-    add("search-run", 0, 80, { labelRole = "search.button-run" })
-    add("search-reset", 80, 80, { labelRole = "search.button-reset" })
+    add("search-reset", 0, 80, { labelRole = "search.button-reset" })
+    add("search-run", 80, 80, { labelRole = "search.button-run" })
     add("back", 160, 96, { labelRole = "search.button-back" })
   elseif page == "area" or page == "size" or page == "forms" or page == "return" then
     local tabs = {
@@ -1314,7 +1314,7 @@ local function compactRowsFor(view, page)
     end
     local areaCount = entryRowCount(view, page)
     for position = 1, 6 do
-      local index = cursor + position - 2
+      local index = cursor + position - 3
       if index >= 0 and index < areaCount then
         local labelRole = position == 1 and "area.location" or ("area.row-" .. position)
         rows[#rows + 1] = {
@@ -1383,7 +1383,7 @@ local function compactRowsFor(view, page)
     end
     local formsCount = entryRowCount(view, page)
     for position = 1, 6 do
-      local index = cursor + position - 2
+      local index = cursor + position - 3
       if index >= 0 and index < formsCount then
         rows[#rows + 1] = {
           action = "forms-row",

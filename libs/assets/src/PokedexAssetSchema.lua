@@ -1680,6 +1680,20 @@ local function checkWindows(manifest)
     if type(record.paletteGroup) ~= "string" or record.paletteGroup == "" then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "window carries no palette group", { role = role })
     end
+    -- Count windows paint over their native frame art: a bound backing
+    -- must name a staged chrome role, never an invented image.
+    if record.backing ~= nil then
+      if type(record.backing) ~= "string" or record.backing == "" then
+        return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "window carries an invalid backing", { role = role })
+      end
+      if type(manifest.chrome) ~= "table" or manifest.chrome[record.backing] == nil then
+        return fail(
+          PokedexAssetSchema.ERROR.DANGLING_REFERENCE,
+          "window backing references an unknown chrome role",
+          { role = role, backing = record.backing }
+        )
+      end
+    end
   end
   return nil
 end
@@ -2073,13 +2087,13 @@ local function checkNumberAtlas(manifest)
   if type(chrome) ~= "table" or chrome[atlas.marker] == nil then
     return fail(PokedexAssetSchema.ERROR.DANGLING_REFERENCE, "number atlas misses its marker chrome", {})
   end
-  if type(atlas.caught) ~= "table" or type(atlas.seen) ~= "table" then
+  if type(atlas.caught) ~= "table" or type(atlas.seen) ~= "table" or type(atlas.count) ~= "table" then
     return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "number atlas misses its digit rows", {})
   end
   if not isInteger(atlas.digits) or atlas.digits < 10 then
     return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "number atlas carries no digit run", {})
   end
-  for _, row in ipairs({ atlas.caught, atlas.seen }) do
+  for _, row in ipairs({ atlas.caught, atlas.seen, atlas.count }) do
     if #row ~= atlas.digits then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "number atlas digit run is short", {})
     end
@@ -2090,7 +2104,7 @@ local function checkNumberAtlas(manifest)
     end
   end
   for field in pairs(atlas) do
-    if field ~= "marker" and field ~= "caught" and field ~= "seen" and field ~= "digits" then
+    if field ~= "marker" and field ~= "caught" and field ~= "seen" and field ~= "count" and field ~= "digits" then
       return fail(PokedexAssetSchema.ERROR.SHAPE_INVALID, "number atlas carries an unexpected field", {})
     end
   end

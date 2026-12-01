@@ -315,6 +315,14 @@ local function browserLeaf(game)
   return live.child or live
 end
 
+local function waitForGridSlide(game)
+  game:advanceUntil("the cover-to-grid slide settles", function()
+    local live = browserLeaf(game)
+    local projection = live.view or live
+    return projection.page == "grid" and type(projection.visual) == "table" and projection.visual.coverOffset == 256
+  end, 240)
+end
+
 local function runFirstReadinessJourney(versionId)
   requireComposition("first-open readiness gating")
   withGame(versionId, function(game)
@@ -340,7 +348,13 @@ local function runFirstReadinessJourney(versionId)
     game:step()
     game:step()
     confirm(game, state)
-    game:advanceUntil("the committed cover admits its confirm onto the cursor entry", function()
+    game:advanceUntil("the committed cover admits its confirm onto the grid", function()
+      local live = browserLeaf(game)
+      return (live.page or (live.view and live.view.page)) == "grid"
+    end, 240)
+    waitForGridSlide(game)
+    confirm(game, state)
+    game:advanceUntil("the grid confirm reaches the cursor entry", function()
       local live = browserLeaf(game)
       return (live.page or (live.view and live.view.page)) == "area"
     end, 240)
@@ -373,7 +387,15 @@ local function runBrowserJourney(versionId)
     local firstPage = assert(leaf.page or (leaf.view and leaf.view.page), "the browser exposes its page")
     Assert.equal(firstPage, "cover", "the pokedex opens on its cover")
     confirm(game, state)
-    game:advanceUntil("confirming the cover reaches the cursor entry", function()
+    game:advanceUntil("confirming the cover reaches the grid", function()
+      local current = game.runtime.applicationHost:status()
+      local live = current.application
+      local view = live.child or live
+      return (view.page or (view.view and view.view.page)) == "grid"
+    end, 240)
+    waitForGridSlide(game)
+    confirm(game, state)
+    game:advanceUntil("confirming the grid reaches the cursor entry", function()
       local current = game.runtime.applicationHost:status()
       local live = current.application
       local view = live.child or live
@@ -514,7 +536,13 @@ function T.live_browser_publishes_native_grid_and_detail_contracts(context)
       game:step()
       game:step()
       confirm(game, state)
-      game:advanceUntil("confirming the cover reaches the cursor entry", function()
+      game:advanceUntil("confirming the cover reaches the grid", function()
+        local live = browserLeaf(game)
+        return (live.page or (live.view and live.view.page)) == "grid"
+      end, 240)
+      waitForGridSlide(game)
+      confirm(game, state)
+      game:advanceUntil("confirming the grid reaches the cursor entry", function()
         local live = browserLeaf(game)
         return (live.page or (live.view and live.view.page)) == "area"
       end, 240)

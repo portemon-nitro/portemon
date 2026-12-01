@@ -297,7 +297,12 @@ function PokedexArea:moveRow(delta)
   return self:goRow(self._row + delta)
 end
 
+-- Advances refresh, map travel, and the marker pulse. Returns true when
+-- habitat content or the marker sprite bank changes and the controller
+-- must publish a replacement resource generation.
+---@return boolean changed true when prepared page content changes
 function PokedexArea:update()
+  local changed = false
   if self._phase == "refresh" then
     if self._travelTicks > 0 then
       self._travelTicks = self._travelTicks - 1
@@ -319,6 +324,7 @@ function PokedexArea:update()
         end
         self._row = 0
         self:_rebuild()
+        changed = true
       end
     elseif self._refreshQ > 0 then
       self._refreshQ = self._refreshQ - PokedexArea.REFRESH_STEP
@@ -334,7 +340,9 @@ function PokedexArea:update()
   self._pulseTick = self._pulseTick + 1
   if self._pulseTick % PokedexArea.PULSE_PERIOD == 0 then
     self._blinkPhase = self._blinkPhase == 0 and 1 or 0
+    changed = true
   end
+  return changed
 end
 
 ---@return integer current pulse coefficient 0 through 15

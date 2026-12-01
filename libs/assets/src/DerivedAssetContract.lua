@@ -849,10 +849,13 @@ DerivedAssetContract.pokegear = {
 -- patches at the native origin under the destination clip with
 -- replacement semantics. A stale v7 cache without these records must
 -- fail readiness.
+-- pokedex schema 9: the number atlas also carries the dedicated
+-- MessagePrinter count-font digits with their source palette remap, so
+-- seen/caught quantities cannot fall back to the window body font.
 DerivedAssetContract.pokedex = {
   cacheFormat = "pokedex-cache-v1",
   catalogSchema = "g4-pokedex-catalog-v2",
-  schema = "g4-pokedex-assets-v8",
+  schema = "g4-pokedex-assets-v9",
 }
 
 -- The Easy Chat family carries the semantic word data catalog (dictionary

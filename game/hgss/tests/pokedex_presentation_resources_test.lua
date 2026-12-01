@@ -46,14 +46,35 @@ local function ownerArgs(pool)
             windows = {},
           }
         end
+        local numberDigits = {}
+        for index = 1, 10 do
+          numberDigits[index] = "numbers.art"
+        end
         return {
           schema = PokedexCache.SCHEMA,
           animations = {},
-          chrome = {},
+          chrome = {
+            ["numbers.art"] = { path = "pokedex/chrome/numbers", width = 8, height = 8 },
+            ["count-label-backing"] = { path = "pokedex/chrome/count-label", width = 96, height = 16 },
+            ["count-number-backing"] = { path = "pokedex/chrome/count-number", width = 24, height = 16 },
+          },
+          cells = {},
           cells = {},
           sprites = {},
-          windows = {},
+          windows = {
+            ["grid.seen-caption"] = { backing = "count-label-backing" },
+            ["grid.caught-caption"] = { backing = "count-label-backing" },
+            ["grid.seen-count"] = { backing = "count-number-backing" },
+            ["grid.caught-count"] = { backing = "count-number-backing" },
+          },
           pages = { grid = emptyPage(), registration = emptyPage() },
+          numberAtlas = {
+            marker = "numbers.art",
+            caught = numberDigits,
+            seen = numberDigits,
+            count = numberDigits,
+            digits = 10,
+          },
           text = {
             ui = { bankId = 802 },
             entryByLanguage = {
@@ -92,6 +113,7 @@ local function browserDemand(purpose, key)
     pictures = {
       { slot = "selected", specimen = specimen, facing = "front", mode = "portrait" },
     },
+    nearPictures = {},
     text = {},
   }
 end
@@ -272,6 +294,39 @@ function T.surfaces_realize_promptly_under_a_generous_allowance()
   end
 end
 
+function T.serial_surfaces_sample_point_to_preserve_hard_edges()
+  local Owner = requirePresent("point-sampled serial surfaces")
+  local FakeGraphics = require("tests.support.FakeGraphics")
+  local pool = SharedImagePoolFake.new()
+  local graphics = FakeGraphics.new()
+  local args = ownerArgs(pool)
+  args.graphics = graphics
+  local owner = Owner.new(args)
+  local lease = owner:acquire({ purpose = "browser" })
+  local ready = nil
+  for _ = 1, 64 do
+    local outcome = lease:prepare(browserDemand("browser", "surface-page"))
+    if outcome.kind == "ready" then
+      ready = outcome
+      break
+    end
+  end
+  Assert.notNil(ready, "bounded preparation converges with host canvases")
+  local surfaces = assert(ready.assets.surfaces, "the ready bundle carries its serial surfaces")
+  for index, surface in ipairs(surfaces) do
+    local filters = assert(surface.canvas.filters, "serial surface " .. index .. " records its sampling")
+    local point = false
+    for _, entry in ipairs(filters) do
+      if entry.min == "nearest" and entry.mag == "nearest" then
+        point = true
+      end
+    end
+    Assert.isTrue(point, "serial surface " .. index .. " samples nearest like the native hardware")
+  end
+  lease:release()
+  owner:release()
+end
+
 -- Two disjoint authored page closures over the shared pool: every
 -- background/cell/sprite role resolves to a distinct chrome path so the
 -- admitted set proves page closure instead of whole-manifest borrowing.
@@ -316,13 +371,15 @@ local function closureManifest()
   return {
     schema = PokedexCache.SCHEMA,
     fonts = { body = 0, header = 4 },
-    numberAtlas = { marker = "numbers.art", caught = digits, seen = digits, digits = 10 },
+    numberAtlas = { marker = "numbers.art", caught = digits, seen = digits, count = digits, digits = 10 },
     chrome = {
       ["grid.bg"] = { path = "pokedex/chrome/grid-bg", width = 256, height = 192 },
       ["grid.cell.art"] = { path = "pokedex/chrome/grid-cell", width = 8, height = 8 },
       ["results.bg"] = { path = "pokedex/chrome/results-bg", width = 256, height = 192 },
       ["results.cell.art"] = { path = "pokedex/chrome/results-cell", width = 8, height = 8 },
       ["numbers.art"] = { path = "pokedex/chrome/numbers", width = 8, height = 8 },
+      ["count-label-backing"] = { path = "pokedex/chrome/count-label", width = 96, height = 16 },
+      ["count-number-backing"] = { path = "pokedex/chrome/count-number", width = 24, height = 16 },
     },
     cells = {
       ["grid.cursor"] = cell("grid.cell.art"),
@@ -337,7 +394,12 @@ local function closureManifest()
       ["grid.cursor.sprite"] = sprite("grid.cursor.anim"),
       ["results.cursor.sprite"] = sprite("results.cursor.anim"),
     },
-    windows = {},
+    windows = {
+      ["grid.seen-caption"] = { backing = "count-label-backing" },
+      ["grid.caught-caption"] = { backing = "count-label-backing" },
+      ["grid.seen-count"] = { backing = "count-number-backing" },
+      ["grid.caught-count"] = { backing = "count-number-backing" },
+    },
     text = {
       ui = { bankId = 802 },
       entryByLanguage = { native = { nameBankId = 237, categoryBankId = 816, flavorBankId = 803 } },
@@ -377,6 +439,7 @@ local function pageDemand(role, key)
     language = "native",
     iconKeys = {},
     pictures = {},
+    nearPictures = {},
     text = {},
   }
 end
@@ -413,14 +476,14 @@ function T.page_change_adopts_only_the_current_source_closure()
   Assert.notNil(first, "the current page converges on a complete bundle")
   Assert.deepEqual(
     chromeRoles(first.assets.chrome),
-    { "grid.bg", "grid.cell.art", "numbers.art" },
+    { "count-label-backing", "count-number-backing", "grid.bg", "grid.cell.art", "numbers.art" },
     "the grid bundle holds only the grid closure"
   )
   local stepped = lease:prepare(pageDemand("results", "pokedex-results"))
   Assert.equal(stepped.kind, "pending", "a fresh generation never adopts on its enrollment call")
   Assert.deepEqual(
     chromeRoles(first.assets.chrome),
-    { "grid.bg", "grid.cell.art", "numbers.art" },
+    { "count-label-backing", "count-number-backing", "grid.bg", "grid.cell.art", "numbers.art" },
     "pending work leaves the committed bundle untouched"
   )
   local second = nil
@@ -435,7 +498,7 @@ function T.page_change_adopts_only_the_current_source_closure()
   Assert.notNil(second, "the replacement page converges on a complete bundle")
   Assert.deepEqual(
     chromeRoles(second.assets.chrome),
-    { "numbers.art", "results.bg", "results.cell.art" },
+    { "count-label-backing", "count-number-backing", "numbers.art", "results.bg", "results.cell.art" },
     "the results bundle holds only the results closure"
   )
   Assert.isTrue(second.assets ~= first.assets, "replacement publishes a new bundle identity")
@@ -443,6 +506,140 @@ function T.page_change_adopts_only_the_current_source_closure()
   lease:release()
   owner:release()
   Assert.equal(pool:stats().outstandingLeases, 0, "close returns every adopted image interest")
+end
+
+-- A detail replacement may finish its icon family before the rest of the
+-- page bundle. The displayed grid must keep its own icon pages borrowed
+-- until the whole replacement publishes; otherwise the next draw resolves
+-- the previous selection through a provider that already retired it.
+function T.pending_icon_replacement_preserves_the_displayed_bundle_pages()
+  local Owner = requirePresent("committed icon retention during whole-bundle replacement")
+  local MonCache = require("libs.assets.src.MonCache")
+  local PokedexCache = require("libs.assets.src.PokedexCache")
+  local pool = SharedImagePoolFake.new()
+  local args = ownerArgs(pool)
+  local baseCacheFs = args.cacheFs
+  local function iconEntry(pageId)
+    return {
+      x = 0,
+      y = 0,
+      width = 32,
+      height = 32,
+      frames = { { x = 0, y = 0, width = 32, height = 32, duration = 1 } },
+      pageId = pageId,
+    }
+  end
+  local iconManifest = {
+    schema = MonCache.ICON_MANIFEST_SCHEMA,
+    version = { id = "heartgold", language = "english" },
+    pages = {
+      [0] = { pageId = 0, image = MonCache.iconPagePath(0), width = 256, height = 128 },
+      [1] = { pageId = 1, image = MonCache.iconPagePath(1), width = 256, height = 128 },
+    },
+    pageIds = { 0, 1 },
+    entries = {
+      ["CHIKORITA/f0"] = iconEntry(0),
+      ["CYNDAQUIL/f0"] = iconEntry(1),
+    },
+    representative = { "CHIKORITA/f0", "CYNDAQUIL/f0" },
+  }
+  args.cacheFs = {
+    loadLua = function(_, path)
+      if path == MonCache.iconManifestPath() then
+        return iconManifest
+      end
+      local manifest = baseCacheFs:loadLua(path)
+      if path == PokedexCache.manifestPath() then
+        manifest.pages.results = manifest.pages.grid
+      end
+      return manifest
+    end,
+    read = function(_, path)
+      if path == MonCache.iconPagePath(0) or path == MonCache.iconPagePath(1) then
+        return "synthetic-icon-page"
+      end
+      return nil
+    end,
+  }
+  args.graphics = {
+    newImage = function()
+      error("icon pages borrow the shared image owner", 0)
+    end,
+    newQuad = function(x, y, width, height, imageWidth, imageHeight)
+      return { x = x, y = y, width = width, height = height, imageWidth = imageWidth, imageHeight = imageHeight }
+    end,
+  }
+  local replacementIconReady = false
+  args.derivedAssets.requestIconPage = function(pageId)
+    if pageId == 1 and not replacementIconReady then
+      return false
+    end
+    return true
+  end
+  for pageId = 0, 1 do
+    local image = {
+      getWidth = function()
+        return 256
+      end,
+      getHeight = function()
+        return 128
+      end,
+      release = function() end,
+    }
+    Fixture.seedPhysical(pool, MonCache.iconPagePath(pageId), image)
+  end
+  local MonIconAssetProvider = require("libs.hgss.src.presentation.MonIconAssetProvider")
+  local providerOk, providerOrError = pcall(MonIconAssetProvider.new, args.cacheFs, {
+    graphics = args.graphics,
+    imagePool = pool,
+    derivedAssets = args.derivedAssets,
+  })
+  Assert.isTrue(providerOk, "the resource fixture constructs the real icon provider: " .. tostring(providerOrError))
+  if providerOk then
+    providerOrError:release()
+  end
+  local owner = Owner.new(args)
+  local lease = owner:acquire({ purpose = "browser" })
+  local gridDemand = pageDemand("grid", "pokedex-grid")
+  gridDemand.iconKeys = { "CHIKORITA/f0" }
+  local first = nil
+  for _ = 1, 16 do
+    local outcome = lease:prepare(gridDemand)
+    if outcome.kind == "ready" then
+      first = outcome
+      break
+    end
+    Assert.equal(outcome.kind, "pending", "the grid bundle prepares before the replacement")
+  end
+  Assert.notNil(first, "the grid bundle commits with its icon page")
+  local resultsDemand = pageDemand("results", "pokedex-results")
+  resultsDemand.iconKeys = { "CYNDAQUIL/f0" }
+  local stepped = lease:prepare(resultsDemand)
+  Assert.equal(stepped.kind, "pending", "a fresh replacement never publishes on its enrollment call")
+  local retained = pcall(first.assets.icons.handleFor, first.assets.icons, "CHIKORITA/f0")
+  Assert.isTrue(
+    retained,
+    "the still-displayed grid keeps its previous icon page prepared while the detail bundle is pending"
+  )
+  local pending = pcall(first.assets.icons.handleFor, first.assets.icons, "CYNDAQUIL/f0")
+  Assert.isFalse(pending, "the pending detail icon page stays unavailable until its provider page is ready")
+  replacementIconReady = true
+  local second = nil
+  for _ = 1, 16 do
+    local outcome = lease:prepare(resultsDemand)
+    if outcome.kind == "ready" then
+      second = outcome
+      break
+    end
+    Assert.equal(outcome.kind, "pending", "the replacement stays pending until its whole bundle publishes")
+  end
+  Assert.notNil(second, "the detail bundle commits after the deferred adoption call")
+  local retained = pcall(first.assets.icons.handleFor, first.assets.icons, "CHIKORITA/f0")
+  Assert.isFalse(retained, "publication retires the superseded grid icon page")
+  local published = pcall(second.assets.icons.handleFor, second.assets.icons, "CYNDAQUIL/f0")
+  Assert.isTrue(published, "the published detail bundle owns its icon page")
+  lease:release()
+  owner:release()
 end
 
 -- A replacement that fails after adopting its first image cannot
@@ -482,7 +679,7 @@ function T.failed_replacement_preserves_the_committed_bundle()
   Assert.isTrue(type(failed.error) == "string" and failed.error ~= "", "the failure carries its original cause")
   Assert.deepEqual(
     chromeRoles(first.assets.chrome),
-    { "grid.bg", "grid.cell.art", "numbers.art" },
+    { "count-label-backing", "count-number-backing", "grid.bg", "grid.cell.art", "numbers.art" },
     "the failed generation never mutates the committed bundle"
   )
   pool:clearFailure()
@@ -640,7 +837,15 @@ function T.header_font_demand_fails_without_host_graphics()
   local pool = SharedImagePoolFake.new()
   local args = closureOwnerArgs(pool)
   local manifest = closureManifest()
-  manifest.windows = { ["grid.selected-name"] = { font = 4 } }
+  manifest.windows = {
+    ["grid.selected-name"] = { font = 4 },
+    ["grid.seen-caption"] = { backing = "count-label-backing" },
+    ["grid.caught-caption"] = { backing = "count-label-backing" },
+    ["grid.seen-count"] = { backing = "count-number-backing" },
+    ["grid.caught-count"] = { backing = "count-number-backing" },
+  }
+  manifest.chrome["count-label-backing"] = { path = "pokedex/chrome/count-label", width = 96, height = 16 }
+  manifest.chrome["count-number-backing"] = { path = "pokedex/chrome/count-number", width = 24, height = 16 }
   manifest.pages.grid.windows = { "grid.selected-name" }
   args.cacheFs = {
     loadLua = function(_)
@@ -918,12 +1123,14 @@ local function placedQuadManifest()
   return {
     schema = PokedexCache.SCHEMA,
     fonts = { body = 0, header = 4 },
-    numberAtlas = { marker = "quad.a.art", caught = quadDigits, seen = quadDigits, digits = 10 },
+    numberAtlas = { marker = "quad.a.art", caught = quadDigits, seen = quadDigits, count = quadDigits, digits = 10 },
     chrome = {
       ["quad.a.bg"] = { path = "pokedex/chrome/quad-a-bg", width = 256, height = 192 },
       ["quad.a.art"] = { path = "pokedex/chrome/quad-a-art", width = 64, height = 32 },
       ["quad.b.bg"] = { path = "pokedex/chrome/quad-b-bg", width = 256, height = 192 },
       ["quad.b.art"] = { path = "pokedex/chrome/quad-b-art", width = 64, height = 32 },
+      ["count-label-backing"] = { path = "pokedex/chrome/count-label", width = 96, height = 16 },
+      ["count-number-backing"] = { path = "pokedex/chrome/count-number", width = 24, height = 16 },
     },
     cells = {
       ["quad.a.cell"] = cell({
@@ -947,7 +1154,12 @@ local function placedQuadManifest()
       ["quad.a.echo"] = sprite("quad.a.anim", 24, 8),
       ["quad.b.arrow"] = sprite("quad.b.anim", 8, 8),
     },
-    windows = {},
+    windows = {
+      ["grid.seen-caption"] = { backing = "count-label-backing" },
+      ["grid.caught-caption"] = { backing = "count-label-backing" },
+      ["grid.seen-count"] = { backing = "count-number-backing" },
+      ["grid.caught-count"] = { backing = "count-number-backing" },
+    },
     text = {
       ui = { bankId = 802 },
       entryByLanguage = { native = { nameBankId = 237, categoryBankId = 816, flavorBankId = 803 } },
@@ -1285,13 +1497,26 @@ local function sourceClosureManifest(roles, objects)
       footprints[intent.choice] = { chrome = assert(firstChrome, "sourced pages bind chrome") }
     end
   end
+  local digits = {}
+  for index = 1, 10 do
+    digits[index] = assert(firstChrome, "sourced pages bind number chrome")
+  end
+  local countLabel = "test-count-label-backing"
+  local countNumber = "test-count-number-backing"
+  chrome[countLabel] = { path = "pokedex/test/count-label", width = 96, height = 16 }
+  chrome[countNumber] = { path = "pokedex/test/count-number", width = 24, height = 16 }
   return {
     schema = PokedexCache.SCHEMA,
     chrome = chrome,
     cells = cells,
     animations = animations,
     sprites = sprites,
-    windows = {},
+    windows = {
+      ["grid.seen-caption"] = { backing = countLabel },
+      ["grid.caught-caption"] = { backing = countLabel },
+      ["grid.seen-count"] = { backing = countNumber },
+      ["grid.caught-count"] = { backing = countNumber },
+    },
     text = {
       ui = { bankId = 802 },
       entryByLanguage = { native = { nameBankId = 237, categoryBankId = 816, flavorBankId = 803 } },
@@ -1301,6 +1526,7 @@ local function sourceClosureManifest(roles, objects)
     },
     pages = pages,
     footprints = footprints,
+    numberAtlas = { marker = firstChrome, caught = digits, seen = digits, count = digits, digits = 10 },
   }
 end
 
@@ -1398,6 +1624,7 @@ function T.caught_search_results_prepare_their_full_page_closure()
   local controller = Fixture.openController(Fixture.ownerWithHistory(monCatalog, catalog), monCatalog, catalog)
   openGrid(controller)
   drive(controller, { { type = "y" } })
+  settle(controller, 6)
   drive(controller, { { type = "start" } })
   settle(controller, 200)
   Assert.equal(controller:view().page, "results", "the completed search lands on the result grid")
@@ -1479,12 +1706,22 @@ function T.shape_pages_prepare_while_invalid_subjects_still_fail()
   drive(controller, { { type = "drag", target = "cover", phase = "end", value = 40 } })
   settle(controller, 40)
   drive(controller, { { type = "y" } })
+  settle(controller, 6)
   Assert.equal(controller:view().page, "search", "grid Y reaches the criteria root")
   drive(controller, { { type = "activate", action = "criterion", value = "shape" } })
   settle(controller, 6)
   drive(controller, { { type = "activate", action = "editor-choice", value = "quadruped" } })
   drive(controller, { { type = "activate", action = "editor-ok" } })
+  -- The editor-ok flash owns its 4-tick interval and keeps the editor
+  -- alive: observe the real flash interval, then wait for the public
+  -- criteria-root state before capturing intents.
   settle(controller, 6)
+  for _ = 1, 8 do
+    if controller:view().search.editor == nil then
+      break
+    end
+    Fixture.tick(controller, {})
+  end
   Assert.isNil(controller:view().search.editor, "confirming the shape choice returns to the root")
   local rootObjects = assert(controller:view().objects, "the root projects its sprite intents")
   drive(controller, { { type = "activate", action = "criterion", value = "shape" } })
@@ -1555,6 +1792,7 @@ function T.staged_slider_quantities_expand_through_their_borrowed_templates()
   local controller = Fixture.openController(dexOwner, monCatalog, catalog)
   openGrid(controller)
   drive(controller, { { type = "y" } })
+  settle(controller, 6)
   settle(controller, 2)
   Assert.equal(controller:view().page, "search", "grid Y reaches the search criteria")
   local staged = {}
@@ -1656,7 +1894,7 @@ local function idleClosureManifest()
   return {
     schema = PokedexCache.SCHEMA,
     fonts = { body = 0, header = 4 },
-    numberAtlas = { marker = "numbers.art", caught = idleDigits, seen = idleDigits, digits = 10 },
+    numberAtlas = { marker = "numbers.art", caught = idleDigits, seen = idleDigits, count = idleDigits, digits = 10 },
     dexModeLabel = {
       johto = "numbers.art",
       national = "numbers.art",
@@ -1669,6 +1907,8 @@ local function idleClosureManifest()
       ["grid.bg"] = { path = "pokedex/chrome/grid-bg", width = 256, height = 192 },
       ["registration.bg"] = { path = "pokedex/chrome/registration-bg", width = 256, height = 192 },
       ["numbers.art"] = { path = "pokedex/chrome/numbers", width = 8, height = 8 },
+      ["count-label-backing"] = { path = "pokedex/chrome/count-label", width = 96, height = 16 },
+      ["count-number-backing"] = { path = "pokedex/chrome/count-number", width = 24, height = 16 },
     },
     cells = {
       ["numbers.cell"] = {
@@ -1685,7 +1925,12 @@ local function idleClosureManifest()
     },
     animations = {},
     sprites = {},
-    windows = {},
+    windows = {
+      ["grid.seen-caption"] = { backing = "count-label-backing" },
+      ["grid.caught-caption"] = { backing = "count-label-backing" },
+      ["grid.seen-count"] = { backing = "count-number-backing" },
+      ["grid.caught-count"] = { backing = "count-number-backing" },
+    },
     text = {
       ui = { bankId = 802 },
       entryByLanguage = { native = { nameBankId = 237, categoryBankId = 816, flavorBankId = 803 } },
@@ -2237,15 +2482,36 @@ function T.portrait_pages_borrow_only_after_their_compilation_is_ready()
   end
   local owner = Owner.new(args)
   local lease = owner:acquire({ purpose = "browser" })
+  local demand = browserDemand("browser", "page-a")
+  demand.nearPictures = {
+    {
+      specimen = {
+        species = "CHIKORITA",
+        form = 0,
+        gender = "genderless",
+        personality = 0,
+        shiny = false,
+        isEgg = false,
+      },
+      facing = "front",
+    },
+  }
   for _ = 1, 4 do
-    Assert.equal(lease:prepare(browserDemand("browser", "page-a")).kind, "pending", "a compiling page stays pending")
+    Assert.equal(lease:prepare(demand).kind, "pending", "a compiling page stays pending")
   end
   Assert.equal(pageRequests, 0, "a compiling page enrolls no pooled interest")
   Assert.isTrue(#compiled.asked > 0, "the picture demands its page compilation")
   Assert.equal(compiled.asked[1].pageId, 7, "the demand names the selector's page")
-  Assert.equal(compiled.asked[1].urgency, "required", "a visible picture compiles at required urgency")
+  Assert.equal(compiled.asked[1].urgency, "near", "enabled page portraits compile at near urgency")
+  local nearRequests = 0
+  for _, request in ipairs(compiled.asked) do
+    if request.urgency == "near" then
+      nearRequests = nearRequests + 1
+    end
+  end
+  Assert.equal(nearRequests, 1, "a portrait page receives one near request per lease")
   compiled.ready = true
-  local ready = pumpReady(lease, browserDemand("browser", "page-a"))
+  local ready = pumpReady(lease, demand)
   Assert.notNil(ready.assets.pictures.selected.handle, "the compiled page backs the picture")
   Assert.equal(pageRequests, 1, "the compiled page enrolls exactly once")
   Assert.equal(portraitLoads, 1, "the portrait manifest loads once")

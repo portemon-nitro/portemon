@@ -211,6 +211,10 @@ end
 ---@param screen table<string, unknown> live presented screen under test
 local function openAndCancelEntry(screen)
   screen:updateFixed({ { type = "confirm" } })
+  for _ = 1, 20 do
+    screen:updateFixed({})
+  end
+  screen:updateFixed({ { type = "confirm" } })
   for _ = 1, 12 do
     screen:updateFixed({})
   end
@@ -239,9 +243,10 @@ function T.matching_readiness_admits_motion_while_stale_keys_retain_the_view()
   local owner = Fixture.ownerWithHistory(monCatalog, catalog)
   local live = Fixture.openController(owner, monCatalog, catalog)
   local controller, batches = spyController(live)
+  local lease = gateableLease(gate, bundle)
   local screen = ScreenState.new({
     controller = controller,
-    lease = gateableLease(gate, bundle),
+    lease = lease,
     measureDisplay = function()
       return compactMeasurement()
     end,
@@ -255,6 +260,14 @@ function T.matching_readiness_admits_motion_while_stale_keys_retain_the_view()
   local committed = screen:status()
   Assert.equal(committed.view.page, "grid", "cover confirm opens the entry and cancel returns to the grid")
   Assert.notNil(committed.assets, "the grid demand commits its whole bundle")
+  local nearPictures = assert(lease.prepared[#lease.prepared].nearPictures, "grid demand stages nearby portraits")
+  local enabledPortraits = 0
+  for _, picture in ipairs(nearPictures) do
+    Assert.equal(picture.facing, "front", "nearby grid portraits use their front sprite")
+    Assert.isTrue(type(picture.specimen.species) == "string", "nearby portraits name enabled species")
+    enabledPortraits = enabledPortraits + 1
+  end
+  Assert.isTrue(enabledPortraits > 0, "the enabled grid page warms its front sprites")
   local gridKey = committed.view.key
   local gridPlan = assert(committed.presentation, "the committed grid publishes its resolved plan")
   local gridInputKey = assert(gridPlan.inputKey, "the grid plan carries its input geometry identity")
@@ -265,7 +278,17 @@ function T.matching_readiness_admits_motion_while_stale_keys_retain_the_view()
   -- displayed grid triplet together.
   gate.open = false
   screen:updateFixed({ { type = "y" } })
+  -- The Y flash defers the criteria open to its 4-tick edge: pump the
+  -- live browser until its generation advances instead of assuming the
+  -- press lands immediately.
   local candidateKey = live:view().key
+  for _ = 1, 8 do
+    if candidateKey ~= gridKey then
+      break
+    end
+    screen:updateFixed({})
+    candidateKey = live:view().key
+  end
   Assert.isTrue(candidateKey ~= gridKey, "the search request advances the live browser generation")
   for _ = 1, 4 do
     screen:updateFixed({})
@@ -309,13 +332,61 @@ function T.matching_readiness_admits_motion_while_stale_keys_retain_the_view()
   Assert.isTrue(searchPlan.inputKey ~= gridInputKey, "readiness publishes the search geometry")
   Assert.deepEqual(
     footerIds(searchPlan),
-    { "search-run", "search-reset", "back" },
+    { "search-reset", "search-run", "back" },
     "readiness publishes the search footer"
   )
   Assert.isTrue(
     #assert(searchPlan.content.pokedexCompact, "the search plan carries its compact record").rows > gridRows,
     "readiness publishes the search rows"
   )
+  screen:dispose()
+end
+
+function T.cover_confirm_retains_the_committed_cover_until_the_grid_commits()
+  local ScreenState = requirePresent("committed pair retention across the cover splice")
+  local gate = { open = true }
+  local bundle = { animations = {}, chrome = {}, pictures = {}, surfaces = {}, fonts = {}, messages = {} }
+  local monCatalog, catalog = Fixture.catalogs()
+  local owner = Fixture.ownerWithHistory(monCatalog, catalog)
+  local controller = Fixture.openController(owner, monCatalog, catalog)
+  local screen = ScreenState.new({
+    controller = controller,
+    lease = gateableLease(gate, bundle),
+    measureDisplay = function()
+      return compactMeasurement()
+    end,
+    effect = function() end,
+    playCry = function() end,
+    commitResume = function()
+      return true
+    end,
+  })
+  local committed = screen:status()
+  Assert.equal(committed.view.page, "cover", "the open commits the cover pair while the gate stays open")
+  Assert.notNil(committed.assets, "the cover demand commits its whole bundle")
+  -- The grid splice advances the generation while its bundle is still
+  -- pending: the session must keep the committed cover pair instead of
+  -- drawing the grid view against the cover assets.
+  gate.open = false
+  screen:updateFixed({ { type = "confirm" } })
+  local flashing = controller:view()
+  Assert.isTrue(flashing.visual.flash.active, "cover confirm flashes the open button")
+  Assert.equal(flashing.page, "cover", "the source cover holds through the open flash")
+  for _ = 1, 6 do
+    screen:updateFixed({})
+  end
+  Assert.equal(controller:view().page, "grid", "cover confirm advances the live browser to the grid")
+  local retained = screen:status()
+  Assert.equal(retained.view.page, "cover", "the pending grid keeps displaying the committed cover")
+  Assert.equal(retained.assets, committed.assets, "the pending grid keeps the committed cover bundle")
+  -- Releasing readiness publishes the view, the bundle, and the plan
+  -- together on the same tick.
+  gate.open = true
+  screen:updateFixed({})
+  local published = screen:status()
+  Assert.equal(published.view.page, "grid", "readiness publishes the grid view")
+  Assert.notNil(published.assets, "readiness publishes the grid bundle")
+  Assert.isTrue(published.assets ~= committed.assets, "readiness replaces the cover bundle")
   screen:dispose()
 end
 
@@ -1199,16 +1270,13 @@ function T.forms_and_compare_demands_stage_their_variant_icon_keys()
     return false
   end
   local first = lease.prepared[1]
-  for form = 0, 4 do
-    Assert.isTrue(hasKey(first, "UNOWN/f" .. form), "the top window demands its visible variant icon f" .. form)
+  for form = 0, 3 do
+    Assert.isTrue(hasKey(first, "UNOWN/f" .. form), "the centered window demands its visible variant icon f" .. form)
   end
-  Assert.isFalse(hasKey(first, "UNOWN/f5"), "icons below the top window stay undemanded")
+  Assert.isFalse(hasKey(first, "UNOWN/f4"), "icons below the centered window stay undemanded")
   local second = lease.prepared[2]
-  -- The selection fallback keeps UNOWN/f0 wanted on every page; f1 is
-  -- the first key only the scrolled-out window owned, so its absence
-  -- proves the window retired.
-  Assert.isFalse(hasKey(second, "UNOWN/f1"), "icons scrolled out of the window retire")
-  for form = 2, 7 do
+  Assert.isFalse(hasKey(second, "UNOWN/f7"), "icons below the scrolled window retire")
+  for form = 1, 6 do
     Assert.isTrue(hasKey(second, "UNOWN/f" .. form), "the scrolled window demands its visible variant icon f" .. form)
   end
   local third = lease.prepared[3]

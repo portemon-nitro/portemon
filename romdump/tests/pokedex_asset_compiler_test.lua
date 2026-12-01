@@ -116,7 +116,7 @@ local function fixtureManifest(catalog)
   local pictures = { backYOffset = {} }
   pictures.backYOffset[MonCache.portraitSelector("custom.alpha", 0, "male", false, "back")] = 4
   return {
-    schema = "g4-pokedex-assets-v8",
+    schema = "g4-pokedex-assets-v9",
     versionId = "heartgold",
     fonts = { body = 0, header = 4 },
     pages = pages,
@@ -259,7 +259,7 @@ local function fixtureManifest(catalog)
       for index = 1, 10 do
         row[index] = "panel"
       end
-      return { marker = "panel", caught = row, seen = row, digits = 10 }
+      return { marker = "panel", caught = row, seen = row, count = row, digits = 10 }
     end)(),
     text = catalog.textBindings,
   }
@@ -302,6 +302,13 @@ function T.missing_cell_header_font_map_and_binding_fail_publication()
   Assert.isNil(
     PokedexAssetSchema.validateManifest(noMap, catalog),
     "a manifest missing a regional map must not validate"
+  )
+
+  local noCountDigits = fixtureManifest(catalog)
+  noCountDigits.numberAtlas.count = nil
+  Assert.isNil(
+    PokedexAssetSchema.validateManifest(noCountDigits, catalog),
+    "a manifest missing the count-font digit row must not validate"
   )
 
   local noBinding = fixtureManifest(catalog)
@@ -643,6 +650,11 @@ local CONTRACTED_WINDOWS = {
   "search.feedback",
   "search.feedback-detail",
   "search.results",
+  "search.button-run",
+  "search.button-reset",
+  "search.button-back",
+  "search.button-ok",
+  "search.button-cancel",
   "area.time",
   "area.location",
   "size.title",
@@ -686,25 +698,65 @@ function T.producer_page_layers_cover_every_required_role()
   end
 end
 
--- Native scroll state: cover, grid and results bind the same MAIN0/SUB0
--- scroll plane. The runtime X offset selects the cover or list half; the
--- list half leaves the layer-1 text windows visible.
-function T.producer_grid_information_layer_matches_scrolled_native_state()
+-- Search setup clears MAIN0 and SUB0. Results keep the grid footer/count
+-- layers and SUB2 criteria plane, without restoring either cover plane.
+function T.producer_results_keep_search_summary_without_cover_planes()
   local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
-  local function scrollPlane(role)
+  local function layer(role, pane, layerIndex)
     for _, entry in ipairs(assert(PokedexSources.pageLayers[role], "the source map must bind " .. role)) do
-      if entry.pane == "information" and entry.layer == 0 then
+      if entry.pane == pane and entry.layer == layerIndex then
         return entry
       end
     end
     return nil
   end
-  local cover = assert(scrollPlane("cover"), "the cover binds its native foreground art")
-  local grid = assert(scrollPlane("grid"), "the grid binds the same scroll plane")
+  local cover = assert(layer("cover", "information", 0), "the cover binds its native scroll plane")
+  local grid = assert(layer("grid", "information", 0), "the grid binds its native scroll plane")
   Assert.equal(grid.char, cover.char, "cover and grid share the scroll-plane character")
   Assert.equal(grid.screen, cover.screen, "cover and grid share the scroll-plane tilemap")
-  Assert.equal(grid.scroll, "cover", "the scroll plane follows the published cover offset")
-  Assert.equal(scrollPlane("results").scroll, "cover", "results reuse the same scroll plane")
+  Assert.equal(grid.scroll, "cover", "the grid scroll plane follows the published cover offset")
+  Assert.isNil(layer("results", "information", 0), "results leave the cleared SUB0 plane blank")
+  Assert.isNil(layer("results", "controls", 0), "results leave the cleared MAIN0 cover art blank")
+  local criteria = assert(layer("results", "information", 2), "results retain the search criteria layer")
+  Assert.equal(criteria.char, 58, "the criteria layer uses the search character data")
+  Assert.equal(criteria.screen, 60, "the criteria layer keeps the search summary tilemap")
+  local bottomCriteria = assert(
+    layer("search.criteria", "controls", 2),
+    "the criteria page binds its lower-screen background"
+  )
+  local resultDetails = assert(layer("results", "information", 3), "results retain their entry details plane")
+  Assert.equal(resultDetails.screenSummary, bottomCriteria.screen, "the return tile copies the lower-screen criteria map")
+  Assert.equal(resultDetails.charSummary, bottomCriteria.char, "the return tile uses the lower-screen character data")
+  Assert.equal(resultDetails.paletteSummary, bottomCriteria.palette, "the return tile uses the lower-screen palette")
+  local footer = assert(layer("results", "controls", 2), "results retain their button footer")
+  Assert.isNil(footer.scroll, "the result footer stays fixed while cover planes remain cleared")
+  local numberStrip = assert(layer("results", "controls", 3), "results retain their number strip")
+  Assert.equal(numberStrip.char, 3, "results retain the list number strip")
+  Assert.isNil(layer("grid", "information", 2), "the ordinary grid does not carry search summary art")
+end
+
+-- Grid browsing still shares the cover scroll plane; search results do
+-- not, because retail clears MAIN0 and SUB0 when the search page opens.
+-- The results retention case above already proves the shared cover/grid
+-- plane alongside the cleared results planes, so no separate scroll-plane
+-- test is needed.
+
+-- The size weight caption belongs to MAIN window 8, and the compare
+-- side labels occupy three-tile MAIN windows 8/9. Their pane and print
+-- origins are observable layout, not interchangeable text slots.
+function T.producer_entry_windows_keep_native_panes_and_print_origins()
+  local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
+  local weight = assert(PokedexSources.windows["size.caption-weight"], "the size page carries its weight caption")
+  Assert.equal(weight.pane, "controls", "the weight caption paints on the main scale pane")
+  Assert.equal(weight.x, 80, "the weight caption keeps its native column")
+  Assert.equal(weight.y, 8, "the weight caption keeps its native row")
+  for _, role in ipairs({ "forms.compare-label-left", "forms.compare-label-right" }) do
+    local window = assert(PokedexSources.windows[role], "the comparison carries its side label")
+    Assert.equal(window.pane, "controls", "the comparison side label paints on the main pane")
+    Assert.equal(window.y, 160, "the comparison side label starts at the native three-tile window")
+    Assert.equal(window.height, 24, "the comparison side label keeps its native window height")
+    Assert.equal(window.printY, 4, "the comparison side label keeps its native print offset")
+  end
 end
 
 -- Native area view: SetupScreen case 1 loads the area graphics and
@@ -740,6 +792,27 @@ function T.producer_area_information_layer_carries_pannable_map_behind_windows()
   Assert.equal(priorities.controls[3], 3, "the area controls layer 3 keeps its native priority")
 end
 
+-- Native area unknown banner: ShowAreaUnknownBanner draws BG cell 23
+-- (NSCR 88, 20x4 tiles) at tile (10,11) on SUB BG3 behind the unknown
+-- text window, so the unknown label never floats over the bare text
+-- plane when the area list is empty.
+function T.producer_area_unknown_banner_composes_over_the_text_plane()
+  local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
+  local textPlane = nil
+  for _, entry in ipairs(assert(PokedexSources.pageLayers["entry.area"], "the source map must bind entry.area")) do
+    if entry.pane == "information" and entry.layer == 3 then
+      textPlane = entry
+    end
+  end
+  Assert.notNil(textPlane, "the area information pane binds its layer-3 text plane")
+  Assert.equal(textPlane.screen, 84, "the unknown banner builds on the native text screen")
+  local banner = assert(textPlane.unknownCells, "the text plane names its unknown banner cells")
+  Assert.equal(#banner, 1, "the unknown banner is a single cell patch")
+  Assert.equal(banner[1].screen, 88, "the unknown banner stages the native banner screen")
+  Assert.equal(banner[1].x, 10, "the unknown banner starts at the native tile column")
+  Assert.equal(banner[1].y, 11, "the unknown banner starts at the native tile row")
+end
+
 function T.producer_window_inventory_covers_contracted_text_slots()
   local PokedexSources = assert(require("romdump.src.config.PokedexSources"))
   Assert.notNil(PokedexSources.windows, "the producer must publish its window inventory")
@@ -760,11 +833,72 @@ end
 -- alignment and text palette slot of the native window template that
 -- draws it, not a placeholder rect.
 local NATIVE_WINDOWS = {
+  -- Search bottom buttons (templates 17-19, MAIN BG1): the window
+  -- tiles travel in the sliding button cell settled at tile y20, so the
+  -- inventory carries the settled screen rect (cell y160 plus the
+  -- template y8), not the VRAM template origin. Window 17 (x8) shows
+  -- the reset/OK label, window 18 (x96) the run label, window 19 (x184)
+  -- the back/cancel label.
+  ["search.button-run"] = {
+    pane = "controls",
+    layer = 1,
+    x = 96,
+    y = 168,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "center",
+    paletteGroup = "window-4",
+  },
+  ["search.button-reset"] = {
+    pane = "controls",
+    layer = 1,
+    x = 8,
+    y = 168,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "center",
+    paletteGroup = "window-4",
+  },
+  ["search.button-back"] = {
+    pane = "controls",
+    layer = 1,
+    x = 184,
+    y = 168,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "center",
+    paletteGroup = "window-4",
+  },
+  ["search.button-ok"] = {
+    pane = "controls",
+    layer = 1,
+    x = 8,
+    y = 168,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "center",
+    paletteGroup = "window-4",
+  },
+  ["search.button-cancel"] = {
+    pane = "controls",
+    layer = 1,
+    x = 184,
+    y = 168,
+    width = 64,
+    height = 16,
+    font = 4,
+    align = "center",
+    paletteGroup = "window-4",
+  },
   ["grid.seen-count"] = {
     pane = "controls",
     layer = 0,
     x = 88,
-    y = 92,
+    y = 88,
     width = 24,
     height = 16,
     font = 0,
@@ -775,7 +909,7 @@ local NATIVE_WINDOWS = {
     pane = "controls",
     layer = 0,
     x = 216,
-    y = 92,
+    y = 88,
     width = 24,
     height = 16,
     font = 0,
@@ -813,7 +947,7 @@ local NATIVE_WINDOWS = {
     height = 16,
     font = 0,
     align = "right",
-    paletteGroup = "window-0",
+    paletteGroup = "window-9",
   },
   ["grid.caught-caption"] = {
     pane = "controls",
@@ -824,7 +958,7 @@ local NATIVE_WINDOWS = {
     height = 16,
     font = 0,
     align = "right",
-    paletteGroup = "window-0",
+    paletteGroup = "window-9",
   },
   ["grid.info-label"] = {
     pane = "information",
@@ -1224,6 +1358,10 @@ function T.producer_windows_match_native_templates()
   end
 end
 
+-- Count-window print origins and palette slots are covered by the
+-- table-driven NATIVE_WINDOWS oracle below; no separate count-window test
+-- is needed.
+
 -- Native sprite bindings: every page binds exactly the OBJ cell/animation
 -- families its screen setup loads, never a nearest-member approximation.
 local NATIVE_PAGE_OBJS = {
@@ -1282,13 +1420,16 @@ local LIST_TRACK = {
 local NATIVE_SPRITE_ANCHORS = {
   grid = LIST_TRACK,
   results = LIST_TRACK,
-  ["search.criteria"] = LIST_TRACK,
-  ["search.order"] = LIST_TRACK,
-  ["search.name"] = LIST_TRACK,
-  ["search.type"] = LIST_TRACK,
-  ["search.height"] = LIST_TRACK,
-  ["search.weight"] = LIST_TRACK,
-  ["search.area"] = LIST_TRACK,
+  -- Search criteria and editor pages create no scrollbar rail: native
+  -- CreateSearchSprites builds menu, feedback, body-type and icon
+  -- sprites only, so the list rail anchor stays grid/results-only.
+  ["search.criteria"] = {},
+  ["search.order"] = {},
+  ["search.name"] = {},
+  ["search.type"] = {},
+  ["search.height"] = {},
+  ["search.weight"] = {},
+  ["search.area"] = {},
   ["entry.area"] = {
     [14] = {
       [27] = { x = 32, y = 108, pane = "controls" },
@@ -1301,9 +1442,6 @@ local NATIVE_SPRITE_ANCHORS = {
     },
   },
   ["search.shape"] = {
-    [14] = {
-      [5] = { x = 242, y = 76, pane = "controls" },
-    },
     [74] = {
       [1] = { x = 32, y = 56, pane = "controls" },
       [2] = { x = 80, y = 56, pane = "controls" },
