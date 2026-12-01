@@ -11,7 +11,7 @@ local ICON_COMPARTMENT = 46
 local FOCUS_CLEARANCE = 3
 local ACTION_HEIGHT = 32
 local BACK_WIDTH = 56
-local PROMPT = "Press a button for game selection"
+local PROMPT = "Press any button or tap to continue"
 local IMPORT_HINT = "Select to import ROM"
 
 local function rect(x, y, width, height)

@@ -1117,7 +1117,7 @@ function T.boot_paints_before_discovery_and_overlaps_real_opening_preparation()
             and math.abs(logo.y + logo.height * logo.scaleY / 2 - (safe.y + safe.height / 2)) <= 1,
           "the logo is centered in the usable logical bounds"
         )
-        Assert.isTrue(first:find("Press a button for game selection", 1, true) ~= nil)
+        Assert.isTrue(first:find("Press any button or tap to continue", 1, true) ~= nil)
         Assert.notNil(App._bootIntro)
         Assert.isTrue(App._bootIntro.painted)
         App.update(1 / 60)

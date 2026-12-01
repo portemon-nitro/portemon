@@ -27,6 +27,7 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 
 ---@class FieldBattlePresentation
 ---@field _cacheFs table<string, unknown> versioned derived cache behind demand validation
+---@field _hapticFeedback fun(kind: string, source: string?)? borrowed host haptic effect callable, presentation-only
 ---@field _derivedAssets table<string, function>? borrowed staged battle-art demand host, never disposed here
 ---@field _text table<string, unknown> borrowed text services behind plan rendering
 ---@field _windows table<string, unknown> borrowed window services behind plan rendering
@@ -132,6 +133,7 @@ FieldBattlePresentation.MAX_CATCH_UP = 6
 ---@field captureFieldLayers fun(): table<string, unknown>? fresh launch-owned native field planes
 ---@field captureAnimationRng (fun(): table<string, unknown>) | nil detached visual-launch capture closure behind the shared seed
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
+---@field hapticFeedback fun(kind: string, source: string?)? optional host haptic effect callable, presentation-only
 ---@field overrides table<string, unknown>? per-instance scene, frame, and case inputs
 
 ---@class FieldBattlePresentation.PooledHandle
@@ -1104,10 +1106,15 @@ function FieldBattlePresentation.new(opts)
   if opts.captureAnimationRng ~= nil then
     assert(type(opts.captureAnimationRng) == "function", "the visual launch seed arrives as a detached capture closure")
   end
-  assert(
-    opts.splRandomState == nil or type(opts.splRandomState) == "table",
-    "the presented battle envelope borrows the boot stream record"
-  )
+  if opts.splRandomState ~= nil then
+    assert(type(opts.splRandomState) == "table", "the presented battle envelope borrows the boot stream record")
+  end
+  if opts.hapticFeedback ~= nil then
+    assert(
+      type(opts.hapticFeedback) == "function",
+      "the presented battle envelope takes its host haptic effect as an optional callable"
+    )
+  end
   local envelope = setmetatable({
     _cacheFs = opts.cacheFs,
     _text = opts.text,
@@ -1149,6 +1156,7 @@ function FieldBattlePresentation.new(opts)
     _resultMusicPlayed = false,
     _captureAnimationRng = opts.captureAnimationRng,
     _splRandomState = opts.splRandomState,
+    _hapticFeedback = opts.hapticFeedback,
     _animationRngState = nil,
     _fieldRenderer = opts.fieldRenderer,
     _fieldCamera = opts.fieldCamera,
@@ -5084,6 +5092,7 @@ function FieldBattlePresentation:_buildPort(descriptor)
     battleMenus = self._battleMenus,
     summary = self._summary,
     splRandomState = self._splRandomState,
+    hapticFeedback = self._hapticFeedback,
     overrides = { sceneKey = sceneKey },
   }
   if self._animationRngState ~= nil then

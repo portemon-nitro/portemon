@@ -260,10 +260,14 @@ end
 ---@alias TouchGamepadRenderer { drawButton: fun(self: TouchGamepadRenderer, rect: TouchGamepadButtonRectangle, label: string, iconKey: string?, visualState: TouchGamepadButtonVisualState?), fonts: TouchGamepadRendererFonts? }
 
 ---@class TouchGamepadModule
----@field new fun(renderer: TouchGamepadRenderer): TouchGamepad
+---@field new fun(renderer: TouchGamepadRenderer, options: TouchGamepadOptions?): TouchGamepad
+
+---@class TouchGamepadOptions
+---@field feedback fun(kind: string, source: string?)? optional host haptic effect borrowed from the application shell
 
 ---@class TouchGamepad
 ---@field renderer TouchGamepadRenderer
+---@field feedback fun(kind: string, source: string?)? optional host haptic effect borrowed from the application shell
 ---@field setTarget fun(self: TouchGamepad, gameOrNil: Game?)
 ---@field setGeometry fun(self: TouchGamepad, width: number, height: number, safeRect: TouchGamepadButtonRectangle, pixelRatio: number): boolean
 ---@field topology fun(self: TouchGamepad): ScreenTopology?
@@ -276,14 +280,20 @@ end
 TouchGamepad.__index = TouchGamepad
 
 ---@param renderer TouchGamepadRenderer
+---@param options TouchGamepadOptions? optional host effect seam under construction
 ---@return TouchGamepad
-function TouchGamepad.new(renderer)
+function TouchGamepad.new(renderer, options)
   assert(
     type(renderer) == "table" and type(renderer.drawButton) == "function",
     "touch gamepad requires a button renderer"
   )
+  local feedback = options ~= nil and options.feedback or nil
+  if feedback ~= nil then
+    assert(type(feedback) == "function", "touch gamepad feedback arrives as an optional effect callable")
+  end
   return setmetatable({
     renderer = renderer,
+    feedback = feedback,
     controller = controller,
     target = nil,
     child = nil,
@@ -500,7 +510,15 @@ function TouchGamepad:touchpressed(id, x, y)
   end
   self.captures[id] = capture
   if capture.token ~= nil then
+    -- A fresh virtual action button answers one short accept pulse;
+    -- directional movement and held repeats never pulse. A semantic
+    -- action owner receiving the same activation may pulse instead, in
+    -- which case the adapter's rate window discards this duplicate.
+    local fresh = self.counts[capture.token] == nil
     self:_press(capture.token)
+    if fresh and capture.kind == "button" and type(self.feedback) == "function" then
+      pcall(self.feedback, "accept", "virtual")
+    end
   end
   return true
 end

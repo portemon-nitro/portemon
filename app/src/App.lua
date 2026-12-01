@@ -19,6 +19,7 @@ local GameSelectState = require("app.src.launcher.GameSelectState")
 local LauncherAudio = require("app.src.launcher.LauncherAudio")
 local LauncherRenderer = require("app.src.launcher.LauncherRenderer")
 local TouchGamepad = require("app.src.input.TouchGamepad")
+local HapticFeedback = require("app.src.input.HapticFeedback")
 local InputProfile = require("app.src.input.InputProfile")
 local NativeRomPicker = require("app.src.launcher.NativeRomPicker")
 local GameSaveStore = require("libs.hgss.src.save.GameSaveStore")
@@ -892,6 +893,7 @@ function App._launchGameWithProvisioner(versionId, entry)
     entry = entry,
     devicePreferences = App.devicePreferences,
     inputProfile = App.inputProfile,
+    hapticFeedback = App._hapticFeedbackFn(),
     onExit = function(result)
       if result and result.kind == "main_menu" then
         App._restoreMenuWithProvisioner(versionId)
@@ -920,6 +922,85 @@ function App._launchGameWithProvisioner(versionId, entry)
   end
 end
 
+-- Resolves the originating controller for one host haptic pulse: the
+-- first live connected vibration-supported stick, never a retained
+-- handle. A live query cannot buzz a disconnected stick, so removal,
+-- focus loss, and teardown share the adapter cancel below.
+---@return table<string, unknown>? live supported controller, nil when none qualifies
+function App._resolveHapticJoystick()
+  if love.joystick == nil or type(love.joystick.getJoysticks) ~= "function" then
+    return nil
+  end
+  local ok, sticks = pcall(love.joystick.getJoysticks)
+  if not ok or type(sticks) ~= "table" then
+    return nil
+  end
+  for _, stick in ipairs(sticks) do
+    if type(stick) == "table" then
+      local okConn, connected = pcall(function()
+        return stick:isConnected()
+      end)
+      if okConn and connected == true then
+        local okSup, vibSupported = pcall(function()
+          return stick:isVibrationSupported()
+        end)
+        if okSup and vibSupported == true then
+          return stick
+        end
+      end
+    end
+  end
+  return nil
+end
+
+-- Cancels any retained host rumble without touching gameplay state.
+function App._cancelHaptics()
+  local adapter = App.hapticFeedback
+  if adapter ~= nil then
+    pcall(function()
+      adapter:cancel()
+    end)
+  end
+end
+
+-- Borrows the narrow host haptic callable for game composition: the game
+-- layers name only a kind and an originating source, never love or
+-- joystick handles. Nil-safe for compositions booted without the
+-- application shell, which stay silent through the optional seams.
+---@return fun(kind: string, source: string?)?
+function App._hapticFeedbackFn()
+  if App.hapticFeedback == nil then
+    return nil
+  end
+  return function(kind, source)
+    local adapter = App.hapticFeedback
+    if adapter ~= nil then
+      adapter:emit(kind, source)
+    end
+  end
+end
+
+-- Adopts the committed vibration choice after the current event or tick:
+-- disabling stops any active rumble where the backend allows and never
+-- replays an old pulse. Enabling needs no action; the next accepted or
+-- rejected activation pulses through the normal seams.
+function App._reconcileHaptics()
+  local adapter = App.hapticFeedback
+  if adapter == nil then
+    return
+  end
+  local port = App.devicePreferences
+  if type(port) ~= "table" or type(port.current) ~= "function" then
+    return
+  end
+  local ok, settings = pcall(port.current)
+  if ok and type(settings) == "table" and settings.vibration ~= true then
+    pcall(function()
+      adapter:cancel()
+    end)
+  end
+end
+
 function App._ensureLauncherResources()
   if App.launcherRenderer == nil then
     App.launcherRenderer = LauncherRenderer.new()
@@ -930,7 +1011,7 @@ function App._ensureLauncherResources()
   if App._touchGamepad == nil and love.system.getOS() == "Android" then
     local renderer = assert(App.launcherRenderer, "Android controls require the launcher renderer")
     ---@cast renderer TouchGamepadRenderer
-    App._touchGamepad = TouchGamepad.new(renderer)
+    App._touchGamepad = TouchGamepad.new(renderer, { feedback = App._hapticFeedbackFn() })
     App._suspendedTouchIds = {}
     App._syncDrawableSize()
   elseif App._touchGamepad ~= nil and love.system.getOS() ~= "Android" then
@@ -1622,6 +1703,29 @@ function App.load(opts)
   end
   App.devicePreferences = DevicePreferences.new({ storage = SaveFs.global(), setGain = setGain })
   App.inputProfile:setDevicePreferences(App.devicePreferences)
+  -- One app-owned host haptic adapter for the process: the committed
+  -- device record gates every pulse, the host input record names the
+  -- active family, and the game layers borrow only the narrow callable
+  -- below, never love or joystick handles.
+  App.hapticFeedback = HapticFeedback.new({
+    devicePreferences = App.devicePreferences,
+    inputProfile = App.inputProfile,
+    platform = (love.system ~= nil and type(love.system.getOS) == "function") and love.system.getOS() or "desktop",
+    systemVibrate = function(seconds)
+      assert(
+        love.system ~= nil and type(love.system.vibrate) == "function",
+        "system vibration is unavailable on this backend"
+      )
+      love.system.vibrate(seconds)
+      return true
+    end,
+    joystickFor = function()
+      return App._resolveHapticJoystick()
+    end,
+    monotonic = (love.timer ~= nil and type(love.timer.getTime) == "function") and function()
+      return love.timer.getTime()
+    end or os.clock,
+  })
   App._ensureLauncherResources()
   App._syncDrawableSize()
   App._displayContext = App._launcherDisplayContext()
@@ -2052,6 +2156,7 @@ end
 
 function App.update(dt)
   App._syncDrawableSize()
+  App._reconcileHaptics()
   if App._touchGamepadSuspended then
     return
   end
@@ -2557,6 +2662,7 @@ end
 
 function App.joystickremoved(joystick)
   App.inputProfile:onRemoved(joystick)
+  App._cancelHaptics()
 end
 
 function App.mousepressed(x, y, button, istouch, presses)
@@ -2746,6 +2852,7 @@ function App.focus(focused)
     if App._touchGamepad ~= nil then
       App._touchGamepad:cancel()
     end
+    App._cancelHaptics()
     App.inputProfile:clear()
     App._swallowedPointers = {}
     App._bootSwallowedInputs = {}
@@ -2823,6 +2930,8 @@ function App.quit()
     service:shutdown()
   end
   App._releaseLauncherResources()
+  App._cancelHaptics()
+  App.hapticFeedback = nil
   App._safeRect = nil
   App._displayContext = nil
   App._importAttempt = nil

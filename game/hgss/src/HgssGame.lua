@@ -34,6 +34,7 @@ local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 ---@field derivedAssets table<string, function> semantic derived-asset host for gated field entry
 ---@field devicePreferences table<string, function>? borrowed installation-wide device port, forwarded to field composition
 ---@field inputProfile table<string, function>? borrowed host input record, forwarded to field composition
+---@field hapticFeedback fun(kind: string, source: string?)? optional host haptic effect, forwarded to field composition
 ---@field fieldMapLoader table<string, unknown>? borrowed metadata-only loader for entry planning
 ---@field topologyProvider (fun(width: number, height: number): ScreenTopology)? actual host surfaces for every entry route
 ---@field presentationOverrides table<string, table<string, unknown>>? per-case function overrides by application
@@ -60,6 +61,7 @@ local function fieldStateOptions(options, saveStore, extra, shared)
     martStockResolver = options.martStockResolver,
     devicePreferences = options.devicePreferences,
     inputProfile = options.inputProfile,
+    hapticFeedback = options.hapticFeedback,
     splRandomState = options.splRandomState,
   }
   if extra then
