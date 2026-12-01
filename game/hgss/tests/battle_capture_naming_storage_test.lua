@@ -8,6 +8,7 @@
 
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local Assert = require("tests.support.Assert")
+local FakeGraphics = require("tests.support.FakeGraphics")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
@@ -506,6 +507,10 @@ function T.nickname_question_centers_caught_specimen_over_restored_background()
   end
   Assert.isTrue(hasRaster or hasSceneDrawable, "the reinitialized BG3 stays visible through the specimen scene")
   Assert.isTrue(snapshot.nicknameScene == true, "the specimen scene replaces the battle main")
+  -- The retired opening still states its visibility facts: the renderer
+  -- draws the specimen scene without old trainers or HUD gauges.
+  rig.screen:draw({ graphics = FakeGraphics.new({}) })
+  Assert.isTrue(rig.screen._mode ~= "failed", "the specimen scene renders: " .. tostring(rig.screen._error))
   if hasRaster and rig.screen._scene:hasIntro() then
     local introPixels = rig.screen._scene:introRaster()
     Assert.equal(

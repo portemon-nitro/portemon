@@ -3108,6 +3108,17 @@ function BattleScreenState:_snapshot(borrowStatic)
   elseif self._scene:hasBackground() then
     retiredBackground = self._scene:baseBackgroundRaster()
   end
+  -- The retired opening keeps the renderer's visibility contract while
+  -- hiding the old trainers and HUD gauges behind the specimen.
+  local publishedOpening = openingPresentation
+  if nicknameIncoming then
+    publishedOpening = {
+      playerTrainerVisible = false,
+      foeTrainerVisible = false,
+      playerGaugeVisible = false,
+      enemyGaugeVisible = false,
+    }
+  end
   local retiredIntro = nil
   if not nicknameIncoming then
     retiredIntro = self._fadedIntroImage or (type(introLayer) == "table" and introLayer.drawable or nil)
@@ -3202,7 +3213,7 @@ function BattleScreenState:_snapshot(borrowStatic)
       player = copyValue(self._manifest.hud.partyGauges[2]),
       enemy = copyValue(self._manifest.hud.partyGauges[1]),
     },
-    openingPresentation = nicknameIncoming and {} or openingPresentation,
+    openingPresentation = publishedOpening,
     -- While the encounter fade runs, draws sample the faded intro upload
     -- instead of the static lease; the upload names the same published
     -- frame as this snapshot, and release falls back to the lease.
