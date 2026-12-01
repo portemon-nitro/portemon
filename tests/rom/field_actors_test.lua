@@ -444,6 +444,64 @@ function T.the_shared_model_supplies_one_lit_cutout_quad(romFs)
   end
 end
 
+-- Map-object reflections (field_reflection.c): every sprite whose effect
+-- flags enable them draws its own frames on the `mirror` static-model member,
+-- a large following Pokemon on `mirror_p`; the member is the actor quad hung
+-- upside down below the feet and tilted 40 degrees toward the camera.
+function T.reflecting_sprites_carry_the_reflection_member_geometry(romFs)
+  local decoded = decodeTable(romFs)
+  local nonReflecting
+  for _, record in ipairs(decoded.records) do
+    local resolved = FieldActorGraphics.resolve(decoded, record.spriteId)
+    if not record.reflects and resolved and resolved.descriptor and nonReflecting == nil then
+      nonReflecting = record.spriteId
+    end
+  end
+  local lugia = MonSources.FOLLOWER_SPRITE_BASE + assert(MonSources.followerParamIndex(249, 0, false))
+  local spriteIds = {
+    0,
+    29,
+    assert(nonReflecting, "the table has a non-reflecting billboard sprite"),
+    lugia,
+  }
+  local compiled = assert(FieldActorCompiler.compileSprites(romFs, spriteIds, { [lugia] = true }))
+
+  local function assertHanging(reflection, label, width, height, depth)
+    local geometry = reflection.geometry
+    Assert.equal(#geometry.vertices, 4, label .. " reflection quad")
+    Assert.near(geometry.bounds.width, width, 1e-3, label .. " reflection width")
+    Assert.near(geometry.bounds.height, height, 1e-3, label .. " reflection hangs below the feet")
+    Assert.near(geometry.bounds.depth, depth, 1e-3, label .. " reflection tilts toward the camera")
+    for _, vertex in ipairs(geometry.vertices) do
+      Assert.isTrue(vertex.y <= 1e-6, label .. " reflection never rises above its origin")
+      Assert.equal(vertex.v == 1, vertex.y == 0, label .. " top edge samples the frame's bottom row")
+      Assert.equal(vertex.colorSource, 1, label .. " reflection is normal-lit")
+    end
+    Assert.equal(reflection.alphaClass, "cutout", label .. " reflection keeps the texture's cutout")
+    Assert.equal(reflection.polygon.polygonAlpha, 31)
+  end
+
+  local tilt = math.atan(1.2856 / 1.5321)
+  assertHanging(
+    assert(compiled.visuals[0].render.reflection, "the hero reflects"),
+    "hero",
+    2,
+    2 * math.cos(tilt),
+    2 * math.sin(tilt)
+  )
+  assertHanging(
+    assert(compiled.visuals[29].render.reflection, "the aide reflects"),
+    "aide",
+    2,
+    2 * math.cos(tilt),
+    2 * math.sin(tilt)
+  )
+  local large = assert(compiled.visuals[lugia].render.reflection, "a large follower reflects")
+  Assert.equal(compiled.visuals[lugia].render.frameWidth, 64, "Lugia follows as a large Pokemon")
+  assertHanging(large, "large follower", 4, 4 * math.cos(tilt), 4 * math.sin(tilt))
+  Assert.isNil(compiled.visuals[nonReflecting].render.reflection, "effect flags without reflection cast none")
+end
+
 function T.marill_keeps_its_uneven_south_loop(romFs)
   local bundle = assert(FieldActorCompiler.compile(romFs))
   local south = bundle.visuals[1032].directions.south.walk

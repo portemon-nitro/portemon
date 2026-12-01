@@ -120,4 +120,57 @@ function T.rejects_a_model_that_draws_more_than_one_shape()
   end)
 end
 
+-- The reflection member: the actor quad flipped below its origin and tilted
+-- toward the camera, its texel UVs covering the authored 32x32 texture. In
+-- fixture units two units are one tile.
+local function mirrorQuad(opts)
+  opts = opts or {}
+  local uv = opts.uvSize or 32
+  return NsbmdFixture.buildBillboardQuad({
+    origWidth = 32,
+    origHeight = 32,
+    quad = opts.quad or {
+      verts = { { 2, 0, 0 }, { -2, 0, 0 }, { -2, -3, 2.5 }, { 2, -3, 2.5 } },
+      uvs = { { uv, uv }, { 0, uv }, { 0, 0 }, { uv, 0 } },
+    },
+  })
+end
+
+function T.decodes_the_reflection_member_hanging_below_its_origin()
+  local reflection = FieldActorModel.decodeReflection(mirrorQuad())
+  Assert.equal(#reflection.vertices, 4)
+  Assert.near(reflection.bounds.width, 2, 1e-6)
+  Assert.near(reflection.bounds.height, 1.5, 1e-6, "the quad hangs 1.5 tiles below the feet")
+  Assert.near(reflection.bounds.depth, 1.25, 1e-6, "the quad tilts toward the camera")
+  Assert.near(reflection.center[2], -0.75, 1e-6, "the model-space center sits below the origin")
+  Assert.near(reflection.center[3], 0.625, 1e-6)
+  for _, vertex in ipairs(reflection.vertices) do
+    Assert.isTrue(vertex.u >= 0 and vertex.u <= 1 and vertex.v >= 0 and vertex.v <= 1, "UVs normalize by texture size")
+    if vertex.y == 0 then
+      Assert.near(vertex.v, 1, 1e-6, "the top edge samples the frame's bottom row: the image is flipped")
+    end
+  end
+  Assert.equal(#reflection.baseTransform, 16)
+
+  local render = FieldActorModel.reflectionRender(
+    reflection,
+    { textureFormat = 3, alphaUsage = { hasZero = true, hasOpaque = true, hasPartial = false } }
+  )
+  Assert.equal(render.alphaClass, "cutout", "the reflection classifies against the object's own texture")
+  Assert.equal(render.polygon.polygonAlpha, 31)
+  Assert.equal(render.geometry.center, reflection.center)
+end
+
+function T.rejects_a_reflection_that_does_not_hang_below_its_origin()
+  throwsCode("FIELD_ACTOR_REFLECTION_SHAPE_UNEXPECTED", function()
+    FieldActorModel.decodeReflection(NsbmdFixture.buildBillboardQuad({ origWidth = 32, origHeight = 32 }))
+  end)
+end
+
+function T.rejects_reflection_uvs_that_do_not_cover_the_authored_texture()
+  throwsCode("FIELD_ACTOR_REFLECTION_TEXTURE_UNEXPECTED", function()
+    FieldActorModel.decodeReflection(mirrorQuad({ uvSize = 16 }))
+  end)
+end
+
 return { tests = T }

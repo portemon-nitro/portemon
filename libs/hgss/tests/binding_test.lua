@@ -691,6 +691,9 @@ T["session script phase"] = function()
       return nil
     end,
     playOutWallBump = function() end,
+    isForcedMoving = function()
+      return false
+    end,
     stopAndFace = function() end,
     collisionCandidates = function(self)
       return { { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId } }

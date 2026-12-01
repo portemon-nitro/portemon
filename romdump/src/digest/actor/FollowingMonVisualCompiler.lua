@@ -115,6 +115,15 @@ local function usesAlternateIdleBob(member)
   return string.byte(member, 3) % 16 ~= 0
 end
 
+-- FollowMonObject_IsLarge: the shape nibble the object parameter packs from
+-- follower parameter byte 1 (see usesAlternateIdleBob). A large follower's
+-- reflection uses the large reflection member. Source: the retail ROM.
+---@param member string validated four-byte follower parameter member
+---@return boolean
+local function isLarge(member)
+  return string.byte(member, 2) % 16 ~= 0
+end
+
 -- Retail bob timing for the alternate branch, on the shared
 -- 20-tick idle clock: south rests mid-loop while north/west/east hold the
 -- first half raised. Source: the retail ROM.
@@ -303,11 +312,19 @@ function FollowingMonVisualCompiler.compile(romFs)
     end
     local followerParamsRaw = must(romFs:read(followerParamsInfo.fileId))
     local followerParamsArchive = must(romFs:openNarc("follower_params"))
-    local compiled = must(FieldActorCompiler.compileSprites(romFs, spriteIds))
+    local members, largeSpriteIds = {}, {}
+    for position, paramIndex in ipairs(paramIndexes) do
+      local member = readFollowerParamMember(followerParamsArchive, paramIndex)
+      members[position] = member
+      if isLarge(member) then
+        largeSpriteIds[spriteIds[position]] = true
+      end
+    end
+    local compiled = must(FieldActorCompiler.compileSprites(romFs, spriteIds, largeSpriteIds))
     local visuals, atlases = {}, {}
     for position, paramIndex in ipairs(paramIndexes) do
       local spriteId = spriteIds[position]
-      local alternate = usesAlternateIdleBob(readFollowerParamMember(followerParamsArchive, paramIndex))
+      local alternate = usesAlternateIdleBob(members[position])
       local visual = must(compiled.visuals[spriteId])
       local atlas = must(compiled.atlases[spriteId])
       local visualId = MonSources.followerVisualId(paramIndex)

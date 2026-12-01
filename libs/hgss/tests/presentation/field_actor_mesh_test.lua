@@ -63,6 +63,16 @@ function T.builds_one_mesh_per_frame_with_the_compiled_index_map()
   Assert.equal(built[1].usage, "static")
 end
 
+function T.a_reflecting_visual_appends_one_reflection_mesh_per_frame()
+  local built = {}
+  local visual = FieldActorFixture.visual(29, { frameCount = 3, reflection = true })
+  local meshes = FieldActorMesh.build(graphics(built), visual)
+  Assert.equal(#meshes, 6, "three actor frames, then the same three frames reflected")
+  Assert.equal(meshes[4].vertices[3][2], -1.5, "mesh 4 is the reflection geometry")
+  Assert.near(meshes[5].vertices[1][4], 2 / 3, 1e-9, "mesh 5 reflects frame 2")
+  Assert.equal(meshes[2].vertices[3][2], 2, "mesh 2 stays the actor quad")
+end
+
 function T.builds_one_mesh_per_static_model_part()
   local built = {}
   local visual = FieldActorFixture.visual(183, { frameCount = 1 })

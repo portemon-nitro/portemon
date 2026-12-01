@@ -10,6 +10,7 @@
 
 local AssetNeedsRegistry = require("libs.hgss.src.field.AssetNeedsRegistry")
 local Assert = require("tests.support.Assert")
+local FieldReflections = require("libs.hgss.src.world.FieldReflections")
 local FieldScriptSliceFixture = require("tests.support.FieldScriptSliceFixture")
 local FieldState = require("game.hgss.src.field.FieldState")
 local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
@@ -128,6 +129,7 @@ local function drawableState(options)
       sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} },
     },
     player = { fieldX = 3, fieldZ = 7, worldY = 1.5, surfaceId = 0, facing = "east", motion = "idle" },
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       drawRecord = function()
         return { visible = false }

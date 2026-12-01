@@ -502,6 +502,21 @@ function T.actor_index_with_complete_avatar_state_maps_is_ready()
   Assert.isTrue(FieldActorCache.isReady(c, "m"), "complete gendered state maps must be ready")
 end
 
+function T.actor_visual_reflection_is_validated_when_present()
+  local FieldActorFixture = require("tests.support.FieldActorFixture")
+  Assert.isTrue(FieldActorCache.isValidVisual(FieldActorFixture.visual(5)), "a visual without reflection is valid")
+  local visual = FieldActorFixture.visual(5, { reflection = true })
+  Assert.isTrue(FieldActorCache.isValidVisual(visual), "a reflecting visual is valid")
+  visual.render.reflection.geometry.center = nil
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "reflection geometry requires its model-space center")
+  visual = FieldActorFixture.visual(5, { reflection = true })
+  visual.render.reflection.alphaClass = "translucent"
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "a reflection draws as an ordinary billboard")
+  visual = FieldActorFixture.visual(5, { reflection = true })
+  visual.render.reflection.geometry.baseTransform = nil
+  Assert.isFalse(FieldActorCache.isValidVisual(visual), "a reflection is a billboard draw")
+end
+
 function T.actor_visual_with_wrong_identity_is_not_ready()
   local c = cache()
   writeApricornActorBundle(c, apricornMetadata(), true, { 0 })
@@ -682,9 +697,11 @@ function T.message_readiness_releases_owned_data_after_bounded_validation()
       end
       packed.body = item.data
       packed.method = 0
-      packed.compressedSha256 = (love.data.hash("sha256", item.data):gsub(".", function(char)
-        return string.format("%02x", string.byte(char))
-      end))
+      packed.compressedSha256 = (
+        love.data.hash("sha256", item.data):gsub(".", function(char)
+          return string.format("%02x", string.byte(char))
+        end)
+      )
     end
     entries[#entries + 1] = {
       path = path,
@@ -701,9 +718,21 @@ function T.message_readiness_releases_owned_data_after_bounded_validation()
     end
   end
   store:commit(store:prepare(entries))
-  Assert.equal(store:resolveAsset(FieldMessageCache.bankPath(542)).method, 8, "the readiness bank is freshly materialized")
-  Assert.equal(store:resolveAsset(FieldMessageCache.bankPath(544)).method, 8, "the malformed bank is freshly materialized")
-  Assert.equal(store:resolveAsset(FieldMessageCache.bankPath(543)).method, 0, "the small bank remains a borrowed STORE body")
+  Assert.equal(
+    store:resolveAsset(FieldMessageCache.bankPath(542)).method,
+    8,
+    "the readiness bank is freshly materialized"
+  )
+  Assert.equal(
+    store:resolveAsset(FieldMessageCache.bankPath(544)).method,
+    8,
+    "the malformed bank is freshly materialized"
+  )
+  Assert.equal(
+    store:resolveAsset(FieldMessageCache.bankPath(543)).method,
+    0,
+    "the small bank remains a borrowed STORE body"
+  )
   local reader = CacheFs.fromStore(store)
   local realDecompress = love.data.decompress
   local materialized = {}

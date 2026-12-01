@@ -230,6 +230,9 @@ local function world(mode)
     fieldTerrainEffectController = {
       clear = function() end,
     },
+    fieldReflections = {
+      clear = function() end,
+    },
     scripts = {
       onMapSwap = function() end,
     },

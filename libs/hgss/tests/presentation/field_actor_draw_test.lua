@@ -68,6 +68,42 @@ local function staticModelEntry(spriteId, makeParts)
   return asset
 end
 
+local function reflectingEntry(spriteId)
+  local asset = entry(spriteId, { reflection = true })
+  local render = asset.visual.render
+  for index = 1, render.frameCount do
+    asset.meshes[render.frameCount + index] = { reflectedFrame = index }
+  end
+  asset.billboardScales[render.reflection.geometry] = { 1, 1, 1 }
+  return asset
+end
+
+-- A reflection record draws the posed frame on the reflection geometry at the
+-- owner's placement: no loader anchor or facing shift, the reflection's own
+-- polygon state and model-space center, and its rippling X scale.
+function T.a_reflection_draws_the_posed_frame_on_the_reflection_geometry()
+  local asset = reflectingEntry(99)
+  local reflection = asset.visual.render.reflection
+  local item = FieldActorDraw.item(
+    record({ facing = "west", reflection = { scaleX = 1.0625 }, world = { x = 3, y = 0.5, z = -4.5 } }),
+    asset
+  )
+  Assert.equal(item.mesh.reflectedFrame, 3, "west's idle frame, reflected")
+  Assert.equal(item.billboardBase[13], 3)
+  Assert.equal(item.billboardBase[14], 0.5, "the reflection carries no loader anchor")
+  Assert.equal(item.billboardBase[15], -4.5)
+  Assert.near(item.billboardScale[1], 1.0625, 1e-12, "the ripple scales X")
+  Assert.equal(item.billboardScale[2], 1)
+  Assert.equal(item.bounds, reflection.geometry.bounds)
+  Assert.equal(item.center, reflection.geometry.center, "the reflection hangs below its origin")
+  Assert.isTrue(item.billboardProjection, "a reflection is a billboard")
+  Assert.equal(item.alphaClass, reflection.alphaClass)
+
+  local actor = FieldActorDraw.item(record({ facing = "west" }), asset)
+  Assert.equal(actor.mesh.frameIndex, 3, "the actor itself keeps its own frame mesh")
+  Assert.near(actor.billboardBase[14], 1.5 + 6 / 16, 1e-9)
+end
+
 function T.places_the_billboard_at_the_world_position_plus_the_source_anchor()
   local item = FieldActorDraw.item(record(), entry(99))
   Assert.equal(item.billboardBase[13], 3)

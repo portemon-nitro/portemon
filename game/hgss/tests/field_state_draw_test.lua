@@ -8,6 +8,7 @@
 local AssetNeedsRegistry = require("libs.hgss.src.field.AssetNeedsRegistry")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local Assert = require("tests.support.Assert")
+local FieldReflections = require("libs.hgss.src.world.FieldReflections")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
@@ -218,6 +219,7 @@ local function stagedPresentationRuntime(spriteIds, records)
   end
   local runtime = {
     actors = actors,
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       spriteId = 99,
       drawRecord = function()
@@ -294,6 +296,7 @@ local function presentationState(assets, actorIds)
     update = function() end,
     dispose = function() end,
     actors = actors,
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       spriteId = 99,
       drawRecord = function()
@@ -641,6 +644,7 @@ function T.draw_passes_the_render_environment_and_queries_the_menu_host()
         renderEnvironment = renderEnvironment,
       },
       player = { fieldX = 3, fieldZ = 7, worldY = 1.5, surfaceId = 0, facing = "east", motion = "idle" },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
@@ -856,6 +860,7 @@ function T.physical_coverage_draws_without_a_realized_scene()
         },
       },
       player = { fieldX = 3, fieldZ = 7, worldY = 1.5, surfaceId = 0, facing = "east", motion = "idle" },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
@@ -995,6 +1000,7 @@ function T.draw_sends_static_actor_models_to_world_and_billboards_to_presentatio
     runtime = {
       pcApplicationHost = idlePcApplicationHost(),
       runtimeMap = { sceneRuntime = sceneRuntime },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
@@ -1138,6 +1144,7 @@ function T.draw_sends_billboard_emote_items_to_presentation_not_world_queue()
     runtime = {
       pcApplicationHost = idlePcApplicationHost(),
       runtimeMap = { sceneRuntime = sceneRuntime },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
@@ -1273,6 +1280,7 @@ function T.draw_without_a_menu_host_is_a_programming_error()
         sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} },
       },
       player = { fieldX = 3, fieldZ = 7, worldY = 1.5, surfaceId = 0, facing = "east", motion = "idle" },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
@@ -1510,6 +1518,7 @@ function T.draw_rejects_a_sprite_without_presentation_residency()
   }
   local actorPresentation = FieldActorPresentation.new({
     runtimeMap = { mapId = 61 },
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       drawRecord = function()
         return actorRecord("field:player", 99)
@@ -1525,6 +1534,7 @@ function T.draw_rejects_a_sprite_without_presentation_residency()
   })
   local state = setmetatable({
     runtime = {
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return actorRecord("field:player", 99)
@@ -1603,6 +1613,7 @@ function T.destination_world_is_not_drawn_before_entry_presentation_is_ready()
           return { visible = false }
         end,
       },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
@@ -1926,6 +1937,7 @@ local function gatedEntryState(renderer, options)
     update = function() end,
     monNaming = InactiveMonNaming.new(),
     actors = actors,
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       spriteId = 99,
       drawRecord = function()
@@ -2244,6 +2256,7 @@ function T.destination_frames_draw_and_acknowledge_only_after_successful_present
           return { visible = false }
         end,
       },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }
@@ -2826,6 +2839,7 @@ function T.actor_presentation_forwards_render_alpha_to_actor_records()
   local assets = presentationAssets({ [99] = presentationEntry(99) })
   local presentation = FieldActorPresentation.new({
     runtimeMap = { mapId = 61 },
+    fieldReflections = FieldReflections.new(),
     playerVisual = {
       drawRecord = function()
         return actorRecord("field:player", 99)

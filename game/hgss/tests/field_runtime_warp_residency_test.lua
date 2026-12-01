@@ -213,6 +213,7 @@ local function fixture(options)
     },
     zoneController = { currentMap = maps[10] },
     fieldTerrainEffectController = { clear = function() end },
+    fieldReflections = { clear = function() end, updateField = function() end },
     applicationHost = {
       error = function()
         return nil

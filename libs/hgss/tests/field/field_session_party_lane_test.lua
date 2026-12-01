@@ -29,6 +29,9 @@ local function idlePlayer()
       return nil
     end,
     playOutWallBump = function() end,
+    isForcedMoving = function()
+      return false
+    end,
     stopAndFace = function() end,
     collisionCandidatesInto = function(self, out)
       out[1] = { fieldX = self.fieldX, fieldZ = self.fieldZ, surfaceId = self.surfaceId }

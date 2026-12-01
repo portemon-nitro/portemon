@@ -49,9 +49,14 @@ local function commitRuntime()
     camera = nil,
     mapNameBanner = bannerRecorder(),
     fieldTerrainEffectController = { clear = function() end },
+    fieldReflections = { clear = function() end },
     zoneController = {},
     scripts = { onMapSwap = function() end },
-    playerAvatar = { durableState = function() return "walking" end },
+    playerAvatar = {
+      durableState = function()
+        return "walking"
+      end,
+    },
     session = {
       beginMapEntry = function() end,
     },

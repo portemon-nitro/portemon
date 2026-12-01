@@ -1124,6 +1124,11 @@ function M.sweetScent(spec)
   return op("sweet_scent", spec)
 end
 
+-- Ice block push task: blocks until the pushed block settles.
+function M.iceBlockPush(spec)
+  return op("ice_block_push", spec)
+end
+
 -- Fishing rod task: the cast stage writes its outcome; put_away stows the rod.
 function M.fishing(spec)
   return op("fishing", spec)

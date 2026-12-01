@@ -1,4 +1,4 @@
--- Decoder for the four field-actor tables that live in HGSS overlay 1. Pure
+-- Decoder for the field-actor tables that live in HGSS overlay 1. Pure
 -- domain module: it takes the decompressed overlay bytes plus the load address
 -- the ROM's overlay table reported, and turns every original runtime address in
 -- the locator manifest into an overlay offset.
@@ -13,6 +13,10 @@
 --                pointer to that descriptor's animation-range table.
 --   modelKeys    flat u16 (key, mmodel memberId) pairs, terminated by key 255.
 --   timelineKeys the same shape for the timeline `.bin` members.
+--   effectFlags  u16 MapObjectEffectFlags records indexed by packed bits 0-4
+--                (gSpriteEffectFlags): drawType bits 0-3, shadow 4-6,
+--                footprints 7-10, reflection 11-12. Only the reflection field
+--                has a runtime consumer.
 --
 -- An animation-range record is `s32 startFrame, s32 endFrame, s32 endMode`;
 -- `endMode == 0` wraps and non-zero clamps. The array is
@@ -22,7 +26,7 @@
 -- with eight ranges carries a second directional set.
 --
 -- The packed word is fully partitioned, with no unclassified bits:
---   bits 0-4   movement/terrain profile   (behavior, not an asset selector)
+--   bits 0-4   effect flags index         (selects the effectFlags record)
 --   bits 5-9   map-object callback family (behavior, not an asset selector)
 --   bits 10-15 visual descriptor index    (the asset selector)
 
@@ -64,10 +68,10 @@ local function offsetFor(locator, address, label)
 end
 
 ---@param packed integer
----@return { movementProfile: integer, actorFamily: integer, visualDescriptor: integer }
+---@return { effectFlagsIndex: integer, actorFamily: integer, visualDescriptor: integer }
 local function splitPacked(packed)
   return {
-    movementProfile = packed % 32,
+    effectFlagsIndex = packed % 32,
     actorFamily = math.floor(packed / 32) % 32,
     visualDescriptor = math.floor(packed / 1024),
   }
@@ -105,7 +109,7 @@ local function decodeRecords(reader, locator, tables)
       spriteId = spriteId,
       mapModelId = reader:u16le(offset + 2),
       packed = packed,
-      movementProfile = fields.movementProfile,
+      effectFlagsIndex = fields.effectFlagsIndex,
       actorFamily = fields.actorFamily,
       visualDescriptor = fields.visualDescriptor,
       offset = offset - base,
@@ -275,6 +279,35 @@ local function decodeStaticModels(reader, locator, config)
   return { descriptor = config.descriptor, bySpriteId = bySpriteId, order = order }
 end
 
+-- Each record's MapObjectEffectFlags word, resolved into the one effect the
+-- runtime reproduces: whether the sprite's map object casts a reflection.
+local REFLECTION_SHIFT = 2 ^ 11
+local REFLECTION_FIELD = 4
+
+local function decodeEffectFlags(reader, locator, tables, records)
+  local base = offsetFor(locator, tables.effectFlags.address, "effect flags table")
+  local count = tables.effectFlags.count
+  if base + count * 2 > locator.size then
+    raise(
+      "FIELD_ACTOR_EFFECT_FLAGS_OUT_OF_OVERLAY",
+      "effect flags table reaches past the end of the overlay",
+      { offset = base, count = count }
+    )
+  end
+  for _, record in ipairs(records) do
+    if record.effectFlagsIndex >= count then
+      raise(
+        "FIELD_ACTOR_EFFECT_FLAGS_INDEX_UNKNOWN",
+        "spriteId " .. record.spriteId .. " selects effect flags " .. record.effectFlagsIndex .. " of " .. count,
+        { spriteId = record.spriteId, effectFlagsIndex = record.effectFlagsIndex, count = count }
+      )
+    end
+    local flags = reader:u16le(base + record.effectFlagsIndex * 2)
+    record.reflects = math.floor(flags / REFLECTION_SHIFT) % REFLECTION_FIELD ~= 0
+  end
+  return { tableOffset = base, spanBytes = count * 2 }
+end
+
 local function _decode(overlayBytes, locator, manifest)
   assert(type(overlayBytes) == "string", "overlay bytes must be a string")
   assert(type(locator) == "table" and locator.ramAddress, "locator requires a ramAddress")
@@ -299,6 +332,7 @@ local function _decode(overlayBytes, locator, manifest)
     modelMembers = decodeKeyTable(reader, bounded, tables.modelKeys.address, "model key table"),
     timelineMembers = decodeKeyTable(reader, bounded, tables.timelineKeys.address, "timeline key table"),
     staticModels = decodeStaticModels(reader, bounded, manifest.staticModels),
+    effectFlags = decodeEffectFlags(reader, bounded, tables, graphics.records),
   }
 
   -- Every descriptor must resolve through both key tables, or the bundle a

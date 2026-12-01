@@ -1694,6 +1694,11 @@ do
     return blockOnTask(run, "sweet_scent", {}, node.result)
   end
 
+  local function handleIceBlockPush(_, run)
+    requireForeground(run, "ice_block_push")
+    return blockOnTask(run, "ice_block_push", {})
+  end
+
   local function handleFishing(node, run)
     requireForeground(run, "fishing")
     if node.stage == "cast" then
@@ -1705,6 +1710,7 @@ do
   end
 
   HANDLERS.sweet_scent = handleSweetScent
+  HANDLERS.ice_block_push = handleIceBlockPush
   HANDLERS.fishing = handleFishing
   HANDLERS.rock_smash_item_check = handleRockSmashItemCheck
   HANDLERS.try_headbutt_encounter = handleTryHeadbuttEncounter

@@ -1,6 +1,6 @@
 -- Synthetic byte builders for the HGSS field-actor formats. Every byte here is
 -- authored for tests: no ROM-derived table, texture, or timeline is committed.
--- The overlay builder lays the four tables out at caller-chosen runtime
+-- The overlay builder lays the tables out at caller-chosen runtime
 -- addresses inside one padded image, so a locator manifest of the real shape can
 -- be exercised without a ROM.
 
@@ -124,6 +124,7 @@ function FieldActorFixture.sampleOverlay(opts)
     modelKeys = 0x02000280,
     timelineKeys = 0x020002C0,
     graphics = 0x02000300,
+    effectFlags = 0x020002E0,
   }
   local records = opts.records
     or {
@@ -156,6 +157,16 @@ function FieldActorFixture.sampleOverlay(opts)
       address = A.timelineKeys,
       bytes = FieldActorFixture.keyTable(opts.timelineKeys or { { key = 4, memberId = 280 } }),
     },
+    {
+      address = A.effectFlags,
+      bytes = (function()
+        local words = {}
+        for index, word in ipairs(opts.effectFlags or { 0x0891, 0x0012 }) do
+          words[index] = u16(word)
+        end
+        return table.concat(words)
+      end)(),
+    },
   })
   local manifest = {
     tables = {
@@ -163,6 +174,7 @@ function FieldActorFixture.sampleOverlay(opts)
       descriptors = { address = A.descriptors, count = opts.descriptorCount or 1 },
       modelKeys = { address = A.modelKeys },
       timelineKeys = { address = A.timelineKeys },
+      effectFlags = { address = A.effectFlags, count = #(opts.effectFlags or { 0x0891, 0x0012 }) },
     },
   }
   if opts.expectedRecordCount then
@@ -178,7 +190,7 @@ end
 -- the actor compiler emits. One atlas frame per direction plus one extra, so a
 -- direction, a pose clock, and an atlas offset are all distinguishable.
 -- opts.frameCount widens the strip; opts.omitWalk drops the walk clips so the
--- idle fallback is testable.
+-- idle fallback is testable; opts.reflection adds a reflection.
 function FieldActorFixture.visual(spriteId, opts)
   opts = opts or {}
   local frameCount = opts.frameCount or 5
@@ -219,8 +231,49 @@ function FieldActorFixture.visual(spriteId, opts)
     }
   end
 
+  local polygon = {
+    polygonAttrRaw = 0x001F8081,
+    polygonAlpha = 31,
+    polygonMode = "modulation",
+    polygonId = 0,
+    lightMask = 1,
+    cullMode = "back",
+    translucentDepthWrite = false,
+    depthEqual = false,
+    farClipEnabled = false,
+    oneDotEnabled = false,
+    fogEnabled = true,
+  }
+
+  -- opts.reflection adds the reflection a reflecting sprite carries: the
+  -- quad flipped below its origin and tilted toward the camera.
+  local reflection
+  if opts.reflection then
+    local function hanging(x, y, z, u, v)
+      local row = vertex(x, y, u, v)
+      row.z = z
+      return row
+    end
+    reflection = {
+      alphaClass = "cutout",
+      polygon = polygon,
+      geometry = {
+        vertices = {
+          hanging(1, 0, 0, 1, 1),
+          hanging(-1, 0, 0, 0, 1),
+          hanging(-1, -1.5, 1.25, 0, 0),
+          hanging(1, -1.5, 1.25, 1, 0),
+        },
+        indices = { 0, 1, 2, 0, 2, 3 },
+        baseTransform = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 },
+        bounds = { width = 2, height = 1.5, depth = 1.25 },
+        center = { 0, -0.75, 0.625 },
+      },
+    }
+  end
+
   return {
-    schema = "g4-field-actor-v6",
+    schema = "g4-field-actor-v7",
     spriteId = spriteId,
     render = {
       kind = "atlas",
@@ -233,19 +286,8 @@ function FieldActorFixture.visual(spriteId, opts)
       textureFormat = 3,
       alphaUsage = { hasZero = true, hasPartial = false, hasOpaque = true },
       alphaClass = "cutout",
-      polygon = {
-        polygonAttrRaw = 0x001F8081,
-        polygonAlpha = 31,
-        polygonMode = "modulation",
-        polygonId = 0,
-        lightMask = 1,
-        cullMode = "back",
-        translucentDepthWrite = false,
-        depthEqual = false,
-        farClipEnabled = false,
-        oneDotEnabled = false,
-        fogEnabled = true,
-      },
+      polygon = polygon,
+      reflection = reflection,
       geometry = {
         modelName = "mmdl_m32x32",
         vertices = {

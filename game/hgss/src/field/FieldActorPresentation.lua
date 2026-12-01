@@ -17,6 +17,7 @@ local FieldActorDraw = require("libs.hgss.src.presentation.FieldActorDraw")
 ---@field runtimeMap RuntimeFieldMap the currently bound world instance; table identity is the admission identity
 ---@field actors FieldActorManager
 ---@field playerVisual FieldPlayerVisual
+---@field fieldReflections FieldReflections the live map-object reflections
 ---@field apricornTreePresentation table<string, function>?
 
 ---@class FieldActorPendingStage
@@ -40,6 +41,8 @@ local FieldActorDraw = require("libs.hgss.src.presentation.FieldActorDraw")
 ---@field _pending FieldActorPendingStage?
 ---@field _continuesWorld boolean whether the latest sync continues the presented world across a map rebind
 ---@field _actorRecords table[]?
+---@field _drawRecords table[]? the drawn actor records followed by their reflections
+---@field _reflectionRecords table<string, FieldActorDraw.Record> reusable reflection records by source actor
 ---@field _actorDrawStorage FieldActorDrawStorage?
 local FieldActorPresentation = {}
 FieldActorPresentation.__index = FieldActorPresentation
@@ -64,6 +67,8 @@ function FieldActorPresentation.new(runtime, options)
     _lastPlayerSpriteId = nil,
     _lastApricornAssetRevision = nil,
     _actorRecords = {},
+    _drawRecords = {},
+    _reflectionRecords = {},
     _actorDrawStorage = { items = {}, actorSlots = {}, generation = 0 },
   }, FieldActorPresentation)
   return self
@@ -307,9 +312,62 @@ function FieldActorPresentation:drawItems(alpha)
   if environment ~= nil and environment.actorFogEnabled ~= nil then
     options = { fogEnabled = environment.actorFogEnabled }
   end
-  return FieldActorDraw.itemsInto(records, function(spriteId)
+  return FieldActorDraw.itemsInto(self:_withReflections(records, alpha), function(spriteId)
     return self:_assetLookup(spriteId)
   end, storage, options)
+end
+
+-- The drawn records followed by the reflection of every drawn actor whose
+-- reflection is live and whose visual casts one: the actor's own pose drawn
+-- on the reflection geometry where the reflection owner placed it.
+---@param records table[]
+---@param alpha number
+---@return table[]
+function FieldActorPresentation:_withReflections(records, alpha)
+  local drawRecords = assert(self._drawRecords, "field actor presentation is disposed")
+  local count = #records
+  for index = 1, count do
+    drawRecords[index] = records[index]
+  end
+  local reflections = assert(self.runtime.fieldReflections, "field reflections are unavailable")
+  local live = reflections:status()
+  for index = 1, #records do
+    local record = records[index]
+    local status = live[record.actorId]
+    if status ~= nil and self:_assetLookup(record.spriteId).visual.render.reflection ~= nil then
+      local reflected = self._reflectionRecords[record.actorId]
+      if reflected == nil then
+        reflected = {
+          actorId = record.actorId .. "#reflection",
+          spriteId = record.spriteId,
+          facing = record.facing,
+          world = {},
+          reflection = {},
+        }
+        self._reflectionRecords[record.actorId] = reflected
+      end
+      reflected.spriteId = record.spriteId
+      reflected.facing = record.facing
+      reflected.pose = record.pose
+      reflected.poseTick = record.poseTick
+      reflected.gesturePose = record.gesturePose
+      reflected.gestureTick = record.gestureTick
+      reflected.visible = status.visible and record.visible ~= false
+      reflected.reflection.scaleX = status.scaleX
+      reflections:placementInto(reflected.world, record.actorId, alpha)
+      count = count + 1
+      drawRecords[count] = reflected
+    end
+  end
+  for actorId in pairs(self._reflectionRecords) do
+    if live[actorId] == nil then
+      self._reflectionRecords[actorId] = nil
+    end
+  end
+  for index = #drawRecords, count + 1, -1 do
+    drawRecords[index] = nil
+  end
+  return drawRecords
 end
 
 ---@return table[]
@@ -320,6 +378,7 @@ end
 function FieldActorPresentation:dispose()
   self:_rollbackStage()
   self._actorRecords = nil
+  self._drawRecords = nil
   self._actorDrawStorage = nil
   self._lastActorManager = nil
   self._lastRuntimeMap = nil

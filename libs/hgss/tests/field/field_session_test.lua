@@ -342,6 +342,9 @@ local function baseOptions(overrides)
     return nil
   end
   player.playOutWallBump = player.playOutWallBump or function() end
+  player.isForcedMoving = player.isForcedMoving or function()
+    return false
+  end
   player.stopAndFace = player.stopAndFace or function() end
   return options
 end
@@ -3959,8 +3962,7 @@ local function recordingEventState()
     setFlag = function(_, flag)
       set[#set + 1] = flag
     end,
-  },
-    set
+  }, set
 end
 
 function T.map_connection_crossing_into_a_fly_map_marks_its_flypoint()
@@ -4105,7 +4107,11 @@ local function movementMap(tiles)
   local getLocal = permissions.getLocal
   permissions.getLocal = function(self, localX, localZ)
     local record = getLocal(self, localX, localZ)
-    return { behavior = record.behavior, terrainResponseId = record.terrainResponseId, blocked = record.hardBlocked == true }
+    return {
+      behavior = record.behavior,
+      terrainResponseId = record.terrainResponseId,
+      blocked = record.hardBlocked == true,
+    }
   end
   return {
     mapId = 61,

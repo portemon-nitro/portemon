@@ -349,6 +349,8 @@ function FieldWorldSwapCoordinator:commit(resolution, _, prepared)
     physical.state = "committed"
   end
   runtime.fieldTerrainEffectController:clear()
+  -- The destination's objects, the player among them, are created afresh.
+  runtime.fieldReflections:clear()
   local sourceMapId = sourceMap ~= nil and sourceMap.mapId or nil
   runtime.runtimeMap = runtimeMap
   runtime.player = prepared.player

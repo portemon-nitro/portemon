@@ -188,9 +188,14 @@ end
 -- The sprite pipeline is the host boundary here: the test replaces the shared
 -- field-sprite compilation with canned visuals and restores it afterwards so
 -- no other suite observes the stub.
-local function withStubbedPipeline(visualFor, fn)
+local function withStubbedPipeline(visualFor, fn, largeSink)
   local original = FieldActorCompiler.compileSprites
-  FieldActorCompiler.compileSprites = function(_, spriteIds)
+  FieldActorCompiler.compileSprites = function(_, spriteIds, largeSpriteIds)
+    if largeSink ~= nil then
+      for spriteId, large in pairs(largeSpriteIds) do
+        largeSink[spriteId] = large
+      end
+    end
     local visuals, atlases = {}, {}
     for _, spriteId in ipairs(spriteIds) do
       visuals[spriteId] = visualFor(spriteId)
@@ -206,8 +211,9 @@ local function withStubbedPipeline(visualFor, fn)
 end
 
 -- The compiler reads follower parameters through the host filesystem; the
--- stub reports every member unflagged so the rewrite stays off.
-local function stubRomFs()
+-- stub reports every member unflagged so the rewrite stays off unless the
+-- caller supplies the member bytes.
+local function stubRomFs(member)
   local romFs = {}
   function romFs:resolvedNarc(_)
     return {
@@ -224,7 +230,7 @@ local function stubRomFs()
   function romFs:openNarc(_)
     local archive = {}
     function archive:readMember(_)
-      return string.char(0, 0, 0, 0)
+      return member or string.char(0, 0, 0, 0)
     end
     return archive
   end
@@ -294,6 +300,29 @@ function T.visuals_missing_a_cardinal_direction_are_rejected()
   local compiled, err = compileWith(directionlessAtlasVisual)
   Assert.isTrue(compiled == nil, "directionless visuals do not publish as follower visuals")
   Assert.isTrue(Errors.is(err), "rejection carries a structured producer error")
+end
+
+-- A nonzero shape nibble (follower parameter byte 1) makes a large follower,
+-- whose sprite compiles its reflection with the large reflection member.
+function T.large_followers_compile_with_the_large_reflection()
+  local large = {}
+  local compiled
+  withStubbedPipeline(capableAtlasVisual, function()
+    compiled = FollowingMonVisualCompiler.compile(stubRomFs(string.char(0, 0x01, 0, 0)))
+  end, large)
+  Assert.isTrue(compiled ~= nil and #compiled.visualIds > 0, "large followers compile")
+  local count = 0
+  for _, flagged in pairs(large) do
+    Assert.isTrue(flagged, "every flagged sprite is large")
+    count = count + 1
+  end
+  Assert.equal(count, #assert(compiled).visualIds, "every large follower sprite is named large")
+
+  local small = {}
+  withStubbedPipeline(capableAtlasVisual, function()
+    FollowingMonVisualCompiler.compile(stubRomFs())
+  end, small)
+  Assert.isNil(next(small), "a zero shape nibble names no large sprite")
 end
 
 return { tests = T }

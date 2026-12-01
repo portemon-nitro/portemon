@@ -71,6 +71,7 @@ local function runtimeForSwap(sourceCoverage)
     menuComposer = { releaseModalHosts = function() end },
     zoneController = { currentMap = sourceRuntimeMap },
     fieldTerrainEffectController = { clear = function() end },
+    fieldReflections = { clear = function() end },
     actors = { leaveMap = function() end, dispose = function() end },
     mapLoader = { protectMap = function() end, release = function() end },
     residency = {

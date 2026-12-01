@@ -515,6 +515,7 @@ end
 ---@field fieldMoves table<string, unknown>|nil the field-move runtime for task execution (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field fieldMoveAftermath table<string, unknown>|nil the Rock Smash / Headbutt aftermath service (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field sweetScent table<string, unknown>|nil the Sweet Scent host seam for the scent task (absent -> SCRIPT_SERVICE_MISSING on use)
+---@field iceBlocks table<string, unknown>|nil the ice block host seam for the push task (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field fishing table<string, unknown>|nil the fishing rod host seam for the fishing task (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field bicycle table<string, unknown>|nil the bike mount/dismount service (absent -> SCRIPT_SERVICE_MISSING on use)
 ---@field monNaming table<string, unknown>|nil the shared field naming host behind nickname and rival naming commands (absent -> SCRIPT_SERVICE_MISSING on use)
@@ -1075,6 +1076,7 @@ function FieldScripts.new(opts)
       fieldMoves = opts.fieldMoves,
       fieldMoveAftermath = opts.fieldMoveAftermath,
       sweetScent = opts.sweetScent,
+      iceBlocks = opts.iceBlocks,
       fishing = opts.fishing,
       bicycle = opts.bicycle,
       fieldMoveCue = FieldMoveCue.new(opts.mons),

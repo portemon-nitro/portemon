@@ -96,6 +96,30 @@ function T.fixed_rotation_and_spin_profiles_do_not_translate()
   Assert.equal(autonomy:state("spin").timer, 24)
 end
 
+-- FaceDirectionMovement_Update: a fixed facing applies once after the type
+-- is set (or a facing override ends), then the object keeps whatever facing
+-- it is given; a restored object keeps its saved facing.
+function T.a_fixed_facing_applies_once_per_movement_type()
+  local autonomy = FieldActorAutonomy.new({ rng = rng({}) })
+  autonomy:attach("fixed", "look_south", actorEvent("look_south"))
+  local overridden = capability({ facingOverride = true })
+  autonomy:step("fixed", overridden)
+  Assert.equal(#overridden.calls.facing, 0, "a facing override defers the fixed facing")
+  local fixed = capability()
+  autonomy:step("fixed", fixed)
+  autonomy:step("fixed", fixed)
+  Assert.equal(#fixed.calls.facing, 1, "the fixed facing applies once")
+  Assert.equal(fixed.calls.facing[1].direction, "south")
+
+  autonomy:setMovementType("fixed", "look_south")
+  autonomy:step("fixed", fixed)
+  Assert.equal(#fixed.calls.facing, 2, "setting the type applies its facing again")
+
+  autonomy:restore("fixed", "look_south", autonomy:capture("fixed"))
+  autonomy:step("fixed", fixed)
+  Assert.equal(#fixed.calls.facing, 2, "a restored object keeps its saved facing")
+end
+
 function T.rotation_and_sequence_profiles_preserve_order_and_pattern_requests_one_direction()
   local autonomy = FieldActorAutonomy.new({ rng = rng({ 0 }) })
   autonomy:attach("rotate", "rotate_clockwise", actorEvent("rotate_clockwise"))

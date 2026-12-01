@@ -30,6 +30,7 @@ local FieldActorDraw = {}
 ---@field gestureTick integer?
 ---@field presentationScale number? transient billboard scalar, identity when omitted
 ---@field visible boolean?
+---@field reflection { scaleX: number }? draws the actor's reflection at `world` with its rippling X scale
 
 ---@class FieldActorDraw.Entry
 ---@field visual FieldActorCache.Visual
@@ -106,11 +107,16 @@ local function writeItem(record, entry, partIndex, item, options)
   assert(type(entry) == "table" and type(entry.visual) == "table", "a draw record needs its visual asset")
   local visual = entry.visual
   local render = visual.render
-  ---@type FieldActorCache.StaticPart|FieldActorCache.AtlasRender
+  local reflection = record.reflection
+  ---@type FieldActorCache.StaticPart|FieldActorCache.AtlasRender|FieldActorCache.Reflection
   local part
   if render.kind == "staticModel" then
     ---@cast render FieldActorCache.StaticRender
+    assert(reflection == nil, "a static model casts no reflection")
     part = assert(render.parts[partIndex or 1])
+  elseif reflection ~= nil then
+    ---@cast render FieldActorCache.AtlasRender
+    part = assert(render.reflection, "actor " .. tostring(record.actorId) .. " visual casts no reflection")
   else
     ---@cast render FieldActorCache.AtlasRender
     part = render
@@ -130,20 +136,27 @@ local function writeItem(record, entry, partIndex, item, options)
       FieldActorPose.frameIndex(visual, record.facing, record.pose or "idle", record.poseTick or 0)
   end
 
-  local anchor = geometry.anchorTiles
-  local facingOffsetX, facingOffsetZ = 0, 0
-  local facingOffsets = visual.idlePresentation.facingOffsets
-  if facingOffsets ~= nil then
-    local facingOffset = assert(facingOffsets[record.heldOffsetFacing or record.facing], "unknown draw facing")
-    facingOffsetX, facingOffsetZ = facingOffset.x, facingOffset.z
+  local x, y, z
+  if reflection ~= nil then
+    -- The reflection owner placed it below the object; a gesture's display
+    -- offset is the source facing vector, whose X and Z it follows.
+    x, y, z = record.world.x + gestureOffsetX, record.world.y, record.world.z + gestureOffsetZ
+  else
+    ---@cast geometry FieldActorCache.Geometry
+    local anchor = geometry.anchorTiles
+    local facingOffsetX, facingOffsetZ = 0, 0
+    local facingOffsets = visual.idlePresentation.facingOffsets
+    if facingOffsets ~= nil then
+      local facingOffset = assert(facingOffsets[record.heldOffsetFacing or record.facing], "unknown draw facing")
+      facingOffsetX, facingOffsetZ = facingOffset.x, facingOffset.z
+    end
+    x = record.world.x + gestureOffsetX + facingOffsetX + anchor.x
+    y = record.world.y + gestureOffsetY + anchor.y
+    z = record.world.z + gestureOffsetZ + facingOffsetZ + anchor.z
   end
-  local x = record.world.x + gestureOffsetX + facingOffsetX + anchor.x
-  local y = record.world.y + gestureOffsetY + anchor.y
-  local z = record.world.z + gestureOffsetZ + facingOffsetZ + anchor.z
   local isBillboard = render.kind ~= "staticModel"
   if isBillboard then
-    ---@cast part FieldActorCache.AtlasRender
-    ---@cast geometry FieldActorCache.AtlasGeometry
+    ---@cast geometry FieldActorCache.AtlasGeometry|FieldActorCache.ReflectionGeometry
     item.bounds = geometry.bounds
     local billboardBase = writeBillboardBase(item, x, y, z, geometry.baseTransform)
     local billboardCenter = item.billboardCenter or {}
@@ -174,7 +187,7 @@ local function writeItem(record, entry, partIndex, item, options)
       itemScale = {}
       item.billboardScale = itemScale
     end
-    itemScale[1] = baseScale[1] * recordScale
+    itemScale[1] = baseScale[1] * recordScale * (reflection ~= nil and reflection.scaleX or 1)
     itemScale[2] = baseScale[2] * recordScale
     itemScale[3] = baseScale[3] * recordScale
   else
@@ -215,7 +228,14 @@ local function writeItem(record, entry, partIndex, item, options)
   material.texMatrix = IDENTITY_TEX_MATRIX
   item.material = material
 
-  item.mesh = requireMesh(entry, render.kind == "staticModel" and (partIndex or 1) or frameIndex, record)
+  local meshIndex = frameIndex
+  if render.kind == "staticModel" then
+    meshIndex = partIndex or 1
+  elseif reflection ~= nil then
+    -- FieldActorMesh appends the reflection's frame meshes after the actor's.
+    meshIndex = render.frameCount + frameIndex
+  end
+  item.mesh = requireMesh(entry, meshIndex, record)
   item.modelNormal = IDENTITY_MODEL_NORMAL
   item.billboardProjection = isBillboard
   item.alphaClass = part.alphaClass

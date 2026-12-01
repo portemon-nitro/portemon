@@ -1,5 +1,5 @@
 -- Compiles every field-actor sprite referenced by the map catalog into normalized
--- `g4-field-actor-v6`
+-- `g4-field-actor-v7`
 -- visual definitions plus one private RGBA atlas each.
 --
 -- Ordinary actors use a shared camera-facing billboard and timeline. Static
@@ -561,11 +561,11 @@ end
 
 ---@param romFs RomFs
 ---@param spriteId integer
----@param graphics table<string, unknown>
----@param archive Narc
----@param staticArchive Narc
+---@param inputs table<string, unknown> the shared compile inputs (_loadInputs)
+---@param large boolean the sprite presents a large following Pokemon
 ---@return table<string, unknown>, table<string, unknown>
-local function compileSprite(romFs, spriteId, graphics, archive, staticArchive)
+local function compileSprite(romFs, spriteId, inputs, large)
+  local graphics, archive, staticArchive = inputs.graphics, inputs.archive, inputs.staticArchive
   local context = { spriteId = spriteId, romVersion = romFs:version() } ---@type Errors.Context
   local resolved = must(FieldActorGraphics.resolve(graphics, spriteId))
   local record = resolved.record
@@ -677,6 +677,11 @@ local function compileSprite(romFs, spriteId, graphics, archive, staticArchive)
         anchorTiles = geometry.anchorTiles,
         bounds = geometry.bounds,
       },
+      -- The sprite's effect flags enable map-object reflections: the same
+      -- frames drawn on the reflection member's geometry.
+      reflection = record.reflects
+          and FieldActorModel.reflectionRender(large and inputs.reflections.large or inputs.reflections.standard, atlas)
+        or nil,
     },
     bounds = { width = atlas.frameWidth, height = atlas.frameHeight, depth = 0 },
     pivot = { x = placement.pivot.x, y = placement.pivot.y },
@@ -715,6 +720,15 @@ local function _loadInputs(romFs)
   end
   local staticArchiveBytes = must(romFs:read(staticArchiveInfo.fileId))
   local staticArchive = must(romFs:openNarc(manifest.staticModels.archive.alias))
+  local function reflectionModel(memberId)
+    local context = { memberId = memberId, romVersion = romFs:version() } ---@type Errors.Context
+    local bytes = must(
+      staticArchive:readMember(memberId),
+      Errors.new("FIELD_ACTOR_REFLECTION_MEMBER_MISSING", "reflection member " .. memberId .. " is absent", context)
+    )
+    return FieldActorModel.decodeReflection(bytes, context)
+  end
+  local effectFlags = graphics.effectFlags
 
   return {
     graphics = graphics,
@@ -725,6 +739,13 @@ local function _loadInputs(romFs)
     staticArchiveInfo = staticArchiveInfo,
     staticArchiveBytes = staticArchiveBytes,
     staticArchive = staticArchive,
+    reflections = {
+      standard = reflectionModel(manifest.reflection.memberId),
+      large = reflectionModel(manifest.reflection.largeMemberId),
+    },
+    effectFlagsSha1 = Hashing.sha1hex(
+      overlayBytes:sub(effectFlags.tableOffset + 1, effectFlags.tableOffset + effectFlags.spanBytes)
+    ),
     -- The logical table span only, not the whole overlay: a change anywhere
     -- else in overlay 1 must not invalidate compiled actors.
     overlaySha1 = Hashing.sha1hex(
@@ -746,7 +767,9 @@ local function _dependenciesFragment(inputs, romFs)
       tableOffset = inputs.graphics.tableOffset,
       spanBytes = inputs.graphics.spanBytes,
       spanSha1 = inputs.overlaySha1,
+      effectFlagsSha1 = inputs.effectFlagsSha1,
     },
+    reflectionMembers = { memberId = manifest.reflection.memberId, largeMemberId = manifest.reflection.largeMemberId },
     archive = {
       symbol = inputs.archiveInfo.symbol,
       alias = inputs.archiveInfo.alias,
@@ -769,13 +792,19 @@ end
 -- Compile one set of field-actor sprites through the shared overlay/model
 -- pipeline. Producer-side reuse for follower visuals, which resolve through
 -- the same graphics tables and normalize into the same visual definitions;
--- the caller owns visual-ID assignment and publication.
-function FieldActorCompiler.compileSprites(romFs, spriteIds)
+-- the caller owns visual-ID assignment and publication. `largeSpriteIds`
+-- names the sprites that present a large following Pokemon, whose
+-- reflections use the large reflection member.
+---@param romFs RomFs
+---@param spriteIds integer[]
+---@param largeSpriteIds table<integer, boolean>?
+---@return table<string, unknown>
+function FieldActorCompiler.compileSprites(romFs, spriteIds, largeSpriteIds)
   local inputs = _loadInputs(romFs)
   local visuals, atlases = {}, {}
   for _, spriteId in ipairs(spriteIds) do
     visuals[spriteId], atlases[spriteId] =
-      compileSprite(romFs, spriteId, inputs.graphics, inputs.archive, inputs.staticArchive)
+      compileSprite(romFs, spriteId, inputs, largeSpriteIds ~= nil and largeSpriteIds[spriteId] == true)
   end
   return {
     visuals = visuals,
@@ -791,8 +820,7 @@ local function _compile(romFs)
   local spriteIds, variableSprites = selectedSpriteIds(romFs, inputs.graphics)
   local visuals, atlases = {}, {}
   for _, spriteId in ipairs(spriteIds) do
-    visuals[spriteId], atlases[spriteId] =
-      compileSprite(romFs, spriteId, inputs.graphics, inputs.archive, inputs.staticArchive)
+    visuals[spriteId], atlases[spriteId] = compileSprite(romFs, spriteId, inputs, false)
   end
 
   local dependencies = _dependenciesFragment(inputs, romFs)

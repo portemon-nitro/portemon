@@ -2538,6 +2538,9 @@ Schema.OPERATIONS = {
   -- Sweet Scent: blocks on the scent task, which writes the outcome code
   -- (0 nothing, 1 faded weather, 2 a wild encounter is prepared).
   sweet_scent = { fields = { result = { type = "value", required = true } } },
+  -- Ice block push: blocks on the push task until the block faced by the
+  -- stopped slide settles.
+  ice_block_push = { fields = {} },
   -- Fishing rod: the cast stage blocks through the cast, bite, and reel and
   -- writes the outcome (0 no bite, 1 reeled too soon, 2 got away, 3 landed);
   -- the put_away stage stows the rod before the result is acted on.
@@ -3630,6 +3633,11 @@ Schema.CONSTRUCTORS = {
         signature = "S.sweetScent(spec)",
         canonical = "op=sweet_scent",
         notes = "spec={result}; blocks on the scent task and writes 0 nothing, 1 faded weather, 2 prepared encounter.",
+      },
+      {
+        signature = "S.iceBlockPush(spec)",
+        canonical = "op=ice_block_push",
+        notes = "spec={}; blocks while the faced ice block slides and settles.",
       },
       {
         signature = "S.pokemonNicknameInput(spec)",

@@ -77,6 +77,9 @@ local function sessionOptions(overrides)
         return nil
       end,
       playOutWallBump = function() end,
+      isForcedMoving = function()
+        return false
+      end,
       stopAndFace = function() end,
       presentationState = function()
         return { locomotionActive = false, gesturePose = nil, gestureTick = nil, gestureOffsetY = 0 }

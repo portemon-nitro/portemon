@@ -100,6 +100,11 @@ local function bicycleSteps()
   }
 end
 
+-- The runtime-owned ice block push (Task_PushIceBlock, a field task in the
+-- source with no script of its own): a slide stopped by a pushable ice block
+-- holds the field while the block slides.
+BuiltinScripts.ICE_BLOCK_PUSH_SCRIPT = "runtime.ice_block_push"
+
 -- The registered key item's refusal (GetItemUseErrorMessage), by the
 -- item check's decision: the escort, costume, and Cycling Road refusals
 -- from the Bag bank, and Oak's words naming the player for every other
@@ -150,6 +155,11 @@ function BuiltinScripts.all()
       api = 1,
       id = BuiltinScripts.BICYCLE_SCRIPT,
       steps = bicycleSteps(),
+    }),
+    [BuiltinScripts.ICE_BLOCK_PUSH_SCRIPT] = S.script({
+      api = 1,
+      id = BuiltinScripts.ICE_BLOCK_PUSH_SCRIPT,
+      steps = { S.iceBlockPush({}) },
     }),
   }
   for rod, id in pairs(BuiltinScripts.FISHING_SCRIPTS) do

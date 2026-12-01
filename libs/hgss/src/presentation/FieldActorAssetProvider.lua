@@ -223,6 +223,10 @@ local function billboardScales(visual)
   if render.kind ~= "staticModel" and render.geometry.baseTransform then
     local _, scale = BillboardTransform.components(render.geometry.baseTransform)
     scales[render.geometry] = scale
+    if render.reflection ~= nil then
+      local _, reflectionScale = BillboardTransform.components(render.reflection.geometry.baseTransform)
+      scales[render.reflection.geometry] = reflectionScale
+    end
   end
   return scales
 end

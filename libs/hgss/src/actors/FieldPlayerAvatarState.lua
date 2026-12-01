@@ -272,6 +272,13 @@ function FieldPlayerAvatarState:currentSpriteId()
   return self._capability.states[self._visual]
 end
 
+-- The semantic state whose visual the avatar shows: the durable state or a
+-- temporary one such as "fishing".
+---@return string
+function FieldPlayerAvatarState:visualState()
+  return self._visual
+end
+
 ---@return string
 function FieldPlayerAvatarState:durableState()
   return self._durable

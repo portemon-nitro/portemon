@@ -47,11 +47,18 @@ local function runtimeDouble(sourceMap, travel, facing)
     fieldTerrainEffectController = {
       clear = function() end,
     },
+    fieldReflections = {
+      clear = function() end,
+    },
     scripts = {
       onMapSwap = function() end,
     },
     resetEncounterStepCounters = function() end,
-    playerAvatar = { durableState = function() return "walking" end },
+    playerAvatar = {
+      durableState = function()
+        return "walking"
+      end,
+    },
     followingMon = nil,
     followingMonTransition = nil,
     audio = nil,

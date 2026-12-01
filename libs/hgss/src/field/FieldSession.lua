@@ -35,6 +35,7 @@ local Errors = require("libs.errors.src.Errors")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
+local IceBlocks = require("libs.hgss.src.field.IceBlocks")
 local FieldStepSounds = require("libs.hgss.src.world.FieldStepSounds")
 
 ---@class FieldSessionOptions
@@ -252,7 +253,7 @@ end
 ---@field terrainResponseInput table<string, unknown>
 ---@field terrainOwners table<string, { fieldX: integer, fieldZ: integer, facing: string }>
 ---@field terrainOwnerRecords table<string, { fieldX: integer, fieldZ: integer, facing: string }>
----@field playerPresentation { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: ("normal"|"run")?, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer? }
+---@field playerPresentation { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: ("normal"|"run")?, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer?, animationFrozen: boolean }
 ---@field carriedMovementInput table<string, unknown>
 ---@field heldMovementInput table<string, unknown>
 ---@field interactionSnapshot table<string, unknown>
@@ -928,6 +929,14 @@ local function offerPhoneOpportunity(self, claimed)
   })
 end
 
+-- Retail FieldInput_Update admits stationary input (menus, interaction,
+-- signs, map transitions, calls) only on a settled avatar; forced movement
+-- keeps the avatar moving across the idle updates between its steps.
+---@return boolean
+local function playerStationary(self)
+  return self.player.motion == "idle" and not self.player:isForcedMoving()
+end
+
 -- The idle-boundary gate for the Start Menu open edge: the menu may open
 -- only at a settled field boundary -- player idle, transition idle, no
 -- dialogue/signpost/script menu/context choice, no active foreground
@@ -936,7 +945,7 @@ end
 -- application branch above has already returned before this code runs.
 ---@return boolean
 local function canOpenStartMenu(self)
-  return self.player.motion == "idle" and self.transition.phase == FieldTransition.PHASES.idle and self:isRoamingFree()
+  return playerStationary(self) and self.transition.phase == FieldTransition.PHASES.idle and self:isRoamingFree()
 end
 
 -- Whether nothing but the player's own roaming holds the field: no dialogue,
@@ -1914,7 +1923,7 @@ function FieldSession:updateFixed(inputSnapshot)
 
   if
     inputSnapshot.actionPressed
-    and self.player.motion == "idle"
+    and playerStationary(self)
     and self.incomingCalls ~= nil
     and not inputSuppressedThisTick
     and not inputSnapshot.menuPressed
@@ -1987,7 +1996,7 @@ function FieldSession:updateFixed(inputSnapshot)
     -- trigger: the boundary evaluates and commits its own zone crossing once
     -- the step completes.
     local direction = inputSnapshot.pressedDirection or inputSnapshot.heldDirection
-    if self.player.motion == "idle" and direction then
+    if playerStationary(self) and direction then
       -- A coordinate event on the tile being entered owns the step, even when
       -- that tile is also a direction-triggered warp. The ROM evaluates the
       -- arrival event after the step; pre-empting it here would leave the
@@ -2026,7 +2035,7 @@ function FieldSession:updateFixed(inputSnapshot)
     -- interactions retain their explicit-button semantics regardless of
     -- traversal precedence -- they are only eligible when the action button
     -- itself is the initiating input.
-    if self.player.motion == "idle" and inputSnapshot.actionPressed then
+    if playerStationary(self) and inputSnapshot.actionPressed then
       local interactionSnapshot = self._tickScratch.interactionSnapshot
       interactionSnapshot.runtimeMap = self.currentMap
       interactionSnapshot.fieldX = self.player.fieldX
@@ -2079,7 +2088,7 @@ function FieldSession:updateFixed(inputSnapshot)
     -- pending coordinate on the same tile and lets the step proceed normally.
     local passiveDirection = inputSnapshot.pressedDirection or inputSnapshot.heldDirection
     if
-      self.player.motion == "idle"
+      playerStationary(self)
       and passiveDirection == self.player.facing
       and not hasCoordinateAhead(self, passiveDirection)
     then
@@ -2133,6 +2142,22 @@ function FieldSession:updateFixed(inputSnapshot)
     self.player:setTraversalMode(durable == "surfing" and "surfing" or "walking")
     self.player:setCycling(durable == "cycling")
   end
+  -- FieldSystem_TryPushIceBlock: a slide running into a pushable ice block
+  -- stops on the ice and starts the push, which holds the field until the
+  -- block settles; nothing else moves the player this tick.
+  if
+    not foregroundActive
+    and self.player.motion == "idle"
+    and self.player:isForcedMoving()
+    and IceBlocks.facingBlock(self.actors, self.currentMap, self.player) ~= nil
+  then
+    self.player:stopForcedMovement()
+    local started = self.scriptClient:startApplicationScript(BuiltinScripts.ICE_BLOCK_PUSH_SCRIPT, self.tick + 1)
+    if started ~= ScriptInteractionClient.RESULTS.blocked then
+      self:_advanceTick()
+      return
+    end
+  end
   -- Strength-push arbitration: an idle player's step into an enabled
   -- strength boulder starts the single push task instead of stepping. The
   -- injected field-move port validates and queues; the session claims the
@@ -2140,7 +2165,7 @@ function FieldSession:updateFixed(inputSnapshot)
   -- without stepping the player. Disarmed, busy, refused, and ordinary
   -- collision all fall through to normal movement below.
   local pushDirection = inputSnapshot.pressedDirection or inputSnapshot.heldDirection
-  if self.fieldMoves ~= nil and not foregroundActive and self.player.motion == "idle" and pushDirection then
+  if self.fieldMoves ~= nil and not foregroundActive and playerStationary(self) and pushDirection then
     local boulderActorId = facingBoulder(self, pushDirection)
     if boulderActorId ~= nil then
       local attempt = self.fieldMoves:tryStrengthPush({
@@ -2241,7 +2266,10 @@ function FieldSession:updateFixed(inputSnapshot)
     if self.audio and not zoneChanged then
       self.audio:updateField()
     end
-    if not zoneChanged then
+    -- Retail PlayerAvatar_UpdateMovement: an arrival on ice that slides on
+    -- never ends the avatar's movement, so it raises no completed-step
+    -- event; the slide's last tile off the ice does.
+    if not zoneChanged and not self.player:isForcedMoving() then
       -- The one gym mechanism owner is asked first: the source tries its
       -- completed-step action straight after the physical move and before the
       -- coordinate event, warp and ordinary-step owners run. A claimed step
@@ -2310,7 +2338,7 @@ function FieldSession:updateFixed(inputSnapshot)
   -- every higher-priority owner declined the tick by falling through.
   -- A claimed tick quiets the line; a settled idle tick evaluates. Ticks
   -- that moved the player offer nothing.
-  if self.incomingCalls ~= nil and self.player.motion == "idle" then
+  if self.incomingCalls ~= nil and playerStationary(self) then
     offerPhoneOpportunity(self, self:_phoneClaimed())
   end
   self:_advanceTick()

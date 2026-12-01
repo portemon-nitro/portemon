@@ -2,6 +2,7 @@
 
 local CivilDate = require("libs.hgss.src.field.CivilDate")
 local FieldScripts = require("game.hgss.src.field.FieldScripts")
+local IceBlocks = require("libs.hgss.src.field.IceBlocks")
 local ScriptSave = require("libs.script.src.ScriptSave")
 local TimeOfDayProps = require("libs.hgss.src.presentation.TimeOfDayProps")
 local TrainerCardStars = require("libs.hgss.src.save.TrainerCardStars")
@@ -438,6 +439,20 @@ local NO_ENCOUNTER_MEMBER = 255
 local SCENT_BLOCKING_WEATHER = { [1] = true, [5] = true, [9] = true }
 -- The bike's field music (SEQ_GS_BICYCLE).
 local BIKE_MUSIC = "SEQ_GS_BICYCLE"
+
+-- The ice block host seam: the block the stopped player faces and the
+-- block's next-tile checks over the live field.
+local function iceBlocksHost(runtime)
+  local function target()
+    local player = assert(runtime.player, "the ice block push requires the field player")
+    local actorId = IceBlocks.facingBlock(runtime.actors, runtime.runtimeMap, player)
+    return actorId ~= nil and { actorId = actorId, direction = player.facing } or nil
+  end
+  local function slideCheck(_, actorId, direction)
+    return IceBlocks.slideCheck(runtime.actors, runtime.runtimeMap, runtime.player, actorId, direction)
+  end
+  return { target = target, slideCheck = slideCheck }
+end
 
 -- The Sweet Scent host seam: the weather gate, the screen tint, and the
 -- encounter roll over the shared field-move encounter attempt.
@@ -881,6 +896,7 @@ function FieldScriptComposition.compose(runtime, options)
     fieldMoves = options.fieldMoves,
     fieldMoveAftermath = fieldMoveAftermathService(runtime),
     sweetScent = sweetScentHost(runtime),
+    iceBlocks = iceBlocksHost(runtime),
     fishing = runtime.fishingHost,
     bicycle = bicycleService(runtime),
     monNaming = options.monNaming,

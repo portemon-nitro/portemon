@@ -494,6 +494,7 @@ function Game:snapshot()
       mapSectionChanged = runtime.lastZoneChange.mapSectionChanged,
     } or nil,
     terrainEffects = runtime.fieldTerrainEffectController and runtime.fieldTerrainEffectController:status() or nil,
+    reflections = runtime.fieldReflections and runtime.fieldReflections:status() or nil,
     world = self.worldProbe,
     actors = actors,
     occupancy = occupancy,
@@ -1188,17 +1189,8 @@ function AcceptanceHarness:boot(options)
   local faults = {}
   local lifecycle = { saveWrites = 0, saveReads = 0, runtimeDisposals = 0 }
   local game = self.gameFactory(options.versionId, options.map)
-  local ok, runtime, assetRuntime = pcall(
-    self._newRuntime,
-    self,
-    game,
-    namespace,
-    faults,
-    lifecycle,
-    options.fieldOptions,
-    true,
-    options.seedSave
-  )
+  local ok, runtime, assetRuntime =
+    pcall(self._newRuntime, self, game, namespace, faults, lifecycle, options.fieldOptions, true, options.seedSave)
   if not ok then
     abortBoot(nil, trap, self.removeSaveNamespace, namespace)
     error("acceptance runtime boot failed: " .. tostring(runtime), 0)

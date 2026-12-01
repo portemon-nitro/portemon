@@ -8,6 +8,7 @@
 local AssetNeedsRegistry = require("libs.hgss.src.field.AssetNeedsRegistry")
 local SourceTick = require("libs.hgss.src.field.SourceTick")
 local Assert = require("tests.support.Assert")
+local FieldReflections = require("libs.hgss.src.world.FieldReflections")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local ItemFixture = require("libs.items.tests.item_fixture")
 local FieldState = require("game.hgss.src.field.FieldState")
@@ -191,6 +192,7 @@ local function boot(withCover)
           return {}
         end,
       },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         spriteId = 0,
         drawRecord = function()

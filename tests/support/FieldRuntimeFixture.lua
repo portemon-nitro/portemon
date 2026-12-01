@@ -1,4 +1,4 @@
--- Supplies the date, asset-preparation and input collaborators required by
+-- Supplies the date, asset-preparation, input and reflection collaborators required by
 -- FieldRuntime-only test doubles.
 
 local AssetNeedsRegistry = require("libs.hgss.src.field.AssetNeedsRegistry")
@@ -27,6 +27,8 @@ function FieldRuntimeFixture.withApricornDateOwner(runtime)
         return { heldDirection = nil, actionDown = false, cancelDown = false, menuDown = false }
       end,
     }
+  -- Reflections observe the objects a field double does not model.
+  runtime.fieldReflections = runtime.fieldReflections or { updateField = function() end }
   return runtime
 end
 

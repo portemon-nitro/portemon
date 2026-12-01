@@ -2,6 +2,7 @@
 -- height proportion.
 
 local Assert = require("tests.support.Assert")
+local FieldReflections = require("libs.hgss.src.world.FieldReflections")
 local DialoguePresentationLayout = require("libs.hgss.src.ui.DialoguePresentationLayout")
 local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local FieldPixelScale = require("libs.hgss.src.presentation.FieldPixelScale")
@@ -482,6 +483,7 @@ local function fieldStateWithCapturedUi(worldViewport, cameraZoom, viewportWidth
       camera = { zoom = cameraZoom },
       runtimeMap = fakeRuntimeMap,
       player = { fieldX = 0, fieldZ = 0, worldY = 0, surfaceId = 0, facing = "south", motion = "idle" },
+      fieldReflections = FieldReflections.new(),
       playerVisual = {
         drawRecord = function()
           return { visible = false }

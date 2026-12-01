@@ -1885,6 +1885,44 @@ function T.traverse_action_runs_planned_motion_at_walk_cadence()
   near(p.worldY, -0.5)
 end
 
+-- The source keeps a jump's height in the map object's facing vector, apart
+-- from its ground position: a ledge jump, a scripted jump, and a planned hop
+-- (getting on or off the water) all report the height their arc adds above
+-- the ground track, and nothing else lifts.
+function T.jump_lift_reports_every_arc_above_the_ground_track()
+  local function lifted(p, fromY, toY)
+    local progress = p.progressTicks / p.durationTicks
+    near(p:jumpLift(), p.worldY - (fromY + (toY - fromY) * progress))
+    Assert.isTrue(p:jumpLift() > 0, "mid-arc the player is lifted")
+  end
+
+  local ledge = player(behaviorMap(NAVIGATION_BEHAVIORS.jumpEast), 0, 4, 0, "east")
+  local fromY = ledge.worldY
+  tick(ledge, "east", "east")
+  Assert.equal(ledge.motion, "jumping")
+  tick(ledge, "east")
+  lifted(ledge, fromY, ledge.to.worldY)
+
+  local scripted = player(runtimeMap(), 4, 4, 2, "east")
+  fromY = scripted.worldY
+  scripted:beginScriptedAction({ action = "jump", direction = "east", distance = "near", speed = "fast" })
+  scripted:advanceScriptedAction(3, 8)
+  lifted(scripted, fromY, scripted.to.worldY)
+
+  local hop = player(shoreWaterMap(), 2, 3, 0, "south")
+  hop:setTraversalMode("surfing")
+  fromY = hop.worldY
+  hop:beginScriptedAction({ action = "traverse", direction = "south", mode = "surfing", hop = true }, "tick")
+  hop:updateFixed({})
+  hop:updateFixed({})
+  lifted(hop, fromY, hop.to.worldY)
+
+  local walker = player(runtimeMap(), 4, 4, 2, "east")
+  Assert.equal(walker:jumpLift(), 0, "standing lifts nothing")
+  tick(walker, "east", "east")
+  Assert.equal(walker:jumpLift(), 0, "walking lifts nothing")
+end
+
 function T.traverse_action_honors_an_explicit_planned_surface()
   local map = shoreWaterMap()
   map.terrain = TerrainSurface.new({
@@ -1998,7 +2036,11 @@ function T.a_clear_direction_interrupts_a_bump_without_turning_and_release_lets_
     Assert.isTrue(released:presentationState().locomotionActive, "a released bump plays out")
   end
   released:updateFixed({ heldDirection = "west", pressedDirection = "west" })
-  Assert.equal(released:takeInputMovementStart().kind, "bump", "a direction held as the bump ends bumps without turning")
+  Assert.equal(
+    released:takeInputMovementStart().kind,
+    "bump",
+    "a direction held as the bump ends bumps without turning"
+  )
   Assert.equal(released.facing, "west")
 
   local idle = player(map, 0, 4, 0, "east")
@@ -2013,7 +2055,16 @@ end
 
 function T.consecutive_input_steps_report_continuity_and_turns_report_themselves()
   local map = runtimeMap(nil, {
-    { id = 0, minX = 0, minZ = 0, maxX = 32, maxZ = 32, normal = { x = 0, y = 1, z = 0 }, distance = 0, slopeClass = "flat" },
+    {
+      id = 0,
+      minX = 0,
+      minZ = 0,
+      maxX = 32,
+      maxZ = 32,
+      normal = { x = 0, y = 1, z = 0 },
+      distance = 0,
+      slopeClass = "flat",
+    },
   })
   local p = player(map, 4, 4, 0, "east")
   p:updateFixed({ heldDirection = "south", pressedDirection = "south" })
@@ -2039,6 +2090,142 @@ function T.consecutive_input_steps_report_continuity_and_turns_report_themselves
   Assert.isTrue(second.continuing)
   Assert.isTrue(second.running)
   Assert.equal(second.fieldZ, 5, "the start names the tile it leaves")
+end
+
+-- Retail TILE_BEHAVIOR_ICE.
+local ICE = 32
+
+-- An ice row along z = 4 from x = 5 through x = 9 on the flat east plate,
+-- with a rock at x = 10.
+local function iceMap(iceTiles, blocked)
+  local map = runtimeMap(blocked or { ["10:4"] = true })
+  map.collision.getLocal = function(_, x, z)
+    local key = x .. ":" .. z
+    local ice = iceTiles and iceTiles[key]
+    if iceTiles == nil then
+      ice = z == 4 and x >= 5 and x <= 9
+    end
+    return { blocked = map.collision:isBlockedLocal(x, z), behavior = ice and ICE or 0 }
+  end
+  return map
+end
+
+-- Runs updates without input until the player commits another tile,
+-- returning that tile, the step's speed, and the updates it took.
+local function slideTile(p, input)
+  local startX, startZ = p.fieldX, p.fieldZ
+  for ticks = 1, 32 do
+    p:updateFixed(input or {})
+    if p.fieldX ~= startX or p.fieldZ ~= startZ then
+      return p.fieldX, p:movementTransaction().speed, ticks
+    end
+  end
+  error("the slide stalled")
+end
+
+local function walkOnto(p, direction)
+  p:updateFixed({ heldDirection = direction, pressedDirection = direction })
+  while p.motion ~= "idle" do
+    p:updateFixed({})
+  end
+end
+
+-- ForcedMovement_Ice: a step onto ice slides on in the facing direction,
+-- one fast four-update step per tile, ignoring input, with the animation
+-- frozen and no input movement published, until the next tile is blocked:
+-- the player stops on the ice and ordinary input moves it again.
+function T.ice_slides_until_blocked_then_stops_on_the_ice()
+  local p = player(iceMap(), 4, 4, 2, "east")
+  walkOnto(p, "east")
+  Assert.equal(p.fieldX, 5)
+  p:takeInputMovementStart()
+  Assert.isTrue(p:isForcedMoving(), "an arrival on ice is forced movement")
+  for expectedX = 6, 9 do
+    local x, speed, ticks = slideTile(p, { heldDirection = "north", pressedDirection = "north" })
+    Assert.deepEqual({ x, speed, ticks }, { expectedX, "fast", 4 })
+    Assert.equal(p.fieldZ, 4, "the slide ignores input")
+    Assert.equal(p.facing, "east")
+    Assert.isNil(p:takeInputMovementStart(), "a slide is not an input movement")
+  end
+  Assert.isTrue(p:presentationState().animationFrozen, "the slide froze the animation")
+  p:updateFixed({ heldDirection = "north", pressedDirection = "north" })
+  Assert.isFalse(p:isForcedMoving(), "the rock stopped the slide on the ice")
+  Assert.isFalse(p:presentationState().animationFrozen)
+  Assert.equal(p.motion, "turning", "the stopped player turns before it walks")
+
+  local stopped = player(iceMap(), 9, 4, 2, "east")
+  stopped:updateFixed({})
+  stopped:updateFixed({})
+  Assert.equal(stopped.fieldX, 9)
+  stopped:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  Assert.equal(stopped:takeInputMovementStart().kind, "bump", "the stopped player bumps the rock")
+end
+
+-- A stopped player (and a new one standing on ice) walks off ordinarily; a
+-- walked step clears the stop, so the next ice tile slides again, and a
+-- slide onto a floor tile ends there with the animation running again.
+function T.ice_slides_off_onto_the_floor_and_a_walked_step_restarts_it()
+  local p = player(iceMap(), 6, 4, 2, "west")
+  p:updateFixed({})
+  Assert.equal(p.motion, "idle", "a player placed on ice stands until it walks")
+  Assert.isFalse(p:isForcedMoving())
+  walkOnto(p, "west")
+  Assert.equal(p.fieldX, 5)
+  local x, speed, ticks = slideTile(p)
+  Assert.deepEqual({ x, speed, ticks }, { 4, "fast", 4 }, "the slide carries onto the floor")
+  Assert.isFalse(p:isForcedMoving())
+  p:updateFixed({})
+  Assert.equal(p.motion, "idle", "the floor ends the slide")
+  Assert.isFalse(p:presentationState().animationFrozen)
+end
+
+-- Retail PlayerAvatar_GetFootStepKind: the slide leaves the avatar moving,
+-- so a direction held as it ends on the floor walks without turning first.
+function T.a_direction_held_as_a_slide_ends_walks_without_turning()
+  local p = player(iceMap(), 6, 4, 2, "west")
+  walkOnto(p, "west")
+  slideTile(p)
+  p:updateFixed({ heldDirection = "north" })
+  Assert.equal(p.motion, "walking")
+  Assert.equal(p.facing, "north")
+end
+
+-- Riding onto ice keeps the bike's speed level for the slide steps (speed
+-- two and up: two updates), and the end of the slide clears it.
+function T.a_bike_slides_at_its_speed_level_and_the_slide_end_clears_it()
+  local p = player(iceMap({ ["7:4"] = true, ["8:4"] = true }, {}), 4, 4, 2, "east")
+  p:setCycling(true)
+  rideStep(p, "east")
+  rideStep(p, "east")
+  rideStep(p, "east")
+  Assert.equal(p.fieldX, 7)
+  local x, speed, ticks = slideTile(p)
+  Assert.deepEqual({ x, speed, ticks }, { 8, "faster", 2 })
+  x = slideTile(p)
+  Assert.equal(x, 9)
+  Assert.equal(rideStep(p, "east"), "slightly_fast", "the slide's end dropped the bike to its slowest step")
+end
+
+-- PlayerAvatar_AdjustSpeedForSlope: sliding down a slope speeds the slide
+-- up one level per step; sliding up one at speed zero bounces the player
+-- back down with a slow step, still facing up the slope.
+function T.ice_slopes_speed_the_slide_up_or_bounce_it_back()
+  local ramp = iceMap({ ["1:4"] = true, ["2:4"] = true })
+  local down = player(ramp, 3, 4, 2, "west")
+  walkOnto(down, "west")
+  Assert.equal(down.fieldX, 2)
+  local x, speed = slideTile(down)
+  Assert.deepEqual({ x, speed }, { 1, "slightly_faster" })
+  x, speed = slideTile(down)
+  Assert.deepEqual({ x, speed }, { 0, "faster" })
+
+  local up = player(ramp, 0, 4, 0, "east")
+  walkOnto(up, "east")
+  Assert.equal(up.fieldX, 1)
+  local back, backSpeed, backTicks = slideTile(up)
+  Assert.deepEqual({ back, backSpeed, backTicks }, { 0, "slow", 16 }, "the slope bounces the slide back")
+  Assert.equal(up.facing, "east", "the bounce keeps facing up the slope")
+  Assert.isFalse(up:isForcedMoving())
 end
 
 return { tests = T }

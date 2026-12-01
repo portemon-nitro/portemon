@@ -642,6 +642,7 @@ end
 ---@field celebiTimeTravelScene table<string, unknown>|nil runtime-owned headless Celebi cutscene state
 ---@field hoOhAppearanceScene table<string, unknown>? runtime-owned Bell Tower cutscene state
 ---@field followingMonTransition FollowingMonTransitionController|nil the one transient follower-transition owner (nil after teardown)
+---@field fieldReflections FieldReflections? the map-object reflection owner (nil after teardown)
 ---@field followerTransitionDefinition table<string, unknown>? the compiled follower-transition definition behind the transient owner
 ---@field starterBalls table<string, unknown>? the Elm starter-ball runtime-prop controller (nil after teardown)
 ---@field session FieldSession
@@ -1151,6 +1152,7 @@ function FieldRuntime:_loadRuntimeAssets(boot, loadOptions)
     effects = terrainEffects,
     modelFactory = require("libs.hgss.src.presentation.FieldTerrainEffectModelFactory").new(),
   })
+  self.fieldReflections = require("libs.hgss.src.world.FieldReflections").new()
 
   -- A prepared New Game entry moves its already-staged loader, queue, and
   -- image owner in before the initial map acquisition, so the first load
@@ -2980,6 +2982,14 @@ function FieldRuntime:update(dt)
     if self.followingMonTransition and not gameplayHeld then
       self.followingMonTransition:updateFixed()
     end
+    -- Reflections observe every object once all of them moved this tick.
+    assert(self.fieldReflections, "field reflections are unavailable"):updateField({
+      map = self.session.currentMap,
+      player = self.player,
+      playerVisual = self.playerVisual,
+      playerAvatar = self.playerAvatar,
+      actors = self.actors,
+    })
     -- The script-owned starter modal advances its retail transition clocks
     -- once per fixed tick while open, after the scheduler poll above has
     -- applied this tick's UI events: the next poll observes settled
@@ -6997,6 +7007,7 @@ function FieldRuntime:_releaseAll()
   self.session, self.saveStore, self.scripts = nil, nil, nil
   self.transition, self.camera, self.player, self.runtimeMap, self.physicalCoverage = nil, nil, nil, nil, nil
   self.fieldTerrainEffectController = nil
+  self.fieldReflections = nil
   self.fieldEffectAssets = nil
   self.fieldEntranceIndicator, self.fieldEntranceIndicatorAsset = nil, nil
   self.fieldEmoteModels = nil

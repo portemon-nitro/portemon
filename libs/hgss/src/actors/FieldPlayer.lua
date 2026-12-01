@@ -82,10 +82,12 @@ end
 ---@field private _movementTransaction FieldPlayer.MovementTransaction? latest resolved translation start
 ---@field private _traversalMode "walking"|"surfing" ordinary-step traversal mode tracking the avatar durable state
 ---@field private _cycling boolean whether ordinary steps ride the bike, tracking the avatar durable state
----@field private _bikeSpeed integer the retail bike speed level, 0..3, raised per ridden step
+---@field private _bikeSpeed integer the retail avatar speed level, 0..3: raised per ridden step and carried onto ice, where slopes adjust it
 ---@field private _bikeMoving boolean whether the last bike decision rode or coasted (retail moving state)
 ---@field private _bikeLocked boolean the scripted Cycling Road lock (retail AVATAR_FLAG_LOCK_BIKE_STATE); a new player per map entry starts unlocked, as the source avatar does
 ---@field private _bikeStepSpeed string? the semantic speed of the bike step in flight
+---@field private _iceStopped boolean retail PlayerAvatar flag 1: ice does not slide the player until its next walked or ridden step; set by a new player per map entry, a blocked slide, and a slope bounce
+---@field private _slideStep boolean retail forced-movement state: a slide or slope bounce is in flight or just committed, its facing locked and animation frozen until the next idle update ends it
 ---@field private _ordinaryPoseDelta integer? pose ticks the last bike step or wall-bump tick advanced
 ---@field private _bumpTicks integer? updates into the wall bump; the player stays idle (past WALL_BUMP_TICKS once it finished under a hold)
 ---@field private _settled boolean? a walk, jump, or turn completed on the previous update; read once by the next idle update
@@ -115,6 +117,12 @@ FieldPlayer.WALL_BUMP_TICKS = 16
 local WALL_BUMP_CADENCE = { action = "walk_in_place", speed = "slow" }
 local BIKE_STEP_SPEEDS = { [0] = "slightly_fast", [1] = "run", [2] = "slightly_faster", [3] = "faster" }
 local BIKE_TOP_SPEED = 3
+-- Retail PlayerAvatar_SlideInDirection: the speed level picks the slide
+-- step (movement 0x10, 0x50, then 0x14).
+local SLIDE_STEP_SPEEDS = { [0] = "fast", [1] = "slightly_faster", [2] = "faster", [3] = "faster" }
+-- Retail PlayerAvatar_GetSlopeInDirection probes the terrain a quarter tile
+-- ahead of the tile center.
+local SLOPE_PROBE_DISTANCE = 0.25
 
 ---@alias FieldDirection "north"|"south"|"west"|"east"
 
@@ -150,6 +158,8 @@ local DELTAS = {
   west = { x = -1, z = 0 },
   east = { x = 1, z = 0 },
 }
+
+local OPPOSITE = { north = "south", south = "north", west = "east", east = "west" }
 
 local function isInteger(value)
   return type(value) == "number" and value == math.floor(value)
@@ -256,6 +266,8 @@ function FieldPlayer.new(options)
     _bikeMoving = false,
     _bikeLocked = false,
     _bikeStepSpeed = nil,
+    _iceStopped = true,
+    _slideStep = false,
     _ordinaryPoseDelta = nil,
     motion = "idle",
     progressTicks = 0,
@@ -634,6 +646,7 @@ function FieldPlayer:_bikeStep(direction, accelerate, continuing)
       end
       self._bikeMoving = true
       self._bikedSteps = self._bikedSteps + 1
+      self._iceStopped = false
       self:_beginJump(direction, landing)
       if continuing ~= nil then
         self:_recordInputMovementStart("jump", direction, continuing, false)
@@ -661,6 +674,7 @@ function FieldPlayer:_bikeStep(direction, accelerate, continuing)
   end
   self._bikeMoving = true
   self._bikedSteps = self._bikedSteps + 1
+  self._iceStopped = false
   self:_beginStep(direction, destination, speed)
   self._bikeStepSpeed = speed
   if continuing ~= nil then
@@ -1041,8 +1055,7 @@ function FieldPlayer:_advanceStep()
       self.worldY = self.from.worldY + (self.to.worldY - self.from.worldY) * progress
     end
     if scripted ~= nil and scripted.hop == true then
-      self.worldY = self.worldY
-        + MovementCalibration.jumpOffsetAt({ distance = "near" }, self.progressTicks, self.durationTicks)
+      self.worldY = self.worldY + self:jumpLift()
     end
   end
   if self.progressTicks < self.durationTicks then
@@ -1062,6 +1075,29 @@ function FieldPlayer:_advanceStep()
   return true
 end
 
+-- The height the current jump arc lifts the player above its ground track
+-- (the source keeps it in the map object's facing vector Y): a ledge jump, a
+-- scripted jump, or a planned hop such as getting on or off the water. Zero
+-- while no arc is in flight.
+---@return number
+function FieldPlayer:jumpLift()
+  if self.motion == "jumping" then
+    return math.sin(math.pi * self.progressTicks / self.durationTicks) * 0.5
+  end
+  local scripted = self._scriptedMotion
+  if self.motion ~= "walking" or scripted == nil then
+    return 0
+  end
+  local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
+  if scripted.action == "jump" then
+    return MovementCalibration.jumpOffsetAt(scripted, scripted.progressTicks, scripted.durationTicks)
+  end
+  if scripted.hop == true then
+    return MovementCalibration.jumpOffsetAt({ distance = "near" }, self.progressTicks, self.durationTicks)
+  end
+  return 0
+end
+
 function FieldPlayer:_advanceJump()
   assert(self.motion == "jumping" and self.from and self.to, "jumping endpoints required")
   self.progressTicks = self.progressTicks + 1
@@ -1069,7 +1105,7 @@ function FieldPlayer:_advanceJump()
   self.worldX = self.from.worldX + (self.to.worldX - self.from.worldX) * progress
   self.worldZ = self.from.worldZ + (self.to.worldZ - self.from.worldZ) * progress
   local linearY = self.from.worldY + (self.to.worldY - self.from.worldY) * progress
-  self.worldY = linearY + math.sin(math.pi * progress) * 0.5
+  self.worldY = linearY + self:jumpLift()
   if self.progressTicks < self.durationTicks then
     return false
   end
@@ -1157,6 +1193,19 @@ function FieldPlayer:updateFixed(input, run)
 
   local continuing = self._settled == true
   self._settled = nil
+  local slideEnding = self._slideStep
+  local forced = self:_forcedMovement()
+  if forced == "slid" then
+    self.bufferedDirection = nil
+    self:_advanceStep()
+    return false
+  elseif forced == "stopped" then
+    -- The blocked slide leaves the avatar stopped: a new direction turns
+    -- first, and nothing pressed during the slide carries over.
+    continuing = false
+    self.bufferedDirection = nil
+    self._bikeMoving = false
+  end
   local direction
   local isWalkingContinuation = false
   if self.bufferedDirection and self.bufferedDirection == input.heldDirection then
@@ -1165,6 +1214,9 @@ function FieldPlayer:updateFixed(input, run)
   else
     self.bufferedDirection = nil
     direction = input.pressedDirection or input.heldDirection
+    -- A slide that ends off the ice leaves the avatar moving, so the next
+    -- direction walks without turning first.
+    isWalkingContinuation = slideEnding and forced == nil and direction ~= nil
   end
 
   if self._bumpTicks ~= nil then
@@ -1202,6 +1254,9 @@ function FieldPlayer:updateFixed(input, run)
   end
   if self:tryStep(direction, run) then
     local kind = self.motion == "jumping" and "jump" or "step"
+    if kind == "step" then
+      self._iceStopped = false
+    end
     self:_recordInputMovementStart(kind, direction, continuing, run == true and kind == "step")
     if self.motion == "jumping" then
       self:_advanceJump()
@@ -1212,6 +1267,117 @@ function FieldPlayer:updateFixed(input, run)
     self:_beginBump(direction, continuing)
   end
   return false
+end
+
+-- Retail forced movement (PlayerAvatar_GetForcedMovementKind with
+-- sPlayerForcedMovementBehaviors): standing on ice the player slides,
+-- whatever the input, until a blocked slide stops it or its next walked or
+-- ridden step. The session treats the whole slide as movement: no
+-- stationary input and no completed-step events.
+---@return boolean
+function FieldPlayer:isForcedMoving()
+  return not self._iceStopped and MetatileBehavior.isIce(destinationBehavior(self, self.fieldX, self.fieldZ))
+end
+
+-- ForcedMovement_Ice when the blocking object is a pushable ice block: the
+-- slide stops on the ice and the avatar stands while the push runs.
+function FieldPlayer:stopForcedMovement()
+  assert(self.motion == "idle" and self:isForcedMoving(), "only a forced slide between steps stops")
+  self._iceStopped = true
+  self._slideStep = true
+  self:_endForcedMovement()
+  self._bikeMoving = false
+  self.bufferedDirection = nil
+  self._settled = nil
+end
+
+-- Retail PlayerAvatar_EndForcedMovement: unlock the facing, resume the
+-- animation, and drop the speed level the slide carried.
+function FieldPlayer:_endForcedMovement()
+  if self._slideStep then
+    self._slideStep = false
+    self._bikeSpeed = 0
+  end
+end
+
+-- PlayerAvatar_CheckCollision for a forced step: any destination an ordinary
+-- step could not walk onto (wall, ledge, water, warp, occupant) blocks it.
+---@param direction FieldDirection
+---@return table<string, unknown>?
+function FieldPlayer:_slideDestination(direction)
+  if self:_stepDecision(direction).kind ~= "step" then
+    return nil
+  end
+  return self:_resolveStep(direction)
+end
+
+-- PlayerAvatar_GetSlopeInDirection: the terrain height a quarter tile
+-- ahead of the tile center against the player's own; flat without a plate.
+---@param direction FieldDirection
+---@return "flat"|"up"|"down"
+function FieldPlayer:_slopeAhead(direction)
+  if self.surfaceId == nil then
+    return "flat"
+  end
+  local delta = DELTAS[direction]
+  local height = self.currentMap.terrain:sampleHeight(
+    self.surfaceId,
+    self.localX + FieldCoordinates.TILE_CENTER_OFFSET + delta.x * SLOPE_PROBE_DISTANCE,
+    self.localZ + FieldCoordinates.TILE_CENTER_OFFSET + delta.z * SLOPE_PROBE_DISTANCE
+  )
+  if math.abs(height - self.worldY) < 1e-9 then
+    return "flat"
+  end
+  return height > self.worldY and "up" or "down"
+end
+
+-- Retail ForcedMovement_Ice / ForcedMovement_None for one idle update:
+-- "slid" when a forced step began, "stopped" when the next tile blocked the
+-- slide (ordinary input then moves the stopped player this same update),
+-- and nil when no forced movement applies. A slope up at speed zero bounces
+-- the player back down with a slow step that keeps it facing up the slope
+-- and that the follower does not trail.
+---@return "slid"|"stopped"|nil
+function FieldPlayer:_forcedMovement()
+  if not self:isForcedMoving() then
+    self:_endForcedMovement()
+    return nil
+  end
+  local direction = self.facing
+  local destination = self:_slideDestination(direction)
+  if destination == nil then
+    -- FieldSystem_TryPushIceBlock: pushable ice blocks are not modeled, so
+    -- every blocked slide stops.
+    self._iceStopped = true
+    self._slideStep = true
+    self:_endForcedMovement()
+    return "stopped"
+  end
+  local slope = self:_slopeAhead(direction)
+  local speed = self._bikeSpeed
+  if slope == "up" then
+    speed = speed - 1
+  elseif slope == "down" then
+    speed = math.min(BIKE_TOP_SPEED, speed + 1)
+  end
+  self._bikeMoving = true
+  if speed < 0 then
+    self:_endForcedMovement()
+    local back = OPPOSITE[direction]
+    local backDestination = self:_slideDestination(back)
+    if backDestination == nil then
+      return nil
+    end
+    self._iceStopped = true
+    self._slideStep = true
+    self:_beginStep(back, backDestination, "slow", "transition")
+    self.facing = direction
+    return "slid"
+  end
+  self._bikeSpeed = speed
+  self._slideStep = true
+  self:_beginStep(direction, destination, SLIDE_STEP_SPEEDS[speed])
+  return "slid"
 end
 
 -- Retail PlayerAvatar_FootStep for a blocked destination: face the wall and
@@ -1731,9 +1897,7 @@ function FieldPlayer:advanceScriptedAction(progressTicks, durationTicks)
     self.worldX = self.from.worldX + (self.to.worldX - self.from.worldX) * t
     self.worldZ = self.from.worldZ + (self.to.worldZ - self.from.worldZ) * t
     local baseY = self.from.worldY + (self.to.worldY - self.from.worldY) * t
-    local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
-    local offset = MovementCalibration.jumpOffsetAt(m, progressTicks, durationTicks)
-    self.worldY = baseY + offset
+    self.worldY = baseY + self:jumpLift()
   elseif m.action == "walk_in_place" or m.action == "delay" or m.action == "emote" or m.action == "gesture" then
     self.worldX = self.from.worldX
     self.worldY = self.from.worldY
@@ -1811,8 +1975,8 @@ function FieldPlayer:cancelScriptedMovement()
   self.previousWorldX, self.previousWorldY, self.previousWorldZ = self.worldX, self.worldY, self.worldZ
 end
 
----@param out { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer? }
----@return { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer? }
+---@param out { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer?, animationFrozen: boolean }
+---@return { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer?, animationFrozen: boolean }
 function FieldPlayer:presentationStateInto(out)
   assert(type(out) == "table", "presentation state output required")
   local scripted = self._scriptedMotion
@@ -1826,7 +1990,7 @@ function FieldPlayer:presentationStateInto(out)
       or (self._bumpTicks ~= nil and self._bumpTicks <= FieldPlayer.WALL_BUMP_TICKS)
   end
   local ordinaryStepSpeed
-  if self.motion == "walking" and scripted == nil and self._bikeStepSpeed == nil then
+  if self.motion == "walking" and scripted == nil and self._bikeStepSpeed == nil and not self._slideStep then
     local transaction = assert(self._movementTransaction, "ordinary step requires a movement transaction")
     assert(transaction.speed == "normal" or transaction.speed == "run", "ordinary step has unsupported speed")
     ordinaryStepSpeed = transaction.speed
@@ -1838,6 +2002,7 @@ function FieldPlayer:presentationStateInto(out)
   out.ordinaryStepSpeed = ordinaryStepSpeed
   out.scriptedPoseDelta = self._scriptedPoseDelta
   out.ordinaryPoseDelta = self._ordinaryPoseDelta
+  out.animationFrozen = self._slideStep
   return out
 end
 

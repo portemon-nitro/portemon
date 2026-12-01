@@ -26,8 +26,8 @@ local STAND_ALIGN_TICKS = 8
 ---@class FieldPlayerVisual.Source
 ---@field facing string
 ---@field animationPaused boolean
----@field presentationStateInto fun(self: unknown, out: { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer? }): { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer? }
----@field presentationState fun(self: unknown): { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer? }
+---@field presentationStateInto fun(self: unknown, out: { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer?, animationFrozen: boolean }): { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer?, animationFrozen: boolean }
+---@field presentationState fun(self: unknown): { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer?, animationFrozen: boolean }
 ---@field clearGesturePresentation fun(self: unknown)
 ---@field renderPositionInto fun(self: unknown, out: { x: number, y: number, z: number }, alpha: number?): { x: number, y: number, z: number }
 ---@field renderPosition fun(self: unknown, alpha: number?): { x: number, y: number, z: number }
@@ -35,7 +35,7 @@ local STAND_ALIGN_TICKS = 8
 ---@class FieldPlayerVisual.SourceInput
 ---@field facing string?
 ---@field animationPaused boolean?
----@field presentationState fun(self: FieldPlayerVisual.SourceInput): { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer? }?
+---@field presentationState fun(self: FieldPlayerVisual.SourceInput): { locomotionActive: boolean, gesturePose: string?, gestureTick: integer?, gestureOffsetY: number, ordinaryStepSpeed: "normal"|"run"|nil, scriptedPoseDelta: integer?, ordinaryPoseDelta: integer?, animationFrozen: boolean }?
 ---@field clearGesturePresentation fun(self: FieldPlayerVisual.SourceInput)
 ---@field renderPosition fun(self: FieldPlayerVisual.SourceInput, alpha: number?): { x: number, y: number, z: number }
 
@@ -122,7 +122,10 @@ function FieldPlayerVisual:updateFixed(locomotionAtTickStart, ordinaryStepSpeedA
     return
   end
   local snapshot = self.player:presentationStateInto(self._playerPresentation)
+  -- A slide freezes the animation (retail MAPOBJECTFLAG_UNK8) on the
+  -- standing frame its walk step ended on.
   local walking = not self.player.animationPaused
+    and not snapshot.animationFrozen
     and (locomotionAtTickStart == true or snapshot.locomotionActive == true)
 
   local facingChanged = self.lastFacing ~= self.player.facing
@@ -172,6 +175,17 @@ function FieldPlayerVisual:holdPose(pose, tick, offsetX, offsetZ)
   held.pose, held.tick, held.offsetX, held.offsetZ = pose, tick, offsetX, offsetZ
   self._held = held
   self.pose, self.poseTick = pose, tick
+end
+
+-- The display offset in tiles a held pose shifts the avatar by (the source
+-- facing vector's X and Z); zero while no owner holds a pose.
+---@return number x, number z
+function FieldPlayerVisual:heldOffset()
+  local held = self._held
+  if held == nil then
+    return 0, 0
+  end
+  return held.offsetX, held.offsetZ
 end
 
 function FieldPlayerVisual:releasePose()

@@ -94,6 +94,10 @@ local function resetState(state, movementType, profile)
   state.shuttleDirection = state.initialFacing
   state.spinMode = nil
   state.spinIndex = nil
+  -- FaceDirectionMovement_Update: a fixed facing applies on the first
+  -- update after the type is set, then the object keeps whatever facing it
+  -- is given.
+  state.facingApplied = false
   if profile.kind == "spin" then
     state.spinMode = "clockwise"
     state.spinIndex = directionIndex(assert(profile.clockwiseSequence), state.initialFacing)
@@ -233,6 +237,8 @@ function FieldActorAutonomy:restore(actorId, movementType, controller)
     "field actor autonomy timer is invalid"
   )
   resetState(state, movementType, profile)
+  -- The restored actor carries its own saved facing.
+  state.facingApplied = true
   state.timer = controller.timer
   state.pendingMovementType = controller.pendingMovementType
   assert(
@@ -361,8 +367,9 @@ function FieldActorAutonomy:step(actorId, capability)
   if state.profile.kind == "special" then
     return
   elseif state.profile.kind == "stationary" then
-    if state.profile.fixedFacing and not capability.facingOverride then
+    if state.profile.fixedFacing and not state.facingApplied and not capability.facingOverride then
       capability:setFacing(actorId, state.profile.fixedFacing)
+      state.facingApplied = true
     end
   elseif state.profile.kind == "look" then
     stepLook(self, state, capability)

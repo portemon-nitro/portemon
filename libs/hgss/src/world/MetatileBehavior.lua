@@ -25,12 +25,13 @@ local WALKING_ENCOUNTER_BEHAVIORS = {
   [167] = true,
 }
 
--- TILE_BEHAVIOR_* warp-relevant values.
+-- TILE_BEHAVIOR_* values the field runtime names.
 MetatileBehavior.BEHAVIOR = {
   TALL_GRASS = 2,
   VERY_TALL_GRASS = 3,
   HEADBUTT = 6,
   RIVER_WATER = 16,
+  ICE = 32,
   WHIRLPOOL = 17,
   WATERFALL = 19,
   SEA_WATER = 21,
@@ -163,6 +164,12 @@ function MetatileBehavior.isBridge(behavior)
   return BRIDGE[behavior] == true
 end
 
+---@param behavior integer?
+---@return boolean
+function MetatileBehavior.isIce(behavior)
+  return behavior == MetatileBehavior.BEHAVIOR.ICE
+end
+
 -- ItemCheckUseFunc_Bicycle refuses to mount or dismount in very tall grass
 -- or mud.
 ---@param standing integer?
@@ -203,6 +210,24 @@ local WARP_ENTRANCE_DIRECTIONS = {
 ---@return string?
 function MetatileBehavior.warpEntranceDirection(behavior)
   return WARP_ENTRANCE_DIRECTIONS[behavior]
+end
+
+-- MetatileBehavior_HasReflectiveSurface, classified the way the reflection
+-- spawner reads it: MetatileBehavior_IsReflective (the quiet puddle, ice, and
+-- reflective floors) is a still floor, MetatileBehavior_IsPuddle a puddle,
+-- and the rest (river water) water. Nil when the tile reflects nothing.
+local REFLECTION_SURFACES = {
+  [16] = "water",
+  [22] = "puddle",
+  [29] = "floor",
+  [32] = "floor",
+  [45] = "floor",
+}
+
+---@param behavior integer?
+---@return "puddle"|"water"|"floor"|nil
+function MetatileBehavior.reflectionSurface(behavior)
+  return REFLECTION_SURFACES[behavior]
 end
 
 return MetatileBehavior
