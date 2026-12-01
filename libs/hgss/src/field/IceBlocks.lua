@@ -9,6 +9,7 @@ local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldActorManager = require("libs.hgss.src.actors.FieldActorManager")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local Errors = require("libs.errors.src.Errors")
+local FieldActorPlacement = require("libs.hgss.src.actors.FieldActorPlacement")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 
@@ -34,17 +35,36 @@ end
 -- it still faces south.
 ---@param actors FieldActorManager
 ---@param runtimeMap RuntimeFieldMap
----@param player { fieldX: integer, fieldZ: integer, surfaceId: integer?, facing: string }
+---@param player { fieldX: integer, fieldZ: integer, surfaceId: integer?, worldY: number?, facing: string }
 ---@return string? actorId
 function IceBlocks.facingBlock(actors, runtimeMap, player)
   local delta = assert(DELTAS[player.facing], "the player faces a cardinal direction")
-  if player.surfaceId == nil then
+  if player.surfaceId == nil or player.worldY == nil or runtimeMap.terrain == nil then
     return nil
   end
+  local fieldX, fieldZ = player.fieldX + delta.x, player.fieldZ + delta.z
+  local localX, localZ = FieldCoordinates.fieldToLocal(runtimeMap, fieldX, fieldZ)
+  if runtimeMap.collision == nil or not runtimeMap.collision:containsLocal(localX, localZ) then
+    return nil
+  end
+  local ok, sample = pcall(function()
+    return SurfaceResolver.new(runtimeMap.terrain):resolve({
+      localX = localX + FieldCoordinates.TILE_CENTER_OFFSET,
+      localZ = localZ + FieldCoordinates.TILE_CENTER_OFFSET,
+      currentY = player.worldY,
+      currentSurfaceId = player.surfaceId,
+    })
+  end)
+  if not ok then
+    if Errors.is(sample) and sample.code == FieldErrors.TERRAIN_SURFACE_NOT_FOUND then
+      return nil
+    end
+    error(sample, 0)
+  end
   local actor = actors:getAt(runtimeMap.mapId, {
-    fieldX = player.fieldX + delta.x,
-    fieldZ = player.fieldZ + delta.z,
-    surfaceId = player.surfaceId,
+    fieldX = fieldX,
+    fieldZ = fieldZ,
+    surfaceId = sample.surfaceId,
   })
   if actor == nil or not IceBlocks.isBlock(actor) or actor.facing ~= "south" then
     return nil
@@ -103,11 +123,9 @@ function IceBlocks.slideCheck(actors, runtimeMap, player, actorId, direction)
   if not runtimeMap.collision:containsLocal(localX, localZ) then
     return { occupied = false, wall = true, notIce = true }
   end
-  local occupant = actors:getCollisionAt(runtimeMap.mapId, {
-    fieldX = fieldX,
-    fieldZ = fieldZ,
-    surfaceId = actor:getSurfaceId(),
-  })
+  local endpoint = FieldActorPlacement.resolveAdjacentDestination(runtimeMap, actor, direction, false, true)
+  local sourceY = actor:getWorldPosition().y
+  local occupant = endpoint and endpoint.worldY == sourceY and actors:getCollisionAt(runtimeMap.mapId, endpoint) or nil
   return {
     occupied = occupant ~= nil or (player.fieldX == fieldX and player.fieldZ == fieldZ),
     occupantBlock = occupant ~= nil and IceBlocks.isBlock(occupant) and occupant.actorId or nil,

@@ -21,6 +21,9 @@
 
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
+local Errors = require("libs.errors.src.Errors")
+local FieldErrors = require("libs.hgss.src.field.FieldErrors")
+local SurfaceResolver = require("libs.hgss.src.world.SurfaceResolver")
 
 ---@alias FieldReflections.Kind "puddle"|"water"|"floor"
 
@@ -35,6 +38,7 @@ local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibrat
 ---@field large boolean a large following Pokemon
 ---@field x number the object's position in tiles, excluding jump lift
 ---@field y number
+---@field groundY number? terrain-snapped object height; zero when no terrain covers the sample
 ---@field z number
 ---@field lift number the jump height above the object's position (the source facing vector Y)
 ---@field offsetX number? the source facing vector X in tiles; nil is zero
@@ -42,6 +46,8 @@ local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibrat
 ---@field facing string? the player's facing, read only for the fishing sprite
 ---@field fishing boolean? the player shows the fishing sprite (SPRITE_FISHINGHERO)
 ---@field visible boolean
+---@field runtimeMap RuntimeFieldMap? owning map for terrain behavior and height sampling
+---@field frameKey string? map coordinate frame for interpolation
 
 ---@class FieldReflections.Status
 ---@field kind FieldReflections.Kind
@@ -51,6 +57,7 @@ local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibrat
 
 ---@class FieldReflections.Entry
 ---@field spriteId integer
+---@field frameKey string?
 ---@field fieldX integer
 ---@field fieldZ integer
 ---@field arriving boolean the step toward (fieldX, fieldZ) has not ended yet
@@ -98,14 +105,15 @@ function FieldReflections.new()
   return setmetatable({ _entries = {}, _seen = {}, _status = {} }, FieldReflections)
 end
 
----@param behaviorAt fun(fieldX: integer, fieldZ: integer): integer?
+---@param behaviorAt fun(fieldX: integer, fieldZ: integer, runtimeMap: RuntimeFieldMap?): integer?
 ---@param fieldX integer
 ---@param fieldZ integer
 ---@param offsets integer[][]
+---@param runtimeMap RuntimeFieldMap?
 ---@return integer? behavior the first reflective neighbor
-local function firstReflective(behaviorAt, fieldX, fieldZ, offsets)
+local function firstReflective(behaviorAt, fieldX, fieldZ, offsets, runtimeMap)
   for _, offset in ipairs(offsets) do
-    local behavior = behaviorAt(fieldX + offset[1], fieldZ + offset[2])
+    local behavior = behaviorAt(fieldX + offset[1], fieldZ + offset[2], runtimeMap)
     if MetatileBehavior.reflectionSurface(behavior) ~= nil then
       return behavior
     end
@@ -122,15 +130,20 @@ end
 -- MapObject_CreateReflection.
 ---@param entry FieldReflections.Entry
 ---@param object FieldReflections.Object
----@param behaviorAt fun(fieldX: integer, fieldZ: integer): integer?
+---@param behaviorAt fun(fieldX: integer, fieldZ: integer, runtimeMap: RuntimeFieldMap?): integer?
 local function create(entry, object, behaviorAt)
   if entry.live then
     return
   end
-  local behavior = behaviorAt(object.fieldX, object.fieldZ)
+  local behavior = behaviorAt(object.fieldX, object.fieldZ, object.runtimeMap)
   if MetatileBehavior.reflectionSurface(behavior) == nil then
-    behavior =
-      firstReflective(behaviorAt, object.fieldX, object.fieldZ, largeFollower(object) and LARGE_FOOTPRINT or SOUTH)
+    behavior = firstReflective(
+      behaviorAt,
+      object.fieldX,
+      object.fieldZ,
+      largeFollower(object) and LARGE_FOOTPRINT or SOUTH,
+      object.runtimeMap
+    )
   end
   local kind = MetatileBehavior.reflectionSurface(behavior)
   if kind == nil then
@@ -151,13 +164,13 @@ end
 -- MapObject_UpdateReflection.
 ---@param entry FieldReflections.Entry
 ---@param object FieldReflections.Object
----@param behaviorAt fun(fieldX: integer, fieldZ: integer): integer?
+---@param behaviorAt fun(fieldX: integer, fieldZ: integer, runtimeMap: RuntimeFieldMap?): integer?
 local function arrive(entry, object, behaviorAt)
   if not entry.live then
     return
   end
   local footprint = largeFollower(object) and LARGE_FOOTPRINT or SOUTH
-  if firstReflective(behaviorAt, entry.fieldX, entry.fieldZ, footprint) == nil then
+  if firstReflective(behaviorAt, entry.fieldX, entry.fieldZ, footprint, object.runtimeMap) == nil then
     entry.live = false
     entry.effect = nil
   end
@@ -179,7 +192,9 @@ local function place(out, effect, object, playerFishing)
   end
   local lift = (object.follower and playerFishing) and 0 or object.lift
   out.x = object.x + (object.offsetX or 0)
-  out.y = object.y - DEPTH_UNITS[status.kind] / MODEL_UNITS_PER_TILE - lift / 6
+  out.y = (object.groundY ~= nil and object.groundY or object.y)
+    - DEPTH_UNITS[status.kind] / MODEL_UNITS_PER_TILE
+    - lift / 6
   out.z = object.z + offsetZ - NORTH_OFFSET
   if object.follower then
     out.y = out.y - FOLLOWER_DROP
@@ -204,7 +219,7 @@ end
 -- previous update, then every surviving reflection's effect update. An
 -- object absent from `objects` is gone, and so is its reflection.
 ---@param objects FieldReflections.Object[]
----@param behaviorAt fun(fieldX: integer, fieldZ: integer): integer? the metatile behavior of a field tile
+---@param behaviorAt fun(fieldX: integer, fieldZ: integer, runtimeMap: RuntimeFieldMap?): integer? the metatile behavior of a field tile
 function FieldReflections:updateFixed(objects, behaviorAt)
   assert(type(objects) == "table" and type(behaviorAt) == "function", "reflections need objects and terrain")
   local seen = self._seen
@@ -220,17 +235,27 @@ function FieldReflections:updateFixed(objects, behaviorAt)
     assert(not seen[key], "reflection object observed twice: " .. tostring(key))
     seen[key] = true
     local entry = self._entries[key]
+    local frameChanged = entry ~= nil and entry.frameKey ~= object.frameKey
     if entry == nil or entry.spriteId ~= object.spriteId then
       -- Object creation and MapObject_SetSpriteAndInitDraw clear the flag
       -- and run the start effects at the current tile.
       entry = {
         spriteId = object.spriteId,
+        frameKey = object.frameKey,
         fieldX = object.fieldX,
         fieldZ = object.fieldZ,
         arriving = object.stepping,
         live = false,
       }
       self._entries[key] = entry
+      create(entry, object, behaviorAt)
+      frameChanged = false
+    elseif frameChanged then
+      entry.frameKey = object.frameKey
+      entry.fieldX, entry.fieldZ = object.fieldX, object.fieldZ
+      entry.arriving = object.stepping
+      entry.live = false
+      entry.effect = nil
       create(entry, object, behaviorAt)
     elseif entry.fieldX ~= object.fieldX or entry.fieldZ ~= object.fieldZ then
       if entry.arriving then
@@ -260,7 +285,11 @@ function FieldReflections:updateFixed(objects, behaviorAt)
       -- The ordinary effect hides while the facing vector lifts the object;
       -- the follower effect only while the object is invisible.
       effect.status.visible = object.visible and (object.follower or object.lift == 0)
+      if frameChanged then
+        effect.previous.x, effect.previous.y, effect.previous.z = effect.current.x, effect.current.y, effect.current.z
+      end
     end
+    entry.frameKey = object.frameKey
   end
   for key in pairs(self._entries) do
     if not seen[key] then
@@ -309,6 +338,33 @@ local function reset(out)
   return out
 end
 
+---@param runtimeMap RuntimeFieldMap
+---@param x number
+---@param z number
+---@param currentY number
+---@param surfaceId integer?
+---@return number
+local function terrainHeight(runtimeMap, x, z, currentY, surfaceId)
+  if runtimeMap.terrain == nil then
+    return 0
+  end
+  local ok, sample = pcall(function()
+    return SurfaceResolver.new(runtimeMap.terrain):resolve({
+      localX = x + 15.5,
+      localZ = z + 15.5,
+      currentY = currentY,
+      currentSurfaceId = surfaceId,
+    })
+  end)
+  if ok then
+    return sample.worldY
+  end
+  if Errors.is(sample) and sample.code == FieldErrors.TERRAIN_SURFACE_NOT_FOUND then
+    return 0
+  end
+  error(sample, 0)
+end
+
 -- The player observed as its source map object: a walk or jump moves its
 -- source tile to the destination when it starts, a jump's arc lifts its
 -- facing vector, and a held pose (the fishing rod) shifts that vector.
@@ -316,16 +372,24 @@ end
 ---@param playerVisual FieldPlayerVisual
 ---@param player FieldPlayer
 ---@param fishing boolean
+---@param runtimeMap RuntimeFieldMap
 ---@return FieldReflections.Object
-local function observePlayer(out, playerVisual, player, fishing)
+local function observePlayer(out, playerVisual, player, fishing, runtimeMap)
   reset(out)
   out.key = playerVisual.actorId
+  out.frameKey = string.format(
+    "%s:%s:%s",
+    tostring(runtimeMap.mapId),
+    tostring(runtimeMap.coordinateOrigin.x),
+    tostring(runtimeMap.coordinateOrigin.z)
+  )
   out.spriteId = assert(playerVisual.spriteId, "the player visual has no spriteId")
   out.visible = true
   out.offsetX, out.offsetZ = playerVisual:heldOffset()
   out.facing, out.fishing = player.facing, fishing
   out.fieldX, out.fieldZ = player.fieldX, player.fieldZ
   out.x, out.y, out.z = player.worldX, player.worldY, player.worldZ
+  out.groundY = terrainHeight(runtimeMap, player.worldX, player.worldZ, player.worldY, player.surfaceId)
   local to = player.to
   if to ~= nil and (player.motion == "walking" or player.motion == "jumping") then
     if to.fieldX ~= player.fieldX or to.fieldZ ~= player.fieldZ then
@@ -344,20 +408,37 @@ end
 ---@param out FieldReflections.Object
 ---@param actor FieldActorManager.Actor
 ---@param follower boolean
+---@param runtimeMap RuntimeFieldMap
 ---@return FieldReflections.Object?
-local function observeActor(out, actor, follower)
+local function observeActor(out, actor, follower, runtimeMap)
   local state = actor:numericState()
   if state.resident == 0 or state.hasWorldPosition == 0 then
     return nil
   end
   reset(out)
   out.key = actor.actorId
+  out.runtimeMap = runtimeMap
+  out.frameKey = string.format(
+    "%s:%s:%s",
+    tostring(runtimeMap.mapId),
+    tostring(runtimeMap.coordinateOrigin.x),
+    tostring(runtimeMap.coordinateOrigin.z)
+  )
   out.spriteId = actor.visualId or actor.spriteId
   out.visible = state.visible == 1
   out.follower = follower
   out.large = follower and actor.large == true
   out.fieldX, out.fieldZ = state.fieldX, state.fieldZ
   out.x, out.y, out.z = state.worldX, state.worldY, state.worldZ
+  out.groundY = terrainHeight(
+    runtimeMap,
+    state.worldX,
+    state.worldZ,
+    state.worldY,
+    state.hasSurfaceId == 1 and state.surfaceId or nil
+  )
+  local presentationOffset = actor:getPresentationOffset()
+  out.offsetX, out.offsetZ = presentationOffset.x, presentationOffset.z
   local motion = actor:scriptedMotionState()
   if
     motion ~= nil and (motion.action == "walk" or motion.action == "jump" or motion.action == "trajectory_segment")
@@ -382,8 +463,8 @@ end
 ---@field playerAvatar FieldPlayerAvatarState the player's displayed avatar visual
 ---@field actors FieldActorManager
 
--- Observes the player and every resident object on the actor world's current
--- map, then runs updateFixed against the map's tile behaviors.
+-- Observes the player and every resident object, resolving each object's
+-- reflective tiles against the map that owns it.
 ---@param field FieldReflections.Field
 function FieldReflections:updateField(field)
   local objects = self._objects or {}
@@ -394,32 +475,32 @@ function FieldReflections:updateField(field)
   pool[1] = pool[1] or {}
   local playerVisual = assert(field.playerVisual, "reflections need the player visual")
   local avatar = assert(field.playerAvatar, "reflections need the player avatar")
+  local map = assert(field.map, "reflections need the logical map")
   objects[1] = observePlayer(
     pool[1],
     playerVisual,
     assert(field.player, "reflections need the player"),
-    avatar:visualState() == "fishing"
+    avatar:visualState() == "fishing",
+    map
   )
   local actors = assert(field.actors, "reflections need the actor manager")
-  local mapId = actors.currentMapId
-  if mapId ~= nil then
-    local partnerId = actors:partnerId()
-    for _, actor in ipairs(actors:actorsOf(mapId)) do
-      pool[count + 1] = pool[count + 1] or {}
-      local observed = observeActor(pool[count + 1], actor, actor.actorId == partnerId)
-      if observed ~= nil then
-        count = count + 1
-        objects[count] = observed
-      end
+  local partnerId = actors:partnerId()
+  actors:forEachResidentActor(function(actor, runtimeMap)
+    pool[count + 1] = pool[count + 1] or {}
+    local observed = observeActor(pool[count + 1], actor, actor.actorId == partnerId, runtimeMap)
+    if observed ~= nil then
+      count = count + 1
+      objects[count] = observed
     end
-  end
+  end)
   for index = #objects, count + 1, -1 do
     objects[index] = nil
   end
-  local map = assert(field.map, "reflections need the logical map")
-  local collision = map.collision
-  local origin = assert(map.coordinateOrigin, "reflection map origin is required")
-  self:updateFixed(objects, function(fieldX, fieldZ)
+  objects[1].runtimeMap = map
+  self:updateFixed(objects, function(fieldX, fieldZ, runtimeMap)
+    local owner = runtimeMap or map
+    local collision = owner.collision
+    local origin = assert(owner.coordinateOrigin, "reflection map origin is required")
     local localX, localZ = fieldX - origin.x, fieldZ - origin.z
     if collision == nil or not collision:containsLocal(localX, localZ) then
       return nil

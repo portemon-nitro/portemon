@@ -2750,6 +2750,28 @@ function FieldActorManager:actorsOf(mapId)
   return entry and entry.store:orderedActors() or {}
 end
 
+-- Visits every actor held by the resident map set in draw order. The visitor
+-- borrows each actor and map for the duration of the call.
+---@param visit fun(actor: FieldActorManager.Actor, runtimeMap: RuntimeFieldMap)
+function FieldActorManager:forEachResidentActor(visit)
+  assert(type(visit) == "function", "resident actor visitor is required")
+  local mapOrder = self._mapOrder
+  if mapOrder == nil then
+    mapOrder = {}
+    for mapId in pairs(self.maps) do
+      mapOrder[#mapOrder + 1] = mapId
+    end
+    table.sort(mapOrder)
+    self._mapOrder = mapOrder
+  end
+  for _, mapId in ipairs(mapOrder) do
+    local entry = assert(self.maps[mapId], "resident map order is stale")
+    for _, actor in ipairs(entry.store:orderedActorsView()) do
+      visit(actor, entry.runtimeMap)
+    end
+  end
+end
+
 -- --- Day Care yard objects ---------------------------------------------------
 
 ---@class FieldActorManager.ReservedObjectSpec

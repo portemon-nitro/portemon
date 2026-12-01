@@ -211,6 +211,9 @@ function FieldActorAutonomy:capture(actorId)
     timer = state.timer,
     pendingMovementType = state.pendingMovementType,
   }
+  if state.profile.fixedFacing ~= nil then
+    controller.facingApplied = state.facingApplied
+  end
   if state.profile.kind == "pattern" then
     controller.sequenceIndex = state.sequenceIndex
   elseif state.profile.kind == "rotate" then
@@ -237,8 +240,10 @@ function FieldActorAutonomy:restore(actorId, movementType, controller)
     "field actor autonomy timer is invalid"
   )
   resetState(state, movementType, profile)
-  -- The restored actor carries its own saved facing.
-  state.facingApplied = true
+  -- Older saved controllers predate this field and carry an already-settled
+  -- actor facing. New captures preserve a pending fixed-facing application.
+  state.facingApplied = controller.facingApplied == nil and true or controller.facingApplied
+  assert(type(state.facingApplied) == "boolean", "field actor fixed-facing state is invalid")
   state.timer = controller.timer
   state.pendingMovementType = controller.pendingMovementType
   assert(

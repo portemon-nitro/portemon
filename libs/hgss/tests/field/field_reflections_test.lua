@@ -8,6 +8,7 @@
 
 local Assert = require("tests.support.Assert")
 local FieldReflections = require("libs.hgss.src.world.FieldReflections")
+local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
 
 local T = { metadata = { capabilities = {} }, tests = {} }
 
@@ -189,6 +190,139 @@ function T.tests.the_facing_vector_and_the_fishing_sprite_shift_the_placement()
   player = update({ fishing = true, facing = "west", offsetX = -5 / 16, offsetZ = 0 })
   Assert.near(player.x, 1.5 - 5 / 16, 1e-9)
   Assert.near(player.z, 1.5 - 7 / 16, 1e-9, "only facing south changes the fishing Z")
+end
+
+function T.tests.placement_uses_snapped_terrain_height_before_reflection_depth()
+  local reflections = FieldReflections.new()
+  reflections:updateFixed(
+    { object(1, 1, { y = 4, groundY = 0, offsetX = 0.25, offsetZ = -0.125 }) },
+    grid({ ["1:1"] = ICE })
+  )
+  local placement = reflections:placementInto({}, "player", 1)
+  Assert.near(placement.x, 1.75, 1e-9, "horizontal facing displacement shifts the reflection")
+  Assert.near(placement.y, -14 / 16, 1e-9, "the snapped ground height is used before depth")
+  Assert.near(placement.z, 1.5 - 0.125 - 7 / 16, 1e-9)
+end
+
+function T.tests.a_coordinate_frame_change_resets_reflection_interpolation()
+  local reflections = FieldReflections.new()
+  local behaviorAt = grid({ ["1:1"] = ICE, ["20:1"] = ICE })
+  reflections:updateFixed({ object(1, 1, { frameKey = "map:1:0:0" }) }, behaviorAt)
+  reflections:updateFixed({ object(20, 1, { frameKey = "map:1:32:0" }) }, behaviorAt)
+  Assert.near(
+    reflections:placementInto({}, "player", 0.5).x,
+    20.5,
+    1e-9,
+    "a rebase does not interpolate the reflection away from its actor"
+  )
+end
+
+function T.tests.a_reflection_restarts_when_its_actor_changes_map_owner()
+  local reflections = FieldReflections.new()
+  local firstMap, nextMap = {}, {}
+  local behaviorAt = function(_, _, runtimeMap)
+    return runtimeMap == firstMap and ICE or FLOOR
+  end
+  reflections:updateFixed({ object(1, 1, { runtimeMap = firstMap, frameKey = "map:1:0:0" }) }, behaviorAt)
+  Assert.notNil(live(reflections))
+  reflections:updateFixed({ object(1, 1, { runtimeMap = nextMap, frameKey = "map:2:0:0" }) }, behaviorAt)
+  Assert.isNil(live(reflections), "a map placement creates reflection state from the new owner")
+end
+
+function T.tests.update_field_keeps_reflections_with_their_resident_map()
+  local reflections = FieldReflections.new()
+  local function map(mapId, behavior, terrain)
+    return {
+      mapId = mapId,
+      coordinateOrigin = { x = 0, z = 0 },
+      terrain = terrain,
+      collision = {
+        containsLocal = function()
+          return true
+        end,
+        getLocal = function()
+          return { behavior = behavior }
+        end,
+      },
+    }
+  end
+  local residentMap = map(
+    2,
+    ICE,
+    TerrainSurface.new({
+      plates = {
+        {
+          id = 0,
+          minX = 0,
+          minZ = 0,
+          maxX = 32,
+          maxZ = 32,
+          normal = { x = 0.5, y = 0.8660254037844386, z = 0 },
+          distance = 0,
+          slopeClass = "slope",
+        },
+      },
+    })
+  )
+  local actor = {
+    actorId = "map:2:object:0",
+    visualId = 7,
+    numericState = function()
+      return {
+        resident = 1,
+        hasWorldPosition = 1,
+        visible = 1,
+        fieldX = 3,
+        fieldZ = 3,
+        worldX = -12.5,
+        worldY = 0,
+        worldZ = -12.5,
+        hasSurfaceId = 0,
+      }
+    end,
+    scriptedMotionState = function()
+      return nil
+    end,
+    getPresentationOffset = function()
+      return { x = 0, y = 0, z = 0 }
+    end,
+  }
+  local player = {
+    actorId = "player",
+    spriteId = 1,
+    fieldX = 1,
+    fieldZ = 1,
+    worldX = -14.5,
+    worldY = 0,
+    worldZ = -14.5,
+    surfaceId = nil,
+    facing = "south",
+    jumpLift = function()
+      return 0
+    end,
+  }
+  reflections:updateField({
+    map = map(1, FLOOR),
+    player = player,
+    playerVisual = { actorId = "player", spriteId = 1, heldOffset = function() return 0, 0 end },
+    playerAvatar = { visualState = function() return "walking" end },
+    actors = {
+      currentMapId = 1,
+      partnerId = function() return nil end,
+      actorsOf = function() return {} end,
+      forEachResidentActor = function(_, visit)
+        visit(actor, residentMap)
+      end,
+    },
+  })
+  local key = "map:2:object:0"
+  Assert.notNil(live(reflections, key), "a retained map actor keeps its own reflection")
+  Assert.near(
+    reflections:placementInto({}, key, 1).y,
+    (-1.5 / 0.8660254037844386) - 14 / 16,
+    1e-9,
+    "reflection height snaps to the resident map's slope"
+  )
 end
 
 function T.tests.ordinary_reflections_hide_while_lifted_or_invisible()

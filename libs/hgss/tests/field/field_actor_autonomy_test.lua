@@ -120,6 +120,21 @@ function T.a_fixed_facing_applies_once_per_movement_type()
   Assert.equal(#fixed.calls.facing, 2, "a restored object keeps its saved facing")
 end
 
+function T.fixed_facing_initialization_survives_capture_before_its_first_tick()
+  local autonomy = FieldActorAutonomy.new({ rng = rng({}) })
+  autonomy:attach("fixed", "look_south", actorEvent("look_south"))
+  local controller = autonomy:capture("fixed")
+
+  local restored = FieldActorAutonomy.new({ rng = rng({}) })
+  restored:attach("fixed", "look_south", actorEvent("look_south"))
+  restored:restore("fixed", "look_south", controller)
+  local afterRestore = capability()
+  restored:step("fixed", afterRestore)
+
+  Assert.equal(#afterRestore.calls.facing, 1, "the pending fixed facing is still applied")
+  Assert.equal(afterRestore.calls.facing[1].direction, "south")
+end
+
 function T.rotation_and_sequence_profiles_preserve_order_and_pattern_requests_one_direction()
   local autonomy = FieldActorAutonomy.new({ rng = rng({ 0 }) })
   autonomy:attach("rotate", "rotate_clockwise", actorEvent("rotate_clockwise"))

@@ -6,6 +6,7 @@ local Assert = require("tests.support.Assert")
 local Errors = require("libs.errors.src.Errors")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldActorManager = require("libs.hgss.src.actors.FieldActorManager")
+local IceBlocks = require("libs.hgss.src.field.IceBlocks")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldObjectSave = require("libs.hgss.src.save.FieldObjectSave")
 local FieldPlayer = require("libs.hgss.src.actors.FieldPlayer")
@@ -1246,6 +1247,163 @@ function T.occupancy_is_keyed_by_map_cell_and_surface()
   Assert.isNil(getAt(mgr, 61, 8, 3, 0))
   Assert.isNil(getAt(mgr, 60, 9, 3, 0))
   Assert.equal(assert(getAt(mgr, 61, 9, 3, 0)).actorId, "map:61:object:0")
+end
+
+function T.resident_actor_iteration_includes_the_owning_map()
+  local mgr, _, _, map = manager({ object({ x = 9, z = 3 }) })
+  local observed = {}
+  mgr:forEachResidentActor(function(actor, runtimeMap)
+    observed[#observed + 1] = { actor = actor, runtimeMap = runtimeMap }
+  end)
+  Assert.equal(#observed, 1)
+  Assert.equal(observed[1].actor.actorId, "map:61:object:0")
+  Assert.equal(observed[1].runtimeMap, map)
+  mgr:dispose()
+end
+
+function T.ice_block_push_lookup_resolves_the_adjacent_surface()
+  local map = runtimeMap({ object({ x = 4, z = 5, spriteId = IceBlocks.SPRITE_ID }) })
+  map.terrain = TerrainSurface.new({
+    plates = {
+      {
+        id = 0,
+        minX = 0,
+        minZ = 0,
+        maxX = 4,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+      {
+        id = 1,
+        minX = 4,
+        minZ = 0,
+        maxX = 32,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+    },
+  })
+  local mgr = manager({ object({ x = 4, z = 5, spriteId = IceBlocks.SPRITE_ID }) }, {
+    map = map,
+    assets = fakeAssets({ [99] = true, [34] = true, [29] = true, [0] = true, [IceBlocks.SPRITE_ID] = true }),
+  })
+  local actorId = IceBlocks.facingBlock(mgr, map, {
+    fieldX = 3,
+    fieldZ = 5,
+    surfaceId = 0,
+    worldY = 0,
+    facing = "east",
+  })
+  Assert.equal(actorId, "map:61:object:0", "the neighboring plate's occupancy is queried")
+  mgr:dispose()
+end
+
+function T.sliding_ice_block_detects_a_merge_on_the_next_surface()
+  local events = {
+    object({ x = 3, z = 5, spriteId = IceBlocks.SPRITE_ID }),
+    object({ index = 1, objectEventId = 1, x = 4, z = 5, spriteId = IceBlocks.SPRITE_ID }),
+  }
+  local map = runtimeMap(events)
+  map.collision = {
+    containsLocal = function(_, x, z)
+      return x >= 0 and x < 40 and z >= 0 and z < 32
+    end,
+    isBlockedLocal = function()
+      return false
+    end,
+    getLocal = function()
+      return { blocked = false, behavior = 32 }
+    end,
+  }
+  map.terrain = TerrainSurface.new({
+    plates = {
+      {
+        id = 0,
+        minX = 0,
+        minZ = 0,
+        maxX = 4,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+      {
+        id = 1,
+        minX = 4,
+        minZ = 0,
+        maxX = 32,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+    },
+  })
+  local mgr = manager(events, {
+    map = map,
+    assets = fakeAssets({ [99] = true, [34] = true, [29] = true, [0] = true, [IceBlocks.SPRITE_ID] = true }),
+  })
+  local check = IceBlocks.slideCheck(mgr, map, { fieldX = 0, fieldZ = 0 }, "map:61:object:0", "east")
+  Assert.isTrue(check.occupied, "the block on the neighboring terrain plate occupies the destination")
+  Assert.equal(check.occupantBlock, "map:61:object:1", "the push resolves the merge target")
+  Assert.isFalse(check.wall, "coplanar adjacent terrain does not become a wall")
+  mgr:dispose()
+end
+
+function T.sliding_ice_block_does_not_merge_with_an_object_on_an_unrelated_elevation()
+  local events = {
+    object({ x = 3, z = 5, spriteId = IceBlocks.SPRITE_ID }),
+    object({ index = 1, objectEventId = 1, x = 4, z = 5, spriteId = IceBlocks.SPRITE_ID }),
+  }
+  local map = runtimeMap(events)
+  map.collision = {
+    containsLocal = function(_, x, z)
+      return x >= 0 and x < 40 and z >= 0 and z < 32
+    end,
+    isBlockedLocal = function()
+      return false
+    end,
+    getLocal = function()
+      return { blocked = false, behavior = 32 }
+    end,
+  }
+  map.terrain = TerrainSurface.new({
+    plates = {
+      {
+        id = 0,
+        minX = 0,
+        minZ = 0,
+        maxX = 4,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 0,
+        slopeClass = "flat",
+      },
+      {
+        id = 1,
+        minX = 4,
+        minZ = 0,
+        maxX = 32,
+        maxZ = 32,
+        normal = { x = 0, y = 1, z = 0 },
+        distance = 4,
+        slopeClass = "flat",
+      },
+    },
+  })
+  local mgr = manager(events, {
+    map = map,
+    assets = fakeAssets({ [99] = true, [34] = true, [29] = true, [0] = true, [IceBlocks.SPRITE_ID] = true }),
+  })
+  local check = IceBlocks.slideCheck(mgr, map, { fieldX = 0, fieldZ = 0 }, "map:61:object:0", "east")
+  Assert.isFalse(check.occupied, "an actor on a higher surface is outside the block's collision band")
+  Assert.isNil(check.occupantBlock)
+  Assert.isTrue(check.wall, "the height change still stops the slide")
+  mgr:dispose()
 end
 
 function T.recentered_surface_ids_do_not_change_actor_occupancy()
