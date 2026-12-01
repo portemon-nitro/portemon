@@ -497,6 +497,7 @@ end
 ---@field camera table<string, unknown>|nil optional camera backend
 ---@field fieldMoveCamera (fun(): table<string, unknown>)? live field camera reader for source Headbutt strikes
 ---@field setFieldPlayerVisible fun(visible: boolean)? live player visual visibility owner
+---@field screenFade FieldScriptScreenFade? live screen-fade owner for field-move cues
 ---@field screen table<string, unknown>|nil optional screen backend
 ---@field events table<string, unknown>|nil optional event sink
 ---@field auxiliaryUi AuxiliaryFieldUi logical auxiliary field UI state
@@ -702,6 +703,7 @@ function FieldScripts.new(opts)
     player = opts.player,
     cameraOf = opts.fieldMoveCamera,
     setPlayerVisible = opts.setFieldPlayerVisible,
+    screenFade = opts.screenFade,
   }, opts.scriptMoveEffects, opts.audio)
 
   -- The registry is always installed lazily: only the generated layer's

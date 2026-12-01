@@ -141,6 +141,9 @@ local function worldWith(warps, spawns, rig)
     player = {
       position = stub(),
       facing = stub(),
+      avatarMode = function()
+        return "walking"
+      end,
       beginScriptedAction = function(_, action)
         rig.faces[#rig.faces + 1] = action.direction
       end,
@@ -170,6 +173,9 @@ local function worldWith(warps, spawns, rig)
     cutin = cutinDouble(),
     followingMon = {
       recallToPlayer = stub(),
+      recallToPlayerForTraversal = function()
+        return {}
+      end,
       hideUntilNextStep = stub(),
     },
     travel = {

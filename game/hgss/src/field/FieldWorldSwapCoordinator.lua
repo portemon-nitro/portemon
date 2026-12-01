@@ -106,7 +106,6 @@ function FieldWorldSwapCoordinator:prepare(resolution, facing)
     "field map swap must be hidden by fade"
   )
   local runtimeMap = resolution.destinationMap
-  runtime:_applyEffectiveWeather(runtimeMap)
   local fieldX, fieldZ = resolution.fieldX, resolution.fieldZ
   local surfaceId, worldY = resolution.surfaceId, resolution.worldY
   if runtime.transition.sourceKind == "door" then
@@ -353,6 +352,9 @@ function FieldWorldSwapCoordinator:commit(resolution, _, prepared)
   -- The destination's objects, the player among them, are created afresh.
   runtime.fieldReflections:clear()
   local sourceMapId = sourceMap ~= nil and sourceMap.mapId or nil
+  if sourceMap ~= nil and sourceMap ~= runtimeMap then
+    runtime:_retireFlashDarkness(sourceMap)
+  end
   runtime.runtimeMap = runtimeMap
   runtime.player = prepared.player
   runtime.transition.player = prepared.player
@@ -363,6 +365,8 @@ function FieldWorldSwapCoordinator:commit(resolution, _, prepared)
   runtime.zoneController.currentMap = runtimeMap
   runtime.session.player = prepared.player
   runtime.session.camera = prepared.camera
+  runtime:_applyEffectiveWeather(runtimeMap)
+  runtime:_captureFlashDarknessCameraOffset(runtimeMap, prepared.player, prepared.camera)
   if runtime.audio then
     runtime.audio:enterMap(runtimeMap, { clearMusicOverride = true, play = true })
   end

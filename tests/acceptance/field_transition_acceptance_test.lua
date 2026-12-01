@@ -157,9 +157,15 @@ function T.tests.field_move_effects_borrow_the_published_actors_after_a_door_swa
 
     local runtime = game.runtime
     local cue = assert(runtime.scripts.fieldMoveCue, "the same script session retains its cue owner")
-    local playerId = cue:startFieldEffect("waterfall_splash", false, function() end, nil, "actor", nil, nil, "player", false)
-    local followerId = cue:startFieldEffect("waterfall_splash", false, function() end, nil, "actor", nil, nil, "follower", false)
-    local traversalId = cue:startFieldEffect("waterfall_loop", true, function() end, nil, "actor", nil, nil, "player", true)
+    local playerId = cue:startFieldEffect({
+      move = "waterfall_splash", loop = false, onFinished = function() end, actor = "player", followActor = false,
+    })
+    local followerId = cue:startFieldEffect({
+      move = "waterfall_splash", loop = false, onFinished = function() end, actor = "follower", followActor = false,
+    })
+    local traversalId = cue:startFieldEffect({
+      move = "waterfall_loop", loop = true, onFinished = function() end, actor = "player", followActor = true,
+    })
     local function requestFor(id)
       for _, request in ipairs(cue:effectPresentations()) do
         if request.id == id then

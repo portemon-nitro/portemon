@@ -1587,12 +1587,12 @@ do
   end
 
   ---@class RuntimeFieldMoveCue
-  ---@field startCutIn fun(self: RuntimeFieldMoveCue, partySlot: integer): integer
+  ---@field startCutIn fun(self: RuntimeFieldMoveCue, partySlot: integer, variant: string?): integer
   ---@field startFollowerGesture fun(self: RuntimeFieldMoveCue, gesture: string, a: integer?, b: integer?): integer
-  ---@field startEffect fun(self: RuntimeFieldMoveCue, effect: integer, onFinished: fun())
   ---@field startEmoteMark fun(self: RuntimeFieldMoveCue, onFollower: boolean, onFinished: fun()?): integer
   ---@field addFollowerMood fun(self: RuntimeFieldMoveCue, amount: integer)
   ---@field isBlockingCueFinished fun(self: RuntimeFieldMoveCue, id: integer?): boolean
+  ---@field cancelBlockingCue fun(self: RuntimeFieldMoveCue, id: integer): boolean
 
   ---@param run table<string, unknown>
   ---@return RuntimeFieldMoveCue
@@ -1616,12 +1616,14 @@ do
 
   local function handleFieldMoveEffect(node, run)
     assert(node.done.value == "var", "field-move effect completes a variable")
-    local world = requireService(run, "world") --[[@as { setVar: fun(self: table, id: unknown, value: unknown) }]]
-    local id = node.done.id
-    world:setVar(id, 0)
-    cueFor(run):startEffect(node.effect, function()
-      world:setVar(id, 1)
-    end)
+    local scheduler = assert(run.scheduler, "field-move effects need their script scheduler") --[[@as Scheduler]]
+    scheduler:createTask(
+      "field_move_effect_wait",
+      { effect = node.effect, doneVariable = node.done.id },
+      run.instance,
+      run.tick,
+      run.input
+    )
     return Runtime.OUTCOME_CONTINUE
   end
 

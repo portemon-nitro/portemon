@@ -12,6 +12,17 @@
 -- jump (a = repeats), grow_shrink, flash (a = step, b = period). The emote
 -- mark mirrors field_emote_mark.c: the exclamation over a smashed rock.
 
+---@class FieldMoveEffectRequest
+---@field move string
+---@field loop boolean
+---@field onFinished fun()?
+---@field rotationDegrees number?
+---@field anchorMode "actor"|"front"?
+---@field rotationAxis "x"|"y"?
+---@field offset table<string, number>?
+---@field actor "player"|"follower"?
+---@field followActor boolean?
+
 ---@class FieldMoveCue
 ---@field _blocking boolean
 ---@field _blockingRequest table<string, unknown>?
@@ -22,6 +33,7 @@
 ---@field _gestureTask table<string, unknown>?
 ---@field _gesturePaused boolean
 ---@field _cutIn table<string, unknown>?
+---@field _completedFlyFade { id: integer, lease: integer }?
 ---@field _cutInReadyId integer? the cut-in identity whose complete resource receipt was admitted
 ---@field _landing table<string, unknown>?
 ---@field _pendingEffects table[]
@@ -29,15 +41,22 @@
 ---@field _effectDefinitions table<string, unknown>?
 ---@field _audio table<string, unknown>?
 ---@field _mons HgssMonService? the live mon service; required once a script moves the mood
----@field _context { actors: table<string, unknown>, followingMon: table<string, unknown>, player: table<string, unknown>, cameraOf: (fun(): table<string, unknown>)?, setPlayerVisible: (fun(visible: boolean))? }?
+---@field _context { actors: table<string, unknown>, followingMon: table<string, unknown>, player: table<string, unknown>, cameraOf: (fun(): table<string, unknown>)?, setPlayerVisible: (fun(visible: boolean))?, screenFade: table<string, function>? }?
 local FieldMoveCue = {}
 FieldMoveCue.__index = FieldMoveCue
 
 local MovementCalibration = require("libs.hgss.src.script.tasks.MovementCalibration")
 local SummaryModel = require("libs.hgss.src.ui.SummaryModel")
 local FieldPlayerVisual = require("libs.hgss.src.actors.FieldPlayerVisual")
+local FieldCameraZoom = require("libs.hgss.src.field.FieldCameraZoom")
 local GESTURES = { jump = true, grow_shrink = true, flash = true }
 local startBlockingCue
+local function releaseFlyCameraZoom(cutIn)
+  if cutIn.flyCameraZoom ~= nil then
+    cutIn.flyCameraZoom:release()
+    cutIn.flyCameraZoom = nil
+  end
+end
 local EFFECTS = {
   { move = "cut", actor = "player" },
   { move = "rock_smash", actor = "player" },
@@ -58,6 +77,7 @@ local HEADBUTT_OFFSETS = {
   west = { x = -0.5, y = 0, z = 0 },
   east = { x = 0.5, y = 0, z = 0 },
 }
+local TRAINER_JUMP_OFFSETS = { -12, -16, -20, -24, -26, -28, -28, -28, -26, -24, -22, -20 }
 
 ---@param value table<string, unknown>
 ---@return table<string, unknown>
@@ -143,6 +163,7 @@ function FieldMoveCue.new(mons, context, effectDefinitions, audio)
     _gestureTask = nil,
     _gesturePaused = false,
     _cutIn = nil,
+    _completedFlyFade = nil,
     _cutInReadyId = nil,
     _hiddenFlyPlayer = false,
     _landing = nil,
@@ -271,11 +292,19 @@ function FieldMoveCue:startCutIn(partySlot, variant)
   }
   if variant == "fly_with_follower" and self._context ~= nil then
     self._cutIn.flyModelComplete = false
-    self._cutIn.flyModelEffectId = self:startFieldEffect("fly_with_follower", false, function()
+    local function markFlyModelComplete()
       if self._cutIn ~= nil and self._cutIn.id == id then
         self._cutIn.flyModelComplete = true
       end
-    end, nil, "actor", nil, nil, "follower", false)
+    end
+    self._cutIn.flyModelEffectId = self:startFieldEffect({
+      move = "fly_with_follower",
+      loop = false,
+      onFinished = markFlyModelComplete,
+      anchorMode = "actor",
+      actor = "follower",
+      followActor = false,
+    })
   end
   self._cutInReadyId = nil
   return id
@@ -361,14 +390,14 @@ end
 -- Start effect kind 0..5. The presentation completes one request at a time
 -- after its source animation finishes.
 ---@param effect integer
----@param onFinished fun()
+---@param onFinished fun()?
 ---@return integer request identity
 function FieldMoveCue:startEffect(effect, onFinished)
   assert(
     type(effect) == "number" and effect % 1 == 0 and effect >= 0 and effect < #EFFECTS,
     "unknown field-move effect " .. tostring(effect)
   )
-  assert(type(onFinished) == "function", "an effect needs its completion callback")
+  assert(onFinished == nil or type(onFinished) == "function", "effect completion callback must be callable")
   local semantic = assert(EFFECTS[effect + 1])
   return self:_startNamedEffect(semantic.move, semantic.actor, onFinished, effect, "front")
 end
@@ -376,27 +405,18 @@ end
 -- Start a world traversal model through the same compiled presenter as
 -- script-owned move effects. Water effects follow the live player anchor;
 -- their owner cancels a loop when the traversal settles.
----@param move string compiled semantic effect key
----@param loop boolean whether every model clip loops until cancellation
----@param onFinished fun() completion for a one-shot effect
----@param rotationDegrees integer? source whirlpool orientation about the X axis
----@param anchorMode? string position the model in front of its actor when requested
----@param rotationAxis? string rotate the model around its source axis
----@param anchorOffset? table<string, number> offset the live actor position in field units
----@param actor? "player"|"follower" actor whose live position anchors the effect
----@param followActor boolean? whether the effect tracks its actor after starting
----@return integer request identity
-function FieldMoveCue:startFieldEffect(
-  move,
-  loop,
-  onFinished,
-  rotationDegrees,
-  anchorMode,
-  rotationAxis,
-  anchorOffset,
-  actor,
-  followActor
-)
+---@param request FieldMoveEffectRequest
+---@return integer requestId
+function FieldMoveCue:startFieldEffect(request)
+  local move = request.move
+  local loop = request.loop
+  local onFinished = request.onFinished
+  local rotationDegrees = request.rotationDegrees
+  local anchorMode = request.anchorMode
+  local rotationAxis = request.rotationAxis
+  local anchorOffset = request.offset
+  local actor = request.actor
+  local followActor = request.followActor
   assert(type(move) == "string" and move ~= "", "world effect names its compiled model")
   assert(type(loop) == "boolean", "world effect states whether its clips loop")
   assert(type(onFinished) == "function", "world effect owns its completion callback")
@@ -415,13 +435,13 @@ function FieldMoveCue:startFieldEffect(
   local id =
     self:_startNamedEffect(move, actor or "player", onFinished, nil, anchorMode or "actor", loop, followActor ~= false)
   if rotationDegrees ~= nil then
-    local request = assert(self._pendingEffects[#self._pendingEffects]).request
-    request.rotationDegrees = rotationDegrees
-    request.rotationAxis = rotationAxis or "x"
+    local effectRequest = assert(self._pendingEffects[#self._pendingEffects]).request
+    effectRequest.rotationDegrees = rotationDegrees
+    effectRequest.rotationAxis = rotationAxis or "x"
   end
   if anchorOffset ~= nil then
-    local request = assert(self._pendingEffects[#self._pendingEffects]).request
-    request.anchorOffset = copyRecord(anchorOffset)
+    local effectRequest = assert(self._pendingEffects[#self._pendingEffects]).request
+    effectRequest.anchorOffset = copyRecord(anchorOffset)
   end
   return id
 end
@@ -429,7 +449,7 @@ end
 function FieldMoveCue:_startNamedEffect(move, actor, onFinished, effect, anchorMode, loop, followActor)
   assert(type(move) == "string" and move ~= "", "field effect names its compiled move")
   assert(actor == "player" or actor == "follower", "field effect names its actor")
-  assert(type(onFinished) == "function", "an effect needs its completion callback")
+  assert(onFinished == nil or type(onFinished) == "function", "effect completion callback must be callable")
   local sound = EFFECT_SOUNDS[move]
   if sound ~= nil and self._audio ~= nil then
     assert(type(self._audio.play) == "function", "field audio owns field-move impact sounds")
@@ -498,7 +518,9 @@ function FieldMoveCue:finishEffect(id)
       if effect.cameraStrike ~= nil then
         assert(effect.cameraStrike.endHeadbuttStrike)(effect.cameraStrike)
       end
-      effect.onFinished()
+      if effect.onFinished ~= nil then
+        effect.onFinished()
+      end
       return
     end
   end
@@ -514,6 +536,17 @@ function FieldMoveCue:reportEffectCompletion(id)
   for _, effect in ipairs(self._pendingEffects) do
     if effect.id == id then
       effect.presentationComplete = true
+      return true
+    end
+  end
+  return false
+end
+
+---@param id integer
+---@return boolean
+function FieldMoveCue:isEffectPending(id)
+  for _, effect in ipairs(self._pendingEffects) do
+    if effect.id == id then
       return true
     end
   end
@@ -594,9 +627,16 @@ function FieldMoveCue:cancelBlockingCue(id)
       assert(self._context and self._context.setPlayerVisible, "Fly cancellation requires live player visibility")(true)
       self._hiddenFlyPlayer = false
     end
+    if self._cutIn.flyFadeLease ~= nil then
+      local screenFade =
+        assert(self._context and self._context.screenFade, "Fly cancellation requires its screen-fade owner")
+      screenFade:clearIfCurrent(self._cutIn.flyFadeLease)
+    end
+    releaseFlyCameraZoom(self._cutIn)
     self._cutIn = nil
     self._cutInReadyId = nil
   end
+  self:cancelCompletedFlyFade(id)
   local gesture = self._gestureTask
   if gesture ~= nil and gesture.cueId == id then
     releaseGesture(self, gesture)
@@ -617,7 +657,13 @@ function FieldMoveCue:cancelAll()
     assert(self._context and self._context.followingMon):setMovementPaused(false)
     self._gesturePaused = false
   end
+  if self._cutIn ~= nil then
+    self:cancelBlockingCue(self._cutIn.id)
+  end
   self:restoreFlyPlayer()
+  if self._completedFlyFade ~= nil then
+    self:cancelCompletedFlyFade(self._completedFlyFade.id)
+  end
   self._gestureTask = nil
   self._blocking = false
   self._blockingAge = 0
@@ -636,6 +682,27 @@ function FieldMoveCue:cancelAll()
     end
   end
   self._pendingEffects = {}
+end
+
+function FieldMoveCue:takeFlyFadeLease()
+  local completed = self._completedFlyFade
+  if completed == nil then
+    return nil
+  end
+  self._completedFlyFade = nil
+  return completed.lease
+end
+
+function FieldMoveCue:cancelCompletedFlyFade(id)
+  local completed = self._completedFlyFade
+  if completed == nil or completed.id ~= id then
+    return false
+  end
+  local screenFade =
+    assert(self._context and self._context.screenFade, "Fly cancellation requires its screen-fade owner")
+  screenFade:clearIfCurrent(completed.lease)
+  self._completedFlyFade = nil
+  return true
 end
 
 -- The field scripts' emote mark and its renderer share the fixed source
@@ -849,6 +916,32 @@ end
 -- FieldMoveCutIn_Step* advances once per field source tick. The window
 -- geometry and mon slide use the source step speeds; the request remains
 -- live through the 15/8 tick waits, exit slide, and window close.
+local function startFlyCameraZoom(self, cutIn)
+  local cameraOf = assert(self._context and self._context.cameraOf, "Fly camera zoom requires the live camera")
+  cutIn.flyCameraZoom = FieldCameraZoom.new(cameraOf())
+  cutIn.flyCameraZoom:set("by", -491520, 12)
+  cutIn.flyCameraZoomStarted = true
+end
+
+local function advanceFlyCameraZoom(cutIn)
+  local zoom = cutIn.flyCameraZoom
+  if zoom == nil then
+    return
+  end
+  zoom:step()
+  if cutIn.flyCameraZoomBack and zoom:isDone() then
+    zoom:release()
+    cutIn.flyCameraZoom = nil
+  end
+end
+
+local function returnFlyCameraZoom(cutIn)
+  if cutIn.flyCameraZoom ~= nil then
+    cutIn.flyCameraZoomBack = true
+    cutIn.flyCameraZoom:set("back", 0, 12)
+  end
+end
+
 function FieldMoveCue:_updateCutInFixed()
   local cutIn = assert(self._cutIn, "a blocking cut-in owns its source animation")
   cutIn.sourceTick = cutIn.sourceTick + 1
@@ -935,6 +1028,7 @@ function FieldMoveCue:_updateCutInFixed()
     if cutIn.tick == 20 then
       cutIn.phase = "fly_follower_departure"
       cutIn.tick = 0
+      cutIn.flyTick = 0
       cutIn.flyer = {
         originX = 128,
         originY = 104,
@@ -948,6 +1042,7 @@ function FieldMoveCue:_updateCutInFixed()
         status = 1,
       }
       cutIn.flyerStage = "swoop"
+      cutIn.trainerY = cutIn.trainerY or 84
     end
   elseif phase == "fly_takeoff" then
     local flyer = assert(cutIn.flyer)
@@ -972,6 +1067,7 @@ function FieldMoveCue:_updateCutInFixed()
     if cutIn.tick == 20 then
       cutIn.phase = "fly_departure"
       cutIn.tick = 0
+      cutIn.flyTick = 0
       cutIn.flyer.originX = 128
       cutIn.flyer.originY = 104
       cutIn.flyer.x = 128 + math.cos(math.rad(315)) * 192
@@ -986,25 +1082,34 @@ function FieldMoveCue:_updateCutInFixed()
     end
   elseif phase == "fly_follower_departure" then
     local flyer = assert(cutIn.flyer)
+    if cutIn.flyCameraZoomStarted ~= true then
+      startFlyCameraZoom(self, cutIn)
+    end
+    advanceFlyCameraZoom(cutIn)
     cutIn.flyTick = cutIn.flyTick + 1
     if cutIn.flyerStage == "swoop" then
+      if cutIn.flyTick >= 12 and cutIn.flyTick < 24 then
+        cutIn.trainerY = 84 + TRAINER_JUMP_OFFSETS[cutIn.flyTick - 11]
+      end
       flyer.distance = math.max(0, flyer.distance - flyer.speed)
       flyer.speed = math.max(1, flyer.speed - 1.5)
       flyer.x = flyer.originX + math.cos(math.rad(315)) * flyer.distance
       flyer.y = flyer.originY + math.sin(math.rad(flyer.angle)) * flyer.distance
       flyer.angle = math.min(270, flyer.angle + 4)
-      flyer.scale = math.min(1.5, flyer.scale + 1)
+      flyer.scale = math.min(1.5, flyer.scale + 1 / 16)
       flyer.rotation = math.min(360, flyer.rotation + 8)
-      cutIn.trainerY = flyer.y - 20
-      cutIn.trainerScale = math.min(1.25, 1 + cutIn.flyTick * 0.08)
+      cutIn.trainerScale = math.min(1.25, (cutIn.trainerScale or 1) + 1 / 32)
       if flyer.distance == 0 then
         flyer.status = 3
         cutIn.flyerStage = "flyaway"
         cutIn.trainerSequence = 3
         cutIn.trainerOffsetY = cutIn.trainerY - flyer.y
-        assert(self._context and self._context.setPlayerVisible, "Fly pickup requires live player visibility")(false)
-        cutIn.playerHidden = true
-        self._hiddenFlyPlayer = true
+        returnFlyCameraZoom(cutIn)
+        if cutIn.playerHidden ~= true then
+          assert(self._context and self._context.setPlayerVisible, "Fly pickup requires live player visibility")(false)
+          cutIn.playerHidden = true
+          self._hiddenFlyPlayer = true
+        end
         if self._audio ~= nil then
           self._audio:play("SEQ_SE_DP_FW019")
         end
@@ -1019,10 +1124,11 @@ function FieldMoveCue:_updateCutInFixed()
       flyer.x = flyer.originX + math.cos(math.rad(flyer.angle)) * flyer.distance
       flyer.y = flyer.originY + math.sin(math.rad(128)) * flyer.distance
       flyer.angle = math.min(135, flyer.angle + 1)
-      flyer.scale = math.min(2, flyer.scale + 1)
+      flyer.scale = math.min(2, flyer.scale + 1 / 16)
+      cutIn.trainerOffsetY = cutIn.trainerOffsetY - 1
       cutIn.trainerX = flyer.x
       cutIn.trainerY = flyer.y + assert(cutIn.trainerOffsetY)
-      cutIn.trainerScale = math.min(2, (cutIn.trainerScale or 1.25) + 0.1)
+      cutIn.trainerScale = math.min(2, (cutIn.trainerScale or 1.25) + 1 / 16)
       if flyer.y >= 230 then
         flyer.status = 2
         cutIn.phase = "finish"
@@ -1030,6 +1136,10 @@ function FieldMoveCue:_updateCutInFixed()
     end
   elseif phase == "fly_departure" then
     local flyer = assert(cutIn.flyer)
+    if cutIn.flyCameraZoomStarted ~= true then
+      startFlyCameraZoom(self, cutIn)
+    end
+    advanceFlyCameraZoom(cutIn)
     cutIn.flyTick = cutIn.flyTick + 1
     if cutIn.flyerStage == "swoop" then
       flyer.distance = math.max(0, flyer.distance - flyer.speed)
@@ -1039,19 +1149,29 @@ function FieldMoveCue:_updateCutInFixed()
       flyer.x = flyer.originX + math.cos(math.rad(315)) * flyer.distance
       flyer.y = flyer.originY + math.sin(math.rad(flyer.angle)) * flyer.distance
       flyer.angle = math.min(270, flyer.angle + 4)
-      flyer.scale = math.min(1.5, flyer.scale + 1)
+      flyer.scale = math.min(1.5, flyer.scale + 1 / 16)
+      cutIn.trainerScale = math.min(1.25, (cutIn.trainerScale or 1) + 1 / 32)
       flyer.rotation = math.min(360, flyer.rotation + 8)
+      if cutIn.flyTick >= 12 and cutIn.flyTick < 24 then
+        cutIn.trainerY = 96 + TRAINER_JUMP_OFFSETS[cutIn.flyTick - 11]
+      end
       if flyer.distance == 0 then
         flyer.status = 3
         cutIn.flyerStage = "flyaway"
         cutIn.trainerSequence = 3
         cutIn.trainerOffsetY = (cutIn.trainerY or 100) - flyer.y
+        returnFlyCameraZoom(cutIn)
+        if cutIn.playerHidden ~= true then
+          assert(self._context and self._context.setPlayerVisible, "Fly pickup requires live player visibility")(false)
+          cutIn.playerHidden = true
+          self._hiddenFlyPlayer = true
+        end
         cutIn.windowClosing = true
         cutIn.speed = 0.5
         flyer.distance = 0
         flyer.speed = 0.5
         flyer.angle = 128
-        flyer.scaleSpeed = 1
+        flyer.scaleSpeed = 1 / 16
         if self._audio ~= nil then
           self._audio:play("SEQ_SE_DP_FW019")
         end
@@ -1063,6 +1183,10 @@ function FieldMoveCue:_updateCutInFixed()
       flyer.y = flyer.originY + math.sin(math.rad(128)) * flyer.distance
       flyer.angle = math.min(135, flyer.angle + 1)
       flyer.scale = math.min(2, flyer.scale + flyer.scaleSpeed)
+      cutIn.trainerOffsetY = cutIn.trainerOffsetY - 1
+      cutIn.trainerX = flyer.x
+      cutIn.trainerY = flyer.y + cutIn.trainerOffsetY
+      cutIn.trainerScale = math.min(2, (cutIn.trainerScale or 1.25) + 1 / 16)
       if flyer.y >= 230 then
         flyer.status = 2
       end
@@ -1073,6 +1197,19 @@ function FieldMoveCue:_updateCutInFixed()
       cutIn.speed = math.min(16, cutIn.speed + 0.5)
     end
     if flyer.status == 2 and cutIn.top == 95 and cutIn.bottom == 97 then
+      local screenFade =
+        assert(self._context and self._context.screenFade, "ordinary Fly fade requires its screen owner")
+      cutIn.flyFadeLease = screenFade:startFade({
+        direction = "out",
+        color = "white",
+        duration = 6,
+        speed = 1,
+        screenScope = "main",
+      })
+      cutIn.phase = "fly_fade"
+    end
+  elseif phase == "fly_fade" then
+    if assert(self._context and self._context.screenFade, "ordinary Fly fade requires its screen owner"):fadeDone() then
       cutIn.phase = "finish"
     end
   elseif phase == "close_window" then
@@ -1083,6 +1220,12 @@ function FieldMoveCue:_updateCutInFixed()
       cutIn.phase = "finish"
     end
   elseif phase == "finish" then
+    releaseFlyCameraZoom(cutIn)
+    if cutIn.flyFadeLease ~= nil then
+      assert(self._completedFlyFade == nil, "Fly cover handoff has one completed lease")
+      self._completedFlyFade = { id = cutIn.id, lease = cutIn.flyFadeLease }
+      cutIn.flyFadeLease = nil
+    end
     self._cutIn = nil
     self._cutInReadyId = nil
     self:finishBlockingCue(cutIn.id)
@@ -1111,11 +1254,11 @@ local function cutInPresentation(self)
     trainerTick = cutIn.phase:match("^fly_") and cutIn.flyTick or cutIn.tick,
     scrollTick = cutIn.sourceTick,
     flyTick = cutIn.flyTick,
-    showFlySprites = cutIn.variant == "fly" and cutIn.phase:match("^fly_") ~= nil
+    showFlySprites = cutIn.variant == "fly" and cutIn.phase:match("^fly_") ~= nil and cutIn.phase ~= "fly_fade"
       or cutIn.variant == "fly_with_follower" and cutIn.flyer ~= nil,
     flyObjectsOutsideWindow = cutIn.variant == "fly"
       and (cutIn.phase == "fly_takeoff" or cutIn.phase == "fly_wait_before_pickup" or cutIn.phase == "fly_departure"),
-    trainerX = 128,
+    trainerX = cutIn.trainerX or 128,
     trainerY = cutIn.trainerY or (cutIn.variant == "fly_with_follower" and 84 or 96),
     trainerScale = cutIn.trainerScale,
     flyerX = cutIn.flyer and cutIn.flyer.x or nil,

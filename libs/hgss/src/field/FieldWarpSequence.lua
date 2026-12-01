@@ -157,6 +157,9 @@ end
 
 local function beginMovement(sequence, name, target)
   assert(SCRIPTS[name], "unknown warp movement script")
+  if sequence.phase == "departure" and sequence.kind == "dig" and sequence.withFollowMon then
+    target = "avatar_and_follower"
+  end
   sequence.movement = { script = name, index = 0, target = target or "avatar" }
 end
 
@@ -174,6 +177,9 @@ local function stepMovement(sequence, port)
   if movement.index < #facings then
     movement.index = movement.index + 1
     if movement.target == "follower" then
+      port:faceFollower(facings[movement.index])
+    elseif movement.target == "avatar_and_follower" then
+      port:faceAvatar(facings[movement.index])
       port:faceFollower(facings[movement.index])
     else
       port:faceAvatar(facings[movement.index])
@@ -231,7 +237,6 @@ function FieldWarpSequence.new(kind, opts)
     fadeStarted = false,
     cutinStarted = false,
     followerFlashStarted = false,
-    teleportFollowerSpinStarted = false,
     digDebrisStarted = false,
     flyMovementStarted = false,
     flyPerformerStarted = false,
@@ -287,6 +292,14 @@ local function stepFlyDeparture(sequence, port)
       return "running"
     end
     sequence.cutinStarted = false
+    if sequence.kind == "fly" then
+      local lease = port:takeCutInFadeLease()
+      if lease ~= nil then
+        sequence.fadeStarted = true
+        sequence.phase = "warp"
+        return "warp"
+      end
+    end
     port:fadeStart("out", "white")
     sequence.fadeStarted = true
     sequence.step = "fade"
@@ -368,8 +381,6 @@ function FieldWarpSequence.stepDeparture(sequence, port)
     if sequence.kind == "teleport" and sequence.withFollowMon then
       startZoom(sequence, port, "by", FieldWarpSequence.ZOOM_BY_FX32, ZOOM_OUT_TICKS)
       port:playEffect(config.effect)
-      port:startTeleportFollowerSpin()
-      sequence.teleportFollowerSpinStarted = true
       beginMovement(sequence, "teleport_follower_spin", "follower")
       sequence.step = "follower_spin"
       return tickEnd(sequence, port)
@@ -377,10 +388,9 @@ function FieldWarpSequence.stepDeparture(sequence, port)
     return startGroundedSpin(sequence, port, config)
   end
   if sequence.step == "follower_spin" then
-    if not movementFinished(sequence) or not port:teleportFollowerSpinDone() then
+    if not movementFinished(sequence) then
       return tickEnd(sequence, port)
     end
-    sequence.teleportFollowerSpinStarted = false
     sequence.movement = nil
     beginMovement(sequence, config.start)
     sequence.step = config.hole and "hole" or "spin"
@@ -465,6 +475,7 @@ function FieldWarpSequence.stepArrival(sequence, port)
       return "running"
     end
     sequence.fadeStarted = false
+    port:fadeClear()
     startZoom(sequence, port, "by", FieldWarpSequence.LANDING_ZOOM_BY_FX32, LANDING_ZOOM_TICKS)
     port:startLanding()
     sequence.landingStarted = true

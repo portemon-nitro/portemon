@@ -244,6 +244,15 @@ local function ports(manager, eventState, map, overrides)
       facing = function(self)
         return self.facingValue
       end,
+      avatarMode = function()
+        return "walking"
+      end,
+      renderPositionInto = function(self, out)
+        out.x = self.positionValue.fieldX
+        out.y = self.positionValue.worldY
+        out.z = self.positionValue.fieldZ
+        return out
+      end,
       beginScriptedAction = function(self, action)
         self.began = self.began or {}
         self.began[#self.began + 1] = action

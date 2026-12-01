@@ -56,7 +56,7 @@ end
 
 local function fixtureManifest()
   return {
-    schema = "g4-pokegear-assets-v5",
+    schema = "g4-pokegear-assets-v6",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },
@@ -103,7 +103,7 @@ function T.complete_publication_reads_ready_and_loads_its_manifest()
   local cache = stagedCache(nil, marker)
   Assert.isTrue(PokegearCache.isReady(cache, marker), "a complete publication must read ready")
   local manifest = PokegearCache.loadManifest(cache)
-  Assert.equal(manifest.schema, "g4-pokegear-assets-v5", "the loaded manifest keeps its schema identity")
+  Assert.equal(manifest.schema, "g4-pokegear-assets-v6", "the loaded manifest keeps its schema identity")
 end
 
 function T.stale_markers_and_missing_assets_refuse_without_raising()
@@ -130,6 +130,16 @@ function T.incomplete_manifests_never_read_ready()
   local ok, ready = pcall(PokegearCache.isReady, cache, marker)
   Assert.isTrue(ok, "an incomplete manifest is a readiness refusal, not an exception")
   Assert.isFalse(ready, "a marker cannot make an incomplete family ready")
+end
+
+function T.previous_flypoint_contract_is_not_reused_as_current()
+  local PokegearCache = require("libs.assets.src.PokegearCache")
+  local marker = PokegearCache.marker("rom-sha", "deps-sha")
+  local oldManifest = fixtureManifest()
+  oldManifest.schema = "g4-pokegear-assets-v5"
+  local cache = stagedCache(oldManifest, marker, fixtureManifest())
+  Assert.isFalse(PokegearCache.isReady(cache, marker), "the previous flypoint schema must be regenerated")
+  Assert.isFalse(pcall(PokegearCache.loadManifest, cache), "the trusted runtime loader rejects the old schema too")
 end
 
 function T.referenced_paths_cover_every_published_visual_once()

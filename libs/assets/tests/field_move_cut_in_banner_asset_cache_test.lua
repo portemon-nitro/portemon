@@ -28,12 +28,12 @@ local ASSET_DIR = FieldMoveCutInBannerAssetCache.assetDir()
 -- palette slot 12) referenced by the single semantic banner key.
 local function validManifest()
   local assets = {
-    banner = { image = ASSET_DIR .. "/banner.png", width = 256, height = 256 },
+    banner = { image = ASSET_DIR .. "/banner.g4im", width = 256, height = 256 },
   }
   local scrollSprites = {}
   for index = 1, 13 do
     local key = string.format("scroll_%02d_01", index)
-    local path = ASSET_DIR .. "/scroll/" .. string.format("%02d", index) .. "/frame-01.png"
+    local path = ASSET_DIR .. "/scroll/" .. string.format("%02d", index) .. "/frame-01.g4im"
     assets[key] = { image = path, width = 8, height = 8 }
     scrollSprites[index] = {
       x = index,
@@ -137,6 +137,15 @@ function T.assets_must_carry_exactly_the_banner_in_root_dimensions()
   end)
   reject(function(m)
     m.assets.orphan = { image = ASSET_DIR .. "/orphan.g4im", width = 8, height = 8 }
+  end)
+end
+
+function T.cut_in_raster_paths_require_the_canonical_extension()
+  reject(function(m)
+    m.assets.banner.image = ASSET_DIR .. "/banner.png"
+  end)
+  reject(function(m)
+    m.scrollSprites[1].frames[1].image = ASSET_DIR .. "/scroll/01/frame-01.png"
   end)
 end
 

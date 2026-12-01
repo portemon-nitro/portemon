@@ -111,6 +111,9 @@ local function worldDouble(overrides)
     cancelTraversalPrelude = function(self)
       self.traversalPreludeCancels = self.traversalPreludeCancels + 1
     end,
+    resolveTraversalCancellation = function(_, plan)
+      return plan.segmentIndex > 0
+    end,
     commitTraversalMode = function(self)
       self.traversalModeCommits = self.traversalModeCommits + 1
     end,
@@ -494,6 +497,26 @@ function T.cancel_surf_releases_before_the_hop_and_commits_after_a_water_step()
   runtime:cancel(plan)
   Assert.equal(world.traversalPreludeCancels, 1, "a committed water tile cannot roll back its staged mount")
   Assert.equal(world.traversalModeCommits, 1, "cancellation after water entry promotes the Surf state")
+end
+
+function T.cancel_disembark_after_its_committed_shore_step_applies_the_walking_mode()
+  local world = worldDouble({
+    planTraversal = function()
+      return {
+        kind = "disembark",
+        segments = { { fieldX = 3, fieldZ = 4 } },
+        sourceIdentity = { mapId = 61 },
+      }
+    end,
+  })
+  local runtime = open(world)
+  local plan = runtime:plan({ move = "disembark", context = context({ avatarMode = "surfing" }) })
+  plan.segmentIndex = 1
+
+  runtime:cancel(plan)
+
+  Assert.equal(world.traversalModeCommits, 1, "a committed shore step settles the dismount")
+  Assert.equal(world.traversalPreludeCancels, 0, "committed dismount presentation is not rolled back")
 end
 
 function T.strength_arming_is_map_lifetime_and_explicitly_cleared()

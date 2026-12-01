@@ -394,7 +394,10 @@ local function fieldMoveAftermathService(runtime)
       return nil
     end
     local lead = mons:partyMon(0)
-    return lead.isEgg and nil or lead.ability
+    if lead.isEgg then
+      return nil
+    end
+    return lead.ability
   end
   local function frontTile()
     local player = assert(runtime.player, "field-move aftermath requires the player")
@@ -879,6 +882,7 @@ function FieldScriptComposition.compose(runtime, options)
     camera = (runtime.scriptHosts and runtime.scriptHosts.camera) or runtime.camera,
     fieldMoveCamera = currentFieldCamera,
     setFieldPlayerVisible = setFieldPlayerVisible,
+    screenFade = runtime.screenFade,
     screen = companionScreen(runtime.screenFade, gearHost, gearCalls),
     events = runtime.scriptHosts and runtime.scriptHosts.events,
     auxiliaryUi = runtime.auxiliaryFieldUi,

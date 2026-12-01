@@ -108,15 +108,14 @@ function T.an_unfinished_blocking_cue_blocks_on_the_cue_wait_task()
   )
 end
 
-function T.effect_clears_the_done_variable_and_the_cue_completes_it_later()
+function T.effect_clears_its_done_variable_and_registers_an_owner_lifetime_task()
   local cue = cueDouble(true)
-  local run, stored = runWith({ fieldMoveCue = cue }, { [0x8005] = 7 })
-  local node = { op = "field_move_effect", effect = 3, done = var(0x8005) }
+  local run = runWith({ fieldMoveCue = cue }, { VAR_FIELD_EFFECT = 7 })
+  local node = { op = "field_move_effect", effect = 3, done = var("VAR_FIELD_EFFECT") }
   Assert.equal(Runtime.executeNode(node, run), Runtime.OUTCOME_CONTINUE)
-  Assert.equal(stored[0x8005], 0, "the script polls a cleared variable until the cue completes")
-  Assert.deepEqual(cue.calls, { { "effect", 3 } })
-  cue.pendingFinish()
-  Assert.equal(stored[0x8005], 1, "completion writes the polled variable through the world")
+  Assert.notNil(run.scheduler.created, "an asynchronous effect needs an instance-owned lifetime task")
+  Assert.equal(run.scheduler.created.taskType, "field_move_effect_wait")
+  Assert.deepEqual(run.scheduler.created.spec, { effect = 3, doneVariable = "VAR_FIELD_EFFECT" })
 end
 
 function T.follower_gesture_and_mood_reach_the_cue()

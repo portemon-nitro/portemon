@@ -490,9 +490,9 @@ local function rigWorld(player, avatar, map, applied)
     return true
   end
   function cutin:cancelCutIn() end
-  function cutin:startFieldEffect(move, loop, onFinished)
+  function cutin:startFieldEffect(request)
     local id = #fieldEffects + 1
-    fieldEffects[id] = { move = move, loop = loop, onFinished = onFinished }
+    fieldEffects[id] = { move = request.move, loop = request.loop, onFinished = request.onFinished }
     return id
   end
   function cutin:cancelFieldEffect() end
@@ -559,6 +559,9 @@ local function rigWorld(player, avatar, map, applied)
       position = function()
         return { fieldX = player.fieldX, fieldZ = player.fieldZ, worldY = player.worldY }
       end,
+      renderPositionInto = function(_, out, alpha)
+        return player:renderPositionInto(out, alpha)
+      end,
       facing = function()
         return player.facing
       end,
@@ -608,7 +611,10 @@ local function rigWorld(player, avatar, map, applied)
     },
     cutin = cutin,
     followingMon = {
-      recallToPlayer = function() end,
+      recallToPlayerForTraversal = function()
+        return {}
+      end,
+      restoreTraversalRecall = function() end,
       hideUntilNextStep = function() end,
     },
   })

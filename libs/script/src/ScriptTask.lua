@@ -2,9 +2,10 @@
 -- serializable native-style wait. Creation invariants are
 -- enforced here: a task never polls in its creation tick (`pollAtTick >=
 -- createdAtTick + 1`), a task polls at most once per tick, and completed or
--- cancelled tasks are never polled. A completed task is retained until its
--- owner consumes the result on a later tick, so the completed-but-unconsumed
--- interval is serializable. The task implementation (registered in the task
+-- cancelled tasks are never polled. An awaited completed task is retained
+-- until its owner consumes the result on a later tick, so the
+-- completed-but-unconsumed interval is serializable. Unawaited owner tasks
+-- are discarded when they complete. The task implementation (registered in the task
 -- registry) owns only the opaque `state`; the record owns all scheduling
 -- fields. Pure domain module: no love dependency.
 
@@ -23,6 +24,7 @@ local ScriptErrors = require("libs.script.src.errors")
 ---@field completedAtTick integer|nil
 ---@field status string active|completed|cancelled
 ---@field result unknown
+---@field discardUnobservedResult boolean?
 ---@field state unknown
 local ScriptTask = {}
 ScriptTask.__index = ScriptTask

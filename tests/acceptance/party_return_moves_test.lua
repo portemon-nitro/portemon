@@ -21,6 +21,7 @@ local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
 local FieldMoveRuntime = require("libs.hgss.src.field.FieldMoveRuntime")
 local FieldMoveContext = require("game.hgss.src.field.FieldMoveContext")
 local FieldMoveWorld = require("game.hgss.src.field.FieldMoveWorld")
+local FieldMoveCuePresenter = require("game.hgss.src.field.FieldMoveCuePresenter")
 local FieldMoveTask = require("libs.hgss.src.script.tasks.FieldMoveTask")
 local PartyActions = require("libs.hgss.src.field.PartyActions")
 local MailActions = require("libs.hgss.src.field.MailActions")
@@ -32,6 +33,12 @@ local FieldUiFixture = require("tests.support.FieldUiFixture")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 
 local CHERRYGROVE_FLYPOINT_FLAG = assert(FieldScriptSymbols.flagsByName.FLAG_SYS_FLYPOINT_CHERRYGROVE)
+
+local function liveCutInPresenter(game)
+  return FieldMoveCuePresenter.new(game.runtime, function(cue, id)
+    cue:admitCutIn(id)
+  end)
+end
 
 local T = {
   metadata = {
@@ -151,6 +158,9 @@ local function livePlayerPort(game)
     local player = live()
     return { fieldX = player.fieldX, fieldZ = player.fieldZ, worldY = player.worldY }
   end
+  function port:renderPositionInto(out, scale)
+    return live():renderPositionInto(out, scale)
+  end
   function port:facing()
     return live().facing
   end
@@ -233,115 +243,6 @@ local function menuLaneWarps(game)
   )
 end
 
-local function liveCutInPresenter(game)
-  local cue = assert(game.runtime.scripts and game.runtime.scripts.fieldMoveCue, "live field-move cue required")
-  local presenter = {}
-  local cutInId, flashId, jumpId = nil, nil, nil
-  local effects = {}
-  function presenter:startCutIn(request)
-    assert(cutInId == nil, "acceptance cut-ins cannot overlap")
-    cutInId = cue:startCutIn(request.slot, request.variant)
-    cue:admitCutIn(cutInId)
-  end
-  function presenter:cutInDone()
-    assert(cutInId ~= nil, "acceptance cut-in completion requires an active cue")
-    local done = cue:isBlockingCueFinished(cutInId)
-    if done then
-      cutInId = nil
-    end
-    return done
-  end
-  function presenter:cancelCutIn()
-    if cutInId ~= nil then
-      cue:cancelBlockingCue(cutInId)
-      cutInId = nil
-    end
-  end
-  function presenter:startFollowerFlash()
-    assert(flashId == nil, "acceptance follower flashes cannot overlap")
-    flashId = cue:startFollowerGesture("flash", 2, 1)
-  end
-  function presenter:followerFlashDone()
-    assert(flashId ~= nil, "acceptance flash completion requires an active cue")
-    local done = cue:isBlockingCueFinished(flashId)
-    if done then
-      flashId = nil
-    end
-    return done
-  end
-  function presenter:cancelFollowerFlash()
-    if flashId ~= nil then
-      cue:cancelBlockingCue(flashId)
-      flashId = nil
-    end
-  end
-  function presenter:startFollowerJump(repeats)
-    assert(jumpId == nil, "acceptance follower jumps cannot overlap")
-    jumpId = cue:startFollowerGesture("jump", repeats)
-  end
-  function presenter:followerJumpDone()
-    assert(jumpId ~= nil, "acceptance jump completion requires an active cue")
-    local done = cue:isBlockingCueFinished(jumpId)
-    if done then
-      jumpId = nil
-    end
-    return done
-  end
-  function presenter:cancelFollowerJump()
-    if jumpId ~= nil then
-      cue:cancelBlockingCue(jumpId)
-      jumpId = nil
-    end
-  end
-  function presenter:startLanding()
-    cue:startLanding()
-  end
-  function presenter:landingClimbStarted()
-    return cue:landingClimbStarted()
-  end
-  function presenter:landingDone()
-    return cue:landingDone()
-  end
-  function presenter:cancelLanding()
-    cue:cancelLanding()
-  end
-  function presenter:startFieldEffect(
-    move,
-    loop,
-    onFinished,
-    rotationDegrees,
-    anchorMode,
-    rotationAxis,
-    anchorOffset,
-    actor,
-    followActor
-  )
-    local id
-    id = cue:startFieldEffect(move, loop, function()
-      effects[id] = nil
-      onFinished()
-    end, rotationDegrees, anchorMode, rotationAxis, anchorOffset, actor, followActor)
-    effects[id] = true
-    return id
-  end
-  function presenter:cancelFieldEffect(id)
-    if effects[id] then
-      cue:cancelEffect(id)
-      effects[id] = nil
-    end
-  end
-  function presenter:setFieldEffectAnchorMode(id, mode)
-    cue:setFieldEffectAnchorMode(id, mode)
-  end
-  function presenter:setFieldEffectFollowing(id, following)
-    cue:setFieldEffectFollowing(id, following)
-  end
-  function presenter:restoreFlyPlayer()
-    cue:restoreFlyPlayer()
-  end
-  return presenter
-end
-
 local function liveWorld(game, warpsOverride, effects)
   local runtime = game.runtime
   local versionId = AcceptanceHarness.defaultVersion()
@@ -369,6 +270,24 @@ local function liveWorld(game, warpsOverride, effects)
       end,
     },
     player = livePlayerPort(game),
+    party = {
+      knowsMove = function(_, slot, move)
+        return assert(runtime.monService, "live party service required"):monHasMove(slot, move)
+      end,
+      leadSlot = function()
+        return assert(runtime.monService, "live party service required"):leadSlot()
+      end,
+      slotWithMove = function(_, move)
+        return assert(runtime.monService, "live party service required"):partySlotWithMove(move)
+      end,
+      cheerFollower = function(_, typeKey)
+        assert(runtime.monService, "live party service required"):cheerFollowerOfType(typeKey)
+      end,
+      leadHasType = function(_, typeKey)
+        local service = assert(runtime.monService, "live party service required")
+        return service:partyMonHasType(service:leadSlot(), typeKey)
+      end,
+    },
     profile = assert(runtime.playerData and runtime.playerData.profile, "live profile required"),
     weather = {
       change = function(_, _)
@@ -440,10 +359,13 @@ local function liveTravel(game)
   return assert(game.runtime.fieldTravel, "live travel state required")
 end
 
-local function driveTask(game, runtime, state)
+local function driveTask(game, runtime, state, observe)
   local ctx = { services = { fieldMoves = runtime } }
   local result = nil
   game:advanceUntil("field task settles", function()
+    if observe ~= nil then
+      observe()
+    end
     local outcome = FieldMoveTask.poll(state, ctx)
     if outcome.complete then
       result = outcome.result
@@ -648,6 +570,21 @@ function T.tests.failed_fly_warp_restores_the_source_player_and_can_retry()
 
     local runtime = game.runtime
     local mons = assert(runtime.monService, "live mon service required")
+    if pidgey ~= 0 then
+      mons:swapPartyMons(0, pidgey)
+      pidgey = 0
+    end
+    local followerId
+    game:advanceUntil("the lead follower installs", function()
+      followerId = runtime.followingMon:partnerActorId()
+      if followerId ~= nil then
+        return true
+      end
+      game:step()
+      return false
+    end, 60)
+    runtime.actors:show(assert(followerId, "the lead follower actor is installed"))
+    Assert.isTrue(runtime.followingMon:isPartnerVisible(), "the visible lead selects follower-assisted Fly")
     local gear = assert(runtime.pokegear, "live Fly selector facts required")
     local function confirmedFly(warps)
       local world = liveWorld(game, warps)
@@ -679,18 +616,35 @@ function T.tests.failed_fly_warp_restores_the_source_player_and_can_retry()
         "confirmed",
         "the selector's live destination is accepted"
       )
-      return mover, state
+      return mover, state, plan
     end
 
     local sourceMap = runtime.runtimeMap.mapSymbol
+    local sourceX, sourceZ = runtime.player.fieldX, runtime.player.fieldZ
     local realWarps = menuLaneWarps(game)
     local faultingWarps = setmetatable({
-      startWarp = function()
+      placement = function()
         Errors.raise("FIELD_MAP_UNKNOWN", "injected Fly destination preparation failure", {})
       end,
     }, { __index = realWarps })
-    local failedMover, failedState = confirmedFly(faultingWarps)
-    local failure = driveTask(game, failedMover, failedState)
+    local failedMover, failedState, failedPlan = confirmedFly(faultingWarps)
+    Assert.isTrue(
+      failedPlan.withFollowMon,
+      "the visible lead must be the Fly performer (controller visible="
+        .. tostring(runtime.followingMon:isVisible())
+        .. ", actor visible="
+        .. tostring(runtime.followingMon:isPartnerVisible())
+        .. ")"
+    )
+    local variants = {}
+    local function observeFlyVariant()
+      local presentation = runtime.scripts.fieldMoveCue:cutInPresentation()
+      if presentation ~= nil then
+        variants[presentation.variant] = true
+      end
+    end
+    local failure = driveTask(game, failedMover, failedState, observeFlyVariant)
+    Assert.isTrue(variants.fly_with_follower, "the visible lead uses follower-assisted Fly")
     Assert.equal(failure.kind, "field_move_failed", "destination preparation failure aborts Fly")
     Assert.equal(runtime.runtimeMap.mapSymbol, sourceMap, "failed Fly keeps the source map published")
     Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "failed Fly restores the source player")
@@ -698,12 +652,54 @@ function T.tests.failed_fly_warp_restores_the_source_player_and_can_retry()
     Assert.isNil(runtime.scripts.fieldMoveCue:cutInPresentation(), "failed Fly retires its cut-in")
     Assert.isNil(runtime.scripts.fieldMoveCue:blockingRequest(), "failed Fly releases its blocking cue")
 
+    local startWarpFault = setmetatable({
+      startWarp = function()
+        Errors.raise("FIELD_MAP_UNKNOWN", "injected Fly warp submission failure", {})
+      end,
+    }, { __index = realWarps })
+    local submitMover, submitState, submitPlan = confirmedFly(startWarpFault)
+    Assert.isTrue(submitPlan.withFollowMon, "the follower remains the performer for the second failure")
+    local submitFailure = driveTask(game, submitMover, submitState, observeFlyVariant)
+    Assert.equal(submitFailure.kind, "field_move_failed", "warp submission failure aborts Fly")
+    Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "submission failure restores the source player")
+    Assert.isFalse(runtime.screenFade:isOpaque(), "submission failure clears the departure cover")
+    Assert.isNil(runtime.scripts.fieldMoveCue:blockingRequest(), "submission failure releases the blocking cue")
+
+    local cancelledMover, cancelledState, cancelledPlan = confirmedFly(menuLaneWarps(game))
+    local taskContext = { services = { fieldMoves = cancelledMover } }
+    game:advanceUntil("Fly's post-cutin departure fade begins", function()
+      if cancelledPlan.sequence.step == "fade" then
+        cancelledMover:cancel(cancelledPlan)
+        return true
+      end
+      local outcome = FieldMoveTask.poll(cancelledState, taskContext)
+      Assert.isFalse(outcome.complete, "Fly remains active until its departure cover begins")
+      game:step()
+      return false
+    end, 1200)
+    Assert.equal(runtime.runtimeMap.mapSymbol, sourceMap, "departure cancellation keeps the source map published")
+    Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "departure cancellation restores the source player")
+    Assert.isFalse(runtime.screenFade:isOpaque(), "departure cancellation clears its acquired cover")
+    Assert.isNil(runtime.scripts.fieldMoveCue:cutInPresentation(), "departure cancellation retires the cut-in")
+
     local retryMover, retryState = confirmedFly(menuLaneWarps(game))
-    local retried = driveTask(game, retryMover, retryState)
-    Assert.equal(retried.kind, "field_move_done", "the same source can retry Fly successfully")
-    Assert.isTrue(runtime.runtimeMap.mapSymbol ~= sourceMap, "successful retry publishes the destination map")
+    local retried = driveTask(game, retryMover, retryState, observeFlyVariant)
+    Assert.isTrue(variants.fly_with_follower, "the visible lead uses the follower Fly cut-in on retry")
+    Assert.equal(retried.kind, "field_move_done", "follower-assisted Fly can retry successfully")
+    Assert.isTrue(
+      runtime.runtimeMap.mapSymbol ~= sourceMap or runtime.player.fieldX ~= sourceX or runtime.player.fieldZ ~= sourceZ,
+      "successful retry publishes the flypoint, including a same-map arrival"
+    )
     Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "successful landing shows the destination player")
     Assert.isFalse(game.runtime.screenFade:isOpaque(), "successful retry clears its cover after landing")
+
+    runtime.followingMon:setStowed(true)
+    local soloMover, soloState = confirmedFly(menuLaneWarps(game))
+    local soloResult = driveTask(game, soloMover, soloState, observeFlyVariant)
+    Assert.isTrue(variants.fly, "a stowed follower selects the ordinary Fly cut-in")
+    Assert.equal(soloResult.kind, "field_move_done", "ordinary Fly completes through landing")
+    Assert.isTrue(runtime.playerVisual:drawRecord(1).visible, "ordinary landing shows the destination player")
+    Assert.isFalse(runtime.screenFade:isOpaque(), "ordinary Fly clears its cover after landing")
   end)
 end
 

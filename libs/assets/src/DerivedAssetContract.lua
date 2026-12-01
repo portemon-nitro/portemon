@@ -20,6 +20,11 @@
 -- the expanded transition names, or the narrowed rocket routes must fail
 -- readiness; only the identities change.
 --
+-- revision 23 / pokegear cache v4/schema v6: required flypoint semantic keys
+-- invalidate prior release generations as well as stale family manifests.
+--
+-- pokegear cache v4/schema v6: flypoint records carry their required
+-- namespaced semantic key, so old v3/v5 manifests cannot pass trusted reuse.
 -- pokegear cache v3/schema v5: the map catalog drops the removed
 -- map-projection placement fields (region-map cells and radio regions now
 -- resolve from each field map's own header facts, never from this table).
@@ -287,7 +292,7 @@
 
 local DerivedAssetContract = {}
 
-DerivedAssetContract.revision = 22
+DerivedAssetContract.revision = 23
 
 DerivedAssetContract.map = {
   cacheFormat = "map-cache-v8",
@@ -830,8 +835,8 @@ DerivedAssetContract.pc = {
 -- phone invitation resolves through, so a stale family whose rematch
 -- catalog was always empty must not pass readiness.
 DerivedAssetContract.pokegear = {
-  cacheFormat = "pokegear-cache-v3",
-  schema = "g4-pokegear-assets-v5",
+  cacheFormat = "pokegear-cache-v4",
+  schema = "g4-pokegear-assets-v6",
 }
 
 -- The Pokedex family carries the semantic data catalog (species orders,

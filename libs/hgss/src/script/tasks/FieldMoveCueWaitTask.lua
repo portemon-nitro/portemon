@@ -34,8 +34,12 @@ end
 
 ---@param state table<string, unknown>
 ---@param reason string
-function FieldMoveCueWaitTask.cancel(state, reason)
+---@param ctx table<string, unknown>
+function FieldMoveCueWaitTask.cancel(state, reason, ctx)
   state.cancelled = reason
+  local cue = ctx.services and ctx.services.fieldMoveCue --[[@as RuntimeFieldMoveCue]]
+  assert(cue and cue.cancelBlockingCue, "field-move cue cancellation requires the cue service")
+  cue:cancelBlockingCue(state.id)
 end
 
 ---@param state table<string, unknown>

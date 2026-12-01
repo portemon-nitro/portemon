@@ -800,8 +800,11 @@ function FieldMoveRuntime:cancel(plan)
   if not plan.cancelled then
     plan.cancelled = true
     if not plan.committed then
+      if TRAVERSAL_PLANS[plan.kind] then
+        self._world:resolveTraversalCancellation(plan)
+      end
       self._world:cancelMotion(plan)
-      if plan.kind == SURF_ENTER and plan.segmentIndex > 0 then
+      if (plan.kind == SURF_ENTER or plan.kind == DISEMBARK) and plan.segmentIndex > 0 then
         self._world:commitTraversalMode(plan)
         plan.committed = true
       elseif TRAVERSAL_PLANS[plan.kind] then

@@ -1,7 +1,6 @@
 -- Runtime weather tests exercise activation-time sampling and fog selection
 -- through FieldRuntime methods without constructing a cache-backed session.
 
-local SourceTick = require("libs.hgss.src.field.SourceTick")
 local Assert = require("tests.support.Assert")
 local FieldRuntimeFixture = require("tests.support.FieldRuntimeFixture")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
@@ -206,7 +205,7 @@ local function runtimeWithClock(catalog, calls, currentMap)
   return runtime
 end
 
-function T.runtime_samples_weather_on_activation_and_selects_the_matching_fog()
+function T.weather_activation_samples_the_date_and_selects_the_matching_fog()
   local catalog = validCatalog()
   local valid, err = FieldWeatherCache.validateCatalog(catalog)
   Assert.isTrue(valid, tostring(err))
@@ -215,27 +214,25 @@ function T.runtime_samples_weather_on_activation_and_selects_the_matching_fog()
   local overrideMap = destinationMap(WEATHER_MAP, 5, {})
   local baseFog = { name = "compiled base fog" }
   local baseMap = destinationMap(BASE_MAP, 5, baseFog)
-  local prepared =
-    runtime:_prepareSwap({ destinationMap = overrideMap, fieldX = 0, fieldZ = 0, surfaceId = 0 }, "south")
+  local prepared = runtime:_prepareSwap({
+    destinationMap = overrideMap,
+    fieldX = 0,
+    fieldZ = 0,
+    surfaceId = 0,
+  }, "south")
   Assert.notNil(prepared)
+  Assert.equal(calls.today, 0, "preparation does not mutate destination weather")
+  Assert.isNil(overrideMap.effectiveWeatherId, "preparation leaves weather resolution to commit")
+  runtime:_applyEffectiveWeather(overrideMap)
   Assert.equal(calls.today, 1)
   Assert.equal(calls.penalty, 1)
   Assert.equal(overrideMap.effectiveWeatherId, 8)
   Assert.equal(overrideMap.renderEnvironment.fog, catalog.presets[8])
-  Assert.equal(calls.prepareTransition, 1)
-  runtime:update(SourceTick.DT)
-  runtime:update(SourceTick.DT)
-  runtime:update(SourceTick.DT)
-  Assert.equal(calls.today, 1, "ordinary updates must not resample the weather date")
-  Assert.equal(calls.penalty, 1, "ordinary updates must not resample the penalty state")
-  local preparedAgain =
-    runtime:_prepareSwap({ destinationMap = baseMap, fieldX = 0, fieldZ = 0, surfaceId = 0 }, "south")
-  Assert.notNil(preparedAgain)
+  runtime:_applyEffectiveWeather(baseMap)
   Assert.equal(calls.today, 2)
   Assert.equal(calls.penalty, 2)
   Assert.equal(baseMap.effectiveWeatherId, 5)
   Assert.equal(baseMap.renderEnvironment.fog, baseFog, "unchanged weather must preserve compiled base fog")
-  Assert.equal(calls.prepareTransition, 2)
 end
 
 function T.live_assignment_updates_id_and_fog_without_activation_resolution()
@@ -247,6 +244,135 @@ function T.live_assignment_updates_id_and_fog_without_activation_resolution()
   Assert.equal(field.runtimeMap.renderEnvironment.fog, catalog.presets[12])
   Assert.equal(calls.today, 0)
   Assert.equal(calls.penalty, 0)
+end
+
+function T.weather_activation_restores_steady_flash_state_without_starting_a_fade()
+  local catalog = validCatalog()
+  local calls = { today = 0, penalty = 0, prepareTransition = 0 }
+  local field = runtimeWithClock(catalog, calls, destinationMap(1, 12, {}))
+  local map = field.runtimeMap
+  map.effectiveWeatherId = 11
+  map.flashDarknessScale = 1
+  map.flashDarknessTicks = 12
+  map.flashDarknessPhase = "fade_in"
+  map.flashDarknessFadeLease = field.screenFade:startFade({
+    direction = "out", color = "white", duration = 6, speed = 1, screenScope = "main",
+  })
+  field:_applyEffectiveWeather(map)
+  Assert.equal(map.flashDarknessScale, 4, "an activated lit cave starts fully illuminated")
+  Assert.isNil(map.flashDarknessPhase, "activation does not replay the live Flash sequence")
+  Assert.isNil(map.flashDarknessFadeLease, "activation retires the prior map's fade lease")
+  Assert.isNil(map.flashDarknessCameraOffset, "activation does not retain a prior camera-relative offset")
+  Assert.isTrue(field.screenFade:fadeDone(), "activation clears the previous Flash fade")
+end
+
+function T.flash_aperture_captures_its_camera_relative_anchor_when_activated()
+  local field = runtimeWithClock(validCatalog(), { today = 0, penalty = 0, prepareTransition = 0 }, nil)
+  local map = destinationMap(1, 11, {})
+  map.flashDarknessScale = 1
+  field:_captureFlashDarknessCameraOffset(map, {
+    renderPositionInto = function(_, out)
+      out.x, out.y, out.z = 3, 6, 9
+      return out
+    end,
+  }, { eye = { x = 12, y = 15, z = 18 } })
+  Assert.deepEqual(map.flashDarknessCameraOffset, { x = 3, y = 3, z = 3 })
+end
+
+function T.same_map_warp_preparation_preserves_the_active_flash_effect()
+  local calls = { today = 0, penalty = 0, prepareTransition = 0 }
+  local map = destinationMap(1, 11, {})
+  local field = runtimeWithClock(validCatalog(), calls, map)
+  map.effectiveWeatherId = 11
+  map.flashDarknessScale = 1
+  map.flashDarknessCameraOffset = { x = 1, y = 2, z = 3 }
+  field.residency.prepareTransition = function()
+    error("injected same-map residency preparation failure")
+  end
+  local ok = pcall(function()
+    field.worldSwapCoordinator:prepare({
+      destinationMap = map,
+      fieldX = 2,
+      fieldZ = 3,
+      surfaceId = 0,
+      worldY = 0,
+    }, "south")
+  end)
+  Assert.isFalse(ok, "the injected destination preparation failure is observed")
+  Assert.equal(map.effectiveWeatherId, 11)
+  Assert.equal(map.flashDarknessScale, 1)
+  Assert.deepEqual(map.flashDarknessCameraOffset, { x = 1, y = 2, z = 3 })
+end
+
+function T.reversing_flash_during_fade_out_retires_its_screen_cover()
+  local catalog = validCatalog()
+  local calls = { today = 0, penalty = 0, prepareTransition = 0 }
+  local field = runtimeWithClock(catalog, calls, destinationMap(1, 11, {}))
+  local map = field.runtimeMap
+  map.effectiveWeatherId = 11
+  field:_setLiveWeather(map, 12, true)
+  Assert.equal(map.flashDarknessPhase, "fade_out")
+  field:_setLiveWeather(map, 11, true)
+  Assert.isNil(map.flashDarknessPhase)
+  Assert.isNil(map.flashDarknessFadeLease)
+  Assert.equal(map.flashDarknessScale, 1)
+  Assert.isTrue(field.screenFade:fadeDone(), "reversal releases its owned white cover")
+end
+
+function T.stale_flash_fade_does_not_clear_a_replacement_owner()
+  local catalog = validCatalog()
+  local calls = { today = 0, penalty = 0, prepareTransition = 0 }
+  local field = runtimeWithClock(catalog, calls, destinationMap(1, 11, {}))
+  local map = field.runtimeMap
+  map.effectiveWeatherId = 11
+  field.player = { renderPositionInto = function(_, out)
+    out.x, out.y, out.z = 3, 6, 9
+    return out
+  end }
+  field.camera = { eye = { x = 12, y = 15, z = 18 } }
+  field:_setLiveWeather(map, 12, true)
+  local staleLease = map.flashDarknessFadeLease
+  Assert.isTrue(field.screenFade:clearIfCurrent(staleLease))
+  local replacement = field.screenFade:startFade({
+    direction = "out", color = "black", duration = 1, speed = 1, screenScope = "both",
+  })
+  field.screenFade:updateSourceFrame()
+  field.screenFade:updateSourceFrame()
+  field:_advanceFlashDarkness(map)
+  Assert.isNil(map.flashDarknessPhase, "Flash abandons a phase whose fade lease was replaced")
+  Assert.isNil(map.flashDarknessFadeLease)
+  local overlay = assert(field.screenFade:presentationOverlay())
+  Assert.equal(overlay.screenScope, "both", "a stale Flash owner leaves the replacement fade published")
+  Assert.equal(overlay.r, 0, "the replacement black fade keeps its own color")
+  Assert.isTrue(replacement > staleLease)
+  Assert.equal(map.effectiveWeatherId, 12)
+  Assert.equal(map.renderEnvironment.fog, catalog.presets[12])
+  Assert.equal(map.flashDarknessScale, 4, "interrupted Flash settles to the lit cave aperture")
+  Assert.deepEqual(map.flashDarknessCameraOffset, { x = 3, y = 3, z = 3 })
+  field.screenFade:clearIfCurrent(replacement)
+  Assert.equal(map.flashDarknessScale, 4, "clearing another owner's cover does not darken the cave")
+  field:_setLiveWeather(map, 12, true)
+  Assert.equal(map.flashDarknessScale, 4, "reapplying settled lit weather preserves the aperture")
+  Assert.isNil(map.flashDarknessPhase, "reapplying settled lit weather does not replay Flash")
+
+  local fadeInField = runtimeWithClock(catalog, calls, destinationMap(1, 12, {}))
+  local fadeInMap = fadeInField.runtimeMap
+  fadeInMap.effectiveWeatherId = 12
+  fadeInMap.flashDarknessScale = 1
+  fadeInMap.flashDarknessPhase = "fade_in"
+  fadeInMap.flashDarknessFadeLease = fadeInField.screenFade:startFade({
+    direction = "in", color = "white", duration = 6, speed = 1, screenScope = "main",
+  })
+  local fadeInLease = fadeInMap.flashDarknessFadeLease
+  fadeInField.screenFade:clearIfCurrent(fadeInLease)
+  fadeInField.screenFade:startFade({
+    direction = "out", color = "black", duration = 1, speed = 1, screenScope = "both",
+  })
+  fadeInField.screenFade:updateSourceFrame()
+  fadeInField.screenFade:updateSourceFrame()
+  fadeInField:_advanceFlashDarkness(fadeInMap)
+  Assert.equal(fadeInMap.flashDarknessScale, 4, "interrupted fade-in also settles to the lit cave aperture")
+  Assert.isNil(fadeInMap.flashDarknessPhase)
 end
 
 function T.live_assignment_rejects_missing_catalog_entries_before_mutation()

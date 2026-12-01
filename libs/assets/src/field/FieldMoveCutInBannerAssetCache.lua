@@ -178,6 +178,9 @@ local function checkManifest(manifest)
     if not assetPath(image) then
       reject("cut-in images must stay under the banner asset root", { key = key, image = image })
     end
+    if not image:match("%.g4im$") then
+      reject("cut-in images use the canonical G4IM extension", { key = key, image = image })
+    end
     if not isPositiveInteger(entry.width) or not isPositiveInteger(entry.height) then
       reject("cut-in images need positive integral dimensions", { key = key })
     end
@@ -226,6 +229,7 @@ local function checkManifest(manifest)
       if
         type(frame) ~= "table"
         or not assetPath(frame.image)
+        or not frame.image:match("%.g4im$")
         or not isPositiveInteger(frame.width)
         or not isPositiveInteger(frame.height)
         or type(frame.offsetX) ~= "number"

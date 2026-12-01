@@ -39,4 +39,21 @@ function T.wait_state_requires_its_cue_identity()
   Assert.isTrue(Errors.is(err))
 end
 
+function T.cancel_retires_its_exact_live_cue()
+  local cancelled
+  local ctx = {
+    services = {
+      fieldMoveCue = {
+        cancelBlockingCue = function(_, id)
+          cancelled = id
+          return true
+        end,
+      },
+    },
+  }
+  local state = FieldMoveCueWaitTask.create({ id = 7 }, {})
+  FieldMoveCueWaitTask.cancel(state, "script cancelled", ctx)
+  Assert.equal(cancelled, 7, "cancel releases the cue owned by this wait task")
+end
+
 return { tests = T }

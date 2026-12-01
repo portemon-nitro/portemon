@@ -2516,6 +2516,10 @@ function FieldRuntime:_startFieldSession(boot)
     return assert(self.residency):mapForId(mapId)
   end
   local function rebindScripts(runtimeMap, player)
+    local departingMap = self.runtimeMap
+    if departingMap ~= runtimeMap then
+      self:_retireFlashDarkness(departingMap)
+    end
     self.runtimeMap = runtimeMap
     player.currentMap = runtimeMap
     self.scripts:onZoneChange(runtimeMap)
@@ -2526,6 +2530,7 @@ function FieldRuntime:_startFieldSession(boot)
     -- the destination map itself instead of carrying the source weather.
     self.weatherRuntime = { mapId = runtimeMap.mapId }
     self:_applyEffectiveWeather(runtimeMap)
+    self:_captureFlashDarknessCameraOffset(runtimeMap, self.player, self.camera)
   end
   local function enterAudio(runtimeMap)
     if self.audio and self.audio.enterZone then
@@ -2691,6 +2696,7 @@ function FieldRuntime:_startFieldSession(boot)
   -- INIT_SCRIPT_ON_TRANSITION only through a warp, so a Continue never re-runs
   -- the map's transition scripts.
   self.session:beginMapEntry(boot.loadedGame ~= nil and "load" or "full")
+  self:_captureFlashDarknessCameraOffset(self.runtimeMap, self.player, self.camera)
   self.playTime = boot.loadedGame and PlayTime.new(boot.loadedGame.playTimeSeconds) or self.game.playTime
   assert(self.playTime and self.playTime.start and self.playTime.advance, "game play time is required")
   self.playTime:start()
@@ -2994,14 +3000,21 @@ function FieldRuntime:update(dt)
     if self.followingMonTransition and not gameplayHeld then
       self.followingMonTransition:updateFixed()
     end
-    -- Reflections observe every object once all of them moved this tick.
-    assert(self.fieldReflections, "field reflections are unavailable"):updateField({
-      map = self.session.currentMap,
-      player = self.player,
-      playerVisual = self.playerVisual,
-      playerAvatar = self.playerAvatar,
-      actors = self.actors,
-    })
+    -- Reflections observe every object once all of them moved this tick. A
+    -- discontinuous swap can publish the new session map before its actor
+    -- entry, while the old map's collision grid is already released.
+    local reflections = assert(self.fieldReflections, "field reflections are unavailable")
+    if self.actors:activeMap() == self.session.currentMap then
+      reflections:updateField({
+        map = self.session.currentMap,
+        player = self.player,
+        playerVisual = self.playerVisual,
+        playerAvatar = self.playerAvatar,
+        actors = self.actors,
+      })
+    else
+      reflections:clear()
+    end
     -- The script-owned starter modal advances its retail transition clocks
     -- once per fixed tick while open, after the scheduler poll above has
     -- applied this tick's UI events: the next poll observes settled
@@ -6500,6 +6513,8 @@ end
 -- effectiveWeatherId for headless inspection, and select the fog preset
 -- (the generated base fog when unchanged, catalog preset otherwise).
 function FieldRuntime:_applyEffectiveWeather(runtimeMap)
+  self:_retireFlashDarkness(runtimeMap)
+  runtimeMap.effectiveWeatherId = nil
   local base = runtimeMap.renderEnvironment.baseWeatherId
   local date = self.weatherClock:today()
   local hasPenalty = self.weatherClock:hasPenalty()
@@ -6513,7 +6528,7 @@ function FieldRuntime:_applyEffectiveWeather(runtimeMap)
   self:_setLiveWeather(runtimeMap, effective)
 end
 
-function FieldRuntime:_setLiveWeather(runtimeMap, weatherId)
+function FieldRuntime:_setLiveWeather(runtimeMap, weatherId, captureFlashCameraOffset)
   assert(type(runtimeMap) == "table", "live weather requires a runtime map")
   assert(type(weatherId) == "number" and weatherId % 1 == 0, "live weather id must be an integer")
   local environment = assert(runtimeMap.renderEnvironment, "live weather requires the runtime render environment")
@@ -6522,12 +6537,27 @@ function FieldRuntime:_setLiveWeather(runtimeMap, weatherId)
   local previousWeatherId = runtimeMap.effectiveWeatherId
   if previousWeatherId == weatherId then
     -- Reapplying a resolved weather must not restart its source effect.
+    if weatherId == FLASH_DARK_WEATHER_ID then
+      assert(runtimeMap.flashDarknessScale == 1, "active dark weather retains its closed aperture")
+    elseif weatherId == FLASH_LIT_DARK_WEATHER_ID then
+      assert(runtimeMap.flashDarknessScale ~= nil, "active lit darkness retains its aperture")
+      if runtimeMap.flashDarknessPhase == nil then
+        assert(runtimeMap.flashDarknessScale == 4, "settled lit darkness retains its open aperture")
+      end
+    end
   elseif weatherId == FLASH_DARK_WEATHER_ID then
+    if previousWeatherId == FLASH_LIT_DARK_WEATHER_ID then
+      self:_retireFlashDarkness(runtimeMap)
+    end
     runtimeMap.flashDarknessScale = 1
     runtimeMap.flashDarknessTicks = nil
     runtimeMap.flashDarknessPhase = nil
   elseif weatherId == FLASH_LIT_DARK_WEATHER_ID then
     if previousWeatherId == FLASH_DARK_WEATHER_ID then
+      local lease = runtimeMap.flashDarknessFadeLease
+      if lease ~= nil then
+        self.screenFade:clearIfCurrent(lease)
+      end
       runtimeMap.flashDarknessPhase = "fade_out"
       runtimeMap.flashDarknessFadeLease = self.screenFade:startFade({
         direction = "out",
@@ -6552,6 +6582,22 @@ function FieldRuntime:_setLiveWeather(runtimeMap, weatherId)
   if self.gymMechanism ~= nil then
     self.gymMechanism:applyEnvironment(runtimeMap)
   end
+  if captureFlashCameraOffset and self.player ~= nil and self.camera ~= nil then
+    self:_captureFlashDarknessCameraOffset(runtimeMap, self.player, self.camera)
+  end
+end
+
+function FieldRuntime:_captureFlashDarknessCameraOffset(runtimeMap, player, camera)
+  if runtimeMap.flashDarknessScale == nil or runtimeMap.flashDarknessCameraOffset ~= nil then
+    return
+  end
+  local playerPosition = player:renderPositionInto({}, 1)
+  local eye = assert(camera.eye, "Flash camera anchor requires a camera eye")
+  runtimeMap.flashDarknessCameraOffset = {
+    x = (eye.x - playerPosition.x) / 3,
+    y = (eye.y - playerPosition.y) / 3,
+    z = (eye.z - playerPosition.z) / 3,
+  }
 end
 
 -- Advances the Flash effect on the field's source tick. The white fades use
@@ -6564,7 +6610,10 @@ function FieldRuntime:_advanceFlashDarkness(runtimeMap)
   local phase = runtimeMap.flashDarknessPhase
   if phase == "fade_out" and self.screenFade:fadeDone() then
     local lease = assert(runtimeMap.flashDarknessFadeLease, "Flash fade phase owns its fade lease")
-    self.screenFade:clearIfCurrent(lease)
+    if not self.screenFade:clearIfCurrent(lease) then
+      self:_settleFlashDarkness(runtimeMap)
+      return
+    end
     runtimeMap.flashDarknessFadeLease = self.screenFade:startFade({
       direction = "in",
       color = "white",
@@ -6575,7 +6624,10 @@ function FieldRuntime:_advanceFlashDarkness(runtimeMap)
     runtimeMap.flashDarknessPhase = "fade_in"
   elseif phase == "fade_in" and self.screenFade:fadeDone() then
     local lease = assert(runtimeMap.flashDarknessFadeLease, "Flash fade phase owns its fade lease")
-    self.screenFade:clearIfCurrent(lease)
+    if not self.screenFade:clearIfCurrent(lease) then
+      self:_settleFlashDarkness(runtimeMap)
+      return
+    end
     runtimeMap.flashDarknessFadeLease = nil
     runtimeMap.flashDarknessPhase = "grow"
     runtimeMap.flashDarknessTicks = 0
@@ -6590,6 +6642,18 @@ function FieldRuntime:_advanceFlashDarkness(runtimeMap)
   end
 end
 
+function FieldRuntime:_settleFlashDarkness(runtimeMap)
+  local weatherId = runtimeMap.effectiveWeatherId
+  if weatherId ~= FLASH_DARK_WEATHER_ID and weatherId ~= FLASH_LIT_DARK_WEATHER_ID then
+    self:_retireFlashDarkness(runtimeMap)
+    return
+  end
+  runtimeMap.flashDarknessFadeLease = nil
+  runtimeMap.flashDarknessPhase = nil
+  runtimeMap.flashDarknessTicks = nil
+  runtimeMap.flashDarknessScale = weatherId == FLASH_LIT_DARK_WEATHER_ID and 4 or 1
+end
+
 function FieldRuntime:_retireFlashDarkness(runtimeMap)
   local lease = runtimeMap.flashDarknessFadeLease
   if lease ~= nil then
@@ -6599,6 +6663,7 @@ function FieldRuntime:_retireFlashDarkness(runtimeMap)
   runtimeMap.flashDarknessPhase = nil
   runtimeMap.flashDarknessTicks = nil
   runtimeMap.flashDarknessScale = nil
+  runtimeMap.flashDarknessCameraOffset = nil
 end
 
 -- Advance the active map's field lighting from the injected local clock,

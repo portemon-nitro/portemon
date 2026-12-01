@@ -135,6 +135,10 @@ local function playerFacade(overrides)
     position = function(self)
       return { fieldX = self.positionValue.fieldX, fieldZ = self.positionValue.fieldZ }
     end,
+    renderPositionInto = function(self, out)
+      out.x, out.y, out.z = self.positionValue.fieldX, self.positionValue.worldY, self.positionValue.fieldZ
+      return out
+    end,
     facing = function(self)
       return self.facingValue
     end,
@@ -436,6 +440,11 @@ function T.teleport_follower_performance_excludes_cycling_and_surfing_but_dig_us
       return 0
     end,
   }
+  world._followingMon = {
+    isNextToPlayer = function()
+      return true
+    end,
+  }
   Assert.isTrue(world:isFollowerPerforming(0), "Dig retains its source adjacency predicate")
   Assert.isFalse(world:isTeleportFollowerPerforming(0, "cycling"), "Teleport excludes cycling")
   Assert.isFalse(world:isTeleportFollowerPerforming(0, "surfing"), "Teleport excludes surfing")
@@ -463,12 +472,26 @@ function T.surf_performer_requires_the_walking_adjacent_visible_lead()
       return 0
     end,
   }
+  world._followingMon = {
+    isVisible = function()
+      return true
+    end,
+    isPartnerVisible = function()
+      return world._actors:isVisible(followerId)
+    end,
+    isNextToPlayer = function()
+      return world._actors:isVisible(followerId)
+    end,
+  }
 
   Assert.isTrue(world:isSurfFollowerPerforming(0, "walking"), "an adjacent visible lead performs Surf on foot")
   Assert.isFalse(world:isSurfFollowerPerforming(1, "walking"), "a selected nonlead uses the move-user cut-in")
   Assert.isFalse(world:isSurfFollowerPerforming(0, "cycling"), "cycling uses the move-user cut-in")
   Assert.isFalse(world:isSurfFollowerPerforming(0, "surfing"), "surfing uses the move-user cut-in")
   world._actors.isVisible = function()
+    return false
+  end
+  world._followingMon.isPartnerVisible = function()
     return false
   end
   Assert.isFalse(world:isSurfFollowerPerforming(0, "walking"), "a hidden follower cannot perform")
@@ -479,6 +502,7 @@ function T.fly_performer_uses_visible_lead_without_an_adjacency_requirement()
   local filled = setup()
   local world = filled.world
   local followerId = "test:follower"
+  local followerVisible = true
   world._actors.partnerId = function()
     return followerId
   end
@@ -491,6 +515,14 @@ function T.fly_performer_uses_visible_lead_without_an_adjacency_requirement()
       return 0
     end,
   }
+  world._followingMon = {
+    isVisible = function()
+      return true
+    end,
+    isPartnerVisible = function()
+      return followerVisible
+    end,
+  }
   Assert.isTrue(world:isFlyFollowerPerforming(0, "walking"), "visible lead performs Fly from any distance")
   Assert.isFalse(world:isFlyFollowerPerforming(1, "walking"), "a nonlead Fly user takes the ordinary cut-in")
   Assert.isFalse(world:isFlyFollowerPerforming(0, "cycling"), "cycling takes the ordinary cut-in")
@@ -500,6 +532,13 @@ function T.fly_performer_uses_visible_lead_without_an_adjacency_requirement()
   world._actors.isVisible = function()
     return false
   end
+  followerVisible = false
+  Assert.isFalse(world:isFlyFollowerPerforming(0, "walking"), "a hidden lead does not perform Fly")
+  world._followingMon.isVisible = function()
+    return false
+  end
+  followerVisible = true
+  Assert.isFalse(world:isFlyFollowerPerforming(0, "walking"), "a stowed or map-suppressed follower does not perform Fly")
   Assert.isTrue(world:shouldRecallFlyFollower(1, "walking"), "the recall owner handles a hidden active follower")
   filled.manager:dispose()
 end

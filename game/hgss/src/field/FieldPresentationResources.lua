@@ -2359,7 +2359,7 @@ function FieldPresentationResources:_monPictureImageFor(pageId)
   local path = MonCache.portraitPagePath(pageId)
   local bytes = assert(self.cacheFs:read(path), "missing generated portrait page image " .. path)
   local graphics = assert(love and love.graphics, "the field picture window needs its graphics namespace")
-  local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+  local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
   local filterOk, filterErr = pcall(function()
     image:setFilter("nearest", "nearest")
   end)
@@ -2478,7 +2478,7 @@ function FieldPresentationResources:prepareFieldMoveCutIn(status)
     local asset = assert(manifest.assets[manifest.banner], "cut-in manifest carries its banner image")
     local bytes = assert(self.cacheFs:read(asset.image), "missing generated field-move cut-in banner " .. asset.image)
     local graphics = assert(love and love.graphics, "field-move cut-in preparation requires love.graphics")
-    local image = graphics.newImage(love.filesystem.newFileData(bytes, asset.image))
+    local image = ImageDerivative.imageFromBytes(bytes, asset.image, graphics)
     image:setFilter("nearest", "nearest")
     self._fieldMoveCutInImage = image
   end
@@ -2488,7 +2488,7 @@ function FieldPresentationResources:prepareFieldMoveCutIn(status)
       if self._flyCutInImages[path] == nil then
         local bytes = assert(self.cacheFs:read(path), "missing generated cut-in scroll frame " .. path)
         local graphics = assert(love and love.graphics, "cut-in scroll preparation requires love.graphics")
-        local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+        local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
         image:setFilter("nearest", "nearest")
         self._flyCutInImages[path] = image
       end
@@ -2534,7 +2534,7 @@ function FieldPresentationResources:prepareFlySpriteImages(status)
     if self._flyCutInImages[path] == nil then
       local bytes = assert(self.cacheFs:read(path), "missing generated Fly sprite " .. path)
       local graphics = assert(love and love.graphics, "Fly sprite preparation requires love.graphics")
-      local image = graphics.newImage(love.filesystem.newFileData(bytes, path))
+      local image = ImageDerivative.imageFromBytes(bytes, path, graphics)
       image:setFilter("nearest", "nearest")
       self._flyCutInImages[path] = image
     end
@@ -2696,10 +2696,20 @@ function FieldPresentationResources:drawFieldMoveCutIn(status, referenceFrame, f
       end
     end
     if status.variant ~= "fly_with_follower" and status.showFlySprites == true then
+      if status.flyObjectsOutsideWindow == true then
+        -- The banner and its scroll layers own the window scissor. Ordinary
+        -- Fly's trainer and flyer switch back to the MAIN viewport plane.
+        graphics.setScissor(frame.x, frame.y, frame.width, frame.height)
+      end
       local gender = assert(status.playerGender, "Fly trainer sprites use the player profile gender")
       local trainer = assert(self._flyCutInAssets.trainers[gender], "Fly cut-in assets include both trainer genders")
       local sequence = assert(trainer.sequences[status.trainerSequence], "Fly trainer animation state is compiled")
-      drawFlyImage(animationFrame(sequence, status.trainerTick or 0), status.trainerX or 128, status.trainerY or 96)
+      drawFlyImage(
+        animationFrame(sequence, status.trainerTick or 0),
+        status.trainerX or 128,
+        status.trainerY or 96,
+        status.trainerScale
+      )
       drawFlyImage(
         assert(self._flyCutInAssets.flyer),
         assert(status.flyerX),

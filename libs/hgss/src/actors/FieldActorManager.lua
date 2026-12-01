@@ -1435,6 +1435,13 @@ function FieldActorManager:holdsMap(mapId)
   return self.maps[mapId] ~= nil
 end
 
+-- Current actor entry identity, or nil between discontinuous map publication.
+---@return RuntimeFieldMap?
+function FieldActorManager:activeMap()
+  local entry = self.currentMapId ~= nil and self.maps[self.currentMapId] or nil
+  return entry and entry.runtimeMap or nil
+end
+
 -- Every live actor of every held map, in ascending map order.
 ---@return FieldActorManager.Actor[]
 ---@param self FieldActorManager

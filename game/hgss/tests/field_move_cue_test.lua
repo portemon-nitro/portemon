@@ -28,6 +28,25 @@ local function playerVisibility(visibility)
   end
 end
 
+local function flyContext(context)
+  context.fadeStarts = {}
+  context.camera = {
+    distance = 10,
+    distanceTiles = function(self) return self.distance end,
+    setDistanceTiles = function(self, distance) self.distance = distance end,
+  }
+  context.cameraOf = function() return context.camera end
+  context.screenFade = {
+    startFade = function(_, spec)
+      context.fadeStarts[#context.fadeStarts + 1] = spec
+      return #context.fadeStarts
+    end,
+    fadeDone = function() return true end,
+    clearIfCurrent = function() return true end,
+  }
+  return context
+end
+
 function T.blocking_cues_stay_pending_until_the_presentation_finishes_them()
   local cue = FieldMoveCue.new()
   Assert.isTrue(cue:isBlockingCueFinished(), "an idle cue reports finished")
@@ -77,6 +96,11 @@ function T.canceling_a_blocking_cue_releases_ownership_without_running_its_compl
   Assert.isTrue(cue:cancelBlockingCue(id))
   Assert.isTrue(cue:isBlockingCueFinished())
   Assert.equal(completed, 0, "cancellation never reports presentation completion")
+  cue:startEmoteMark(false, function()
+    completed = completed + 1
+  end)
+  Assert.isTrue(cue:blockingRequest() ~= nil, "the same cue owner admits a fresh presentation after cancellation")
+  Assert.equal(completed, 0, "the canceled callback stays retired after the next cue starts")
 end
 
 function T.effects_stay_pending_until_finish_effects_fires_each_callback_once()
@@ -215,6 +239,7 @@ function T.script_effects_wait_for_renderer_completion_on_the_source_clock()
     finished = finished + 1
   end)
   local id = cue:effectRequests()[1].id
+  Assert.isTrue(cue:isEffectPending(id), "the task can poll its cue-owned request")
   for _ = 1, 8 do
     cue:updateFixed()
   end
@@ -226,6 +251,7 @@ function T.script_effects_wait_for_renderer_completion_on_the_source_clock()
   Assert.equal(finished, 0, "completion is committed on the next source tick")
   cue:updateFixed()
   Assert.equal(finished, 1)
+  Assert.isFalse(cue:isEffectPending(id), "completed effects leave the cue owner")
   Assert.equal(#cue:effectPresentations(), 0)
   Assert.isFalse(cue:reportEffectCompletion(id), "a retired presenter cannot complete an effect twice")
 
@@ -234,6 +260,7 @@ function T.script_effects_wait_for_renderer_completion_on_the_source_clock()
   end)
   local id = cue:effectRequests()[1].id
   cue:cancelEffect(id)
+  Assert.isFalse(cue:isEffectPending(id), "cancelled effects leave the cue owner")
   Assert.isFalse(cue:reportEffectCompletion(id), "a retired presenter cannot complete a canceled effect")
   for _ = 1, 8 do
     cue:updateFixed()
@@ -258,7 +285,7 @@ function T.water_effects_follow_the_player_and_keep_direction_and_loop_state()
     end,
   }
   local cue = FieldMoveCue.new(nil, { player = player }, definitions)
-  local id = cue:startFieldEffect("whirlpool", true, function() end, 270)
+  local id = cue:startFieldEffect({ move = "whirlpool", loop = true, onFinished = function() end, rotationDegrees = 270 })
   local request = cue:effectPresentations()[1]
   Assert.equal(request.id, id)
   Assert.equal(request.modelKey, "whirlpool-model")
@@ -289,15 +316,15 @@ function T.rock_climb_attachment_is_a_live_looping_model_without_animation_clips
       end,
     },
   }, definitions)
-  local id = cue:startFieldEffect(
-    "rock_climb_attachment",
-    true,
-    function() end,
-    180,
-    "front",
-    "y",
-    { x = 0, y = 2, z = 0 }
-  )
+  local id = cue:startFieldEffect({
+    move = "rock_climb_attachment",
+    loop = true,
+    onFinished = function() end,
+    rotationDegrees = 180,
+    anchorMode = "front",
+    rotationAxis = "y",
+    offset = { x = 0, y = 2, z = 0 },
+  })
   local request = cue:effectPresentations()[1]
   Assert.equal(request.id, id)
   Assert.equal(request.move, "rock_climb_attachment")
@@ -544,7 +571,7 @@ function T.fly_cut_in_keeps_its_variant_until_the_departure_sprites_finish()
     followingMon = { partnerActorId = function() return "follower" end },
     actors = { getById = function() return followerActor end },
   }
-  local cue = FieldMoveCue.new(nil, context, nil, {
+  local cue = FieldMoveCue.new(nil, flyContext(context), nil, {
     play = function(_, sequence)
       sounds[#sounds + 1] = sequence
     end,
@@ -566,7 +593,8 @@ function T.fly_cut_in_keeps_its_variant_until_the_departure_sprites_finish()
   Assert.equal(flyer.phase, "fly_follower_departure")
   Assert.isTrue(flyer.showFlySprites, "the generated Flyer appears when pickup begins")
   local startX, startY = flyer.flyerX, flyer.flyerY
-  local pickedUp, movedAfterPickup = false, false
+  local pickedUp, movedAfterPickup, trainerFollowedFlyer, trainerJumped, cameraZoomed = false, false, false, false, false
+  local firstSwoopScale
   local previousFlyerX
   for _ = 1, 300 do
     cue:updateFixed()
@@ -577,7 +605,13 @@ function T.fly_cut_in_keeps_its_variant_until_the_departure_sprites_finish()
     if flyer.trainerSequence == 3 then
       pickedUp = true
       movedAfterPickup = movedAfterPickup or flyer.flyerX ~= previousFlyerX
+      trainerFollowedFlyer = trainerFollowedFlyer or flyer.trainerX == flyer.flyerX
     end
+    trainerJumped = trainerJumped or (flyer.flyTick >= 12 and flyer.flyTick < 24 and flyer.trainerY ~= 84)
+    if firstSwoopScale == nil then
+      firstSwoopScale = flyer.flyerScale
+    end
+    cameraZoomed = cameraZoomed or context.camera.distance < 10
     previousFlyerX = flyer.flyerX
     if cue:isBlockingCueFinished(id) then
       break
@@ -586,7 +620,12 @@ function T.fly_cut_in_keeps_its_variant_until_the_departure_sprites_finish()
   Assert.isTrue(cue:isBlockingCueFinished(id), "the live source tick completes the Fly cut-in")
   Assert.isTrue(startX ~= 128 or startY ~= 104, "the Flyer starts at its source pickup offset")
   Assert.isTrue(pickedUp, "the trainer switches to its pickup sequence")
-  Assert.isTrue(movedAfterPickup, "the Flyer and trainer advance along the departure path")
+  Assert.isTrue(movedAfterPickup, "the Flyer advances along the departure path")
+  Assert.isTrue(trainerFollowedFlyer, "the trainer rides at the flyer's live horizontal position")
+  Assert.equal(firstSwoopScale, 1.3125, "the source 1/16 scale step advances the Flyer gradually")
+  Assert.isTrue(trainerJumped, "the source trainer jump runs independently during pickup")
+  Assert.isTrue(cameraZoomed, "the pickup owns the source camera zoom")
+  Assert.equal(context.camera.distance, 10, "the pickup returns and releases its camera zoom")
   Assert.deepEqual(sounds, { "SEQ_SE_DP_FW019" }, "the pickup sound plays at the source handoff")
   Assert.deepEqual(visibility, { "hide:field:player" }, "Fly pickup hides the trainer when the Flyer reaches it")
   cue:restoreFlyPlayer()
@@ -600,7 +639,7 @@ function T.ordinary_fly_cut_in_closes_the_window_and_finishes()
     hide = function() end,
     show = function() end,
   }
-  local cue = FieldMoveCue.new(nil, { actors = actors, setPlayerVisible = playerVisibility(visibility) })
+  local cue = FieldMoveCue.new(nil, flyContext({ actors = actors, setPlayerVisible = playerVisibility(visibility) }))
   local id = startAdmittedCutIn(cue, 2, "fly")
   for _ = 1, 400 do
     if cue:isBlockingCueFinished(id) then
@@ -632,7 +671,7 @@ function T.ordinary_fly_plays_the_selected_mon_cry_at_the_shared_slowdown_bounda
   local visibility = {}
   local cue = FieldMoveCue.new(
     mons,
-    { actors = { hide = function() end, show = function() end }, setPlayerVisible = playerVisibility(visibility) },
+    flyContext({ actors = { hide = function() end, show = function() end }, setPlayerVisible = playerVisibility(visibility) }),
     nil,
     audio
   )
@@ -697,7 +736,7 @@ function T.cancelling_one_fly_cut_in_restores_player_visibility()
   Assert.isTrue(cue:isBlockingCueFinished(id))
 end
 
-function T.fly_cut_in_runs_trainer_takeoff_and_restores_visibility_when_cancelled()
+function T.ordinary_fly_cut_in_owns_its_fade_until_the_warp_takes_the_cover()
   local visibility, sounds = {}, {}
   local actors = {
     hide = function(_, actorId)
@@ -716,7 +755,8 @@ function T.fly_cut_in_runs_trainer_takeoff_and_restores_visibility_when_cancelle
       return 16 + slot
     end,
   }
-  local cue = FieldMoveCue.new(mons, { actors = actors, setPlayerVisible = playerVisibility(visibility) }, nil, {
+  local context = flyContext({ actors = actors, setPlayerVisible = playerVisibility(visibility) })
+  local cue = FieldMoveCue.new(mons, context, nil, {
     play = function(_, sound)
       sounds[#sounds + 1] = sound
     end,
@@ -750,9 +790,20 @@ function T.fly_cut_in_runs_trainer_takeoff_and_restores_visibility_when_cancelle
   end
   Assert.equal(cue:cutInPresentation().trainerSequence, 3)
   Assert.deepEqual(sounds, { "SEQ_SE_DP_FW019" })
+  for _ = 1, 100 do
+    if cue:cutInPresentation() == nil then
+      break
+    end
+    cue:updateFixed()
+  end
+  Assert.isNil(cue:cutInPresentation(), "the cut-in retires after its trainer and flyer choreography")
+  Assert.isTrue(cue:isBlockingCueFinished(id), "ordinary Fly finishes its source fade before the warp")
+  Assert.equal(#context.fadeStarts, 1, "the cut-in starts one source white fade")
+  Assert.equal(context.fadeStarts[1].screenScope, "main")
+  Assert.equal(cue:takeFlyFadeLease(), 1, "the completed cut-in transfers its cover lease to the warp")
+  Assert.equal(visibility[1], "hide:" .. require("libs.hgss.src.actors.FieldPlayerVisual").ACTOR_ID)
   cue:cancelAll()
   Assert.equal(visibility[2], "show:" .. require("libs.hgss.src.actors.FieldPlayerVisual").ACTOR_ID)
-  Assert.isTrue(cue:isBlockingCueFinished(id), "cancellation releases the blocking Fly task")
 end
 
 function T.fly_landing_advances_and_restores_the_player_on_its_source_ticks()
@@ -904,7 +955,7 @@ function T.player_following_effects_read_the_player_published_after_a_map_swap()
     modelByMove = { cut = "cut-model" },
     models = { { key = "cut-model", animations = { { frameCount = 2 } } } },
   })
-  cue:startFieldEffect("cut", true, function() end, nil, "actor", nil, nil, "player", true)
+  cue:startFieldEffect({ move = "cut", loop = true, onFinished = function() end, actor = "player", followActor = true })
   cue:setPlayer(playerAt(8, 9))
   local presentation = cue:effectPresentations()[1]
   Assert.equal(presentation.anchor.fieldX, 8)

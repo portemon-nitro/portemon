@@ -37,6 +37,7 @@ local TrainerCardScreenState = require("game.hgss.src.field.TrainerCardScreenSta
 local OptionsScreenState = require("game.hgss.src.options.OptionsScreenState")
 local ApricornBoxScreenState = require("game.hgss.src.apricorn.ApricornBoxScreenState")
 local FieldEvolutionScene = require("game.hgss.src.field.FieldEvolutionScene")
+local FieldMoveCuePresenter = require("game.hgss.src.field.FieldMoveCuePresenter")
 local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
 
 -- The audio-output sample rate of the production composition (the mixer and
@@ -636,133 +637,7 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
   local function readLiveCamera()
     return assert(runtime.camera, "field move zooms need the live camera")
   end
-  local cutInRequestId = nil
-  local worldEffectRequestIds = {}
-  local followerFlashRequestId = nil
-  local followerJumpRequestId = nil
-  local cutInPresenter = {}
-  function cutInPresenter:startCutIn(request)
-    local cue =
-      assert(runtime.scripts and runtime.scripts.fieldMoveCue, "field move cut-ins require the live cue presenter")
-    assert(cutInRequestId == nil, "field move cut-ins cannot overlap")
-    cutInRequestId = cue:startCutIn(assert(request.slot, "cut-ins identify the selected party slot"), request.variant)
-  end
-  function cutInPresenter:cutInDone()
-    local cue = assert(runtime.scripts and runtime.scripts.fieldMoveCue, "field move cut-ins require their cue owner")
-    local id = assert(cutInRequestId, "cut-in completion requires an active request")
-    local done = cue:isBlockingCueFinished(id)
-    if done then
-      cutInRequestId = nil
-    end
-    return done
-  end
-  function cutInPresenter:cancelCutIn()
-    local cue = assert(runtime.scripts and runtime.scripts.fieldMoveCue, "field move cut-ins require their cue owner")
-    if cutInRequestId ~= nil then
-      cue:cancelBlockingCue(cutInRequestId)
-      cutInRequestId = nil
-    end
-  end
-  function cutInPresenter:restoreFlyPlayer()
-    local cue = assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Fly cleanup requires its cue owner")
-    cue:restoreFlyPlayer()
-  end
-  function cutInPresenter:startFieldEffect(
-    move,
-    loop,
-    onFinished,
-    rotationDegrees,
-    anchorMode,
-    rotationAxis,
-    anchorOffset,
-    actor,
-    followActor
-  )
-    local cue =
-      assert(runtime.scripts and runtime.scripts.fieldMoveCue, "field traversal effects require their live cue owner")
-    local id
-    id = cue:startFieldEffect(move, loop, function()
-      worldEffectRequestIds[id] = nil
-      onFinished()
-    end, rotationDegrees, anchorMode, rotationAxis, anchorOffset, actor, followActor)
-    worldEffectRequestIds[id] = true
-    return id
-  end
-  function cutInPresenter:setFieldEffectAnchorMode(id, anchorMode)
-    local cue =
-      assert(runtime.scripts and runtime.scripts.fieldMoveCue, "field traversal effects require their live cue owner")
-    cue:setFieldEffectAnchorMode(id, anchorMode)
-  end
-  function cutInPresenter:setFieldEffectFollowing(id, following)
-    local cue =
-      assert(runtime.scripts and runtime.scripts.fieldMoveCue, "field traversal effects require their live cue owner")
-    cue:setFieldEffectFollowing(id, following)
-  end
-  function cutInPresenter:cancelFieldEffect(id)
-    if worldEffectRequestIds[id] then
-      local cue =
-        assert(runtime.scripts and runtime.scripts.fieldMoveCue, "field traversal effects require their cue owner")
-      cue:cancelEffect(id)
-      worldEffectRequestIds[id] = nil
-    end
-  end
-  function cutInPresenter:startFollowerFlash()
-    local cue =
-      assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Teleport follower cues require their live owner")
-    assert(followerFlashRequestId == nil, "Teleport follower flashes cannot overlap")
-    followerFlashRequestId = cue:startFollowerGesture("flash", 2, 1)
-  end
-  function cutInPresenter:followerFlashDone()
-    local cue =
-      assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Teleport follower cues require their live owner")
-    local id = assert(followerFlashRequestId, "Teleport flash completion requires an active request")
-    local done = cue:isBlockingCueFinished(id)
-    if done then
-      followerFlashRequestId = nil
-    end
-    return done
-  end
-  function cutInPresenter:cancelFollowerFlash()
-    local cue =
-      assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Teleport follower cues require their live owner")
-    if followerFlashRequestId ~= nil then
-      cue:cancelBlockingCue(followerFlashRequestId)
-      followerFlashRequestId = nil
-    end
-  end
-  function cutInPresenter:startFollowerJump(repeats)
-    local cue = assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Surf follower cues require their live owner")
-    assert(followerJumpRequestId == nil, "Surf follower jumps cannot overlap")
-    followerJumpRequestId = cue:startFollowerGesture("jump", repeats)
-  end
-  function cutInPresenter:followerJumpDone()
-    local cue = assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Surf follower cues require their live owner")
-    local id = assert(followerJumpRequestId, "Surf jump completion requires an active request")
-    local done = cue:isBlockingCueFinished(id)
-    if done then
-      followerJumpRequestId = nil
-    end
-    return done
-  end
-  function cutInPresenter:cancelFollowerJump()
-    local cue = assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Surf follower cues require their live owner")
-    if followerJumpRequestId ~= nil then
-      cue:cancelBlockingCue(followerJumpRequestId)
-      followerJumpRequestId = nil
-    end
-  end
-  function cutInPresenter:startLanding()
-    assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Fly landing requires the live cue presenter"):startLanding()
-  end
-  function cutInPresenter:landingClimbStarted()
-    return assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Fly landing requires the live cue presenter"):landingClimbStarted()
-  end
-  function cutInPresenter:landingDone()
-    return assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Fly landing requires the live cue presenter"):landingDone()
-  end
-  function cutInPresenter:cancelLanding()
-    assert(runtime.scripts and runtime.scripts.fieldMoveCue, "Fly landing requires the live cue presenter"):cancelLanding()
-  end
+  local cutInPresenter = FieldMoveCuePresenter.new(runtime)
   local worldPorts = {
     actors = assert(runtime.actors, "the menu composition requires the actor manager"),
     events = assert(runtime.eventState, "the menu composition requires the event state"),

@@ -119,6 +119,7 @@ end
 local function runtimeForSemanticCatchUp(counters)
   local playTime = PlayTime.new(0.9)
   playTime:start()
+  local currentMap = {}
   return FieldRuntimeFixture.withApricornDateOwner(runtimeWithNoBattle({
     audio = {
       updateSoundFrame = function()
@@ -126,8 +127,11 @@ local function runtimeForSemanticCatchUp(counters)
       end,
     },
     playTime = playTime,
+    actors = { activeMap = function() return currentMap end },
+    fieldReflections = { clear = function() end, updateField = function() end },
     session = {
       accumulator = 0,
+      currentMap = currentMap,
       setBattleActive = function() end,
       updateFixed = function()
         counters.field = counters.field + 1

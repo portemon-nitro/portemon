@@ -310,6 +310,8 @@ function T.compiles_the_banner_manifest_and_asset()
   Assert.equal(bundle.marker, FieldMoveCutInBannerAssetCache.marker("rom-sha", "dependency-sha"))
   local entry = assert(bundle.manifest.assets.banner, "the manifest indexes the banner")
   Assert.isTrue(entry.image:find("^assets/generated/field/cutin%-banner/") ~= nil)
+  Assert.isTrue(entry.image:match("%.g4im$") ~= nil, "the banner uses the canonical G4IM extension")
+  Assert.equal(bundle.assets[entry.image]:sub(1, 4), "G4IM", "the banner publishes canonical raster bytes")
   Assert.equal(entry.width, 256)
   Assert.equal(entry.height, 256)
   Assert.isTrue(#assert(bundle.assets[entry.image]) > 0)
@@ -329,7 +331,8 @@ function T.compiles_retail_scroll_sprite_rows_into_the_banner_asset_class()
   }, { x = 15, y = 63, speed = 16, drawPriority = 133, animation = 0 })
   Assert.equal(#sprites[1].frames, 1, "the fixture's source sequence has one frame")
   local frame = sprites[1].frames[1]
-  Assert.notNil(bundle.assets[frame.image], "the scroll animation frame is published")
+  Assert.isTrue(frame.image:match("%.g4im$") ~= nil, "canonical raster bytes use the G4IM extension")
+  Assert.equal(bundle.assets[frame.image]:sub(1, 4), "G4IM", "the scroll animation publishes canonical raster bytes")
   Assert.equal(frame.duration, 3)
 end
 

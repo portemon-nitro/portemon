@@ -1982,6 +1982,41 @@ function FollowingMonController:recallToPlayer()
   return true
 end
 
+-- Traversal preludes can be canceled after the retail recall but before the
+-- first tile commits. Preserve that exact actor placement for this owner.
+function FollowingMonController:recallToPlayerForTraversal()
+  local actorId = self:partnerActorId()
+  if actorId == nil or not self:isVisible() then
+    return nil
+  end
+  local position = assert(self._actors:getPosition(actorId), "the traversal follower has a position")
+  local lease = {
+    actorId = actorId,
+    position = { fieldX = position.fieldX, fieldZ = position.fieldZ, worldY = position.worldY },
+    facing = self._actors:getFacing(actorId),
+    previousVisible = self:isPartnerVisible(),
+    previousLatch = self._rejoinHidden,
+  }
+  self:recallToPlayer()
+  return lease
+end
+
+function FollowingMonController:restoreTraversalRecall(lease)
+  assert(type(lease) == "table", "traversal recall lease is required")
+  if self:partnerActorId() ~= lease.actorId or self._actors:getById(lease.actorId) == nil then
+    return false
+  end
+  self._actors:setPosition(lease.actorId, lease.position)
+  self._actors:setFacing(lease.actorId, lease.facing)
+  self._rejoinHidden = lease.previousLatch
+  if lease.previousVisible then
+    self._actors:show(lease.actorId)
+  else
+    self._actors:hide(lease.actorId)
+  end
+  return true
+end
+
 -- Retail ScrCmd_FollowMonIsInactiveOrVisible: true without a follower, else
 -- the partner object's visible flag.
 ---@return boolean

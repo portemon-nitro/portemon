@@ -273,18 +273,18 @@ local function climbPresentationPorts()
     return true
   end
   function cutin:cancelLanding() end
-  function cutin:startFieldEffect(move, loop, onFinished, rotation, anchor, axis, offset, actor, follow)
+  function cutin:startFieldEffect(request)
     local id = #self.effects + 1
     self.effects[id] = {
-      move = move,
-      loop = loop,
-      onFinished = onFinished,
-      rotation = rotation,
-      anchor = anchor,
-      axis = axis,
-      offset = offset,
-      actor = actor,
-      follow = follow,
+      move = request.move,
+      loop = request.loop,
+      onFinished = request.onFinished,
+      rotation = request.rotationDegrees,
+      anchor = request.anchorMode,
+      axis = request.rotationAxis,
+      offset = request.offset,
+      actor = request.actor,
+      follow = request.followActor,
     }
     return id
   end
@@ -336,6 +336,94 @@ function T.surf_entry_plans_one_validated_water_step()
   Assert.equal(segment.behavior, 16)
   Assert.equal(plan.sourceIdentity.move, "surf")
   Assert.equal(plan.sourceIdentity.mapId, 61)
+end
+
+function T.surf_and_dismount_cancellation_settle_the_physically_committed_tile()
+  local rig = shoreRig()
+  local entry = rig.world:planTraversal({ move = "surf" })
+  entry.segmentIndex = 0
+  entry.motionActive = true
+  rig.world:beginSurfMount(entry)
+  rig.world:beginTraversalSegment(entry)
+  while rig.player:isScriptedMoving() do
+    rig.player:updateFixed({})
+  end
+  Assert.equal(entry.segmentIndex, 0, "the task has not observed its segment yet")
+  Assert.equal(rig.player.fieldZ, entry.segments[1].fieldZ, "the player session committed the water tile")
+  Assert.isTrue(rig.world:resolveTraversalCancellation(entry))
+  rig.world:commitTraversalMode(entry)
+  Assert.equal(rig.avatar:status().durableState, "surfing")
+
+  rig.player:turn("north")
+  local exit = rig.world:planTraversal({ move = "disembark" })
+  exit.segmentIndex = 0
+  exit.motionActive = true
+  rig.world:beginTraversalSegment(exit)
+  while rig.player:isScriptedMoving() do
+    rig.player:updateFixed({})
+  end
+  Assert.equal(exit.segmentIndex, 0, "the dismount task has not observed its segment yet")
+  Assert.equal(rig.player.fieldZ, exit.segments[1].fieldZ, "the player session committed the shore tile")
+  Assert.isTrue(rig.world:resolveTraversalCancellation(exit))
+  rig.world:commitTraversalMode(exit)
+  Assert.equal(rig.avatar:status().durableState, "walking")
+  Assert.equal(rig.avatar:status().visualState, "walking")
+end
+
+function T.climb_cancellation_recognizes_the_committed_first_hop_before_task_poll()
+  local map = rigMap({ ["5:3"] = 76 }, {
+    flatPlate(0, 0, 0, 32, 32, 0),
+    flatPlate(1, 6, 3, 7, 4, 2),
+  })
+  local player = FieldPlayer.new({ currentMap = map, fieldX = 4, fieldZ = 3, surfaceId = 0, facing = "east" })
+  local rig = setup(map, player, rigAvatar("walking"))
+  local restored = 0
+  local plan = rig.world:planTraversal({ move = "rock_climb" })
+  plan.segmentIndex = 0
+  plan.motionActive = true
+  plan.followerHideLease = {}
+  rig.world._followingMon = {
+    restoreCutsceneHide = function()
+      restored = restored + 1
+    end,
+  }
+
+  rig.world:beginTraversalSegment(plan)
+  while rig.player:isScriptedMoving() do
+    rig.player:updateFixed({})
+  end
+  Assert.equal(plan.segmentIndex, 0, "the field task has not observed its first hop")
+  Assert.isTrue(rig.world:resolveTraversalCancellation(plan))
+  Assert.equal(plan.segmentIndex, 1, "the committed tile advances only observed progress")
+  rig.world:cancelTraversalPrelude(plan)
+  Assert.equal(restored, 0, "a committed climb does not restore the source follower placement")
+  Assert.isFalse(plan.committed, "one committed hop does not commit the full climb")
+end
+
+function T.precommit_surf_abort_restores_the_mount_music_and_follower_hide()
+  local rig = shoreRig()
+  local restored = {}
+  local lease = {}
+  rig.world._followingMon = {
+    restoreCutsceneHide = function(_, hideLease)
+      restored[#restored + 1] = hideLease
+    end,
+  }
+  rig.world._audio.cancelSurfMusic = function()
+    rig.audioEvents[#rig.audioEvents + 1] = "cancel_music"
+  end
+  local plan = rig.world:planTraversal({ move = "surf" })
+  plan.segmentIndex = 0
+  rig.world:beginSurfMount(plan)
+  plan.mountStaged = true
+  plan.surfMusicStarted = true
+  plan.followerHideLease = lease
+
+  rig.world:cancelTraversalPrelude(plan)
+
+  Assert.isNil(rig.avatar:presentationState().surf.mountPosition, "abort removes the staged mount")
+  Assert.deepEqual(rig.audioEvents, { "cancel_music" }, "abort cancels staged Surf music")
+  Assert.deepEqual(restored, { lease }, "abort restores the follower's captured hide state")
 end
 
 function T.surf_entry_refuses_without_surfable_facing_water()
@@ -631,8 +719,9 @@ function T.climb_runs_selected_cut_in_then_owns_attachment_and_debris_until_term
       end,
     },
     followingMon = {
-      recallToPlayer = function()
+      recallToPlayerForTraversal = function()
         recalled = recalled + 1
+        return {}
       end,
       hideUntilNextStep = function()
         error("the nonperforming follower is recalled", 2)

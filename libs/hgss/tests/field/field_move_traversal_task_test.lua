@@ -100,11 +100,11 @@ local function cutinPresenter()
       return true
     end,
     cancelCutIn = function() end,
-    startFieldEffect = function(self, move, loop, onFinished)
+    startFieldEffect = function(self, request)
       local id = #self.effects + 1
-      self.effects[id] = { move = move, loop = loop }
-      if not loop then
-        onFinished()
+      self.effects[id] = request
+      if not request.loop then
+        request.onFinished()
       end
       return id
     end,
@@ -255,6 +255,18 @@ local function setup(map, player, avatar)
       setSurfBobbing = function(_, active)
         return avatar:setSurfBobbing(active)
       end,
+      beginSurfMount = function(_, mountPosition)
+        return avatar:beginSurfMount(mountPosition)
+      end,
+      cancelSurfMount = function()
+        return avatar:cancelSurfMount()
+      end,
+      beginSurfDismount = function(_, mountPosition)
+        return avatar:beginSurfDismount(mountPosition)
+      end,
+      cancelSurfDismount = function()
+        return avatar:cancelSurfDismount()
+      end,
     },
     profile = { badges = BadgeSets.all() },
     party = {
@@ -277,12 +289,20 @@ local function setup(map, player, avatar)
     cutin = cutin,
     followingMon = {
       recallToPlayer = function() end,
+      recallToPlayerForTraversal = function()
+        return {}
+      end,
+      restoreTraversalRecall = function() end,
+      moveToPlayer = function()
+        return false
+      end,
       hideUntilNextStep = function() end,
     },
     audio = {
       play = function(_, sequence)
         playedEffects[#playedEffects + 1] = sequence
       end,
+      processSoundplate = function() end,
     },
     weather = {
       change = function()
@@ -515,13 +535,18 @@ function T.cancel_mid_traversal_restores_the_committed_tile()
     end
   end
   Assert.isTrue(rig.player:isScriptedMoving())
-  for _ = 1, 3 do
+  for _ = 1, 20 do
     rig.player:updateFixed({})
+    if rig.player.fieldX ~= 2 or rig.player.fieldZ ~= 3 then
+      break
+    end
   end
+  Assert.equal(plan.segmentIndex, 0, "the traversal task has not observed its committed segment")
+  Assert.isTrue(rig.player.fieldX ~= 2 or rig.player.fieldZ ~= 3, "the field tick commits the first water tile")
   rig.runtime:cancel(plan)
   Assert.equal(rig.player.motion, "idle")
-  Assert.equal(rig.player.fieldX, 2)
-  Assert.equal(rig.player.fieldZ, 3)
+  Assert.equal(rig.player.fieldX, plan.segments[1].fieldX)
+  Assert.equal(rig.player.fieldZ, plan.segments[1].fieldZ)
   Assert.equal(rig.avatar:status().durableState, "surfing", "the mount precedes the hop and is never rolled back")
   Assert.isFalse(rig.runtime:isBusy())
 end

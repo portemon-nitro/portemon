@@ -91,6 +91,10 @@ local function worldWith(warps, spawns, travel, events)
     },
     player = {
       position = stub(),
+      renderPositionInto = function(_, out)
+        out.x, out.y, out.z = 0, 0, 0
+        return out
+      end,
       facing = stub(),
       avatarMode = function()
         return "walking"
@@ -188,6 +192,47 @@ function T.teleport_publishes_its_special_spawn_only_after_the_warp_commits()
   Assert.equal(#written, 1, "the special spawn is rewritten exactly once")
   Assert.equal(written[1].map, "MAP_NEW_BARK", "the rewritten record is the cited special spawn")
   Assert.equal(written[1].direction, "south", "special spawn records always face south")
+end
+
+function T.return_warp_keeps_the_follower_recall_lease_until_publication()
+  local warps = warpsDouble()
+  local restored = {}
+  local world = worldWith(warps)
+  world._followingMon = {
+    restoreTraversalRecall = function(_, lease) restored[#restored + 1] = lease end,
+  }
+  local plan = {
+    kind = "dig",
+    destination = { map = "MAP_ROUTE_46", fieldX = 628, fieldZ = 329, facing = "south" },
+    followerRecallLease = { id = "recall" },
+  }
+
+  world:beginReturnWarp(plan)
+  Assert.notNil(plan.followerRecallLease, "submission leaves rollback ownership with the plan")
+  warps.done = true
+  Assert.isNil(world:returnWarpError(plan))
+  world:settleWarp(plan)
+  Assert.isNil(plan.followerRecallLease, "successful publication retires the rollback lease")
+  world:cancelMotion(plan)
+  Assert.equal(#restored, 0, "post-publication cleanup cannot restore the source follower")
+
+  local failedWarps = warpsDouble()
+  local failedRestores = {}
+  local failedWorld = worldWith(failedWarps)
+  failedWorld._followingMon = {
+    restoreTraversalRecall = function(_, lease) failedRestores[#failedRestores + 1] = lease end,
+  }
+  local failedPlan = {
+    kind = "dig",
+    destination = { map = "MAP_ROUTE_46", fieldX = 628, fieldZ = 329, facing = "south" },
+    followerRecallLease = { id = "failed-recall" },
+  }
+  failedWorld:beginReturnWarp(failedPlan)
+  failedWarps.done = true
+  failedWarps.errorValue = { kind = "destination_failed" }
+  Assert.deepEqual(failedWorld:returnWarpError(failedPlan), failedWarps.errorValue)
+  failedWorld:cancelMotion(failedPlan)
+  Assert.equal(failedRestores[1].id, "failed-recall", "an unpublished swap restores its captured follower")
 end
 
 function T.failed_teleport_keeps_the_committed_spawn_and_avatar_mode()
@@ -388,7 +433,7 @@ end
 
 -- Fly presentation doubles: the live camera for the landing zoom, the
 -- script screen-fade owner for the warp covers, the lead cry, and the
--- cut-in/landing presenter fed by the staged banner class.
+-- cut-in/landing presenter for its admitted visual resources.
 local function cameraDouble()
   local camera = { distance = 10, sets = {} }
   function camera:distanceTiles()
@@ -431,26 +476,7 @@ local function cryDouble()
   }
 end
 
-local function bannerManifest()
-  return {
-    schema = FieldMoveCutInBannerAssetCache.SCHEMA,
-    reference = {
-      width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
-      height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
-    },
-    assets = {
-      banner = {
-        image = "assets/generated/field/cutin-banner/banner.g4im",
-        width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
-        height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
-      },
-    },
-    banner = "banner",
-    paletteSlot = FieldMoveCutInBannerAssetCache.PALETTE_SLOT,
-  }
-end
-
-local function cutinDouble(manifest)
+local function cutinDouble()
   local cutin = {
     starts = {},
     landings = 0,
@@ -466,6 +492,9 @@ local function cutinDouble(manifest)
   end
   function cutin:cutInDone()
     return self.bannerDoneValue
+  end
+  function cutin:takeFlyFadeLease()
+    return nil
   end
   function cutin:cancelCutIn()
     self.cancels[#self.cancels + 1] = "cutin"
@@ -547,6 +576,10 @@ local function flyWorldWith(overrides)
     },
     player = {
       position = stub(),
+      renderPositionInto = function(_, out)
+        out.x, out.y, out.z = 0, 0, 0
+        return out
+      end,
       facing = stub(),
       avatarMode = function()
         return "walking"
@@ -673,12 +706,6 @@ function T.fly_departure_hands_the_semantic_request_to_its_presenter_before_the_
   end
   Assert.equal(#cutin.starts, 1, "the cry hands off to the cut-in presenter")
   Assert.equal(cutin.starts[1].slot, 2, "the cut-in names the departing slot")
-  local banner = assert(cutin.starts[1].banner, "the cut-in carries the staged banner")
-  Assert.equal(banner.key, "banner", "the cut-in selects the semantic staged banner")
-  Assert.equal(banner.image, "assets/generated/field/cutin-banner/banner.g4im")
-  Assert.equal(banner.width, 256, "the cut-in carries the staged banner width")
-  Assert.equal(banner.height, 256, "the cut-in carries the staged banner height")
-  Assert.equal(banner.paletteSlot, 12, "the cut-in carries the staged hardware palette slot")
   Assert.equal(cutin.starts[1].variant, "fly_with_follower", "the cut-in selects the follower Fly variant")
   Assert.equal(world:stepWarpDeparture(plan), "running", "an unfinished cut-in holds the departure")
   cutin.bannerDoneValue = true
@@ -766,11 +793,18 @@ end
 function T.dig_recalls_the_follower_after_its_move_user_cut_in()
   local cutin = cutinDouble()
   local recalls = 0
+  local restores = 0
+  local lease = {}
   local world = flyWorldWith({
     cutin = cutin,
     followingMon = {
-      recallToPlayer = function()
+      recallToPlayerForTraversal = function()
         recalls = recalls + 1
+        return lease
+      end,
+      restoreTraversalRecall = function(_, recalled)
+        Assert.equal(recalled, lease)
+        restores = restores + 1
       end,
     },
   })
@@ -781,6 +815,9 @@ function T.dig_recalls_the_follower_after_its_move_user_cut_in()
   cutin.bannerDoneValue = true
   Assert.equal(world:stepWarpDeparture(plan), "running")
   Assert.equal(recalls, 1, "the cut-in completion starts the retail follower recall")
+  Assert.equal(plan.followerRecallLease, lease, "the source placement remains rollback-owned before the warp")
+  world:cancelMotion(plan)
+  Assert.equal(restores, 1, "an aborted departure restores the recalled follower in the source map")
 end
 
 function T.fly_arrival_runs_the_landing_zoom_around_the_presenter()
@@ -893,6 +930,10 @@ local function performingWorldWith(overrides)
       position = function()
         return playerPosition
       end,
+      renderPositionInto = function(_, out)
+        out.x, out.y, out.z = playerPosition.fieldX, playerPosition.worldY, playerPosition.fieldZ
+        return out
+      end,
       facing = stub(),
       avatarMode = function()
         return "walking"
@@ -924,6 +965,16 @@ local function performingWorldWith(overrides)
       end,
       leadHasType = function()
         return false
+      end,
+    },
+    followingMon = {
+      isNextToPlayer = function()
+        return overrides.followerVisible ~= false
+          and not overrides.partnerAbsent
+          and partnerPosition ~= nil
+          and math.abs(partnerPosition.fieldX - playerPosition.fieldX)
+            + math.abs(partnerPosition.fieldZ - playerPosition.fieldZ)
+            == 1
       end,
     },
   })
@@ -963,6 +1014,46 @@ function T.follower_sits_out_when_distant_absent_or_portless()
     leadSlot = 0,
   })
   Assert.isFalse(slotless:isFollowerPerforming(nil), "a missing slot never performs")
+end
+
+function T.hidden_adjacent_follower_does_not_perform()
+  local world = performingWorldWith({
+    partnerPosition = { fieldX = 11, fieldZ = 10 },
+    leadSlot = 0,
+    followerVisible = false,
+  })
+  Assert.isFalse(world:isFollowerPerforming(0), "a hidden follower cannot perform from an adjacent tile")
+end
+
+function T.uncommitted_traversal_restores_follower_leases_but_committed_traversal_keeps_them()
+  local restored = {}
+  local world = performingWorldWith({ partnerPosition = { fieldX = 11, fieldZ = 10 }, leadSlot = 0 })
+  world._followingMon = {
+    restoreCutsceneHide = function(_, lease)
+      restored[#restored + 1] = lease
+    end,
+    restoreTraversalRecall = function(_, lease)
+      restored[#restored + 1] = lease
+    end,
+  }
+  local hideLease, recallLease = {}, {}
+  world:cancelTraversalPrelude({
+    kind = "rock_climb",
+    segmentIndex = 0,
+    presentationPhase = "done",
+    followerHideLease = hideLease,
+    followerRecallLease = recallLease,
+  })
+  Assert.deepEqual(restored, { hideLease, recallLease }, "precommit cancellation restores both follower transitions")
+
+  world:cancelTraversalPrelude({
+    kind = "rock_climb",
+    segmentIndex = 1,
+    presentationPhase = "done",
+    followerHideLease = hideLease,
+    followerRecallLease = recallLease,
+  })
+  Assert.deepEqual(restored, { hideLease, recallLease }, "a committed segment owns its follower aftermath")
 end
 
 -- A follower performing a native field move is cheered by the move's type:

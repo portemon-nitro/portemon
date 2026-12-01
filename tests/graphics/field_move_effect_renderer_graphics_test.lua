@@ -158,9 +158,14 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   end
 
   local scentFinished = false
-  local scentId = cue:startFieldEffect("sweet_scent", false, function()
-    scentFinished = true
-  end, nil, "actor", nil, nil, "follower")
+  local scentId = cue:startFieldEffect({
+    move = "sweet_scent",
+    loop = false,
+    onFinished = function()
+      scentFinished = true
+    end,
+    actor = "follower",
+  })
   Assert.equal(cue:effectPresentations()[1].id, scentId, "Sweet Scent keeps its follower-owned request identity")
   local drewScent = false
   for _ = 1, 64 do
@@ -182,9 +187,16 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   Assert.equal(#cue:effectPresentations(), 0, "Sweet Scent teardown removes its completed model")
 
   local flyModelFinished = false
-  local flyModelId = cue:startFieldEffect("fly_with_follower", false, function()
-    flyModelFinished = true
-  end, nil, "actor", nil, nil, "follower", false)
+  local flyModelId = cue:startFieldEffect({
+    move = "fly_with_follower",
+    loop = false,
+    onFinished = function()
+      flyModelFinished = true
+    end,
+    anchorMode = "actor",
+    actor = "follower",
+    followActor = false,
+  })
   Assert.equal(cue:effectPresentations()[1].id, flyModelId, "follower Fly keeps its source effect identity")
   local drewFlyModel = false
   for _ = 1, 64 do
@@ -205,17 +217,15 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   Assert.isTrue(flyModelFinished, "the two source Fly clips own completion")
   Assert.equal(#cue:effectPresentations(), 0, "follower Fly teardown removes its completed model")
 
-  local debrisId = cue:startFieldEffect(
-    "rock_debris",
-    false,
-    function() end,
-    nil,
-    "actor",
-    nil,
-    { x = 0, y = 2, z = 1 },
-    "player",
-    false
-  )
+  local debrisId = cue:startFieldEffect({
+    move = "rock_debris",
+    loop = false,
+    onFinished = function() end,
+    anchorMode = "actor",
+    offset = { x = 0, y = 2, z = 1 },
+    actor = "player",
+    followActor = false,
+  })
   local debrisRequest = cue:effectPresentations()[1]
   Assert.equal(debrisRequest.id, debrisId)
   Assert.deepEqual(
@@ -232,9 +242,14 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   Assert.equal(#items, 0, "fixed debris cancellation retires its draw item")
 
   local waterFinished = false
-  local waterId = cue:startFieldEffect("whirlpool", true, function()
-    waterFinished = true
-  end, 90)
+  local waterId = cue:startFieldEffect({
+    move = "whirlpool",
+    loop = true,
+    onFinished = function()
+      waterFinished = true
+    end,
+    rotationDegrees = 90,
+  })
   cue:updateFixed()
   local waterRequests = cue:effectPresentations()
   Assert.equal(waterRequests[1].id, waterId)
@@ -260,12 +275,20 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
 
   local splashFinished = false
   local waterfallLoopId
-  local splashId = cue:startFieldEffect("waterfall_splash", false, function()
-    splashFinished = true
-    waterfallLoopId = cue:startFieldEffect("waterfall_loop", true, function()
-      error("the Waterfall loop has no natural completion", 0)
-    end)
-  end)
+  local splashId = cue:startFieldEffect({
+    move = "waterfall_splash",
+    loop = false,
+    onFinished = function()
+      splashFinished = true
+      waterfallLoopId = cue:startFieldEffect({
+        move = "waterfall_loop",
+        loop = true,
+        onFinished = function()
+          error("the Waterfall loop has no natural completion", 0)
+        end,
+      })
+    end,
+  })
   local drewSplash = false
   local drewWaterfallLoop = false
   for _ = 1, 64 do
@@ -294,9 +317,16 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   cue:cancelEffect(assert(waterfallLoopId))
   cue:cancelEffect(splashId)
 
-  local attachmentId = cue:startFieldEffect("rock_climb_attachment", true, function()
-    error("the static Rock Climb attachment does not complete", 0)
-  end, 90, "front", "y")
+  local attachmentId = cue:startFieldEffect({
+    move = "rock_climb_attachment",
+    loop = true,
+    onFinished = function()
+      error("the static Rock Climb attachment does not complete", 0)
+    end,
+    rotationDegrees = 90,
+    anchorMode = "front",
+    rotationAxis = "y",
+  })
   local attachmentRequest = cue:effectPresentations()[1]
   Assert.equal(attachmentRequest.id, attachmentId)
   Assert.equal(attachmentRequest.rotationAxis, "y")
@@ -573,6 +603,37 @@ function T.retail_move_cutin_draws_portrait_trainer_and_scrolling_art(scope, con
   local first = frame(0)
   local second = frame(1)
   Assert.isTrue(first ~= second, "the authored scroll sprites move on successive field source ticks")
+  status.variant = "fly"
+  status.phase = "fly_departure"
+  status.showFlySprites = true
+  status.flyObjectsOutsideWindow = true
+  status.trainerSequence = 3
+  status.trainerTick = 24
+  status.trainerX, status.trainerY, status.trainerScale = 128, 164, 1
+  status.flyerX, status.flyerY, status.flyerScale, status.flyerRotation = 144, 164, 1.5, 0
+  status.top, status.bottom = 95, 97
+  resources:prepareFlySpriteImages({
+    playerGender = status.playerGender,
+    trainerSequence = status.trainerSequence,
+    showTrainer = true,
+    showFlyer = true,
+  })
+  love.graphics.setCanvas(canvas)
+  love.graphics.clear(0, 0, 0, 0)
+  resources:drawFieldMoveCutIn(status, { x = 0, y = 0, width = 256, height = 192 }, 1)
+  love.graphics.setCanvas()
+  local flyPixels = canvas:newImageData()
+  local outsideBannerPixels = 0
+  for y = 136, flyPixels:getHeight() - 1 do
+    for x = 0, flyPixels:getWidth() - 1 do
+      local _, _, _, alpha = flyPixels:getPixel(x, y)
+      if alpha > 0 then
+        outsideBannerPixels = outsideBannerPixels + 1
+      end
+    end
+  end
+  flyPixels:release()
+  Assert.isTrue(outsideBannerPixels > 0, "ordinary Fly trainer and flyer render outside the closing banner window")
 end
 
 function T.dark_cave_flash_renders_the_retail_aperture_over_weather_11(scope, context)
@@ -662,6 +723,15 @@ function T.dark_cave_flash_renders_the_retail_aperture_over_weather_11(scope, co
   end
   local before = { centerPixel({ mapRuntime.mapDraws }) }
   local after = { centerPixel({ mapRuntime.mapDraws, flashItems }) }
+  local clearActor = { centerPixel({}) }
+  local unrelatedTranslucent = darkness:drawItems({
+    visible = true,
+    position = { x = center.x + offset.x + 10000, y = center.y + offset.y, z = center.z + offset.z },
+    rotationDegrees = 0,
+    scale = 4,
+    fieldEffect = "flash_darkness",
+  })
+  local actorWithUnrelatedTranslucency = { centerPixel({ unrelatedTranslucent }) }
   Assert.isTrue(before[1] < 0.1 and before[2] < 0.1 and before[3] < 0.1, "weather 11 blacks the cave-center sample")
   Assert.isTrue(
     after[1] > before[1] + 0.1 or after[2] > before[2] + 0.1 or after[3] > before[3] + 0.1,

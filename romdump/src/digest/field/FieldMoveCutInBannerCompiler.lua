@@ -224,10 +224,10 @@ local function compileAll(romFs, sha1hex, hashLua)
         frameIndex,
         { asset = BannerSources.ARCHIVE_ALIAS, member = spriteMembers.animation, role = "cut-in scroll sprite" }
       )
-      local png = PngWriter.encode(frameImage.width, frameImage.height, frameImage.pixels)
+      local raster = RasterEncoder.encode(frameImage.width, frameImage.height, frameImage.pixels)
       local framePath =
-        string.format("%s/scroll/%02d/frame-%02d.png", FieldMoveCutInBannerAssetCache.assetDir(), rowIndex, frameIndex)
-      assets[framePath] = png
+        string.format("%s/scroll/%02d/frame-%02d.g4im", FieldMoveCutInBannerAssetCache.assetDir(), rowIndex, frameIndex)
+      assets[framePath] = raster
       indexedAssets[string.format("scroll_%02d_%02d", rowIndex, frameIndex)] = {
         image = framePath,
         width = frameImage.width,

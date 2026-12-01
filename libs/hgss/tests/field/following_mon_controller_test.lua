@@ -1074,6 +1074,21 @@ function T.recall_without_an_installed_follower_is_a_noop()
   w.mgr:dispose()
 end
 
+function T.traversal_recall_restores_the_captured_follower_placement()
+  local w = world()
+  w.svc:setLead(0, mon())
+  tick(w, 2)
+  local actorId = assert(w.controller:partnerActorId())
+  local before = assert(w.mgr:getPosition(actorId))
+  local facing = w.mgr:getFacing(actorId)
+  local lease = assert(w.controller:recallToPlayerForTraversal())
+  Assert.isTrue(w.controller:restoreTraversalRecall(lease))
+  Assert.deepEqual(w.mgr:getPosition(actorId), before, "abort restores the original tile")
+  Assert.equal(w.mgr:getFacing(actorId), facing, "abort restores the original facing")
+  Assert.isTrue(w.mgr:isVisible(actorId), "abort restores the original visibility")
+  w.mgr:dispose()
+end
+
 function T.failed_replacement_raises_and_keeps_the_old_actor()
   local w = world()
   local assets = fakeAssets({ [20153] = true })

@@ -107,7 +107,7 @@ local function fixtureManifest()
     radioPanel[skin] = visualRef("assets/generated/pokegear/radio-panel-skin-" .. skin .. ".g4im", 240, 64)
   end
   return {
-    schema = "g4-pokegear-assets-v5",
+    schema = "g4-pokegear-assets-v6",
     skins = skins,
     shell = { foreground = shellForeground, information = shellInformation },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im", 256, 192) },
