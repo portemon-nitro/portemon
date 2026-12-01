@@ -25,6 +25,7 @@ local FieldPicker = {}
 ---@field z number world-space z
 ---@field fieldX integer? stable global tile x when available
 ---@field fieldZ integer? stable global tile z when available
+---@field originY number? physical frame Y origin when sampled
 
 ---@class FieldPickerActorTile
 ---@field fieldX integer live global tile x
@@ -39,6 +40,7 @@ local FieldPicker = {}
 ---@field committedWorldY number the player's committed height for the flat fallback
 ---@field actorTile fun(actorId: string): FieldPickerActorTile? live tile of a presented actor
 ---@field ownActorId string? the player's own sprite identity, never an interaction target
+---@field originY number? current resident physical frame Y origin
 
 ---@class FieldPickerTarget
 ---@field kind "tile"|"actor"|"uncovered"
@@ -273,7 +275,14 @@ local function tileTarget(world, terrain, plate, localX, localZ)
     cellKey = cellKey,
     sourceSurfaceId = sourceSurfaceId,
     worldY = sampleY,
-    marker = { x = centerX, y = markerY, z = centerZ, fieldX = globalX, fieldZ = globalZ },
+    marker = {
+      x = centerX,
+      y = markerY,
+      z = centerZ,
+      fieldX = globalX,
+      fieldZ = globalZ,
+      originY = world.originY,
+    },
   }
 end
 
@@ -347,6 +356,7 @@ local function actorTarget(world, facts, hostX, hostY, origin, direction, terrai
       z = centerZ,
       fieldX = best.info.fieldX,
       fieldZ = best.info.fieldZ,
+      originY = world.originY,
     }
   end
   return {
@@ -400,7 +410,14 @@ local function uncoveredTarget(world, origin, direction)
     kind = "uncovered",
     fieldX = globalX,
     fieldZ = globalZ,
-    marker = { x = centerX, y = world.committedWorldY, z = centerZ, fieldX = fieldX, fieldZ = fieldZ },
+    marker = {
+      x = centerX,
+      y = world.committedWorldY,
+      z = centerZ,
+      fieldX = fieldX,
+      fieldZ = fieldZ,
+      originY = world.originY,
+    },
   }
 end
 

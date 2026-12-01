@@ -65,6 +65,7 @@ end
 -- runtime owners. The presentation owner uses its production geometry
 -- method; only text measurement and glyph loading are inert here.
 local function hostCallbacks(game)
+  local _, height = love.graphics.getDimensions()
   local runtime = {}
   for key, value in pairs(game.runtime) do
     runtime[key] = value
@@ -88,14 +89,23 @@ local function hostCallbacks(game)
       return nil
     end,
   }, FieldPresentationResources)
-  return setmetatable({
+  local state = setmetatable({
     runtime = setmetatable(runtime, getmetatable(game.runtime)),
     presentationResources = presentation,
     _actorDesiredReady = true,
     _presentedRuntimeMap = runtime.runtimeMap,
     _stalePointerTails = {},
     _shortcutTabPresses = {},
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _closedHudRevision = 0,
+    _presentedClosedHudRevision = 0,
+    _presentedClosedHudPlan = {
+      menu = { hit = { x = 6, y = height - 50, width = 44, height = 44 } },
+      slots = {},
+    },
   }, FieldState)
+  return state
 end
 
 local function hostPhase(game)

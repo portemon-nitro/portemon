@@ -309,8 +309,11 @@ local function drawableState(options)
         error("no presenter is registered for application " .. tostring(applicationId))
       end,
       drawMart = function() end,
-      drawFieldShortcuts = function(_, shortcuts, slideOffset, bounds)
-        sink[#sink + 1] = { "shortcuts", shortcuts, slideOffset, bounds }
+      closedHudPlan = function(_, bounds, _, _, slideOffset)
+        return { usable = bounds, slideOffset = slideOffset, placement = {}, menu = nil, slots = {}, shoes = nil }
+      end,
+      drawFieldShortcuts = function(_, shortcuts, plan)
+        sink[#sink + 1] = { "shortcuts", shortcuts, plan.slideOffset, plan.usable }
       end,
       fieldEntranceIndicatorRenderer = {
         drawItems = function()

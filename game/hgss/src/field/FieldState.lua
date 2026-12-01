@@ -105,6 +105,12 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field _suppressedHudPointers table<string, boolean> invalidated HUD pointers consumed until their physical release
 ---@field _stalePointerTails table<string, boolean> invalidated pointer releases consumed until their physical tail
 ---@field _closedHudRevision integer the closed-HUD plan revision owned by the current captures
+---@field _presentedClosedHudPlan ClosedHudPlan? last plan drawn successfully for the field HUD
+---@field _presentedClosedHudRevision integer revision paired with the presented HUD plan
+---@field _signpostCapture { source: string, x: number, y: number, signpost: table<string, unknown>, modalGeneration: integer, dragged: boolean? }? one active signpost tap
+---@field _pressSignpostCapture fun(self: FieldState, source: string, x: number, y: number, forTouch: boolean): boolean
+---@field _moveSignpostCapture fun(self: FieldState, source: string, x: number, y: number): boolean
+---@field _releaseSignpostCapture fun(self: FieldState, source: string, x: number, y: number): boolean
 ---@field _hapticFeedback fun(kind: string, source: string?)? borrowed host haptic effect callable, presentation-only
 ---@field _navigationHapticSource string? pointer source awaiting a deferred route outcome
 ---@field development boolean product mode (default) hides the developer overlay; dev mode shows it only after the F3 toggle and unbound keys stay inert
@@ -207,6 +213,8 @@ function FieldState.new(game, options)
     _menuPresses = {},
     _suppressedHudPointers = {},
     _closedHudRevision = 0,
+    _presentedClosedHudPlan = nil,
+    _presentedClosedHudRevision = -1,
     -- Presented-frame tap navigation: the last successfully presented
     -- ordinary world frame (renderer-owned facts plus map/origin/
     -- closed-HUD revision) and at most one in-flight primary world gesture. Mouse
@@ -219,6 +227,7 @@ function FieldState.new(game, options)
     -- lane; the session and dialogue controller stay the real owners of
     -- the advance, and no route is ever queued from this capture.
     _dialogueCapture = nil,
+    _signpostCapture = nil,
     -- Optional host haptic effect borrowed from the application shell:
     -- presentation-only, never gameplay state. Nil keeps every changed
     -- path silent for fixture construction without a host port.
@@ -1696,14 +1705,22 @@ function FieldState:_geometrySignature(width, height, topology)
   for _, surface in ipairs(topology.surfaces) do
     local safe = surface.safeRect or surface.rect
     parts[#parts + 1] = string.format(
-      "|%s:%s:%d:%d:%d:%d",
+      "|%s:%s:%s:%d:%d:%d:%d:%d:%d:%d:%d",
       tostring(surface.id),
       tostring(surface.role),
+      tostring(surface.touch),
+      surface.rect.x,
+      surface.rect.y,
+      surface.rect.width,
+      surface.rect.height,
       safe.x,
       safe.y,
       safe.width,
       safe.height
     )
+    for _, region in ipairs(surface.occupiedRegions) do
+      parts[#parts + 1] = string.format("|occupied:%d:%d:%d:%d", region.x, region.y, region.width, region.height)
+    end
   end
   return table.concat(parts)
 end
@@ -1712,10 +1729,25 @@ function FieldState:_recordGeometrySignature(width, height, topology)
   self._lastGeometrySignature = self:_geometrySignature(width, height, topology)
 end
 
+---@param width integer
+---@param height integer
+---@param topology ScreenTopology
+function FieldState:_publishPresentationGeometry(width, height, topology)
+  self.runtime:resizePresentation(width, height, topology)
+  self:_cancelHudCaptures()
+  local applicationHost = self.runtime.applicationHost
+  if applicationHost ~= nil and type(applicationHost.cancelPointerCapture) == "function" then
+    applicationHost:cancelPointerCapture()
+  end
+  if self._pollPresentationTopology then
+    self:_recordGeometrySignature(width, height, topology)
+  end
+end
+
 function FieldState:resize(width, height)
   local provider = assert(self.topologyProvider, "field presentation needs its topology provider")
   local topology = provider(width, height)
-  self.runtime:resizePresentation(width, height, topology)
+  self:_publishPresentationGeometry(width, height, topology)
   if self._celebiRenderer ~= nil then
     self._celebiRenderer:dispose()
     self._celebiRenderer = nil
@@ -1725,7 +1757,6 @@ function FieldState:resize(width, height)
   end
   -- Atomic display changes cancel held pointer capture so a stale
   -- release can never activate after remeasure, in either owner.
-  self:_cancelHudCaptures()
   if self.battleEnvelope ~= nil then
     self.battleEnvelope:cancelPointerCapture()
   end
@@ -1736,9 +1767,6 @@ function FieldState:resize(width, height)
   local easyChatHost = self.runtime.easyChatScriptHost
   if easyChatHost ~= nil then
     easyChatHost:cancelPointerCapture()
-  end
-  if self._pollPresentationTopology then
-    self:_recordGeometrySignature(width, height, topology)
   end
 end
 
@@ -2381,9 +2409,27 @@ local function hudObservedProfile(self)
   return snapshot
 end
 
+---@param topology table<string, unknown>?
+---@return boolean
+local function hudTopologyIsSingle(topology)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return true
+  end
+  local count = 0
+  for _, surface in ipairs(topology.surfaces) do
+    count = count + 1
+    if surface.role == "auxiliary" then
+      return false
+    end
+  end
+  return count == 1
+end
+
 function FieldState:draw()
   local lg = love.graphics
   local resources = assert(self.presentationResources, "field presentation resources are unavailable")
+  self._presentedClosedHudPlan = nil
+  self._presentedClosedHudRevision = self._closedHudRevision or 0
   local width = self.runtime.viewport.width
   local height = self.runtime.viewport.height
   -- The draw's settled topology: read once for the geometry sync below and
@@ -2399,8 +2445,7 @@ function FieldState:draw()
     if self:_geometrySignature(integerWidth, integerHeight, settledTopology) ~= self._lastGeometrySignature then
       -- Injected providers remain polling-enabled so same-size structural
       -- topology changes still reach the runtime geometry owner.
-      self.runtime:resizePresentation(integerWidth, integerHeight, settledTopology)
-      self:_recordGeometrySignature(width, height, settledTopology)
+      self:_publishPresentationGeometry(integerWidth, integerHeight, settledTopology)
     end
   end
   if self._celebiRenderer ~= nil or self._celebiBlur ~= nil then
@@ -2642,39 +2687,43 @@ function FieldState:draw()
   if banner ~= nil then
     resources:drawMapNameBanner(banner, self.runtime.viewport.worldViewport)
   end
-  -- The closed-menu shortcut cluster shares the banner's layer: it slides
-  -- off the bottom-right corner while the start menu is open. The
-  -- committed visibility gates the paint exactly like the hit test.
-  local shortcutSlide = self.runtime.shortcutSlide
+  -- Resolve one closed-HUD plan for this presented frame; rendering and the
+  -- next pointer event consume these same rectangles.
   if
-    shortcutSlide ~= nil
-    and overworldPresent
-    and not shortcutSlide:isHidden()
-    and self:_closedHudVisible(settledTopology)
-    and self:_closedHudAvailable()
+    overworldPresent
+    and hudTopologyIsSingle(settledTopology or self:_hudTopology())
+    and self:_hudMenuOwnersClear()
   then
-    local shortcuts = self.runtime:fieldShortcuts()
-    if shortcuts.runningShoes ~= nil or #shortcuts.registeredItems > 0 then
-      resources:drawFieldShortcuts(
-        shortcuts,
-        shortcutSlide:offset(),
-        self.runtime.viewport.worldViewport,
+    local usable = self:_hudUsableBounds()
+    if usable ~= nil then
+      local shortcutSlide = self.runtime.shortcutSlide
+      local shortcuts = nil
+      if
+        shortcutSlide ~= nil
+        and not shortcutSlide:isHidden()
+        and self:_closedHudVisible(settledTopology)
+        and self:_closedHudAvailable()
+      then
+        shortcuts = self.runtime:fieldShortcuts()
+      end
+      local slideOffset = shortcuts ~= nil and assert(shortcutSlide):offset() or 0
+      local plan = resources:closedHudPlan(
+        usable,
+        shortcuts ~= nil and #shortcuts.registeredItems or 0,
+        shortcuts ~= nil and shortcuts.runningShoes ~= nil,
+        slideOffset,
         hudObservedProfile(self),
         true
       )
-    end
-  end
-  -- The single-screen menu button rides the field layer only while no
-  -- application owns input. Draw and hit testing share the one menu plan.
-  if overworldPresent then
-    local menuPlan = self:_closedHudMenuPlan(settledTopology)
-    if
-      menuPlan ~= nil
-      and menuPlan.menu ~= nil
-      and menuPlan.placement ~= nil
-      and type(resources.drawClosedHudMenu) == "function"
-    then
-      resources:drawClosedHudMenu(menuPlan.menu, menuPlan.placement)
+      if plan ~= nil then
+        if shortcuts ~= nil and (shortcuts.runningShoes ~= nil or #shortcuts.registeredItems > 0) then
+          resources:drawFieldShortcuts(shortcuts, plan)
+        end
+        if plan.menu ~= nil and type(resources.drawClosedHudMenu) == "function" then
+          resources:drawClosedHudMenu(plan.menu, plan.placement)
+        end
+        self._presentedClosedHudPlan = plan
+      end
     end
   end
   -- The source Pokémon picture window (opcodes 452/453) owns the species
@@ -3418,22 +3467,6 @@ end
 
 ---@param topology table<string, unknown>?
 ---@return boolean
-local function hudTopologyIsSingle(topology)
-  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
-    return true
-  end
-  local count = 0
-  for _, surface in ipairs(topology.surfaces) do
-    count = count + 1
-    if surface.role == "auxiliary" then
-      return false
-    end
-  end
-  return count == 1
-end
-
----@param topology table<string, unknown>?
----@return boolean
 local function hudTopologyIsTouch(topology)
   if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
     return true
@@ -3710,51 +3743,6 @@ function FieldState:_hudMenuOwnersClear()
   return true
 end
 
--- Closed-menu geometry comes from the production presentation owner. Draw
--- and hit testing share this one record.
----@param drawTopology table<string, unknown>? the draw's settled topology, when called from draw
----@return { menu: table<string, unknown>, placement: table<string, unknown>? }?
-function FieldState:_closedHudMenuPlan(drawTopology)
-  if not hudTopologyIsSingle(drawTopology or self:_hudTopology()) then
-    return nil
-  end
-  if not self:_hudMenuOwnersClear() then
-    return nil
-  end
-  local usable = self:_hudUsableBounds()
-  if usable == nil then
-    return nil
-  end
-  local profile = hudObservedProfile(self)
-  local resources = self.presentationResources
-  if resources ~= nil and type(resources.closedHudMenuPlan) == "function" then
-    local runtime = self.runtime
-    local slide = runtime ~= nil and runtime.shortcutSlide or nil
-    local shortcuts = nil
-    if
-      runtime ~= nil
-      and type(runtime.fieldShortcuts) == "function"
-      and slide ~= nil
-      and not slide:isHidden()
-      and self:_closedHudVisible()
-    then
-      shortcuts = runtime:fieldShortcuts()
-    end
-    local menuSlideOffset = 0
-    if shortcuts ~= nil then
-      menuSlideOffset = assert(slide, "visible shortcuts have a slide owner"):offset()
-    end
-    return resources:closedHudMenuPlan(
-      usable,
-      profile,
-      shortcuts ~= nil and #shortcuts.registeredItems or 0,
-      shortcuts ~= nil and shortcuts.runningShoes ~= nil,
-      menuSlideOffset
-    )
-  end
-  return nil
-end
-
 -- The closed-HUD target under a host point: the menu first, then the
 -- committed shortcut cluster through the shared seam. Nil while hidden,
 -- held, or missed.
@@ -3762,41 +3750,28 @@ end
 ---@param y number host y
 ---@return "menu"|integer|"running_shoes"|nil
 function FieldState:_hitClosedHud(x, y)
-  local plan = self:_closedHudMenuPlan()
-  local menu = plan ~= nil and plan.menu or nil
-  if menu ~= nil and hudContains(menu.hit, x, y) then
+  local presented = self._presentedClosedHudPlan
+  if presented == nil or self._presentedClosedHudRevision ~= (self._closedHudRevision or 0) then
+    return nil
+  end
+  if not self:_hudMenuOwnersClear() then
+    return nil
+  end
+  if presented.menu ~= nil and hudContains(presented.menu.hit, x, y) then
     return "menu"
   end
   if not self:_closedHudVisible() or not self:_closedHudAvailable() then
     return nil
   end
-  local usable = self:_hudUsableBounds()
-  if usable == nil then
-    return nil
+  if presented.shoes ~= nil and hudContains(presented.shoes.hit, x, y) then
+    return "running_shoes"
   end
-  local runtime = self.runtime
-  if runtime == nil or type(runtime.fieldShortcuts) ~= "function" then
-    return nil
+  for slot, entry in pairs(presented.slots) do
+    if hudContains(entry.hit, x, y) then
+      return slot
+    end
   end
-  local slide = runtime.shortcutSlide
-  if slide == nil or slide:isHidden() then
-    return nil
-  end
-  local resources = self.presentationResources
-  if resources == nil or type(resources.shortcutAt) ~= "function" then
-    return nil
-  end
-  local shortcuts = runtime:fieldShortcuts()
-  return resources:shortcutAt(
-    #shortcuts.registeredItems,
-    shortcuts.runningShoes ~= nil,
-    slide:offset(),
-    usable,
-    x,
-    y,
-    hudObservedProfile(self),
-    true
-  )
+  return nil
 end
 
 -- A press on the closed HUD never reaches the field pointer: the menu
@@ -3877,7 +3852,6 @@ function FieldState:_releaseClosedHud(source, x, y)
       and capture.dragged ~= true
       and dx * dx + dy * dy <= threshold * threshold
       and self:_hitClosedHud(x, y) == "menu"
-      and self:_closedHudAvailable()
     then
       local input = self.runtime ~= nil and self.runtime.input or nil
       if input ~= nil and type(input.pressMenu) == "function" then
@@ -3905,6 +3879,8 @@ end
 -- pending session menu edge drops with the same invalidation.
 function FieldState:_cancelHudCaptures()
   self._closedHudRevision = (self._closedHudRevision or 0) + 1
+  self._presentedClosedHudPlan = nil
+  self._presentedClosedHudRevision = self._closedHudRevision
   local menuPresses, tabPresses, suppressed = hudCaptures(self)
   local runtime = self.runtime
   local input = runtime ~= nil and runtime.input or nil
@@ -3972,14 +3948,38 @@ function FieldState:_recordPresentedFrame()
     return
   end
   local origin = runtimeMap.coordinateOrigin
+  local physicalOrigin = runtimeMap.physicalOrigin
   self._pickFrame = {
     facts = facts,
     map = runtimeMap,
     mapId = runtimeMap.mapId,
+    terrain = runtimeMap.terrain,
+    fieldRegion = runtimeMap.fieldRegion,
+    terrainDependencyHash = runtimeMap.terrainDependencyHash,
     originX = origin ~= nil and origin.x or nil,
     originZ = origin ~= nil and origin.z or nil,
+    physicalOriginX = physicalOrigin ~= nil and physicalOrigin.x or nil,
+    physicalOriginY = physicalOrigin ~= nil and physicalOrigin.y or nil,
+    physicalOriginZ = physicalOrigin ~= nil and physicalOrigin.z or nil,
     hudRevision = self._closedHudRevision or 0,
   }
+end
+
+---@param frame table<string, unknown> presented resident frame
+---@param runtimeMap table<string, unknown> current resident map
+---@return boolean
+local function matchesPresentedResidentFrame(frame, runtimeMap)
+  local origin = runtimeMap.coordinateOrigin
+  local physicalOrigin = runtimeMap.physicalOrigin
+  return frame.map == runtimeMap
+    and frame.terrain == runtimeMap.terrain
+    and frame.fieldRegion == runtimeMap.fieldRegion
+    and frame.terrainDependencyHash == runtimeMap.terrainDependencyHash
+    and frame.originX == (origin ~= nil and origin.x or nil)
+    and frame.originZ == (origin ~= nil and origin.z or nil)
+    and frame.physicalOriginX == (physicalOrigin ~= nil and physicalOrigin.x or nil)
+    and frame.physicalOriginY == (physicalOrigin ~= nil and physicalOrigin.y or nil)
+    and frame.physicalOriginZ == (physicalOrigin ~= nil and physicalOrigin.z or nil)
 end
 
 -- Draws the subtle neutral destination marker while a navigation request is
@@ -4005,7 +4005,7 @@ function FieldState:_drawNavigationMarker(lg)
     return
   end
   local runtimeMap = runtime.runtimeMap
-  if runtimeMap == nil or frame.map ~= runtimeMap then
+  if runtimeMap == nil or not matchesPresentedResidentFrame(frame, runtimeMap) then
     return
   end
   if marker.fieldX ~= nil and marker.fieldZ ~= nil then
@@ -4016,7 +4016,7 @@ function FieldState:_drawNavigationMarker(lg)
     local localX, localZ = FieldGrid.tileCenterToWorld(marker.fieldX - origin.x, marker.fieldZ - origin.z)
     marker = {
       x = localX,
-      y = marker.y,
+      y = marker.y + (marker.originY or 0) - (runtimeMap.physicalOrigin and runtimeMap.physicalOrigin.y or 0),
       z = localZ,
     }
   end
@@ -4045,6 +4045,10 @@ function FieldState:_clearWorldPointer()
   end
   self._worldCapture = nil
   self:_clearDialogueCapture()
+  if self._signpostCapture ~= nil then
+    self._stalePointerTails[self._signpostCapture.source] = true
+  end
+  self._signpostCapture = nil
 end
 
 -- The picker's resident read queries over the live runtime map: terrain
@@ -4090,6 +4094,7 @@ function FieldState:_pickWorld()
   end
   return {
     terrain = runtimeMap.terrain,
+    originY = runtimeMap.physicalOrigin ~= nil and runtimeMap.physicalOrigin.y or nil,
     toField = pickToField,
     toLocal = pickToLocal,
     isUncovered = pickIsUncovered,
@@ -4122,7 +4127,7 @@ function FieldState:_pressWorldPointer(source, x, y, forTouch)
     return false
   end
   local runtimeMap = self.runtime ~= nil and self.runtime.runtimeMap or nil
-  if runtimeMap == nil or frame.map ~= runtimeMap then
+  if runtimeMap == nil or not matchesPresentedResidentFrame(frame, runtimeMap) then
     return false
   end
   self._worldCapture = { source = source, x = x, y = y, forTouch = forTouch, frame = frame }
@@ -4179,7 +4184,7 @@ function FieldState:_releaseWorldPointer(source, x, y)
     return true
   end
   local runtimeMap = runtime.runtimeMap
-  if runtimeMap == nil or capture.frame.map ~= runtimeMap then
+  if runtimeMap == nil or not matchesPresentedResidentFrame(capture.frame, runtimeMap) then
     return true
   end
   local viewport = runtime.viewport ~= nil and runtime.viewport.worldViewport or nil
@@ -4496,6 +4501,71 @@ function FieldState:_clearDialogueCapture()
   self._dialogueCapture = nil
 end
 
+-- A deliberate pointer tap acknowledges the active signpost through the
+-- same Action edge consumed by its retail script task.
+function FieldState:_pressSignpostCapture(source, x, y, forTouch)
+  if self._signpostCapture ~= nil then
+    return false
+  end
+  local runtime = self.runtime
+  local signpost = runtime ~= nil and runtime.signpost or nil
+  if signpost == nil or not signpost:isModal() then
+    return false
+  end
+  if forTouch and touchSurfaceAt(self:_hudTopology(), x, y) == nil then
+    return false
+  end
+  self._signpostCapture = {
+    source = source,
+    x = x,
+    y = y,
+    signpost = signpost,
+    modalGeneration = signpost:status().modalGeneration,
+  }
+  return true
+end
+
+function FieldState:_moveSignpostCapture(source, x, y)
+  local capture = self._signpostCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  local dx, dy = x - capture.x, y - capture.y
+  if dx * dx + dy * dy > FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS ^ 2 then
+    capture.dragged = true
+  end
+  return true
+end
+
+function FieldState:_releaseSignpostCapture(source, x, y)
+  local capture = self._signpostCapture
+  if capture == nil or capture.source ~= source then
+    return false
+  end
+  self._signpostCapture = nil
+  local dx, dy = x - capture.x, y - capture.y
+  if capture.dragged or dx * dx + dy * dy > FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS ^ 2 then
+    return true
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return true
+  end
+  local signpost = runtime.signpost
+  if
+    signpost == nil
+    or signpost ~= capture.signpost
+    or not signpost:isModal()
+    or signpost:status().modalGeneration ~= capture.modalGeneration
+  then
+    return true
+  end
+  local input = assert(runtime.input, "a modal signpost requires field input")
+  input:pressAction(source)
+  input:releaseAction(source)
+  return true
+end
+
 -- Lifts whatever shortcut a pointer pressed: a held registered slot releases,
 -- and the shoes toggle already happened on the press.
 ---@param source string the pointer identity
@@ -4560,6 +4630,13 @@ local function dispatchFieldPointer(self, kind, source, x, y, forTouch, ignoreMo
       end
       return self:_releaseDialogueCapture(source, x, y)
     end
+    local signpostCapture = self._signpostCapture
+    if signpostCapture ~= nil and signpostCapture.source == source then
+      if kind == "move" then
+        return self:_moveSignpostCapture(source, x, y)
+      end
+      return self:_releaseSignpostCapture(source, x, y)
+    end
     local worldCapture = self._worldCapture
     if worldCapture ~= nil and worldCapture.source == source then
       if kind == "move" then
@@ -4570,6 +4647,12 @@ local function dispatchFieldPointer(self, kind, source, x, y, forTouch, ignoreMo
   end
   local eventType = kind == "down" and "pointer_down" or kind == "up" and "pointer_up" or "pointer_move"
   if self:_routeBattlePointer(eventType, source, x, y) then
+    return true
+  end
+  local signpost = kind == "down" and self._pressSignpostCapture
+    or kind == "move" and self._moveSignpostCapture
+    or self._releaseSignpostCapture
+  if signpost(self, source, x, y, forTouch) then
     return true
   end
   local hud = kind == "down" and self._pressClosedHud

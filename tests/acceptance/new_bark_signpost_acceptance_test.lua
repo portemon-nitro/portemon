@@ -11,11 +11,29 @@ local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local FieldMessageProvider = require("libs.hgss.src.interaction.FieldMessageProvider")
+local FieldState = require("game.hgss.src.field.FieldState")
+local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map:60" },
+    derivedAssets = {
+      "field-runtime",
+      "message-bank:445",
+      "message-bank:542",
+      "map-data:31",
+      "map:31",
+      "map-data:33",
+      "map:33",
+      "map-data:47",
+      "map:47",
+      "map-data:48",
+      "map:48",
+      "map-data:60",
+      "map:60",
+      "map-data:61",
+      "map:61",
+    },
     tags = { "field", "signpost", "text" },
   },
   tests = {},
@@ -23,6 +41,15 @@ local T = {
 
 local TOWN = "MAP_NEW_BARK"
 local FRIEND_HOUSE_SCRIPT = "vanilla.hgss.scr_seq.0842.script_016"
+
+local function touchDisplay(width, height)
+  return ScreenTopology.oneDisplay({
+    id = "main",
+    rect = { x = 0, y = 0, width = width, height = height },
+    touch = true,
+    role = "world",
+  })
+end
 
 -- The visible glyph text of the currently printed signpost message.
 local function signpostText(game)
@@ -37,6 +64,22 @@ local function signpostText(game)
   return table.concat(parts)
 end
 
+local function pointerLane(game)
+  return setmetatable({
+    runtime = game.runtime,
+    presentationResources = {
+      shortcutAt = function()
+        return nil
+      end,
+    },
+    _shortcutTabPresses = {},
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _stalePointerTails = {},
+    _closedHudRevision = 0,
+  }, FieldState)
+end
+
 -- The New Bark friend-house sign reads the opposite protagonist's canonical
 -- name from the generated name bank, types the house label normally, and
 -- dismisses through normal confirmation instead of faulting or stranding a
@@ -48,7 +91,7 @@ function T.tests.friend_house_signpost_prints_the_counterpart_name_and_dismisses
     versionId = versionId,
     map = TOWN,
     save = "fresh",
-    fieldOptions = { recordingScriptHosts = true },
+    fieldOptions = { recordingScriptHosts = true, screenTopology = touchDisplay(640, 480) },
   })
   local ok, err = xpcall(function()
     game:startScript(FRIEND_HOUSE_SCRIPT)
@@ -98,20 +141,39 @@ function T.tests.friend_house_signpost_prints_the_counterpart_name_and_dismisses
     local label =
       assert(houseTemplate.text:match("^%b{}(.*)$"), "house-label template carries one leading substitution")
     Assert.equal(resolved, nameTemplate.text .. label, "the signpost names the counterpart's house")
-    -- Normal dismissal through confirmation: the script runs to its end and
-    -- releases the field with no modal window left behind.
+    local scheduler = game.runtime.scripts.scheduler
+    local awaitingDismissal = false
+    for _ = 1, 30 do
+      for _, task in ipairs(scheduler._tasks) do
+        if task.taskType == "wait_signpost" and task.status == "active" then
+          awaitingDismissal = true
+          break
+        end
+      end
+      if awaitingDismissal then
+        break
+      end
+      game:step()
+    end
+    Assert.isTrue(awaitingDismissal, "the generated script must reach its signpost dismissal wait")
+    -- A native touch tap acknowledges the active signpost through the real
+    -- FieldState pointer lane, without a physical Action edge.
+    local field = pointerLane(game)
+    field:touchpressed(1, 320, 240)
+    Assert.notNil(field._signpostCapture, "touch press must capture the presented signpost")
+    field:touchreleased(1, 320, 240)
+    Assert.isNil(field._signpostCapture, "touch release must complete the signpost gesture")
+    Assert.isTrue(game.runtime.input.actionPressed, "touch tap must emit a semantic Action edge")
     local dismissed = nil
     for _ = 1, 480 do
-      game.runtime:pressAction()
       game:step()
-      game.runtime:releaseAction()
       local snapshot = game:snapshot()
       if not snapshot.fieldLocked and not game.runtime.signpost:status().active then
         dismissed = snapshot
         break
       end
     end
-    Assert.notNil(dismissed, "the friend-house signpost must dismiss through normal confirmation")
+    Assert.notNil(dismissed, "the friend-house signpost must dismiss through a touch tap")
     Assert.equal(game:renderAttempts(), 0, "the signpost flow must stop before GPU rendering")
   end, debug.traceback)
   game:close()

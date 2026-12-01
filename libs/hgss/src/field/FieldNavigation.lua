@@ -471,14 +471,6 @@ function FieldNavigation:_plan(query)
   return false
 end
 
--- Continues planning after a replan trigger inside the shared budgets.
----@param query FieldNavigationQuery live session query context
----@return boolean
-function FieldNavigation:_replan(query)
-  self:_resetRoute()
-  return self:_plan(query)
-end
-
 -- Consumed route tail: terminal crossings, the one boundary step, the final
 -- turn/action pair, or a quiet end for plain walks and partial approaches.
 -- The Action edge leaves only after a live resolver recheck confirms the
@@ -491,7 +483,7 @@ function FieldNavigation:_finalIntent(query)
     if self.terminalEmitted then
       -- The entry edge left no owner claim behind (blocked or stale):
       -- replan inside the shared budgets instead of retrying blindly.
-      if not self:_replan(query) then
+      if not self:_plan(query) then
         return nil
       end
       return self:nextIntent(query)
@@ -504,7 +496,7 @@ function FieldNavigation:_finalIntent(query)
     assert(goal.kind == "entry", "terminal navigation edges are intended entries")
     local isIntendedEntry = assert(query.isLiveIntendedEntry, "entry routes require live input admission")
     if isIntendedEntry(self.terminal.direction, goal.targetX, goal.targetZ) ~= true then
-      if not self:_replan(query) then
+      if not self:_plan(query) then
         return nil
       end
       return self:nextIntent(query)
@@ -517,7 +509,7 @@ function FieldNavigation:_finalIntent(query)
     if self.boundaryEmitted then
       -- The crossing left the map unchanged (blocked): replan inside the
       -- shared budgets; a settled handoff is handled by the caller instead.
-      if not self:_replan(query) then
+      if not self:_plan(query) then
         return nil
       end
       return self:nextIntent(query)
@@ -538,7 +530,7 @@ function FieldNavigation:_finalIntent(query)
         and (resolved.fieldX ~= targetX or resolved.fieldZ ~= targetZ)
       )
     then
-      if not self:_replan(query) then
+      if not self:_plan(query) then
         return nil
       end
       return self:nextIntent(query)
@@ -573,7 +565,7 @@ function FieldNavigation:_finalIntent(query)
       self.actionEmitted = true
       return { action = true }
     end
-    if not self:_replan(query) then
+    if not self:_plan(query) then
       return nil
     end
     return self:nextIntent(query)
@@ -606,7 +598,7 @@ function FieldNavigation:nextIntent(query)
     end
     self.budgets.continuations = self.budgets.continuations + 1
     self.planMapId = query.mapId
-    if not self:_replan(query) then
+    if not self:_plan(query) then
       return nil
     end
   end
@@ -624,7 +616,7 @@ function FieldNavigation:nextIntent(query)
     local actorId = assert(self.target.actorId, "an actor request carries its actor identity")
     local live = query.actorTile(actorId)
     if live == nil or live.fieldX ~= self.goalLive.fieldX or live.fieldZ ~= self.goalLive.fieldZ then
-      if not self:_replan(query) then
+      if not self:_plan(query) then
         return nil
       end
     end
@@ -675,7 +667,7 @@ function FieldNavigation:nextIntent(query)
       and not finalSelectedTile
     )
   then
-    if not self:_replan(query) then
+    if not self:_plan(query) then
       return nil
     end
     return self:nextIntent(query)
