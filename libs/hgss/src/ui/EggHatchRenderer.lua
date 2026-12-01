@@ -14,6 +14,7 @@
 
 local SplParticleDraw = require("libs.hgss.src.presentation.SplParticleDraw")
 local SplParticleSimulation = require("libs.hgss.src.presentation.SplParticleSimulation")
+local FieldInput = require("libs.hgss.src.field.FieldInput")
 
 ---@class EggHatchRenderer
 ---@field private _graphics table<string, unknown>
@@ -26,6 +27,7 @@ local SplParticleSimulation = require("libs.hgss.src.presentation.SplParticleSim
 ---@field private _ordinals table<string, table<integer, integer>> source emitter id -> manager ordinal per variant
 ---@field private _sims table<string, table<string, unknown>> live particle simulations per variant
 ---@field private _variant string? variant whose simulation is live
+---@field private _pointerCapture { id: unknown, target: string, x: number, y: number, dragged: boolean }? captured nickname answer
 local EggHatchRenderer = {}
 EggHatchRenderer.__index = EggHatchRenderer
 
@@ -101,6 +103,7 @@ function EggHatchRenderer.new(opts)
     _ordinals = ordinals,
     _sims = {},
     _variant = nil,
+    _pointerCapture = nil,
   }, EggHatchRenderer)
 end
 
@@ -211,7 +214,6 @@ function EggHatchRenderer:_drawWindow(status, name)
   local background = self._text:windowBackgroundColor()
   window:drawWindow(box, self._frameIndex, background)
   local palette = HATCH_TEXT_PALETTE
-  local lineHeight = 16
   local lineY = box.y + 2
   if status.messageId == self:lineId("hatched") then
     self._text:drawTextWithPalette(self:lineText("hatched", name), box.x + 4, lineY, palette)
@@ -223,23 +225,93 @@ function EggHatchRenderer:_drawWindow(status, name)
   if not status.question then
     return
   end
-  local answerY = lineY + lineHeight
   for _, answer in ipairs({ "yes", "no" }) do
     local selected = (answer == "yes") == (status.selection == "yes")
-    local line = assert(self._manifest.messages, "the hatch manifest carries its lines") --[[@as table]]
-    local align = assert(line[answer]) --[[@as table]]
-    local x = box.x + 4
-    if align.align == "center" then
-      x = box.x + math.floor((box.width - 8) / 2)
-    elseif align.align == "right" then
-      x = box.x + box.width - 40
-    end
-    self._text:drawTextWithPalette(self:lineText(answer, name), x + 10, answerY, palette)
+    local answerX, answerY = self:_nicknameAnswerOrigin(answer)
+    self._text:drawTextWithPalette(self:lineText(answer, name), answerX, answerY, palette)
     if selected then
-      self._text:drawFocusIndicator(0, x + 2, answerY - 2, focusPalette(palette))
+      self._text:drawFocusIndicator(0, answerX - 8, answerY - 2, focusPalette(palette))
     end
-    answerY = answerY + lineHeight
   end
+end
+
+-- Paint and pointer input share the source-aligned answer rows.
+---@param answer string
+---@return number x, number y
+function EggHatchRenderer:_nicknameAnswerOrigin(answer)
+  local spec = assert(self._manifest.window, "the hatch manifest carries its window") --[[@as table]]
+  local messages = assert(self._manifest.messages, "the hatch manifest carries its lines") --[[@as table]]
+  local align = assert(messages[answer], "the hatch manifest carries both answers") --[[@as table]]
+  local x = assert(spec.x) --[[@as number]] + 4
+  if align.align == "center" then
+    x = assert(spec.x) + math.floor((assert(spec.width) - 8) / 2)
+  elseif align.align == "right" then
+    x = assert(spec.x) + assert(spec.width) - 40
+  end
+  local answerIndex = answer == "yes" and 1 or 2
+  return x + 10, assert(spec.y) + 2 + 16 * answerIndex
+end
+
+---@param status PokemonCareHatchStatus
+---@param x number
+---@param y number
+---@return string?
+function EggHatchRenderer:_nicknameAnswerAt(status, x, y)
+  if not status.question then
+    return nil
+  end
+  for _, answer in ipairs({ "yes", "no" }) do
+    local answerX, answerY = self:_nicknameAnswerOrigin(answer)
+    if x >= answerX - 2 and x < answerX + 34 and y >= answerY - 2 and y < answerY + 14 then
+      return answer
+    end
+  end
+  return nil
+end
+
+-- Only a release inside the answer captured on press can choose a nickname
+-- result; drags and cross-answer releases are ignored.
+---@param uiEvents { type: string, pointerId: unknown, x: number, y: number, dragged: boolean? }[] ordered pointer events
+---@param status PokemonCareHatchStatus
+---@return string? semantic answer
+function EggHatchRenderer:mapPointer(uiEvents, status)
+  local result = nil
+  for _, event in ipairs(uiEvents) do
+    if event.type == "pointer_down" then
+      if self._pointerCapture == nil then
+        local target = self:_nicknameAnswerAt(status, event.x, event.y)
+        if target ~= nil then
+          self._pointerCapture = { id = event.pointerId, target = target, x = event.x, y = event.y, dragged = false }
+        end
+      end
+    elseif event.type == "pointer_move" then
+      local capture = self._pointerCapture
+      if capture ~= nil and capture.id == event.pointerId then
+        local dx, dy = event.x - capture.x, event.y - capture.y
+        if dx * dx + dy * dy > FieldInput.TOUCH_DRAG_THRESHOLD_PIXELS ^ 2 then
+          capture.dragged = true
+        end
+      end
+    elseif event.type == "pointer_up" then
+      local capture = self._pointerCapture
+      if capture ~= nil and capture.id == event.pointerId then
+        self._pointerCapture = nil
+        if
+          not capture.dragged
+          and event.dragged ~= true
+          and self:_nicknameAnswerAt(status, event.x, event.y) == capture.target
+        then
+          result = capture.target
+        end
+      end
+    end
+  end
+  return result
+end
+
+---@return nil
+function EggHatchRenderer:cancelPointerCapture()
+  self._pointerCapture = nil
 end
 
 -- Draws one immutable snapshot of the hatch scene at native 256x192 reference

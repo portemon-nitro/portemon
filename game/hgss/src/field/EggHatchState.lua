@@ -570,6 +570,20 @@ function EggHatchState:handleInput(input)
   end
 end
 
+-- The care host maps a completed answer gesture through the hatch renderer;
+-- preserve the same source selection and phase transition as button input.
+---@param target unknown
+function EggHatchState:handlePointer(target)
+  if self._phase ~= PokemonCareInterface.HATCH_PHASES.CHOOSE_NICKNAME then
+    return
+  end
+  if target == "yes" or target == "no" then
+    self._selection = target
+    self._wantToName = target == "yes"
+    self:_beginFadeOut()
+  end
+end
+
 function EggHatchState:_beginFadeOut()
   self._questionShown = false
   self._messageId = nil

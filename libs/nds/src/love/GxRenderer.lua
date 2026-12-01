@@ -1552,6 +1552,10 @@ local function drawFrame(
     -- sprite target: any ceil fringe lands only on the right/bottom.
     local scale = self._presentationScale
     local offset = self._presentationOffset
+    local spriteFactSink = self._spriteFactSink
+    if frame.captureLayers == true then
+      spriteFactSink = nil
+    end
     scale[1] = visibleW / spriteW
     scale[2] = visibleH / spriteH
     offset[1] = scale[1] - 1
@@ -1567,7 +1571,7 @@ local function drawFrame(
       spriteH,
       scale,
       offset,
-      frame.captureLayers == true and nil or self._spriteFactSink
+      spriteFactSink
     )
     if frame.captureLayers ~= true then
       pendingFacts = pendingHostFacts(self._spriteFactSink, rectangle, visibleW, visibleH, spriteW, spriteH)

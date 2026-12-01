@@ -6,6 +6,7 @@
 
 local Assert = require("tests.support.Assert")
 local FieldGrid = require("libs.hgss.src.world.FieldGrid")
+local FieldPicker = require("libs.hgss.src.field.FieldPicker")
 local FieldState = require("game.hgss.src.field.FieldState")
 local Matrix4 = require("libs.math.src.Matrix4")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
@@ -121,6 +122,9 @@ local function gestureState(overrides)
     _worldCapture = nil,
     _pickFrame = nil,
     _stalePointerTails = {},
+    _menuPresses = {},
+    _shortcutTabPresses = {},
+    _suppressedHudPointers = {},
   }, FieldState)
   -- The C03 admission gate is covered by its own suites; these tests own
   -- the world lane behind it.
@@ -147,8 +151,12 @@ local function presentFrame(state, map, facts)
     facts = facts,
     map = map,
     mapId = map.mapId,
+    terrain = map.terrain,
     originX = map.coordinateOrigin.x,
     originZ = map.coordinateOrigin.z,
+    physicalOriginX = map.physicalOrigin and map.physicalOrigin.x or nil,
+    physicalOriginY = map.physicalOrigin and map.physicalOrigin.y or nil,
+    physicalOriginZ = map.physicalOrigin and map.physicalOrigin.z or nil,
     hudRevision = state._closedHudRevision or 0,
   }
 end
@@ -214,6 +222,80 @@ function T.map_replacement_suppresses_the_release()
   state.runtime.runtimeMap = fixtureMap()
   state:mousereleased(hostX, hostY, 1)
   Assert.equal(#requests, 0, "a replaced map voids the captured frame")
+end
+
+function T.same_map_resident_rebase_suppresses_a_captured_pick()
+  local state, _, requests, map = gestureState()
+  local facts = fixtureFacts()
+  presentFrame(state, map, facts)
+  local hostX, hostY = tileHost(facts, 14, 15)
+  state:mousepressed(hostX, hostY, 1)
+  map.coordinateOrigin = { x = 1, z = 2 }
+  map.terrain = {}
+  map.physicalOrigin = { x = 1, y = 3, z = 2 }
+  state:mousereleased(hostX, hostY, 1)
+  Assert.equal(#requests, 0, "a resident frame change invalidates an old presented pick")
+end
+
+function T.same_map_resident_rebase_rejects_a_stale_presented_press()
+  local state, _, requests, map = gestureState()
+  local facts = fixtureFacts()
+  presentFrame(state, map, facts)
+  local hostX, hostY = tileHost(facts, 14, 15)
+  map.coordinateOrigin = { x = 1, z = 2 }
+  map.terrain = {}
+  map.physicalOrigin = { x = 1, y = 3, z = 2 }
+  state:mousepressed(hostX, hostY, 1)
+  state:mousereleased(hostX, hostY, 1)
+  Assert.equal(#requests, 0, "a stale last-presented resident frame cannot start navigation")
+end
+
+function T.navigation_marker_rebases_its_sampled_height_with_the_resident_frame()
+  local map = fixtureMap()
+  map.coordinateOrigin = { x = 4, z = 5 }
+  map.physicalOrigin = { x = 4, y = 3, z = 5 }
+  local facts = fixtureFacts()
+  local marker = { fieldX = 14, fieldZ = 15, x = 0, y = 5, z = 0, originY = 0 }
+  local session = {
+    navigationMarker = function()
+      return marker
+    end,
+  }
+  local state = setmetatable({
+    runtime = { runtimeMap = map, session = session },
+    _pickFrame = {
+      facts = facts,
+      map = map,
+      terrain = map.terrain,
+      fieldRegion = map.fieldRegion,
+      terrainDependencyHash = map.terrainDependencyHash,
+      originX = 4,
+      originZ = 5,
+      physicalOriginX = 4,
+      physicalOriginY = 3,
+      physicalOriginZ = 5,
+    },
+  }, FieldState)
+  local centerX, centerZ = FieldGrid.tileCenterToWorld(10, 10)
+  local expectedX, expectedY = FieldPicker.reproject({ x = centerX, y = 2, z = centerZ }, facts)
+  local polygons = {}
+  state:_drawNavigationMarker({
+    getColor = function()
+      return 1, 1, 1, 1
+    end,
+    getLineWidth = function()
+      return 1
+    end,
+    setLineWidth = function() end,
+    setColor = function() end,
+    polygon = function(_, ...)
+      polygons[#polygons + 1] = { ... }
+    end,
+  })
+  Assert.notNil(expectedX, "the rebased destination remains projectable")
+  Assert.equal(#polygons, 2, "the marker draws its two projected outlines")
+  Assert.near(polygons[1][1] + 6, expectedX, 1e-9, "the marker uses the global tile's local X")
+  Assert.near(polygons[1][2], expectedY, 1e-9, "the marker subtracts the new physical Y origin")
 end
 
 function T.viewport_change_suppresses_the_release()

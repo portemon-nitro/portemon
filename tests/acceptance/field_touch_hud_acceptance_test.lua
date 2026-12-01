@@ -29,10 +29,10 @@ local OPTIONS_ACTION = "vanilla.options"
 local FLAG_GOT_OPTIONS = FieldScriptSymbols.flagsByName.FLAG_GOT_OPTIONS_BUTTON
 
 -- The bottom-left corner the compact menu affordance must cover: a 44px
--- logical target anchored to the usable corner. The implementation owns the
+-- host-pixel target anchored to the usable corner. The implementation owns the
 -- exact frame, but the contract pins the corner it must answer.
-local function menuProbe(width, height)
-  return 28, height - 28
+local function menuProbe(bounds)
+  return bounds.x + 28, bounds.y + bounds.height - 28
 end
 
 local function withGame(fn)
@@ -62,14 +62,20 @@ local function withGame(fn)
 end
 
 -- The production FieldState pointer lane and closed-menu plan over the real
--- runtime owners. The presentation owner uses its production geometry
--- method; only text measurement and glyph loading are inert here.
+-- runtime owners. The render-trapped suite publishes the owner's resolved
+-- plan into the presented-frame slot; only measurement and glyph loading are inert.
 local function hostCallbacks(game)
+  local width, height = love.graphics.getDimensions()
   local runtime = {}
   for key, value in pairs(game.runtime) do
     runtime[key] = value
   end
-  runtime.inputProfile = nil
+  local viewport = {}
+  for key, value in pairs(runtime.viewport) do
+    viewport[key] = value
+  end
+  viewport.worldViewport = { x = 12, y = 8, width = width - 24, height = height - 16 }
+  runtime.viewport = viewport
   local presentation = setmetatable({
     uiManifest = runtime.uiManifest,
     _shortcutLayout = ApplicationPresentation.new(
@@ -88,14 +94,42 @@ local function hostCallbacks(game)
       return nil
     end,
   }, FieldPresentationResources)
-  return setmetatable({
+  local state = setmetatable({
     runtime = setmetatable(runtime, getmetatable(game.runtime)),
     presentationResources = presentation,
     _actorDesiredReady = true,
     _presentedRuntimeMap = runtime.runtimeMap,
     _stalePointerTails = {},
     _shortcutTabPresses = {},
+    _menuPresses = {},
+    _suppressedHudPointers = {},
+    _closedHudRevision = 0,
+    _presentedClosedHudRevision = 0,
+    _presentedClosedHudPlan = nil,
   }, FieldState)
+  local bounds = assert(state:_hudUsableBounds(), "the field runtime publishes usable HUD bounds")
+  local shortcutSlide = runtime.shortcutSlide
+  local visibleShortcuts = shortcutSlide ~= nil
+    and not shortcutSlide:isHidden()
+    and state:_closedHudVisible()
+    and state:_closedHudAvailable()
+  local shortcuts = visibleShortcuts and runtime:fieldShortcuts() or nil
+  local plan = presentation:closedHudPlan(
+    bounds,
+    shortcuts ~= nil and #shortcuts.registeredItems or 0,
+    shortcuts ~= nil and shortcuts.runningShoes ~= nil,
+    visibleShortcuts and assert(shortcutSlide):offset() or 0,
+    assert(state.runtime.inputProfile).current(),
+    true
+  )
+  state._presentedClosedHudPlan = assert(plan, "the production HUD plan resolves for the live runtime bounds")
+  local x, y = menuProbe(bounds)
+  local hit = assert(plan.menu).hit
+  Assert.isTrue(
+    x >= hit.x and x < hit.x + hit.width and y >= hit.y and y < hit.y + hit.height,
+    "the independent usable-corner probe lies inside the production plan's menu target"
+  )
+  return state
 end
 
 local function hostPhase(game)
@@ -180,11 +214,12 @@ local function closeStartMenu(game)
 end
 
 function T.tests.touch_and_mouse_share_one_closed_menu_button_on_a_single_screen()
-  withGame(function(game, bootWidth, bootHeight)
+  withGame(function(game)
     installPorts(game, {})
     game:setWorldState({ flag = FLAG_GOT_OPTIONS })
     local state = hostCallbacks(game)
-    local x, y = menuProbe(bootWidth, bootHeight)
+    local bounds = assert(state:_hudUsableBounds())
+    local x, y = menuProbe(bounds)
     state:touchpressed(11, x, y)
     game:step()
     state:touchreleased(11, x, y)
@@ -221,7 +256,7 @@ function T.tests.committed_pad_mode_blocks_touch_world_capture_but_not_mouse()
 end
 
 function T.tests.menu_tapped_mid_step_opens_once_at_the_next_idle_boundary()
-  withGame(function(game, bootWidth, bootHeight)
+  withGame(function(game)
     installPorts(game, {})
     game:setWorldState({ flag = FLAG_GOT_OPTIONS })
     local state = hostCallbacks(game)
@@ -229,7 +264,8 @@ function T.tests.menu_tapped_mid_step_opens_once_at_the_next_idle_boundary()
     game.runtime:press("north")
     game:step()
     game:step()
-    local x, y = menuProbe(bootWidth, bootHeight)
+    local bounds = assert(state:_hudUsableBounds())
+    local x, y = menuProbe(bounds)
     state:touchpressed(12, x, y)
     game:step()
     state:touchreleased(12, x, y)

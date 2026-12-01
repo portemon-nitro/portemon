@@ -85,29 +85,22 @@ local function singleTouchTopology(width, height)
   })
 end
 
--- A FieldState double over the real input owner and the real shortcut
--- slide: only the closed-HUD geometry seam is stubbed, answering the tab
--- area and declining the menu probe, so routing and capture stay real.
+-- A FieldState double over the real input owner and shortcut slide. Presented
+-- hit rectangles are explicit because these tests cover semantic routing.
 local function hudState(calls, options)
   options = options or {}
   local slide = FieldShortcutSlide.new(72)
   local toggles = 0
-  local resources = {
-    closedHudMenuPlan = function()
-      return { menu = { hit = { x = 8, y = 144, width = 40, height = 40 } } }
-    end,
-    shortcutAt = function(_, registeredCount, shoesVisible, _, _, x, y)
-      if x == TAB_PROBE.x and y == TAB_PROBE.y and registeredCount >= 1 then
-        return 1
-      end
-      if x == 190 and y == 150 and shoesVisible then
-        return "running_shoes"
-      end
-      return nil
-    end,
-  }
   local input = {}
-  for _, name in ipairs({ "pressDirection", "pointerDown", "pointerMove", "pointerUp", "pressMenu", "releaseMenu" }) do
+  for _, name in ipairs({
+    "pressDirection",
+    "pointerDown",
+    "pointerMove",
+    "pointerUp",
+    "pressMenu",
+    "releaseMenu",
+    "clearPointerInput",
+  }) do
     input[name] = function(_, ...)
       calls[#calls + 1] = { name, ... }
     end
@@ -136,7 +129,6 @@ local function hudState(calls, options)
         toggles = toggles + 1
       end,
     },
-    presentationResources = resources,
     _hapticFeedback = options.hapticFeedback,
     topologyProvider = function(width, height)
       return singleTouchTopology(width, height)
@@ -146,6 +138,13 @@ local function hudState(calls, options)
     _suppressedHudPointers = {},
     _stalePointerTails = {},
   }, FieldState)
+  state._presentedClosedHudPlan = {
+    menu = { hit = { x = 8, y = 144, width = 40, height = 40 } },
+    shoes = { hit = { x = 190, y = 150, width = 32, height = 32 } },
+    slots = { [1] = { hit = { x = TAB_PROBE.x - 16, y = TAB_PROBE.y - 16, width = 32, height = 32 } } },
+  }
+  state._closedHudRevision = 0
+  state._presentedClosedHudRevision = 0
   return state, toggles
 end
 
@@ -270,6 +269,11 @@ function T.combined_closed_hud_plan_keeps_menu_and_shortcuts_independently_reach
       return 40
     end,
   }
+  resources.textRenderer = {
+    textWidth = function()
+      return 40
+    end,
+  }
   local profile = { family = "keyboard" }
   local menu = assert(FieldPresentationResources.closedHudMenuRect(resources, bounds, profile))
   local menuX = math.floor(menu.hit.x + menu.hit.width / 2)
@@ -376,6 +380,66 @@ function T.shortcut_hit_boundaries_include_and_exclude_on_adjacent_pixels()
     1,
     "the last row of the first tab answers"
   )
+end
+
+function T.fully_clipped_shortcuts_have_no_hit_region_during_the_return_slide()
+  local resources = shortcutResources(256, 192)
+  local bounds = BOUNDS
+  resources.textRenderer = {
+    textWidth = function()
+      return 40
+    end,
+  }
+  local profile = { family = "keyboard" }
+  local plan = assert(FieldPresentationResources.closedHudPlan(resources, bounds, 1, false, 64, profile, true))
+  Assert.isNil(plan.slots[1], "the wholly clipped tab has no hit rectangle in the plan")
+  for x = bounds.x, bounds.x + bounds.width - 1 do
+    Assert.isNil(
+      FieldPresentationResources.shortcutAt(resources, 1, false, 64, bounds, x, 170),
+      "a tab that has not re-entered the viewport cannot answer a touch"
+    )
+  end
+end
+
+function T.sliding_plan_rectangles_stay_bounded_and_disjoint()
+  local resources = shortcutResources(256, 192)
+  resources.textRenderer = {
+    textWidth = function()
+      return 40
+    end,
+  }
+  local profile = { family = "keyboard" }
+  for _, offset in ipairs({ 0, 16, 48, 64, 72 }) do
+    local plan = FieldPresentationResources.closedHudPlan(resources, BOUNDS, 2, true, offset, profile, true)
+    if plan ~= nil then
+      local entries = { assert(plan.menu).hit }
+      for slot = 1, 2 do
+        local entry = plan.slots[slot]
+        if entry ~= nil then
+          entries[#entries + 1] = entry.hit
+        end
+      end
+      if plan.shoes ~= nil then
+        entries[#entries + 1] = plan.shoes.hit
+      end
+      for first = 1, #entries do
+        local a = entries[first]
+        Assert.isTrue(a.x >= BOUNDS.x and a.y >= BOUNDS.y, "hit rectangles start inside the viewport")
+        Assert.isTrue(
+          a.x + a.width <= BOUNDS.width and a.y + a.height <= BOUNDS.height,
+          "hit rectangles end inside the viewport"
+        )
+        for second = first + 1, #entries do
+          local b = entries[second]
+          local disjoint = a.x + a.width <= b.x
+            or b.x + b.width <= a.x
+            or a.y + a.height <= b.y
+            or b.y + b.height <= a.y
+          Assert.isTrue(disjoint, "visible controls have pairwise disjoint hit rectangles")
+        end
+      end
+    end
+  end
 end
 
 -- The real roaming guard rejects while dialogue owns the field; the
@@ -502,6 +566,7 @@ function T.geometry_change_forgets_held_hud_captures()
   local state = hudState(calls)
   state.runtime.resizePresentation = function() end
   state:touchpressed(7, TAB_PROBE.x, TAB_PROBE.y)
+  Assert.equal(state._shortcutTabPresses["touch:7"], 1, "the fixture starts with a live slot capture")
   state:resize(512, 384)
   Assert.isNil(
     state._shortcutTabPresses["touch:7"],
@@ -525,18 +590,15 @@ function T.focus_loss_clears_held_shortcut_sources_before_a_fresh_press()
       end,
       toggleRunningShoesLock = function() end,
     },
-    presentationResources = {
-      shortcutAt = function(_, registeredCount, _, _, _, _, _)
-        if registeredCount >= 1 then
-          return 1
-        end
-        return nil
-      end,
-    },
     _shortcutTabPresses = {},
     _menuPresses = {},
     _suppressedHudPointers = {},
     _stalePointerTails = {},
+    _presentedClosedHudPlan = {
+      slots = { [1] = { hit = { x = TAB_PROBE.x - 16, y = TAB_PROBE.y - 16, width = 32, height = 32 } } },
+    },
+    _closedHudRevision = 0,
+    _presentedClosedHudRevision = 0,
   }, FieldState)
   state:touchpressed(7, TAB_PROBE.x, TAB_PROBE.y)
   Assert.equal(input:snapshot().registeredSlotPressed, 1, "the tab press holds its slot")
@@ -548,6 +610,10 @@ function T.focus_loss_clears_held_shortcut_sources_before_a_fresh_press()
   )
   state:touchreleased(7, TAB_PROBE.x, TAB_PROBE.y)
   Assert.equal(input:snapshot().registeredSlotPressed, nil, "the stale tail releases nothing")
+  state._presentedClosedHudPlan = {
+    slots = { [1] = { hit = { x = TAB_PROBE.x - 16, y = TAB_PROBE.y - 16, width = 32, height = 32 } } },
+  }
+  state._presentedClosedHudRevision = state._closedHudRevision
   state:touchpressed(7, TAB_PROBE.x, TAB_PROBE.y)
   Assert.equal(input:snapshot().registeredSlotPressed, 1, "a fresh press after focus loss holds its slot again")
   state:touchreleased(7, TAB_PROBE.x, TAB_PROBE.y)

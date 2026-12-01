@@ -652,6 +652,85 @@ function T.pointer_cannot_activate_gender_selection_during_host_composition()
   Assert.deepEqual(controller.pressed, {})
 end
 
+function T.modal_dialogue_advances_only_on_a_fresh_stationary_pointer_tap()
+  local current = reservedTopology(360, 800, { x = 0, y = 0, width = 360, height = 800 }, {
+    { x = 0, y = 584, width = 360, height = 216 },
+  })
+  local context = DisplayContext.new({
+    graphics = {
+      getDimensions = function()
+        return 360, 800
+      end,
+      getDPIScale = function()
+        return 1
+      end,
+    },
+    topologyProvider = function()
+      return current
+    end,
+  })
+  local state, controller = stateHarness(nil, nil, context)
+  state:resize(360, 800)
+  controller.phase = "gender_select"
+  local dialogue = { modal = true, requestGeneration = 1, steps = 0 }
+  function dialogue:isModal()
+    return self.modal
+  end
+  function dialogue:status()
+    return { requestGeneration = self.requestGeneration, state = "WAITING_CLOSE" }
+  end
+  function dialogue:step(snapshot)
+    self.steps = self.steps + 1
+    if snapshot.actionPressed then
+      self.modal = false
+    end
+  end
+  state.dialogueController = dialogue
+
+  state:touchpressed(3, 320, 240)
+  state:touchmoved(3, 340, 240)
+  state:touchreleased(3, 340, 240)
+  Assert.equal(dialogue.steps, 0, "a drag cannot acknowledge modal dialogue")
+
+  state:touchpressed(4, 320, 240)
+  dialogue.requestGeneration = 2
+  state:touchreleased(4, 320, 240)
+  Assert.equal(dialogue.steps, 0, "a release from an earlier request is stale")
+
+  state:touchpressed(7, 320, 240)
+  local oldPlacement = state:view().pixelSurface.placement
+  current = reservedTopology(360, 800, { x = 12, y = 20, width = 336, height = 780 }, {
+    { x = 12, y = 544, width = 336, height = 216 },
+  })
+  local newPlacement = state:view().pixelSurface.placement
+  Assert.isFalse(
+    oldPlacement.frame.x == newPlacement.frame.x
+      and oldPlacement.frame.y == newPlacement.frame.y
+      and oldPlacement.frame.width == newPlacement.frame.width
+      and oldPlacement.frame.height == newPlacement.frame.height,
+    "same-size topology reflow changes the dialogue surface geometry"
+  )
+  state:touchreleased(7, 320, 240)
+  Assert.equal(dialogue.steps, 0, "same-size topology reflow cancels an in-flight modal tap")
+
+  current = reservedTopology(360, 800, { x = 0, y = 0, width = 360, height = 800 }, {})
+  state:touchpressed(8, 320, 240)
+  state:resize(state.width, state.height)
+  state:touchreleased(8, 320, 240)
+  Assert.equal(dialogue.steps, 0, "resize invalidation cancels an in-flight modal tap")
+
+  state:touchpressed(6, 320, 240)
+  state:focus(false)
+  state:touchreleased(6, 320, 240)
+  Assert.equal(dialogue.steps, 0, "focus loss cancels an in-flight modal tap")
+
+  dialogue.modal = true
+  state:touchpressed(5, 320, 240)
+  state:touchreleased(5, 320, 240)
+  Assert.equal(dialogue.steps, 1, "one fresh tap delivers one Action snapshot")
+  Assert.deepEqual(controller.pressed, {}, "touch confirmation does not select the profile behind the modal")
+end
+
 function T.keyboard_and_gamepad_use_one_controller_buffer_path()
   local state, controller = stateHarness()
   state:keypressed("right")

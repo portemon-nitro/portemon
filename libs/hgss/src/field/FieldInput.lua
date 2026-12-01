@@ -692,6 +692,13 @@ function FieldInput:takePointerEvents()
   return events
 end
 
+-- Focus and geometry invalidation discard pointer gestures without touching
+-- held directions or physical buttons.
+function FieldInput:clearPointerInput()
+  self.uiPointerEvents = {}
+  self.uiPointers = {}
+end
+
 ---@param tick integer
 function FieldInput:beginUi(tick)
   requireNonNegativeInteger(tick, "UI tick")

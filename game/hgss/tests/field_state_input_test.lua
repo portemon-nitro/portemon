@@ -127,6 +127,103 @@ function T.presented_battle_keeps_its_direct_touch_pointer_branch()
   })
 end
 
+function T.signpost_pointer_tap_emits_action_only_for_the_same_modal_gesture()
+  local input = FieldInput.new()
+  local generation = 1
+  local signpost = {
+    isModal = function()
+      return true
+    end,
+    status = function()
+      return { modalGeneration = generation }
+    end,
+  }
+  local topology = ScreenTopology.oneDisplay({
+    id = "main",
+    rect = { x = 0, y = 0, width = 640, height = 480 },
+    touch = true,
+    role = "world",
+  })
+  local state = setmetatable({
+    runtime = {
+      input = input,
+      signpost = signpost,
+      screenTopology = topology,
+      resizePresentation = function() end,
+    },
+    _menuPresses = {},
+    _shortcutTabPresses = {},
+    _suppressedHudPointers = {},
+    _stalePointerTails = {},
+  }, FieldState)
+
+  state:touchpressed(1, 320, 240)
+  state:touchmoved(1, 360, 240)
+  state:touchreleased(1, 360, 240)
+  Assert.isFalse(input:snapshot().actionPressed, "a drag does not acknowledge the signpost")
+
+  state:touchpressed(2, 320, 240)
+  generation = 2
+  state:touchreleased(2, 320, 240)
+  Assert.isFalse(input:snapshot().actionPressed, "a release from an earlier signpost is stale")
+
+  state:touchpressed(3, 320, 240)
+  state:touchreleased(3, 320, 240)
+  Assert.isTrue(input:snapshot().actionPressed, "a fresh signpost tap becomes one Action edge")
+
+  input:clearAll()
+  state:touchpressed(4, 320, 240)
+  local reflowedTopology = ScreenTopology.oneDisplay({
+    id = "main",
+    rect = { x = 0, y = 0, width = 640, height = 480 },
+    safeRect = { x = 8, y = 0, width = 632, height = 480 },
+    touch = true,
+    role = "world",
+  })
+  state:_publishPresentationGeometry(640, 480, reflowedTopology)
+  state:touchreleased(4, 320, 240)
+  Assert.isFalse(input:snapshot().actionPressed, "same-size topology reflow cancels the signpost capture")
+  Assert.isNil(state._signpostCapture, "the stale tail cannot retain signpost ownership")
+  state:touchpressed(5, 320, 240)
+  state:touchreleased(5, 320, 240)
+  Assert.isTrue(input:snapshot().actionPressed, "a fresh post-invalidation tap still acknowledges the signpost")
+end
+
+function T.closed_hud_hit_uses_the_plan_that_was_presented()
+  local state = stateWithInput({})
+  local presented = {
+    menu = { hit = { x = 20, y = 30, width = 44, height = 44 } },
+    slots = {},
+  }
+  state._presentedClosedHudPlan = presented
+  state._presentedClosedHudRevision = 0
+  state._closedHudRevision = 0
+  state._closedHudMenuPlan = function()
+    error("pointer input must not resolve a second plan")
+  end
+  state.presentationResources = {
+    shortcutAt = function()
+      error("pointer input must use the presented geometry")
+    end,
+  }
+  Assert.equal(state:_hitClosedHud(40, 50), "menu")
+end
+
+function T.closed_hud_hit_rejects_input_when_no_frame_presented_a_plan()
+  local calls = {}
+  local state = stateWithInput(calls)
+  state._presentedClosedHudPlan = nil
+  state._presentedClosedHudRevision = 0
+  state._closedHudRevision = 0
+  state:touchpressed(7, 40, 50)
+  state:touchreleased(7, 40, 50)
+  local activated = false
+  for _, call in ipairs(calls) do
+    activated = activated or call[1] == "pressMenu"
+  end
+  Assert.isFalse(activated, "a missing presented plan cannot activate the menu")
+end
+
 function T.virtual_press_rejected_by_entry_cover_is_not_replayed_after_readiness()
   local input = FieldInput.new()
   local covered = true
@@ -208,23 +305,22 @@ function T.closed_menu_tab_presses_hold_their_registered_slot()
   state.runtime.toggleRunningShoesLock = function()
     toggles = toggles + 1
   end
-  state.presentationResources = {
-    shortcutAt = function(_, count, shoesVisible, offset, at, x, y)
-      Assert.equal(count, 1)
-      Assert.isTrue(shoesVisible)
-      Assert.equal(at, bounds)
-      if offset ~= 0 then
-        return nil
-      end
-      if x == 210 and y == 70 then
-        return 1
-      end
-      if x == 190 and y == 150 then
-        return "running_shoes"
-      end
-      return nil
-    end,
+  state._closedHudVisible = function()
+    return true
+  end
+  state._closedHudAvailable = function()
+    return not slide:isHidden()
+  end
+  state._hudMenuOwnersClear = function()
+    return true
+  end
+  state._presentedClosedHudPlan = {
+    menu = nil,
+    shoes = { hit = { x = 180, y = 140, width = 32, height = 32 } },
+    slots = { [1] = { hit = { x = 200, y = 60, width = 32, height = 32 } } },
   }
+  state._presentedClosedHudRevision = 0
+  state._closedHudRevision = 0
   state:touchpressed(3, 210, 70)
   state:touchreleased(3, 210, 70)
   state:mousepressed(190, 150, 1)
@@ -778,6 +874,7 @@ function T.focus_loss_clears_physical_input_and_cancels_presentation_capture()
         clearAll = function()
           cleared = cleared + 1
         end,
+        clearPointerInput = function() end,
       },
       applicationHost = {
         cancelPointerCapture = function()

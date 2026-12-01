@@ -531,4 +531,13 @@ function T.projected_marker_round_trips_and_rejects_unpresentable_points()
   Assert.isNil(noFacts, "a missing frame never projects")
 end
 
+function T.tile_marker_retains_the_physical_height_frame()
+  local facts = perspectiveFrame()
+  local terrain = terrainOf({ flatPlate(1, 0, -100, 100, -100, 100) })
+  local _, _, hostX, hostY = visibleTile(facts, 0)
+  local target = FieldPicker.pick(facts, hostX, hostY, identityWorld(terrain, { originY = 7 }))
+  Assert.notNil(target)
+  Assert.equal(target.marker.originY, 7, "the destination marker records its physical Y origin")
+end
+
 return { tests = T }
