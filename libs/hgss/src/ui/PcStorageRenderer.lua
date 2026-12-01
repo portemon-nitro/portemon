@@ -190,13 +190,16 @@ local function drawFramePlate(self, rect)
   end
 end
 
--- The tab/summary plate: an 8px left cap, a repeating 8px middle and an 8px
--- right cap, three 8px rows tall (PCBox_DrawTabWindow / _DrawSummaryButton).
+-- The tab/summary plate: a left cap as wide as its source tile rows (the tab
+-- keeps one 8px column, SUMMARY keeps its 24px ball cap), a repeating 8px
+-- middle and an 8px right cap, three 8px rows tall (PCBox_DrawTabWindow /
+-- _DrawSummaryButton).
 local function drawRolePlate(self, rect, role)
   local plates = assert(self._manifest.storage.ui.plates, "Storage plate roles are compiled")
   local plate = assert(plates[role], "Storage plate role is compiled: " .. tostring(role))
+  local capWidth = assert(plate.left.width, "Storage plates carry their compiled width")
   drawVisual(self, plate.left, rect.x, rect.y)
-  local x = rect.x + 8
+  local x = rect.x + capWidth
   local right = rect.x + rect.width - 8
   while x < right do
     drawVisual(self, plate.middle, x, rect.y)
@@ -218,32 +221,93 @@ local function labelText(self)
   return self._labelText or self._text
 end
 
-local function drawCenteredLine(self, text, centerX, y)
+-- A fully transparent text background: labels over plates and wallpaper
+-- leave their art showing, matching the source's clear print.
+local TRANSPARENT = { r = 0, g = 0, b = 0, a = 0 }
+
+-- Resolves one compiled label role to the palette triple the text renderer
+-- paints through: the role's ink and shadow over its window fill, or the
+-- clear plate where the source prints without filling.
+---@param self PcStorageRenderer
+---@param role string
+---@return table<string, unknown>
+local function labelPalette(self, role)
+  local colors = assert(self._manifest.storage.ui.labelColors, "Storage label colours are compiled")
+  local entry = assert(colors[role], "Storage label role is compiled: " .. tostring(role))
+  return { foreground = entry.ink, shadow = entry.shadow, background = entry.background or TRANSPARENT }
+end
+
+-- Centres one line through a text renderer, on the integer half width
+-- (PCBox_PrintAligned subtracts the truncated half).
+local function centeredIn(renderer, text, centerX, y, palette)
+  local x = centerX - math.floor(renderer:textWidth(text) / 2)
+  if palette ~= nil and type(renderer.drawTextWithPalette) == "function" then
+    renderer:drawTextWithPalette(text, x, y, palette)
+  else
+    renderer:drawText(text, x, y)
+  end
+end
+
+local function drawCenteredLine(self, text, centerX, y, palette)
   local renderer = labelText(self)
-  renderer:drawText(text, centerX - renderer:textWidth(text) / 2, y)
+  centeredIn(renderer, text, centerX, y, palette or labelPalette(self, "button"))
+end
+
+-- Centres one line of field-font text (tray names, the box name): the
+-- source prints those text objects in font 0, never the button font.
+local function drawFieldCenteredLine(self, text, centerX, y, palette)
+  centeredIn(self._text, text, centerX, y, palette)
 end
 
 -- A framed plate with one centred text line per source line
--- (PCBox_PrintAligned(..., width*8/2, 4, font 4, align 2)).
-local function drawButton(self, rect, label, style)
+-- (PCBox_PrintAligned(..., width*8/2, 4, font 4, align 2)). Tab and SUMMARY
+-- plates print through the plate palette; framed plates through the button
+-- palette unless the caller names another role.
+local function drawButton(self, rect, label, style, palette)
   drawPlate(self, rect, style)
+  if palette == nil then
+    palette = labelPalette(self, (style == "tab" or style == "summary") and "plate" or "button")
+  end
   local line = 0
   for text in label:gmatch("[^\n]+") do
-    drawCenteredLine(self, text, rect.x + rect.width / 2, rect.y + 4 + line * 16)
+    local renderer = labelText(self)
+    centeredIn(renderer, text, rect.x + rect.width / 2, rect.y + 4 + line * 16, palette)
     line = line + 1
   end
 end
 
+-- A centred panel label over its window fill (PCBox_PrintCenteredLabel fills
+-- with entry 13 and prints 0x90A0D through palette bank 1).
+local function drawPanelLabel(self, rect, messageId)
+  local colors = assert(self._manifest.storage.ui.labelColors, "Storage label colours are compiled")
+  local panel = assert(colors.panel, "Storage panel label colours are compiled")
+  fillColor(self, assert(panel.background, "Storage panel labels fill their window"))
+  self._graphics.rectangle("fill", rect.x, rect.y, rect.width, rect.height)
+  self._graphics.setColor(1, 1, 1, 1)
+  local renderer = labelText(self)
+  centeredIn(renderer, sourceText(self, messageId), rect.x + rect.width / 2, rect.y, labelPalette(self, "panel"))
+end
+
 -- PCBox_DrawButtonWindow's multi-line variant (PCBox_PrintWindowMessage with
--- align 3): each line is centred inside the plate's one-tile inset content box
--- and prints from the top of that box.
+-- align 3): one column centred on the widest line (align 3 subtracts the
+-- multiline half width once), every line printing from the top of that box.
 local function drawWindowMessage(self, rect, label, style)
   drawPlate(self, rect, style)
-  local centerX = rect.x + rect.width / 2
-  local line = 0
+  local lines = {}
+  local widest = 0
+  local renderer = labelText(self)
   for text in label:gmatch("[^\n]+") do
-    drawCenteredLine(self, text, centerX, rect.y + 8 + line * 16)
-    line = line + 1
+    lines[#lines + 1] = text
+    widest = math.max(widest, renderer:textWidth(text))
+  end
+  local palette = labelPalette(self, "button")
+  local x = rect.x + rect.width / 2 - math.floor(widest / 2)
+  for line, text in ipairs(lines) do
+    if type(renderer.drawTextWithPalette) == "function" then
+      renderer:drawTextWithPalette(text, x, rect.y + 8 + (line - 1) * 16, palette)
+    else
+      renderer:drawText(text, x, rect.y + 8 + (line - 1) * 16)
+    end
   end
 end
 
@@ -328,11 +392,13 @@ local function requiredPaths(self, view)
       selected = slots[focus.slot + 1]
     end
   end
-  if type(selected) == "table" then
+  -- The marking row draws the focused mon's marks, or an all-clear row
+  -- while the info is cleared: both variants of every well stay enrolled.
+  do
     local markings = assert(ui.markings, "Storage marking visuals are compiled")
     for bit = 0, 5 do
-      local isSet = math.floor(selected.markings / (2 ^ bit)) % 2 == 1
-      add(markings[bit][isSet and "set" or "clear"])
+      add(markings[bit].set)
+      add(markings[bit].clear)
     end
   end
   local info = view.info
@@ -370,12 +436,31 @@ local function requiredPaths(self, view)
     add(prompt.noSelected)
   end
   add(storage.backgrounds.default)
+  -- A closing panel keeps drawing while its track is still in transit.
+  for _, id in ipairs(self._animation:transitPanels(view)) do
+    if id == "partyX" then
+      add(view.mode >= 2 and ui.partyTrayMove or ui.partyTray)
+    elseif id == "movesX" then
+      add(ui.movesPanel)
+    elseif id == "itemY" then
+      add(ui.itemPanel)
+    end
+  end
+  add(assert(ui.wallpaperGap, "Storage compiles the wallpaper gap strip"))
   local wallpaperId = view.wallpaperId or 0
   add(assert(storage.wallpapers[wallpaperId], "selected wallpaper is compiled"))
+  -- A box scroll keeps painting the outgoing box's wallpaper until it ends.
+  for _, retained in ipairs(self._animation:retainedViews(view)) do
+    if retained.wallpaperId ~= nil then
+      add(assert(storage.wallpapers[retained.wallpaperId], "scrolled wallpaper is compiled"))
+    end
+  end
   add(ui.boxPane)
   local editor = view.editor
   local trayOpen = view.tray ~= "closed" or view.transferSide ~= nil
-  if editor == nil and not trayOpen and view.message == nil and view.boxTray == nil then
+  -- Withdraw keeps its standing prompt up while the arrows stay touchable:
+  -- the gate is mode and state, not message presence.
+  if editor == nil and not trayOpen and view.boxTray == nil and (view.message == nil or view.mode == 1) then
     add(ui.arrows.left)
     add(ui.arrows.right)
   end
@@ -433,38 +518,37 @@ local function requiredPaths(self, view)
       error("unknown Storage editor " .. tostring(editor.kind), 0)
     end
   end
-  -- The button frame draws while any button draws: the menu list, the
-  -- bottom buttons, or the wallpaper confirm pair.
-  local needsFrame = editor ~= nil and editor.kind == "wallpaper"
-  local needsTab, needsSummary = false, false
-  if not needsFrame and self._text.drawText ~= nil then
-    needsFrame = view.menu ~= nil or #PcStorageGeometry.bottomButtons(view) > 0
-  end
-  if view.menu ~= nil then
-    for _, action in ipairs(view.menu.actions) do
-      if PcStorageGeometry.actionStyle(action) == "tab" then
-        needsTab = true
+  -- Plate art follows the exact button lists drawing walks: the framed
+  -- plate for unstyled buttons, the role plate for styled ones. The
+  -- wallpaper confirm pair is always framed.
+  local buttonStyles = {} ---@type (string|false)[]
+  if self._text.drawText ~= nil then
+    if view.menu ~= nil then
+      for _, action in ipairs(view.menu.actions) do
+        buttonStyles[#buttonStyles + 1] = PcStorageGeometry.actionStyle(action) or false
       end
     end
-  end
-  for _, button in ipairs(PcStorageGeometry.bottomButtons(view)) do
-    if button.style == "tab" then
-      needsTab = true
-    elseif button.style == "summary" then
-      needsSummary = true
+    for _, button in ipairs(PcStorageGeometry.bottomButtons(view)) do
+      buttonStyles[#buttonStyles + 1] = button.style or false
     end
   end
-  if needsFrame then
-    add(
-      assert(storage.ui.windowFrames.standard.paletteBank0, "Storage button frame style and palette bank are compiled")
-    )
+  if editor ~= nil and editor.kind == "wallpaper" then
+    buttonStyles[#buttonStyles + 1] = false
   end
-  if needsTab or needsSummary then
-    local plates = assert(storage.ui.plates, "Storage plate roles are compiled")
-    for _, role in ipairs({ needsTab and "tab" or nil, needsSummary and "summary" or nil }) do
-      for _, part in ipairs({ "left", "middle", "right" }) do
-        add(plates[role][part])
-      end
+  local plates = assert(storage.ui.plates, "Storage plate roles are compiled")
+  for _, style in ipairs(buttonStyles) do
+    if style == false then
+      add(
+        assert(
+          storage.ui.windowFrames.standard.paletteBank0,
+          "Storage button frame style and palette bank are compiled"
+        )
+      )
+    else
+      local plate = assert(plates[style], "Storage plate role is compiled: " .. tostring(style))
+      add(plate.left)
+      add(plate.middle)
+      add(plate.right)
     end
   end
   if view.cursor ~= nil then
@@ -632,7 +716,7 @@ function PcStorageRenderer:commitPrepared(view)
   publishPending(self, pool, pending)
 end
 
----@param options { graphics: love.graphics, cacheFs: table<string, unknown>, manifest: table<string, unknown>, text: table<string, unknown>, labelText?: table<string, unknown>, imagePool: table<string, unknown> }
+---@param options { graphics: love.graphics, cacheFs: table<string, unknown>, manifest: table<string, unknown>, text: table<string, unknown>, labelText?: table<string, unknown>, messageText?: table<string, unknown>, imagePool: table<string, unknown> }
 ---@return PcStorageRenderer
 function PcStorageRenderer.new(options)
   assert(type(options) == "table", "Storage renderer requires its borrowed collaborators")
@@ -652,6 +736,9 @@ function PcStorageRenderer.new(options)
     -- (font 4) when the composition supplies that renderer; info text,
     -- messages and names always keep the field font.
     _labelText = options.labelText,
+    -- Prompt and panel-hint messages print with the source message font
+    -- (font 1), never the field font behind the info text.
+    _messageText = options.messageText,
     _images = {},
     _leases = {},
     _pool = pool,
@@ -671,20 +758,38 @@ end
 -- so indexed pages bind their exact palette on capable hardware. Item
 -- icons ride the shared item provider's own read surface, which stays
 -- owned by its own provider.
--- GX_OAM_MODE_XLU halves the sprite's intensity; the source dims icons that are
--- not part of the current interaction (item mode, marking menu, a held mon,
--- and the yes/no prompts).
-local DIMMED_ALPHA = 0.5
+-- G2_SetBlendAlpha(..., 6, 10): the source dims at the 6/16 blend. Box icons
+-- dim while the party panel stands open without the box tray; Item mode dims
+-- mons without an item; the release prompt dims the subject's side but keeps
+-- the subject opaque; other yes/no prompts dim every icon.
+local DIMMED_ALPHA = 0.375
 local function dimmedIcon(view, domain, slot)
-  if view.carry ~= nil then
-    return true
-  end
   if view.editor ~= nil and view.editor.kind == "markings" then
     local focus = view.focus
     return not (focus ~= nil and focus.domain == domain and focus.slot == slot)
   end
   if view.message ~= nil and view.message.yesNo == true then
+    local subject = view.releaseSubject
+    if subject == nil and type(view.release) == "table" then
+      subject = view.release.address
+    end
+    -- The release prompt dims the subject's side but keeps the subject
+    -- itself opaque; every other yes/no prompt dims every icon.
+    if type(subject) == "table" and subject.kind == domain and (domain == "party" or subject.box == view.activeBox) then
+      return slot ~= subject.slot
+    end
     return true
+  end
+  if view.mode == 3 then
+    local slots = domain == "party" and view.party or view.boxSlots
+    local mon = slots and slots[slot + 1]
+    return type(mon) == "table" and (mon.heldItem == nil or mon.heldItem == "NONE")
+  end
+  if domain == "box" then
+    local traySide = view.tray ~= "closed" and view.tray or view.transferSide
+    if traySide ~= nil and view.boxTray == nil then
+      return true
+    end
   end
   return false
 end
@@ -740,14 +845,26 @@ local OUTLINE_OFFSETS = {
   { -1, -1 },
 }
 
-local function drawIconOutline(graphics, provider, iconKey, x, y, scale, alpha)
+-- The outline override paints every visible pixel one red: OBJ palette slot
+-- 8 (PCBox_LoadSpriteResources order lands member 69 bank 2 there, whose
+-- fifteen visible entries agree), never the black the plate path clears to.
+local function outlineColor(self)
+  local color = assert(self._manifest.storage.ui.selectionOutline, "Storage outline colour is compiled")
+  return color.r / 255, color.g / 255, color.b / 255
+end
+
+local function drawIconOutline(self, provider, iconKey, x, y, scale, alpha)
+  local graphics = self._graphics
   if iconKey == nil or provider == nil then
     return
   end
   local handle = provider:handleFor(iconKey)
   local quad = provider:quadFor(iconKey)
   local dimensions = provider:dimensions(iconKey)
-  graphics.setColor(0, 0, 0, alpha or 1)
+  -- A multi-value call outside the final argument would truncate to one
+  -- channel, so the triple lands in locals first.
+  local r, g, b = outlineColor(self)
+  graphics.setColor(r, g, b, alpha or 1)
   for _, offset in ipairs(OUTLINE_OFFSETS) do
     ImageSampling.draw(
       graphics,
@@ -763,14 +880,16 @@ local function drawIconOutline(graphics, provider, iconKey, x, y, scale, alpha)
   graphics.setColor(1, 1, 1, 1)
 end
 
-local function drawItemIconOutline(graphics, provider, iconKey, x, y, scale)
+local function drawItemIconOutline(self, provider, iconKey, x, y, scale)
+  local graphics = self._graphics
   if iconKey == nil or provider == nil then
     return
   end
   local handle = provider:handle()
   local quad = provider:quadFor(iconKey)
   local dimensions = provider:dimensions(iconKey)
-  graphics.setColor(0, 0, 0, 1)
+  local r, g, b = outlineColor(self)
+  graphics.setColor(r, g, b, 1)
   for _, offset in ipairs(OUTLINE_OFFSETS) do
     if handle ~= nil then
       ImageSampling.draw(
@@ -822,9 +941,18 @@ local function cursorFrameAt(pose, tick)
   return frames[1]
 end
 
+-- The hand restarts its source pulse whenever its pose changes: the first
+-- presented frame of a new pose is always the pose's first source cell, and
+-- the tick advances once per presented frame within a pose.
 local function drawCursor(self, pose, x, y)
   local sequence = assert(self._manifest.storage.ui.cursors[pose], "Storage cursor pose is compiled: " .. pose)
-  local frame = cursorFrameAt(sequence, self._cursorTick or 0)
+  local tick = self._cursorTick or 0
+  if pose ~= self._cursorPose then
+    self._cursorPose = pose
+    tick = 0
+    self._cursorTick = 0
+  end
+  local frame = cursorFrameAt(sequence, tick)
   drawVisual(self, frame, x + frame.anchorX, y + frame.anchorY)
 end
 
@@ -835,13 +963,12 @@ local BOX_ICON_SIZE = 32
 local CARRY_LIFT = 8
 
 -- Whether the source shows the selected-icon outline on this custody cell:
--- an open action list selects the focused mon, and a carried mon keeps the
--- outline riding its icon.
+-- an open action list selects the focused mon. A held mon carries no outline
+-- (only drags keep one), and Item mode never outlines the mon itself — the
+-- outline belongs to the held item.
 local function outlinedCell(view, domain, slot)
-  local carry = view.carry
-  if carry ~= nil and carry.mon ~= nil and carry.source ~= nil then
-    local source = carry.source
-    return source.kind == domain and source.slot == slot and (domain == "party" or source.box == view.activeBox)
+  if view.mode == 3 then
+    return false
   end
   if view.menu ~= nil then
     local focus = view.focus
@@ -859,7 +986,7 @@ local function drawBoxMon(self, resources, mon, slot, carried, view)
   local x, y = rect.x + rect.width / 2 - BOX_ICON_SIZE / 2, rect.y + rect.height / 2 - 4 - lift - BOX_ICON_SIZE / 2
   local alpha = dimmedIcon(view, "box", slot) and DIMMED_ALPHA or 1
   if outlinedCell(view, "box", slot) then
-    drawIconOutline(self._graphics, resources.icons, mon.iconKey, x, y, BOX_ICON_SIZE, alpha)
+    drawIconOutline(self, resources.icons, mon.iconKey, x, y, BOX_ICON_SIZE, alpha)
   end
   drawIcon(self._graphics, resources.icons, mon.iconKey, x, y, BOX_ICON_SIZE, alpha)
   self._graphics.setColor(1, 1, 1, 1)
@@ -868,6 +995,21 @@ end
 -- Top-screen info text at the source window positions:
 -- message 87/88/89 label the Nature, Ability and Item values, 92 is "None"
 -- and 93 stands in for an egg's hidden values.
+local function drawSelectedMarkings(self, view)
+  local markings = assert(self._manifest.storage.ui.markings, "Storage marking visuals are compiled")
+  local mon = view.carry and view.carry.mon
+  if mon == nil and view.info ~= nil and view.focus ~= nil then
+    local party = view.focus.domain == "party" or view.focus.kind == "party"
+    mon = (party and view.party or view.boxSlots)[view.focus.slot + 1]
+  end
+  -- PCBox_ClearMonInfo draws markings 0: with the info cleared every well
+  -- shows its empty cell, never the focused mon's marks.
+  for bit = 0, 5 do
+    local selected = type(mon) == "table" and math.floor(mon.markings / (2 ^ bit)) % 2 == 1
+    drawVisual(self, markings[bit][selected and "set" or "clear"], 120 + bit * 8, 144)
+  end
+end
+
 local function drawInfo(self, info)
   local text = self._text
   text:drawText(info.nickname, 8, 56)
@@ -905,8 +1047,19 @@ end
 ---@param self PcStorageRenderer
 ---@param view table<string, unknown>
 ---@param resources table<string, unknown>
-local function drawInfoArt(self, view, resources)
+---@param panels table<string, number>? per-panel slide offsets
+---@param showMoves boolean? draw the Move sub-panel (transit-aware)
+---@param showItem boolean? draw the Item sub-panel (transit-aware)
+local function drawInfoArt(self, view, resources, panels, showMoves, showItem)
   local info = view.info
+  local movesX = panels ~= nil and panels.movesX or 0
+  local itemY = panels ~= nil and panels.itemY or 0
+  if showMoves == nil then
+    showMoves = view.infoPanel == "moves"
+  end
+  if showItem == nil then
+    showItem = view.infoPanel == "item"
+  end
   if type(info) ~= "table" then
     return
   end
@@ -937,6 +1090,9 @@ local function drawInfoArt(self, view, resources)
   if info.egg == true then
     return
   end
+  -- The Move/Item sub-panels stay drawn hidden and slide in only on
+  -- selection: the renderer draws exactly the sub-panel the state publishes,
+  -- plus a closing one while its track is still in transit.
   if type(info.types) == "table" and #info.types > 0 then
     local icons = self:_moveIconManifest()
     local limit = math.min(2, #info.types)
@@ -949,38 +1105,44 @@ local function drawInfoArt(self, view, resources)
     end
   end
   if view.mode == 3 then
-    local panel = assert(self._manifest.storage.ui.itemPanel, "Storage compiles the Item info panel")
-    drawVisual(self, panel, PcStorageGeometry.INFO_ITEM_PANEL.x, PcStorageGeometry.INFO_ITEM_PANEL.y)
+    if not showItem then
+      return
+    end
+    local panelVisual = assert(self._manifest.storage.ui.itemPanel, "Storage compiles the Item info panel")
+    drawVisual(self, panelVisual, PcStorageGeometry.INFO_ITEM_PANEL.x, PcStorageGeometry.INFO_ITEM_PANEL.y + itemY)
     local fill = assert(self._manifest.storage.ui.itemPanelFill, "Storage compiles the item window fill")
     graphics.setColor(fill.r / 255, fill.g / 255, fill.b / 255, 1)
     local name = PcStorageGeometry.INFO_ITEM_NAME
     local description = PcStorageGeometry.INFO_ITEM_DESC
-    graphics.rectangle("fill", name.x, name.y, name.width, name.height)
-    graphics.rectangle("fill", description.x, description.y, description.width, description.height)
+    graphics.rectangle("fill", name.x, name.y + itemY, name.width, name.height)
+    graphics.rectangle("fill", description.x, description.y + itemY, description.width, description.height)
     graphics.setColor(1, 1, 1, 1)
     if info.itemName ~= nil then
-      self._text:drawText(info.itemName, name.x, name.y)
+      self._text:drawText(info.itemName, name.x, name.y + itemY)
       if info.itemDescription ~= nil then
         -- The description bank already carries the source's own line breaks;
         -- the window prints them as-is (216x48 = 3 lines of 16 px).
         local line = 0
         for text in (tostring(info.itemDescription) .. "\n"):gmatch("(.-)\n") do
-          self._text:drawText(text, description.x, description.y + line * 16)
+          self._text:drawText(text, description.x, description.y + itemY + line * 16)
           line = line + 1
         end
       end
     end
     if info.itemIconKey ~= nil and resources.itemIcons ~= nil then
       local iconRect = PcStorageGeometry.INFO_ITEM_ICON
-      drawItemIcon(graphics, resources.itemIcons, info.itemIconKey, iconRect.x, iconRect.y, iconRect.width)
+      drawItemIcon(graphics, resources.itemIcons, info.itemIconKey, iconRect.x, iconRect.y + itemY, iconRect.width)
     end
   else
-    local panel = assert(self._manifest.storage.ui.movesPanel, "Storage compiles the Move info panel")
-    drawVisual(self, panel, PcStorageGeometry.INFO_MOVES_PANEL.x, PcStorageGeometry.INFO_MOVES_PANEL.y)
+    if not showMoves then
+      return
+    end
+    local movesPanel = assert(self._manifest.storage.ui.movesPanel, "Storage compiles the Move info panel")
+    drawVisual(self, movesPanel, PcStorageGeometry.INFO_MOVES_PANEL.x + movesX, PcStorageGeometry.INFO_MOVES_PANEL.y)
     -- An empty slot prints bank 750 message 0, the ASCII "-".
     for slot = 1, 4 do
       local name = info.moves and info.moves[slot] or nil
-      self._text:drawText(name or "-", 168, assert(PcStorageGeometry.INFO_MOVE_ROWS[slot]))
+      self._text:drawText(name or "-", 168 + movesX, assert(PcStorageGeometry.INFO_MOVE_ROWS[slot]))
     end
   end
 end
@@ -990,7 +1152,8 @@ end
 -- plate and the Change Box / EXIT plates.
 ---@param self PcStorageRenderer
 ---@param view table<string, unknown>
-local function drawBoxTray(self, view)
+---@param panels table<string, number> slide offsets
+local function drawBoxTray(self, view, panels)
   local tray = view.boxTray
   if tray == nil then
     return
@@ -999,12 +1162,22 @@ local function drawBoxTray(self, view)
   local ui = assert(storage.ui, "Storage chrome is compiled")
   local graphics = self._graphics
   local deposit = tray.mode == "deposit"
+  local stripY = panels ~= nil and panels.trayY or 0
   if deposit then
     -- The source blanks the band around the strip rather than painting it, so
-    -- the layers underneath still show above and below the selector row.
-    drawVisual(self, assert(ui.depositBoxTray, "Storage compiles the deposit tray strip"), 0, 48)
+    -- the layers underneath still show above and below the selector row. The
+    -- selector unfolds top-down in six steps; its contents show once open.
+    local unfold = panels ~= nil and panels.trayUnfold or 6
+    local strip = assert(ui.depositBoxTray, "Storage compiles the deposit tray strip")
+    local height = math.floor(strip.height * unfold / 6)
+    if height > 0 then
+      self:_drawImagePath(strip.image, 0, 48, strip.width, height)
+    end
+    if unfold < 6 then
+      return
+    end
   else
-    drawVisual(self, assert(ui.boxTray, "Storage compiles the box tray strip"), 0, 0)
+    drawVisual(self, assert(ui.boxTray, "Storage compiles the box tray strip"), 0, stripY)
   end
   local thumbnail = assert(storage.boxThumbnail, "Storage compiles box thumbnails")
   local unlocks = view.wallpaperUnlocks or {}
@@ -1013,7 +1186,7 @@ local function drawBoxTray(self, view)
     local rect = PcStorageGeometry.traySlotRect(column, deposit)
     local logical = entry.wallpaperId >= 32 and entry.wallpaperId - 16 or entry.wallpaperId
     local unlocked = logical < 16 or unlocks[logical - 15] == true
-    drawVisual(self, unlocked and assert(thumbnail.variants[logical]) or thumbnail.locked, rect.x, rect.y)
+    drawVisual(self, unlocked and assert(thumbnail.variants[logical]) or thumbnail.locked, rect.x, rect.y + stripY)
     for slot, colorIndex in pairs(entry.dots) do
       local color = assert(thumbnail.dots[colorIndex], "thumbnail dot color is compiled")
       local row = math.floor((slot - 1) / 6)
@@ -1022,7 +1195,7 @@ local function drawBoxTray(self, view)
       graphics.rectangle(
         "fill",
         rect.x + thumbnail.dotOrigin.x + col * thumbnail.dotStep,
-        rect.y + thumbnail.dotOrigin.y + row * thumbnail.dotStep,
+        rect.y + stripY + thumbnail.dotOrigin.y + row * thumbnail.dotStep,
         2,
         2
       )
@@ -1032,67 +1205,59 @@ local function drawBoxTray(self, view)
   local arrowCenters = deposit and PcStorageGeometry.DEPOSIT_ARROW_CENTERS or PcStorageGeometry.TRAY_ARROW_CENTERS
   for side, visual in pairs({ prev = ui.tray.prev, next = ui.tray.next }) do
     local center = assert(arrowCenters[side], "the tray page has both arrows")
-    drawVisual(self, visual, center.x + visual.anchorX, center.y + visual.anchorY)
+    drawVisual(self, visual, center.x + visual.anchorX, center.y + stripY + visual.anchorY)
   end
   local trayPage = math.floor(tray.trayBox / PcStorageGeometry.TRAY_PAGE_SIZE)
   if math.floor(view.activeBox / PcStorageGeometry.TRAY_PAGE_SIZE) == trayPage then
     local column = view.activeBox % PcStorageGeometry.TRAY_PAGE_SIZE
     local centerX = PcStorageGeometry.TRAY_BOX_CENTERS[column + 1]
     local centerY = deposit and 84 or 27
-    drawVisual(self, ui.tray.marker, centerX + ui.tray.marker.anchorX, centerY + ui.tray.marker.anchorY)
+    drawVisual(self, ui.tray.marker, centerX + ui.tray.marker.anchorX, centerY + stripY + ui.tray.marker.anchorY)
   end
   local column = tray.trayBox % PcStorageGeometry.TRAY_PAGE_SIZE
   local plateX = assert(PcStorageGeometry.TRAY_CURSOR_X[column + 1], "the tray page has a cursor column")
   local plateY = deposit and PcStorageGeometry.DEPOSIT_PLATE_Y or PcStorageGeometry.TRAY_PLATE_Y
-  drawVisual(self, ui.tray.cursor, plateX + ui.tray.cursor.anchorX, plateY + ui.tray.cursor.anchorY)
+  drawVisual(self, ui.tray.cursor, plateX + ui.tray.cursor.anchorX, plateY + stripY + ui.tray.cursor.anchorY)
   local boxCenterX = PcStorageGeometry.TRAY_BOX_CENTERS[column + 1]
   local boxCenterY = deposit and 84 or 27
   -- The deposit selector's triangle points down at the row from 7 px above it.
   local labelY = deposit and 77 or boxCenterY
-  drawVisual(self, ui.tray.label, boxCenterX + ui.tray.label.anchorX, labelY + ui.tray.label.anchorY)
+  drawVisual(self, ui.tray.label, boxCenterX + ui.tray.label.anchorX, labelY + stripY + ui.tray.label.anchorY)
   if self._text.drawText then
     local selected = assert(tray.boxes[column + 1], "the selected tray column carries its box")
     -- The name is centred in the 96 px slab at cursor-72 and the count in the
-    -- 40 px slab at cursor+32 (PCBox_DrawTrayBoxNameAndCount, align 2).
-    local textY = plateY + PcStorageGeometry.TRAY_NAME_OFFSET.y
-    drawCenteredLine(self, selected.name, plateX + PcStorageGeometry.TRAY_NAME_OFFSET.x + 48, textY)
-    drawCenteredLine(
+    -- 40 px slab at cursor+32 (PCBox_DrawTrayBoxNameAndCount, align 2): font-0
+    -- text objects through the tray palette, never plate labels.
+    local palette = labelPalette(self, "trayName")
+    local textY = plateY + stripY + PcStorageGeometry.TRAY_NAME_OFFSET.y
+    drawFieldCenteredLine(self, selected.name, plateX + PcStorageGeometry.TRAY_NAME_OFFSET.x + 48, textY, palette)
+    drawFieldCenteredLine(
       self,
       tostring(selected.count) .. "/30",
       plateX + PcStorageGeometry.TRAY_COUNT_OFFSET.x + 20,
-      textY
+      textY,
+      palette
     )
+  end
+  if deposit then
+    -- The source blanks the band around the strip rather than painting it, so
+    -- the title window below the selector still needs its frame: window 0x29
+    -- is shared with the box-menu and wallpaper titles.
+    drawWindowMessage(self, PcStorageGeometry.DEPOSIT_TITLE_RECT, sourceText(self, 79))
   end
   -- The strip's own plates (CONFIRM/CHANGE BOX/SUMMARY/EXIT) come from
   -- PcStorageGeometry.bottomButtons so only one owner draws them.
 end
 
--- The selected mon's marks sit on the top-screen info panel, drawn into
--- BG5 at tile (15 + bit, 18).
-local function drawSelectedMarkings(self, view)
-  local focus = view.focus
-  local mon = view.carry and view.carry.mon
-  if mon == nil and focus ~= nil then
-    local party = focus.domain == "party" or focus.kind == "party"
-    mon = (party and view.party or view.boxSlots)[focus.slot + 1]
-  end
-  if type(mon) ~= "table" then
-    return
-  end
-  local markings = assert(self._manifest.storage.ui.markings, "Storage marking visuals are compiled")
-  for bit = 0, 5 do
-    local selected = math.floor(mon.markings / (2 ^ bit)) % 2 == 1
-    drawVisual(self, markings[bit][selected and "set" or "clear"], 120 + bit * 8, 144)
-  end
-end
-
-local function drawEditor(self, view)
+local function drawEditor(self, view, panels)
   local editor = view.editor
   if editor == nil then
     return
   end
   local graphics = self._graphics
   graphics.setColor(1, 1, 1, 1)
+  local markingX = panels ~= nil and panels.markingX or 0
+  local wallpaperY = panels ~= nil and panels.wallpaperY or 0
   if editor.kind == "markings" then
     -- One 8x8 member-14 tile per mark at panel tiles (3,2),(7,2)… — the 16x16
     -- touch rects are hit boxes, not draw rectangles.
@@ -1100,29 +1265,33 @@ local function drawEditor(self, view)
     for bit = 0, 5 do
       local marked = math.floor(editor.mask / (2 ^ bit)) % 2 == 1
       local visual = markings[bit][marked and "set" or "clear"]
-      drawVisual(self, visual, 192 + 32 * (bit % 2), 64 + 24 * math.floor(bit / 2))
+      drawVisual(self, visual, 192 + 32 * (bit % 2) + markingX, 64 + 24 * math.floor(bit / 2))
     end
-    local confirmRect = PcStorageGeometry.MARKING_CONFIRM_RECT
-    local cancelRect = PcStorageGeometry.MARKING_CANCEL_RECT
     -- PCBox_PrintCenteredLabel prints at the plate's own top (y = 0).
-    drawCenteredLine(self, sourceText(self, 72), confirmRect.x + confirmRect.width / 2, confirmRect.y)
-    drawCenteredLine(self, sourceText(self, 73), cancelRect.x + cancelRect.width / 2, cancelRect.y)
+    local confirm = PcStorageGeometry.MARKING_CONFIRM_RECT
+    local cancel = PcStorageGeometry.MARKING_CANCEL_RECT
+    drawPanelLabel(
+      self,
+      { x = confirm.x + markingX, y = confirm.y, width = confirm.width, height = confirm.height },
+      72
+    )
+    drawPanelLabel(self, { x = cancel.x + markingX, y = cancel.y, width = cancel.width, height = cancel.height }, 73)
   elseif editor.kind == "wallpaper" then
     local storage = self._manifest.storage
     local art = assert(storage.wallpaperSwatchArt, "Storage compiles wallpaper swatches")
     local unlocks = assert(view.wallpaperUnlocks, "Storage snapshots carry wallpaper unlocks")
     local pageStart = editor.selected - editor.selected % PcStorageGeometry.WALLPAPER_PAGE_SIZE
-    drawVisual(self, storage.ui.wallpaperBar, 0, 0)
+    drawVisual(self, storage.ui.wallpaperBar, 0, wallpaperY)
     for side, center in pairs(PcStorageGeometry.WALLPAPER_ARROW_CENTERS) do
       local role = side == "left" and "prev" or "next"
       local arrow = storage.ui.tray[role]
-      drawVisual(self, arrow, center.x + arrow.anchorX, center.y + arrow.anchorY)
+      drawVisual(self, arrow, center.x + arrow.anchorX, center.y + wallpaperY + arrow.anchorY)
     end
     for slot = 0, PcStorageGeometry.WALLPAPER_PAGE_SIZE - 1 do
       local logicalId = pageStart + slot
       local unlocked = logicalId < 16 or unlocks[logicalId - 15] == true
       local rect = PcStorageGeometry.wallpaperSlotRect(slot)
-      drawVisual(self, unlocked and assert(art.variants[logicalId]) or art.locked, rect.x, rect.y)
+      drawVisual(self, unlocked and assert(art.variants[logicalId]) or art.locked, rect.x, rect.y + wallpaperY)
     end
     -- The selected swatch's plate, triangle and name sit on the swatch row
     -- (PCBox_UpdateWallpaperCursor / _PlaceWallpaperMenuTextObj).
@@ -1140,14 +1309,33 @@ local function drawEditor(self, view)
       )
     end
     local cursor = storage.ui.tray.wallpaperCursor
-    drawVisual(self, cursor, swatchX + cursor.anchorX, 35 + cursor.anchorY)
-    drawVisual(self, storage.ui.tray.label, swatchX + storage.ui.tray.label.anchorX, 35 + storage.ui.tray.label.anchorY)
+    drawVisual(self, cursor, swatchX + cursor.anchorX, 35 + wallpaperY + cursor.anchorY)
+    drawVisual(
+      self,
+      storage.ui.tray.label,
+      swatchX + storage.ui.tray.label.anchorX,
+      35 + wallpaperY + storage.ui.tray.label.anchorY
+    )
     local selectedUnlocked = editor.selected < 16 or unlocks[editor.selected - 15] == true
     local name = sourceText(self, selectedUnlocked and 35 + editor.selected or 59)
     -- The name window is 96 px wide, centred on the swatch, top at swatch y - 8.
-    drawCenteredLine(self, name, swatchX, 27)
-    drawWindowMessage(self, PcStorageGeometry.WALLPAPER_TITLE_RECT, sourceText(self, 78))
-    drawButton(self, { x = 192, y = 168, width = 64, height = 24 }, sourceText(self, 76))
+    drawCenteredLine(self, name, swatchX, 27 + wallpaperY)
+    local wallpaperTitle = PcStorageGeometry.WALLPAPER_TITLE_RECT
+    drawWindowMessage(self, {
+      x = wallpaperTitle.x,
+      y = wallpaperTitle.y + wallpaperY,
+      width = wallpaperTitle.width,
+      height = wallpaperTitle.height,
+    }, sourceText(self, 78))
+    -- The wallpaper CONFIRM keeps its framed plate but prints the centred
+    -- panel label (0x90A0D), like the other PrintCenteredLabel call sites.
+    drawButton(
+      self,
+      { x = 192, y = 168, width = 64, height = 24 },
+      sourceText(self, 76),
+      nil,
+      labelPalette(self, "panel")
+    )
   else
     error("unknown Storage editor " .. tostring(editor.kind), 0)
   end
@@ -1155,17 +1343,18 @@ local function drawEditor(self, view)
 end
 
 -- Party icons are 32x32 sprites centred in the open tray.
-local function drawPartyMon(self, resources, mon, slot, side, carried, view)
+local function drawPartyMon(self, resources, mon, slot, side, carried, view, dx)
   if type(mon) ~= "table" then
     return
   end
   local rect = PcStorageGeometry.partySlotRect(slot, side)
+  local x = rect.x + (dx or 0)
   local y = rect.y - (carried and CARRY_LIFT or 0)
   local alpha = not carried and dimmedIcon(view, "party", slot) and DIMMED_ALPHA or 1
   if outlinedCell(view, "party", slot) then
-    drawIconOutline(self._graphics, resources.icons, mon.iconKey, rect.x, y, PcStorageGeometry.PARTY_ICON_SIZE, alpha)
+    drawIconOutline(self, resources.icons, mon.iconKey, x, y, PcStorageGeometry.PARTY_ICON_SIZE, alpha)
   end
-  drawIcon(self._graphics, resources.icons, mon.iconKey, rect.x, y, PcStorageGeometry.PARTY_ICON_SIZE, alpha)
+  drawIcon(self._graphics, resources.icons, mon.iconKey, x, y, PcStorageGeometry.PARTY_ICON_SIZE, alpha)
   self._graphics.setColor(1, 1, 1, 1)
 end
 
@@ -1247,7 +1436,8 @@ local function drawMessage(self, resources, message)
     windows:drawWindow(window, frameIndex, fill)
   end
   self._graphics.setColor(1, 1, 1, 1)
-  self._text:drawText(messageText(self, message), window.x, window.y)
+  local text = self._messageText or self._text
+  text:drawText(messageText(self, message), window.x, window.y)
   if message.yesNo then
     -- The shared YesNoPrompt draws baked button art: the highlighted row
     -- swaps to its selected variant, and the other row keeps its idle art.
@@ -1281,6 +1471,12 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
   end
   LogicalSurface.draw(graphics, placement, function()
     local storage = self._manifest.storage
+    -- Slide tracks ease panels toward the published visibility at 8 px per
+    -- frame; an unstepped draw rests every panel at its static offset.
+    -- A closing panel keeps drawing while its track is still in transit.
+    local stepped = frame ~= nil and frame.panels or nil
+    local panels = stepped or self._animation:restPanels(view)
+    local rest = self._animation:restPanels(view)
     if paneId == "upper" then
       -- The top screen carries only the selected mon's info panel.
       drawVisual(self, storage.ui.infoPane, 0, 0)
@@ -1289,7 +1485,9 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
       drawSelectedMarkings(self, view)
       if view.info ~= nil then
         drawInfo(self, view.info)
-        drawInfoArt(self, view, resources)
+        local showMoves = view.infoPanel == "moves" or (stepped ~= nil and panels.movesX ~= rest.movesX)
+        local showItem = view.infoPanel == "item" or (stepped ~= nil and panels.itemY ~= rest.itemY)
+        drawInfoArt(self, view, resources, panels, showMoves, showItem)
       end
       return
     end
@@ -1298,17 +1496,29 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
     -- box pane (transparent over the wallpaper), the party tray (BG1), and the
     -- party icons (OBJ priority 1, in front of the tray).
     drawVisual(self, storage.backgrounds.default, 0, 0)
+    -- The compiled wallpaper is 21 tiles (168 px) wide; the source fills the
+    -- two BG3 columns after it with tile 1 / palette 1, and that gap strip
+    -- scrolls with the wallpaper.
+    local wallpaperGap = assert(storage.ui.wallpaperGap, "Storage compiles the wallpaper gap strip")
     for _, layer in ipairs(frame.wallpaper or {}) do
       local wallpaper = assert(storage.wallpapers[layer.id], "selected wallpaper is compiled")
       drawVisual(self, wallpaper, PcStorageGeometry.WALLPAPER.x + layer.x, PcStorageGeometry.WALLPAPER.y)
+      drawVisual(self, wallpaperGap, PcStorageGeometry.WALLPAPER.x + layer.x + 168, 0)
     end
     if self._text.drawText then
       -- The box name is burned into the wallpaper's name plate (21x3 window
       -- centred at (84, 4) inside the plate), so it paints with the wallpaper
-      -- and every overlay covers it.
+      -- and every overlay covers it: font-0 text through the wallpaper's own
+      -- ink and shadow (0x20100).
       local title = tostring(view.boxName or "")
       if title ~= "" then
-        self._text:drawText(title, 84 - self._text:textWidth(title) / 2, 20)
+        local nameColors =
+          assert(storage.wallpaperNameColors[view.wallpaperId or 0], "Storage compiles wallpaper name colours")
+        drawFieldCenteredLine(self, title, 84, 20, {
+          foreground = nameColors.ink,
+          shadow = nameColors.shadow,
+          background = TRANSPARENT,
+        })
       end
     end
     for slot, mon in ipairs(assert(view.boxSlots, "Storage snapshots carry all box slots")) do
@@ -1321,47 +1531,59 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
       end
     end
     drawVisual(self, storage.ui.boxPane, 0, 0)
-    -- The box arrows are hidden while the party panel, a menu, a prompt or an
-    -- editor occupies the screen (PCBox_SetBoxArrowsVisible call sites).
+    -- The box arrows are hidden while the party panel, a menu, an editor or a
+    -- prompt occupies the screen (PCBox_SetBoxArrowsVisible call sites),
+    -- except in Withdraw mode behind its standing prompt.
     local editing = view.editor ~= nil
     local traySide = view.tray ~= "closed" and view.tray or view.transferSide
+    -- A lowered party panel slides below the screen with its icons: the
+    -- state keeps the side published while nothing of the panel may show.
+    local lowered = view.partyPanelLowered == true
     local trayOpen = traySide ~= nil
-    local boxArrows = not editing and not trayOpen and view.message == nil and view.boxTray == nil
+    local boxArrows = not editing and not trayOpen and view.boxTray == nil and (view.message == nil or view.mode == 1)
     if boxArrows then
       for side, center in pairs(PcStorageGeometry.BOX_ARROW_CENTERS) do
         local arrow = storage.ui.arrows[side]
         drawVisual(self, arrow, center.x + arrow.anchorX, center.y + arrow.anchorY)
       end
     end
-    if trayOpen then
-      local origin = PcStorageGeometry.PARTY_TRAY_ORIGINS[traySide]
+    local panelDx = 0
+    local showParty = not lowered and (trayOpen or (stepped ~= nil and panels.partyX ~= rest.partyX))
+    if showParty then
+      local side = traySide or frame.panelSide or "left"
+      local origin = PcStorageGeometry.PARTY_TRAY_ORIGINS[side]
       -- Move/Item modes load the panel art that carries the SWITCH/EXIT plate.
       local partyTray = view.mode >= 2 and assert(storage.ui.partyTrayMove, "Storage compiles the Move party panel")
         or storage.ui.partyTray
-      drawVisual(self, partyTray, origin.x, origin.y)
+      drawVisual(self, partyTray, panels.partyX, origin.y)
+      panelDx = panels.partyX - origin.x
     end
     if view.editor ~= nil and view.editor.kind == "markings" then
       local panel = PcStorageGeometry.PARTY_TRAY_ORIGINS.right
       drawVisual(self, storage.ui.markingPanel, panel.x, panel.y)
     end
-    drawBoxTray(self, view)
+    drawBoxTray(self, view, panels)
     drawAnimatingIcons(self, resources, frame)
     for slot, mon in ipairs(view.party or {}) do
       if
-        trayOpen
+        showParty
         and not editing
         and not carriedFrom(view, "party", slot - 1)
         and PcStorageAnimation.iconAt(frame, "party", slot - 1) == nil
         and not releasedSlot(view, "party", slot - 1)
       then
-        drawPartyMon(self, resources, mon, slot - 1, traySide, false, view)
+        drawPartyMon(self, resources, mon, slot - 1, traySide, false, view, panelDx)
       end
     end
-    drawEditor(self, view)
-    local panelLabel = PcStorageGeometry.partyPanelLabel(view)
-    if panelLabel ~= nil and self._text.drawText then
+    drawEditor(self, view, panels)
+    local panelLabel = showParty and PcStorageGeometry.partyPanelLabel(view) or nil
+    if panelLabel ~= nil and self._text.drawText and not lowered then
       -- PCBox_PrintCenteredLabel draws at the plate's own top row.
-      drawCenteredLine(self, sourceText(self, panelLabel.messageId), panelLabel.x + panelLabel.width / 2, panelLabel.y)
+      drawPanelLabel(
+        self,
+        { x = panelLabel.x + panelDx, y = panelLabel.y, width = panelLabel.width, height = panelLabel.height },
+        panelLabel.messageId
+      )
     end
     local drag = view.drag
     if drag ~= nil then
@@ -1371,80 +1593,106 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
       if drag.kind == "items" then
         local iconKey = drag.mon ~= nil and drag.mon.heldItem ~= "NONE" and drag.mon.itemIconKey or nil
         if iconKey ~= nil then
-          drawItemIconOutline(self._graphics, resources.itemIcons, iconKey, drag.x - 12, drag.y - 12, 32)
+          drawItemIconOutline(self, resources.itemIcons, iconKey, drag.x - 12, drag.y - 12, 32)
           drawItemIcon(self._graphics, resources.itemIcons, iconKey, drag.x - 12, drag.y - 12, 32)
         end
       elseif drag.mon ~= nil then
-        drawIconOutline(self._graphics, resources.icons, drag.mon.iconKey, drag.x - 16, drag.y - 24, 32, 1)
+        drawIconOutline(self, resources.icons, drag.mon.iconKey, drag.x - 16, drag.y - 24, 32, 1)
         drawIcon(self._graphics, resources.icons, drag.mon.iconKey, drag.x - 16, drag.y - 24, 32)
       end
-    elseif view.carry ~= nil and view.carry.mon ~= nil and view.carry.kind ~= "items" then
-      -- The held mon rides the hand: its centre sits 4 px below the cursor
-      -- (PCBox_UpdateCursorSlide), including through the four-step slide.
-      -- Item mode carries the held-item sprite instead, never the mon icon.
-      local carry = view.carry
-      local x = frame.cursor.x - 16
-      local y = frame.cursor.y + 4 - 16
-      drawIconOutline(self._graphics, resources.icons, carry.mon.iconKey, x, y, 32, 1)
-      drawIcon(self._graphics, resources.icons, carry.mon.iconKey, x, y, 32)
     end
-    -- Item mode draws exactly one held-item sprite, on the selected slot or on
-    -- the hand; per-mon badges do not exist in the source. A drag draws its
-    -- own held-item sprite above.
+    if self._text.drawText then
+      if view.menu ~= nil then
+        if view.menu.address == nil then
+          local title = PcStorageGeometry.BOX_MENU_TITLE_RECT
+          drawWindowMessage(
+            self,
+            { x = title.x + panels.titleX, y = title.y, width = title.width, height = title.height },
+            sourceText(self, 77)
+          )
+        end
+        local count = #view.menu.actions
+        for index, action in ipairs(view.menu.actions) do
+          local row = PcStorageGeometry.actionButtonRect(count, index - 1)
+          drawButton(
+            self,
+            { x = row.x + panels.menuX, y = row.y, width = row.width, height = row.height },
+            sourceLabel(self, action),
+            PcStorageGeometry.actionStyle(action)
+          )
+        end
+      end
+      -- Bottom buttons ride their own strip vertically: the tray's plates
+      -- with the tray, the browse bar (and the list's EXIT) on its own.
+      local buttonsDY = view.boxTray ~= nil and panels.trayY or panels.buttonsY
+      for _, button in ipairs(PcStorageGeometry.bottomButtons(view)) do
+        drawButton(self, {
+          x = button.rect.x,
+          y = button.rect.y + buttonsDY,
+          width = button.rect.width,
+          height = button.rect.height,
+        }, sourceText(self, button.messageId), button.style)
+      end
+      if view.message ~= nil then
+        drawMessage(self, resources, view.message)
+      end
+    end
+    -- The held mon rides above plates and prompts but below the hand (OBJ
+    -- priority 0) and carries no outline; Item mode carries the held-item
+    -- sprite instead, never the mon icon.
+    if view.carry ~= nil and view.carry.mon ~= nil and view.carry.kind ~= "items" and view.drag == nil then
+      local carry = view.carry
+      drawIcon(self._graphics, resources.icons, carry.mon.iconKey, frame.cursor.x - 16, frame.cursor.y + 4 - 16, 32)
+    end
+    -- Item mode shows exactly one held-item sprite: on the selected slot
+    -- while its item list is open, or riding the hand while held. Hovering
+    -- an item holder shows nothing; per-mon badges do not exist in the
+    -- source. A drag draws its own held-item sprite above.
     if view.mode == 3 and view.drag == nil then
-      local itemKey, itemX, itemY
+      local itemKey, itemX, itemY, itemScale = nil, nil, nil, frame.heldItemScale or 1
       if view.carry ~= nil and view.carry.kind == "items" and view.carry.mon ~= nil then
         itemKey = view.carry.mon.heldItem ~= "NONE" and view.carry.mon.itemIconKey or nil
-        itemX, itemY = frame.cursor.x + 8, frame.cursor.y + 4 + 8
-      else
+        -- The carried cell rides the hand (x, y+8); its top-left sits 12 px
+        -- up-left of that anchor (cell #80 at (-12,-12)).
+        itemX, itemY = frame.cursor.x, frame.cursor.y + 8
+      elseif view.menu ~= nil then
         local focus = view.focus
         if focus ~= nil then
           local list = focus.domain == "party" and view.party or view.boxSlots
           local mon = list and list[focus.slot + 1]
           if type(mon) == "table" and mon.heldItem ~= "NONE" then
-            local centerX, centerY
+            -- The selected cell #81 anchors on the slot's own icon centre +
+            -- (8, 8): box icons ride 4 px above their slot's centre, so the
+            -- anchor's top-left lands 12 px up-left of it (cell #80).
+            local iconX, iconY
             if focus.domain == "party" then
               if view.tray ~= "closed" then
                 local rect = PcStorageGeometry.partySlotRect(focus.slot, view.tray)
-                centerX, centerY = rect.x + rect.width / 2, rect.y + rect.height / 2
+                iconX, iconY = rect.x, rect.y
               end
             else
               local rect = PcStorageGeometry.boxSlotRect(focus.slot)
-              centerX, centerY = rect.x + rect.width / 2, rect.y + rect.height / 2
+              iconX, iconY = rect.x + rect.width / 2 - 16, rect.y + rect.height / 2 - 4 - 16
             end
-            if centerX ~= nil then
-              itemKey, itemX, itemY = mon.itemIconKey, centerX + 8, centerY + 8
+            if iconX ~= nil then
+              itemKey, itemX, itemY = mon.itemIconKey, iconX + 24, iconY + 24
             end
           end
         end
       end
       if itemKey ~= nil then
         -- Item mode outlines the lifted/selected held-item icon the same way
-        -- the source does: eight silhouette copies behind the icon.
-        drawItemIconOutline(self._graphics, resources.itemIcons, itemKey, itemX - 16, itemY - 16, 32)
-        drawItemIcon(self._graphics, resources.itemIcons, itemKey, itemX - 16, itemY - 16, 32)
+        -- the source does: eight silhouette copies behind the icon, growing
+        -- over the five selection ticks.
+        local size = 32 * itemScale
+        drawItemIconOutline(self, resources.itemIcons, itemKey, itemX - 12, itemY - 12, size)
+        drawItemIcon(self._graphics, resources.itemIcons, itemKey, itemX - 12, itemY - 12, size)
       end
-    end
-    if self._text.drawText then
-      if view.menu ~= nil then
-        if view.menu.address == nil then
-          drawWindowMessage(self, PcStorageGeometry.BOX_MENU_TITLE_RECT, sourceText(self, 77))
-        end
-        local count = #view.menu.actions
-        for index, action in ipairs(view.menu.actions) do
-          drawButton(
-            self,
-            PcStorageGeometry.actionButtonRect(count, index - 1),
-            sourceLabel(self, action),
-            PcStorageGeometry.actionStyle(action)
-          )
-        end
-      end
-      for _, button in ipairs(PcStorageGeometry.bottomButtons(view)) do
-        drawButton(self, button.rect, sourceText(self, button.messageId), button.style)
-      end
-      if view.message ~= nil then
-        drawMessage(self, resources, view.message)
+      if frame.heldItemShrink ~= nil then
+        local shrink = frame.heldItemShrink
+        local size = 32 * shrink.scale
+        drawItemIconOutline(self, resources.itemIcons, shrink.iconKey, shrink.x - 12, shrink.y - 12, size)
+        drawItemIcon(self._graphics, resources.itemIcons, shrink.iconKey, shrink.x - 12, shrink.y - 12, size)
       end
     end
     if view.cursor ~= nil and view.drag == nil then
@@ -1458,6 +1706,8 @@ end
 function PcStorageRenderer:beginSession()
   assert(not self._disposed, "disposed Storage renderer starts no session")
   self._animation:beginSession()
+  self._cursorTick = 0
+  self._cursorPose = nil
 end
 
 -- Advances one presented animation frame for this view.
@@ -1467,6 +1717,15 @@ function PcStorageRenderer:stepAnimation(view)
   assert(not self._disposed, "disposed Storage renderer animates nothing")
   self._cursorTick = (self._cursorTick or 0) + 1
   return self._animation:step(view)
+end
+
+-- The views the presentation animator can still paint from besides the
+-- given published one, for icon preparation.
+---@param view table<string, unknown>
+---@return table<string, unknown>[]
+function PcStorageRenderer:animatedViews(view)
+  assert(not self._disposed, "disposed Storage renderer animates nothing")
+  return self._animation:retainedViews(view)
 end
 
 -- Bounds physical retention after a state lease turnover through the

@@ -77,6 +77,10 @@ function PcPresentationFixture.manifest()
   for wallpaperId = 32, 39 do
     wallpapers[wallpaperId] = visual("wallpaper-" .. wallpaperId)
   end
+  local wallpaperNameColors = {}
+  for wallpaperId in pairs(wallpapers) do
+    wallpaperNameColors[wallpaperId] = { ink = { r = wallpaperId, g = 2, b = 2 }, shadow = { r = wallpaperId, g = 1, b = 1 } }
+  end
   local boxNames = {}
   for box = 1, 18 do
     boxNames[box] = "BOX " .. box
@@ -147,7 +151,8 @@ function PcPresentationFixture.manifest()
   for _, role in ipairs({ "tab", "summary" }) do
     plates[role] = {}
     for _, part in ipairs({ "left", "middle", "right" }) do
-      plates[role][part] = sourceVisual("plate-" .. role .. "-" .. part, 8, 24)
+      local width = role == "summary" and part == "left" and 24 or 8
+      plates[role][part] = sourceVisual("plate-" .. role .. "-" .. part, width, 24)
     end
   end
   local textBanks = {}
@@ -201,6 +206,7 @@ function PcPresentationFixture.manifest()
     storage = {
       backgrounds = { default = visual("storage-background") },
       wallpapers = wallpapers,
+      wallpaperNameColors = wallpaperNameColors,
       wallpaperSwatches = wallpaperSwatches,
       wallpaperSwatchArt = wallpaperSwatchArt,
       boxThumbnail = boxThumbnail,
@@ -216,6 +222,18 @@ function PcPresentationFixture.manifest()
         boxTray = sourceVisual("box-tray", 256, 48),
         depositBoxTray = sourceVisual("deposit-box-tray", 256, 56),
         itemPanelFill = { r = 13, g = 26, b = 39 },
+        labelColors = {
+          button = { ink = { r = 255, g = 247, b = 222 }, shadow = { r = 82, g = 82, b = 82 } },
+          plate = { ink = { r = 255, g = 255, b = 255 }, shadow = { r = 82, g = 82, b = 83 } },
+          panel = {
+            ink = { r = 254, g = 255, b = 255 },
+            shadow = { r = 82, g = 82, b = 84 },
+            background = { r = 255, g = 247, b = 223 },
+          },
+          trayName = { ink = { r = 82, g = 82, b = 85 }, shadow = { r = 197, g = 197, b = 197 } },
+        },
+        selectionOutline = { r = 255, g = 0, b = 0 },
+        wallpaperGap = sourceVisual("wallpaper-gap", 16, 160),
         arrows = {
           left = sourceVisual("arrow-left", 16, 16),
           right = sourceVisual("arrow-right", 16, 16),
@@ -271,6 +289,19 @@ function PcPresentationFixture.manifest()
             frames = {
               {
                 image = "assets/generated/pc/test-cursor-carry.g4im",
+                width = 20,
+                height = 20,
+                anchorX = 0,
+                anchorY = 0,
+                duration = 1,
+              },
+            },
+          },
+          grab = {
+            loop = true,
+            frames = {
+              {
+                image = "assets/generated/pc/test-cursor-grab.g4im",
                 width = 20,
                 height = 20,
                 anchorX = 0,

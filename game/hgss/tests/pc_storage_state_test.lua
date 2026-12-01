@@ -17,6 +17,8 @@ local MonAssetSchema = require("libs.assets.src.MonAssetSchema")
 local MonCatalog = require("libs.mons.src.MonCatalog")
 local MonsSave = require("libs.mons.src.MonsSave")
 local Party = require("libs.mons.src.Party")
+local MonCache = require("libs.assets.src.MonCache")
+local MoveIconCache = require("libs.assets.src.MoveIconCache")
 local PcStorageState = require("game.hgss.src.pc.StorageScreenState")
 local PcPresentationFixture = require("tests.support.PcPresentationFixture")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
@@ -318,12 +320,15 @@ function T.deposit_and_withdraw_run_through_the_mode_menus()
   withdraw:updateFixed({ { type = "confirm" } })
   Assert.equal(withdraw:status().menu.actions[1], "withdraw")
   withdraw:updateFixed({ { type = "confirm" } })
-  Assert.notNil(withdraw:status().carry)
-  Assert.equal(withdraw:_view().tray, "right", "Withdraw slides the party panel in on the right")
-  withdraw:updateFixed({ { type = "confirm" } })
-  Assert.equal(withdraw:_view().tray, "closed", "the party panel closes once the mon lands")
-  Assert.isNil(mons:boxMon(0, 0))
-  Assert.equal(mons:partyCount(), 2)
+  -- PCBox_TryWithdraw commits on choice: the panel slides in while the mon
+  -- travels into the party's last slot, then slides back out; the hand
+  -- never arms.
+  Assert.isNil(withdraw:status().carry, "withdraw commits on choice without arming the hand")
+  Assert.isNil(mons:boxMon(0, 0), "the withdrawn mon leaves the box at once")
+  Assert.equal(mons:partyCount(), 2, "the withdrawn mon joins the party at once")
+  Assert.equal(withdraw:_view().transferSide, "right", "the mon travels with the right party panel")
+  withdraw:_view().onTransferComplete()
+  Assert.isNil(withdraw:status().visualView.transferSide, "the flight retires its panel")
   withdraw:dispose()
 end
 
@@ -654,7 +659,8 @@ function T.occupied_box_to_party_swap_renders_both_real_mon_visuals_during_fligh
 
   state:updateFixed({
     { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
-    { type = "action", action = "move" },
+    { type = "confirm" },
+    { type = "confirm" },
   })
   state:updateFixed({ { type = "storage_target", target = { kind = "party", slot = 1 } }, { type = "confirm" } })
   local view = state:status().visualView
@@ -1423,7 +1429,18 @@ function T.markings_and_wallpaper_edit_as_local_source_phases()
   unlocked.publish()
   state:updateFixed({ { type = "action", action = "wallpaper" } })
   state:updateFixed({ { type = "navigate", direction = "right" }, { type = "navigate", direction = "right" } })
-  Assert.equal(state:status().editor.selected, 0, "horizontal movement wraps within the page's four swatches")
+  Assert.equal(
+    state:status().editor.selected,
+    4,
+    "right from the last swatch steps one wallpaper forward across pages"
+  )
+  state:updateFixed({
+    { type = "navigate", direction = "left" },
+    { type = "navigate", direction = "left" },
+    { type = "navigate", direction = "left" },
+    { type = "navigate", direction = "left" },
+  })
+  Assert.equal(state:status().editor.selected, 0, "four lefts step back to the first swatch")
   state:updateFixed({ { type = "navigate", direction = "down" } })
   Assert.equal(state:status().editor.focus, "confirm", "down walks to the confirm button")
   state:updateFixed({ { type = "navigate", direction = "down" } })
@@ -2152,6 +2169,12 @@ function T.state_changes_publish_once_while_idle_ticks_reuse_the_layout()
     Assert.equal(mons:partyCount(), partyCount, "an idle tick never moves domain custody")
     state:updateFixed({ { type = "cancel" } })
     Assert.equal(state:status().phase, "browse")
+    -- The synthetic hold opened a tray the retail modes never show here;
+    -- shut it explicitly and re-seek the cursor so the title navigation
+    -- below runs from the focused cell.
+    state:updateFixed({ { type = "box_tray_cancel" } })
+    Assert.isNil(state:_view().boxTray, "the tray closes before the title run")
+    state:updateFixed({ { type = "storage_target", target = { kind = "box", slot = 3 } } })
     local factory = CatalogFixture.makeFactory(0xD03F01, mons:catalog())
     local newcomer = factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))
     local drifted = assert(mons:preparePcChanges({
@@ -2192,7 +2215,12 @@ function T.state_changes_publish_once_while_idle_ticks_reuse_the_layout()
     Assert.equal(state:status().phase, "editor", "an idle editor tick keeps the draft")
     Assert.equal(state:status().editor.mask, draftMask)
     state:updateFixed({ { type = "cancel" } })
-    Assert.equal(state:status().phase, "browse")
+    Assert.equal(state:status().phase, "menu", "cancel returns to the action list")
+    Assert.deepEqual(
+      state:status().menu.actions,
+      { "withdraw", "summary", "markings", "release" },
+      "cancel restores the withdraw list"
+    )
     Assert.equal(mons:boxMon(0, 3).markings, beforeMarkings, "cancel discards the editor draft")
     local hit = assert(state._session:plan().content.hitRegions.boxSlots[1])
     local x, y = hostPointForRect(state, hit.rect)
@@ -2450,6 +2478,7 @@ local function stateVisualPaths(manifest)
   for _, visual in pairs(storage.wallpapers) do
     all[#all + 1] = visual
   end
+  all[#all + 1] = storage.ui.wallpaperGap
   for _, set in ipairs({ storage.ui.markings, storage.ui.panelMarkings }) do
     for _, pair in pairs(set) do
       all[#all + 1] = pair.clear
@@ -2482,6 +2511,14 @@ stateRenderer = function(pool)
     end
   end
   local cache = CacheFs.forVersion("heartgold", FakeCache.new())
+  cache:write(
+    MonCache.portraitManifestPath(),
+    "return { entries = { ['CHIKORITA/f0/male/plain'] = { pageId = 0, frames = { { x = 0, y = 0, width = 80, height = 80 } }, width = 80, height = 80 } }, pages = { [0] = { width = 80, height = 80 } } }"
+  )
+  cache:write(
+    MoveIconCache.manifestPath(),
+    "return { schema = 'g4-move-icons-v1', types = { grass = { image = 'assets/generated/move-icons/type-grass.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } }, poison = { image = 'assets/generated/move-icons/type-poison.g4im', width = 32, height = 16, offset = { x = -16, y = -8 } } }, categories = {} }"
+  )
   local image = RasterEncoder.encode(1, 1, string.char(255, 255, 255, 255))
   for _, visual in ipairs(stateVisualPaths(manifest)) do
     cache:write(visual.image, image)
@@ -3264,7 +3301,8 @@ function T.storage_cues_follow_the_retail_situations()
     local booted = #cues
     state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 3 } } })
     state:updateFixed({ { type = "confirm" } })
-    Assert.isTrue(played(cues, "SEQ_SE_DP_BOX02"), "touching an occupied mon plays the pickup cue")
+    Assert.isTrue(played(cues, "SEQ_SE_DP_DECIDE"), "pressing A on an occupied mon plays the decide cue")
+    Assert.isFalse(played(cues, "SEQ_SE_DP_BOX02"), "opening the list with A plays no pickup cue")
     state:updateFixed({ { type = "confirm" } })
     Assert.isTrue(played(cues, "SEQ_SE_DP_DECIDE"), "choosing a menu action plays the decide cue")
     state:updateFixed({ { type = "navigate", direction = "down" } })
@@ -3482,11 +3520,13 @@ function T.held_move_pointer_drops_on_empty_slots_and_box_thumbnails()
   Assert.equal(mons:boxMon(0, 2).personality, source.personality, "touching an empty slot commits the held mon")
   Assert.isNil(mons:boxMon(0, 0), "the source cell empties after the drop")
 
+  -- The tray stays open after the drop, so the mon is picked back up with
+  -- a single tray confirm before the thumbnail touch drops it onward.
   state:updateFixed({
     { type = "storage_target", target = { kind = "box", box = 0, slot = 2 } },
     { type = "confirm" },
-    { type = "confirm" },
   })
+  Assert.notNil(state:status().carry, "tray confirm picks the dropped mon back up")
   plan = state._session:plan()
   local thumbnail = assert(plan.content.hitRegions.controls[1]).rect
   for _, control in ipairs(plan.content.hitRegions.controls) do
@@ -3788,7 +3828,14 @@ function T.withdraw_refuses_a_full_party_before_arming_the_hand()
     boxRevision = mons:boxRevision(),
   }, { boxUpdates = { { box = 0, slot = 0, mon = boxed } } }))
   stored.publish()
-  local state = PcStorageState.new(openOptions(mons, 1, "wide"))
+  local cues = {}
+  local options = openOptions(mons, 1, "wide")
+  options.audio = {
+    play = function(name)
+      cues[#cues + 1] = name
+    end,
+  }
+  local state = PcStorageState.new(options)
   state:updateFixed({
     { type = "storage_target", target = { kind = "box", box = 0, slot = 0 } },
     { type = "confirm" },
@@ -3798,6 +3845,17 @@ function T.withdraw_refuses_a_full_party_before_arming_the_hand()
   Assert.equal(state:status().phase, "menu", "the refusal returns to the action list")
   Assert.notNil(mons:boxMon(0, 0), "the refused mon stays in its slot")
   Assert.notNil(state:_view().message, "the refusal prints its message")
+  local decided, errored = 0, 0
+  for _, cue in ipairs(cues) do
+    if cue == "SEQ_SE_DP_DECIDE" then
+      decided = decided + 1
+    elseif cue == "SEQ_SE_DP_BOX03" then
+      errored = errored + 1
+    end
+  end
+  Assert.equal(errored, 1, "the full-party refusal plays the error cue")
+  Assert.equal(decided, 1, "only opening the list plays decide, never the refused choice")
+  Assert.equal(cues[#cues], "SEQ_SE_DP_BOX03", "the refused choice ends on the error cue")
   state:dispose()
 end
 
@@ -3929,7 +3987,8 @@ function T.stylus_deposit_drag_lowers_the_party_panel_and_drops_into_the_box()
 
   local toX, toY = boxCenter(5)
   state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
-  Assert.equal(state:_view().tray, "closed", "leaving the party panel lowers it")
+  Assert.equal(state:_view().tray, "left", "lowering keeps the panel logically open")
+  Assert.isTrue(state:_view().partyPanelLowered, "leaving the party panel lowers it")
   state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
   Assert.notNil(mons:boxMon(0, 5), "the party mon lands in the dropped-on box cell")
   Assert.equal(mons:partyCount(), 1, "the deposit removes one party member")
@@ -4185,11 +4244,15 @@ function T.stylus_tray_drag_drops_a_box_mon_onto_a_thumbnail_and_returns_to_the_
   Assert.notNil(mons:boxMon(2, 0), "the drop lands in the thumbnail's box")
   Assert.isNil(mons:boxMon(0, 4), "the source cell empties")
   local returnedView, returnedPlan = state:_view(), state._session:plan()
-  Assert.isNil(returnedView.boxTray, "a committed tray drop closes the tray")
-  Assert.equal(returnedView.tray, "closed", "box-originated Move lowers the right party panel")
-  Assert.equal(returnedView.cursor.layout, "move", "box-originated Move restores the box browse layout")
-  Assert.equal(#returnedPlan.content.hitRegions.boxSlots, 30, "the box grid owns input again after Move")
-  Assert.equal(#returnedPlan.content.hitRegions.partySlots, 0, "the hidden party panel has no touch targets")
+  Assert.equal(
+    assert(returnedView.boxTray).mode,
+    "box",
+    "a committed tray drop returns to the tray input"
+  )
+  Assert.equal(returnedView.tray, "right", "the right panel stays open after the drop")
+  Assert.equal(returnedView.cursor.layout, "tray", "the tray layout keeps input")
+  Assert.equal(#returnedPlan.content.hitRegions.boxSlots, 30, "the box grid stays live behind the strip")
+  Assert.equal(#returnedPlan.content.hitRegions.partySlots, 6, "the open party panel keeps its touch targets")
 
   state:dispose()
 
@@ -4262,12 +4325,12 @@ function T.move_box_tray_keeps_box_and_right_party_targets_mapped()
   Assert.deepEqual(mappedParty.target, { kind = "party", slot = 0 })
   state:updateFixed({ { type = "cancel" } })
   Assert.isNil(state:status().carry)
-  Assert.equal(state:_view().tray, "closed", "cancel lowers the box-side party panel")
+  Assert.equal(state:_view().tray, "right", "cancel keeps the box-side party panel up")
   state:updateFixed({
     { type = "storage_target", target = { kind = "box", slot = 4 } },
     { type = "confirm" },
-    { type = "confirm" },
   })
+  Assert.notNil(state:status().carry, "tray confirm picks the mon back up")
   Assert.equal(state:_view().tray, "right", "reopening restores its visible party destination")
   state:dispose()
 end
@@ -4374,6 +4437,742 @@ function T.move_tray_rejects_its_own_active_box_without_releasing_the_mon()
   Assert.equal(assert(state:_view().boxTray).mode, "box", "the tray remains open for another destination")
   Assert.deepEqual(mons:boxMon(0, 4), original)
   Assert.equal(mons:partyCount(), 1)
+  state:dispose()
+end
+
+-- BOX LIST / SWITCH: A on an occupied box or party cell picks the mon up
+-- directly (PCBox_PickUpTrayMon plays BOX02 with no menu); an empty cell
+-- does nothing.
+function T.box_tray_button_press_on_an_occupied_cell_picks_up_without_a_menu()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ { type = "box_tab" } })
+  Assert.equal(state._grid:layoutName(), "tray", "the tab opens the tray layout")
+  state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } } })
+  state:updateFixed({ { type = "confirm" } })
+  Assert.isNil(state:status().menu, "tray confirm opens no action list")
+  local carry = assert(state:status().carry, "tray confirm picks the mon up")
+  Assert.equal(carry.kind, "mon")
+  Assert.deepEqual(carry.source, { kind = "box", box = 0, slot = 4 })
+  Assert.equal(state:status().phase, "carry")
+  state:dispose()
+
+  local empty = PcStorageState.new(openOptions(mons, 2, "wide"))
+  empty:updateFixed({ { type = "box_tab" } })
+  empty:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 9 } } })
+  empty:updateFixed({ { type = "confirm" } })
+  Assert.isNil(empty:status().carry, "tray confirm on an empty cell picks nothing up")
+  Assert.isNil(empty:status().menu, "tray confirm on an empty cell opens no list")
+  empty:dispose()
+end
+
+-- Item mode: A on an occupied tray cell lifts the held item (BOX02) and
+-- leaves an item-less mon where it is.
+function T.box_tray_button_press_in_item_mode_lifts_only_held_items()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4, "POTION")
+  local state = PcStorageState.new(openOptions(mons, 3, "wide"))
+  state:updateFixed({ { type = "box_tab" } })
+  state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } } })
+  state:updateFixed({ { type = "confirm" } })
+  Assert.isNil(state:status().menu, "tray confirm opens no item list")
+  local carry = assert(state:status().carry, "tray confirm lifts the held item")
+  Assert.equal(carry.kind, "items")
+  Assert.deepEqual(carry.source, { kind = "box", box = 0, slot = 4 })
+  state:dispose()
+
+  local plain = monService()
+  storePartyMon(plain, 0, 0, 4)
+  local bare = PcStorageState.new(openOptions(plain, 3, "wide"))
+  bare:updateFixed({ { type = "box_tab" } })
+  bare:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } } })
+  bare:updateFixed({ { type = "confirm" } })
+  Assert.isNil(bare:status().carry, "an item-less mon stays in its cell")
+  Assert.isNil(bare:status().menu, "an item-less mon opens no list")
+  bare:dispose()
+end
+
+-- Sprites live on the pixel grid: fractional stylus points floor to integer
+-- logical coordinates before the drag stores them.
+function T.drag_positions_snap_to_the_pixel_grid()
+  local mons = monService()
+  addPartyMon(mons, 0x1234)
+  local state = PcStorageState.new(openOptions(mons, 0, "wide"))
+  local rect = PcStorageGeometry.partySlotRect(0, "left")
+  local x, y = rect.x + rect.width / 2 + 0.5, rect.y + rect.height / 2 + 0.7
+  state:updateFixed({ { type = "storage_touch", target = { kind = "party", slot = 0 }, x = x, y = y, pointerId = "pen" } })
+  local drag = assert(state:status().visualView.drag, "the touch starts a drag")
+  Assert.equal(drag.x, math.floor(x), "the touch point floors")
+  Assert.equal(drag.y, math.floor(y), "the touch point floors")
+  state:updateFixed({ { type = "storage_drag_move", x = x + 10.9, y = y + 20.2, pointerId = "pen" } })
+  drag = assert(state:status().visualView.drag, "the drag follows the stylus")
+  Assert.equal(drag.x, math.floor(x + 10.9), "drag moves floor")
+  Assert.equal(drag.y, math.floor(y + 20.2), "drag moves floor")
+  state:dispose()
+end
+
+-- Exit and message cues: B opens Continue with DECIDE, confirming the exit
+-- prompt plays LOGOFF, and dismissing a result message plays DECIDE.
+function T.exit_and_message_cues_follow_the_source()
+  local mons = monService()
+  local cues = {}
+  local options = openOptions(mons, 1, "wide")
+  options.audio = {
+    play = function(name)
+      cues[#cues + 1] = name
+    end,
+  }
+  local state = PcStorageState.new(options)
+  state:updateFixed({ { type = "cancel" } })
+  Assert.equal(state:_view().message.id, 12, "B asks whether to continue")
+  Assert.equal(cues[#cues], "SEQ_SE_DP_DECIDE", "opening Continue plays DECIDE")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.isTrue(state:isActive(), "Yes continues")
+  state:updateFixed({ { type = "return" } })
+  Assert.equal(state:_view().message.id, 11, "RETURN asks to exit")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(cues[#cues], "SEQ_SE_DP_PC_LOGOFF", "confirming the exit plays LOGOFF")
+  Assert.isFalse(state:isActive(), "Yes leaves")
+  state:dispose()
+
+  -- A result message dismisses with DECIDE: the refused deposit's line
+  -- clears on the cancel, which then closes the restored list.
+  local depositOptions = openOptions(monService(), 0, "wide")
+  depositOptions.audio = options.audio
+  local refused = PcStorageState.new(depositOptions)
+  refused:updateFixed({ { type = "confirm" } })
+  refused:updateFixed({ { type = "confirm" } })
+  Assert.equal(refused:_view().message.id, 6, "the refusal prints its line")
+  local before = #cues
+  refused:updateFixed({ { type = "cancel" } })
+  Assert.equal(cues[before + 1], "SEQ_SE_DP_DECIDE", "dismissing the line plays DECIDE")
+  Assert.equal(cues[before + 2], "SEQ_SE_DP_SELECT", "the cancel then closes the list")
+  Assert.isNil(refused:status().menu, "the list closes after its line dismisses")
+  refused:dispose()
+end
+
+-- Row-edge D-pad wraps step one box across pages (tray thumbnails and the
+-- box menu) or one wallpaper across its 24 entries, staying on the page.
+function T.row_edge_wraps_step_one_box_or_wallpaper_across_pages()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local count = mons:boxCount()
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ { type = "box_tab" } })
+  state:updateFixed({ { type = "box_tray_select", column = 0 } })
+  Assert.equal(state._grid:index(), 37, "the touch selects the current thumbnail")
+  for _ = 1, 5 do
+    state:updateFixed({ { type = "navigate", direction = "right" } })
+  end
+  Assert.equal(state._grid:index(), 42, "five rights reach the last thumbnail")
+  Assert.equal(state._trayBox, 5, "the cursor names its box")
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(state._grid:index(), 37, "right from the last thumbnail wraps the row")
+  Assert.equal(state._trayBox, 6, "the wrap steps one box forward")
+  state:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.equal(state._grid:index(), 42, "left from the first thumbnail wraps back")
+  Assert.equal(state._trayBox, 5, "the wrap steps one box back")
+  state:dispose()
+
+  local menu = PcStorageState.new(openOptions(mons, 1, "wide"))
+  menu:updateFixed({ { type = "box_title" } })
+  Assert.equal(menu._grid:layoutName(), "boxMenu")
+  menu:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.equal(menu._grid:index(), 5, "left from the first thumbnail wraps the row")
+  Assert.equal(menu._trayBox, count - 1, "the wrap steps to the last box")
+  menu:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(menu._grid:index(), 0)
+  Assert.equal(menu._trayBox, 0, "the wrap steps back to the first box")
+  menu:dispose()
+
+  local walls = PcStorageState.new(openOptions(mons, 1, "wide"))
+  walls:updateFixed({ { type = "box_title" } })
+  walls:updateFixed({ { type = "action", action = "wallpaper" } })
+  walls:updateFixed({
+    { type = "navigate", direction = "right" },
+    { type = "navigate", direction = "right" },
+    { type = "navigate", direction = "right" },
+  })
+  Assert.equal(walls:status().editor.selected, 3, "three rights reach the last swatch")
+  walls:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(walls._grid:index(), 0, "right from the last swatch wraps the row")
+  Assert.equal(walls:status().editor.selected, 4, "the wrap steps one wallpaper forward")
+  walls:updateFixed({ { type = "navigate", direction = "left" } })
+  Assert.equal(walls._grid:index(), 3, "left from the first swatch wraps back")
+  Assert.equal(walls:status().editor.selected, 3, "the wrap steps one wallpaper back")
+  walls:dispose()
+end
+
+-- Nidoran (either sex) shows no gender symbol: the species name already
+-- carries it (the source clears showGender for both Nidoran).
+function T.nidoran_info_hides_the_redundant_gender_symbol()
+  -- The sexes ride a local catalog extension so the shared fixture keeps
+  -- its exact species set.
+  local function copy(value)
+    if type(value) ~= "table" then
+      return value
+    end
+    local out = {}
+    for key, child in pairs(value) do
+      out[key] = copy(child)
+    end
+    return out
+  end
+  local root = CatalogFixture.buildAssetRoot()
+  local template = assert(root.species.CHIKORITA)
+  for _, spec in ipairs({
+    { key = "NIDORAN_F", nativeId = 29, name = "NIDORAN F", genderRatio = 254 },
+    { key = "NIDORAN_M", nativeId = 32, name = "NIDORAN M", genderRatio = 0 },
+  }) do
+    local record = copy(template)
+    record.nativeId, record.name, record.genderRatio = spec.nativeId, spec.name, spec.genderRatio
+    record.forms[0].types = { "poison" }
+    root.species[spec.key] = record
+  end
+  Assert.isTrue(MonAssetSchema.assertCatalog(root))
+  local catalog = MonCatalog.new(root, CatalogFixture.makeItemCatalog())
+  local mons = HgssMonService.new({
+    catalog = catalog,
+    bucket = MonsSave.capture(Party.new():capture(), Lcrng.new(0x12345678):capture(), nil, nil),
+    profile = CatalogFixture.profile(),
+    game = "heartgold",
+    language = "english",
+    charmap = CatalogFixture.CHARMAP,
+    games = CatalogFixture.GAMES,
+    languages = CatalogFixture.LANGUAGES,
+    items = CatalogFixture.ITEMS,
+    balls = CatalogFixture.BALLS,
+  })
+  local factory = CatalogFixture.makeFactory(0x87654321, catalog)
+  Assert.isTrue(mons:addMon(factory:createNormal(CatalogFixture.normalRequest({ species = "CHIKORITA" }))))
+  local nidoran = factory:createNormal(CatalogFixture.normalRequest({ species = "NIDORAN_F" }))
+  nidoran.nickname = nil
+  assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = nidoran } } })).publish()
+  local boxed = mons:partyMon(0)
+  assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 4, mon = boxed } } })).publish()
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 0 } } })
+  Assert.isNil(state:_view().info.gender, "Nidoran shows no gender symbol")
+  state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } } })
+  Assert.notNil(state:_view().info.gender, "other species keep their symbol")
+  state:dispose()
+end
+
+-- The title arrows switch boxes on fresh presses only: a held repeat never
+-- auto-switches (the source reads newKeys).
+function T.title_arrows_ignore_held_repeats()
+  local mons = monService()
+  local state = PcStorageState.new(openOptions(mons, 1, "wide"))
+  state:updateFixed({ { type = "storage_target", target = { kind = "box", slot = 0 } } })
+  state:updateFixed({ { type = "navigate", direction = "up" } })
+  Assert.equal(state._grid:kind(), "title", "up from the top row reaches the title")
+  state:updateFixed({ { type = "navigate", direction = "right", ["repeat"] = true } })
+  Assert.equal(state:status().activeBox, 0, "a held repeat never switches boxes")
+  state:updateFixed({ { type = "navigate", direction = "right" } })
+  Assert.equal(state:status().activeBox, 1, "a fresh press switches boxes")
+  state:dispose()
+end
+
+-- Y opens SUMMARY where the plate shows: an occupied tray cell summaries
+-- its mon, with nothing to show elsewhere.
+function T.y_shortcut_opens_summary_where_the_plate_shows()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local cues = {}
+  local options = openOptions(mons, 2, "wide")
+  options.audio = {
+    play = function(name)
+      cues[#cues + 1] = name
+    end,
+  }
+  options.childFactories = {
+    summary = function()
+      return {
+        updateFixed = function() end,
+        takeIntent = function() end,
+        takeResult = function() end,
+        status = function()
+          return {}
+        end,
+        dispose = function() end,
+      }
+    end,
+  }
+  local state = PcStorageState.new(options)
+  state:updateFixed({ { type = "box_tab" } })
+  state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } } })
+  state:updateFixed({ { type = "button", button = "y" } })
+  Assert.equal(state:status().childKind, "summary", "Y summaries the occupied cell")
+  Assert.equal(cues[#cues], "SEQ_SE_DP_DECIDE", "the shortcut confirms with DECIDE")
+  state:dispose()
+
+  local bare = PcStorageState.new(openOptions(mons, 2, "wide"))
+  bare:updateFixed({ { type = "box_tab" } })
+  bare:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 9 } } })
+  bare:updateFixed({ { type = "button", button = "y" } })
+  Assert.isNil(bare:status().childKind, "Y on an empty cell opens nothing")
+  bare:dispose()
+end
+
+-- The box menu's CHANGE BOX title answers touch; A on the current box's
+-- thumbnail always moves to the title with DECIDE; Change Box lands the
+-- cursor on the current thumbnail, never the hidden plate.
+function T.box_menu_title_touch_and_thumbnail_confirm_follow_the_source()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 1, "wide"))
+  state:updateFixed({ { type = "box_title" } })
+  Assert.equal(state._grid:layoutName(), "boxMenu", "the title opens the box menu")
+  local plan = state._session:plan()
+  local mapped = plan.mapInput({ type = "pointer_down", x = 200, y = 80 }, state:_view(), plan)
+  Assert.deepEqual(mapped, { type = "box_menu_title" }, "the CHANGE BOX title is touchable")
+  state:updateFixed({ assert(mapped) })
+  Assert.equal(state._grid:index(), 8, "the title touch lands on the title")
+  -- A on the current box's thumbnail moves to the title with DECIDE.
+  local cues = {}
+  state._audio = {
+    play = function(name)
+      cues[#cues + 1] = name
+    end,
+  }
+  state:updateFixed({ { type = "navigate", direction = "up" } })
+  Assert.equal(state._grid:index(), 0, "up from the title reaches the current thumbnail")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(cues[#cues], "SEQ_SE_DP_DECIDE", "the current thumbnail confirms with DECIDE")
+  Assert.equal(state._grid:index(), 8, "the thumbnail confirm moves to the title")
+  state:dispose()
+end
+
+function T.change_box_lands_on_the_current_thumbnail()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ { type = "box_tab" } })
+  state:updateFixed({ { type = "box_tray_page", delta = 1 } })
+  local column = state._trayBox % PcStorageGeometry.TRAY_PAGE_SIZE
+  state:updateFixed({ { type = "box_tray_change" } })
+  Assert.equal(state:status().activeBox, state._trayBox, "Change Box switches to the staged box")
+  Assert.equal(
+    state._grid:index(),
+    37 + column,
+    "the cursor lands on the current thumbnail, not the hidden plate"
+  )
+  state:dispose()
+end
+
+-- GIVE on an Egg refuses before the Bag opens: the egg check runs before
+-- the held-item picker child.
+function T.give_item_on_an_egg_refuses_before_opening_the_bag()
+  local mons = monService()
+  local egg = mons:partyMon(0)
+  egg.isEgg = true
+  assert(mons:preparePartyChanges(mons:partyRevision(), { { slot = 0, mon = egg } })).publish()
+  storePartyMon(mons, 0, 0, 4)
+  local cues = {}
+  local options = openOptions(mons, 3, "wide")
+  options.audio = {
+    play = function(name)
+      cues[#cues + 1] = name
+    end,
+  }
+  local state = PcStorageState.new(options)
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "action", action = "giveItem" },
+  })
+  Assert.isNil(state:status().childKind, "the Bag never opens for an Egg")
+  Assert.equal(state:status().lastAction.reason, "egg", "the Egg refuses the give")
+  Assert.equal(cues[#cues], "SEQ_SE_DP_BOX03", "the refusal plays the error cue")
+  Assert.deepEqual(state:status().menu.actions, { "giveItem" }, "the refusal restores the item list")
+  state:dispose()
+end
+
+-- Markings OK/Cancel return to the action list they came from (MARKING row
+-- highlighted), with OK playing DECIDE and Cancel playing SELECT.
+function T.markings_ok_and_cancel_return_to_the_action_list()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local cues = {}
+  local options = openOptions(mons, 2, "wide")
+  options.audio = {
+    play = function(name)
+      cues[#cues + 1] = name
+    end,
+  }
+  local state = PcStorageState.new(options)
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "action", action = "markings" },
+  })
+  Assert.equal(state:status().phase, "editor")
+  state:updateFixed({
+    { type = "navigate", direction = "down" },
+    { type = "navigate", direction = "down" },
+    { type = "navigate", direction = "down" },
+  })
+  Assert.equal(state._grid:index(), 6, "three downs reach the OK plate")
+  local decided = #cues
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(cues[#cues], "SEQ_SE_DP_DECIDE", "markings OK plays DECIDE")
+  Assert.equal(state:status().phase, "menu", "OK returns to the action list")
+  Assert.deepEqual(
+    state:status().menu.actions,
+    { "move", "summary", "heldItems", "markings", "release" },
+    "OK restores the menu"
+  )
+  Assert.equal(state._grid:index(), 39, "the cursor returns to the MARKING row")
+  Assert.isTrue(#cues == decided + 1, "OK plays no extra cue")
+  state:updateFixed({ { type = "action", action = "markings" } })
+  Assert.equal(state:status().phase, "editor")
+  local selected = #cues
+  state:updateFixed({ { type = "cancel" } })
+  Assert.equal(cues[#cues], "SEQ_SE_DP_SELECT", "markings Cancel plays SELECT")
+  Assert.equal(state:status().phase, "menu", "Cancel returns to the action list")
+  Assert.deepEqual(
+    state:status().menu.actions,
+    { "move", "summary", "heldItems", "markings", "release" },
+    "Cancel restores the menu"
+  )
+  Assert.equal(state._grid:index(), 39, "the cursor returns to the MARKING row")
+  Assert.isTrue(#cues == selected + 1, "Cancel plays no extra cue")
+  state:dispose()
+end
+
+-- Touching MOVE opens the box tray without picking up (moveWithButtons=0):
+-- the tray input starts at the source cell with nothing held, and a later
+-- button press picks the mon up from there.
+function T.touching_move_opens_the_tray_without_picking_up()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+  })
+  Assert.notNil(state:status().menu, "the list opens first")
+  state:updateFixed({ { type = "action", action = "move" } })
+  Assert.isNil(state:status().carry, "touching MOVE picks nothing up")
+  Assert.isNil(state:status().menu, "touching MOVE closes the list")
+  Assert.equal(assert(state:_view().boxTray).mode, "box", "touching MOVE opens the tray")
+  Assert.equal(state:_view().tray, "right", "the tray opens beside the panel")
+  Assert.deepEqual(state:status().focus, { domain = "box", slot = 4 })
+  Assert.equal(state:status().phase, "browse", "nothing held means browse phase")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.notNil(state:status().carry, "a button press picks the mon up from the tray")
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 7 } },
+    { type = "confirm" },
+  })
+  Assert.isNil(mons:boxMon(0, 4), "the touch-opened tray drops normally")
+  Assert.notNil(mons:boxMon(0, 7))
+  state:dispose()
+end
+
+-- A refused release and a cancelled confirmation both return to the action
+-- menu they came from, with the cursor back on its first row.
+function T.release_refusal_and_cancel_return_to_the_action_menu()
+  local mons = monService()
+  local egg = mons:partyMon(0)
+  egg.isEgg = true
+  assert(mons:preparePartyChanges(mons:partyRevision(), { { slot = 0, mon = egg } })).publish()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "action", action = "release" },
+  })
+  Assert.equal(state:status().phase, "menu", "an egg refusal returns to the action list")
+  Assert.deepEqual(
+    state:status().menu.actions,
+    { "move", "summary", "heldItems", "markings", "release" },
+    "the refusal restores the menu"
+  )
+  Assert.equal(state._grid:index(), 40, "the cursor returns to the RELEASE row")
+  state:dispose()
+
+  local releasable = monService()
+  storePartyMon(releasable, 0, 0, 4)
+  local confirm = PcStorageState.new(openOptions(releasable, 2, "wide"))
+  confirm:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "action", action = "release" },
+  })
+  Assert.equal(confirm:status().releaseCheck.outcome, "confirm")
+  confirm:updateFixed({ { type = "cancel" } })
+  Assert.equal(confirm:status().phase, "menu", "cancelling the prompt returns to the action list")
+  Assert.deepEqual(
+    confirm:status().menu.actions,
+    { "move", "summary", "heldItems", "markings", "release" },
+    "the cancel restores the menu"
+  )
+  Assert.equal(confirm._grid:index(), 40, "the cursor returns to the RELEASE row")
+  confirm:dispose()
+end
+
+-- Drops return to BOX_TRAY_INPUT with the tray and right panel still open:
+-- a button drop onto another cell moves the mon and stays in the tray, and
+-- a cancelled drop stays on the source cell.
+function T.tray_drop_keeps_the_tray_open_with_the_panel()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "confirm" },
+  })
+  Assert.equal(state:status().phase, "carry", "the MOVE row puts the mon on the hand")
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 7 } },
+    { type = "confirm" },
+  })
+  Assert.isNil(state:status().carry, "the drop ends the hold")
+  Assert.isNil(state:status().menu, "a button drop opens no list")
+  Assert.equal(assert(state:_view().boxTray).mode, "box", "the drop returns to the tray input")
+  Assert.equal(state:_view().tray, "right", "the right panel stays open")
+  Assert.deepEqual(state:status().focus, { domain = "box", slot = 7 })
+  Assert.isNil(mons:boxMon(0, 4), "the source cell empties")
+  Assert.notNil(mons:boxMon(0, 7), "the drop cell holds the mon")
+  state:dispose()
+
+  local same = PcStorageState.new(openOptions(mons, 2, "wide"))
+  same:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 7 } },
+    { type = "confirm" },
+    { type = "confirm" },
+  })
+  same:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 7 } },
+    { type = "confirm" },
+  })
+  Assert.isNil(same:status().carry, "a cancelled drop ends the hold")
+  Assert.equal(assert(same:_view().boxTray).mode, "box", "a cancelled drop stays in the tray")
+  Assert.deepEqual(same:status().focus, { domain = "box", slot = 7 })
+  Assert.notNil(mons:boxMon(0, 7), "a cancelled drop moves nothing")
+  same:dispose()
+end
+
+-- B while holding only puts the mon back: the tray it opened from stays
+-- open with the cursor on the source cell.
+function T.cancel_while_holding_returns_the_mon_without_closing_the_tray()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "confirm" },
+  })
+  Assert.equal(state:status().phase, "carry")
+  state:updateFixed({ { type = "cancel" } })
+  Assert.isNil(state:status().carry, "cancel puts the held mon back")
+  Assert.equal(assert(state:_view().boxTray).mode, "box", "cancel keeps the tray open")
+  Assert.equal(state:_view().tray, "right", "cancel keeps the right panel")
+  Assert.deepEqual(state:status().focus, { domain = "box", slot = 4 })
+  Assert.notNil(mons:boxMon(0, 4), "cancel moves nothing")
+  state:dispose()
+end
+
+-- SWITCH then EXIT shifts the panel back left instead of closing the
+-- drawer: the cursor lands on the first party cell.
+function T.switch_then_exit_shifts_the_panel_back_left()
+  local mons = monService()
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ { type = "party" } })
+  Assert.equal(state:_view().tray, "left")
+  state:updateFixed({ { type = "box_tray_open" } })
+  Assert.equal(state:_view().tray, "right", "SWITCH shifts the panel right beside the tray")
+  state:updateFixed({ { type = "box_tray_cancel" } })
+  Assert.isNil(state:_view().boxTray, "EXIT closes the tray strip")
+  Assert.equal(state:_view().tray, "left", "EXIT shifts the panel back left")
+  Assert.deepEqual(state:status().focus, { domain = "party", slot = 0 })
+  state:dispose()
+end
+
+-- Opening the tray starts on the source slot, never the thumbnail: tab and
+-- SWITCH begin on slot 0, the MOVE row on the held mon's cell.
+function T.opening_the_tray_starts_on_the_source_slot_not_the_thumbnail()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local tab = PcStorageState.new(openOptions(mons, 2, "wide"))
+  tab:updateFixed({ { type = "box_tab" } })
+  Assert.equal(tab._grid:layoutName(), "tray")
+  Assert.equal(tab._grid:index(), 0, "the tab starts on slot 0")
+  tab:dispose()
+
+  local held = PcStorageState.new(openOptions(mons, 2, "wide"))
+  held:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "confirm" },
+  })
+  Assert.equal(held._grid:layoutName(), "tray")
+  Assert.equal(held._grid:index(), 4, "the MOVE row starts on the held mon's cell")
+  held:dispose()
+end
+
+-- PARTY and the tray tab play OPEN7; panel and tray EXIT play CLOSE7.
+function T.panel_and_tray_buttons_play_the_source_open_close_cues()
+  local mons = monService()
+  local cues = {}
+  local options = openOptions(mons, 2, "wide")
+  options.audio = {
+    play = function(name)
+      cues[#cues + 1] = name
+    end,
+  }
+  local state = PcStorageState.new(options)
+  local mark = #cues
+  state:updateFixed({ { type = "party" } })
+  Assert.equal(cues[#cues], "SEQ_SE_DP_OPEN7", "the PARTY button plays OPEN7")
+  state:updateFixed({ { type = "tray_close" } })
+  Assert.equal(cues[#cues], "SEQ_SE_DP_CLOSE7", "the panel EXIT plays CLOSE7")
+  state:updateFixed({ { type = "box_tab" } })
+  Assert.equal(cues[#cues], "SEQ_SE_DP_OPEN7", "the tray tab plays OPEN7")
+  state:updateFixed({ { type = "box_tray_cancel" } })
+  Assert.equal(cues[#cues - 1], "SEQ_SE_DP_CLOSE7", "the tray EXIT plays CLOSE7")
+  Assert.isTrue(#cues > mark, "the button cues played")
+  state:dispose()
+end
+
+-- Tapping a party mon and releasing on its cell raises the panel and slides
+-- in the action menu: the drawer never closes and the cursor never leaves
+-- the party cell.
+function T.tap_release_on_the_same_party_cell_reopens_its_list()
+  local mons = monService()
+  addPartyMon(mons, 0x1234)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ { type = "party" } })
+  local rect = PcStorageGeometry.partySlotRect(0, "left")
+  local x, y = rect.x + rect.width / 2, rect.y + rect.height / 2
+  state:updateFixed({ { type = "storage_touch", target = { kind = "party", slot = 0 }, x = x, y = y, pointerId = "pen" } })
+  Assert.equal(state:status().phase, "carry", "touching the party mon starts its drag")
+  state:updateFixed({ { type = "storage_drag_release", x = x, y = y, pointerId = "pen" } })
+  Assert.equal(state:status().phase, "menu", "releasing on the source cell slides the menu in")
+  Assert.deepEqual(
+    state:status().menu.actions,
+    { "move", "summary", "heldItems", "markings", "release" },
+    "the source cell reopens its action list"
+  )
+  Assert.deepEqual(state:status().focus, { domain = "party", slot = 0 })
+  Assert.equal(state:_view().tray, "left", "the drawer stays open")
+  Assert.equal(state._grid:layoutName(), "moveParty", "the cursor stays on the party cell")
+  state:dispose()
+end
+
+-- A stylus drop in browse opens the move list on the destination: the menu
+-- slides in with MOVE selected instead of returning to bare browse.
+function T.stylus_drop_in_browse_opens_the_move_list()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ dragFrom(4, "pen") })
+  local toX, toY = boxCenter(7)
+  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
+  state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
+  Assert.isNil(mons:boxMon(0, 4), "the source cell empties")
+  Assert.notNil(mons:boxMon(0, 7), "the drop cell holds the mon")
+  Assert.equal(state:status().phase, "menu", "the drop slides the move list in")
+  Assert.deepEqual(
+    state:status().menu.actions,
+    { "move", "summary", "heldItems", "markings", "release" },
+    "the destination opens the move list"
+  )
+  Assert.equal(state:status().menu.selected, 1, "MOVE is the highlighted entry")
+  state:dispose()
+end
+
+-- The party-panel lowering latches: once the stylus leaves the band the
+-- panel stays lowered (no flicker), and the drop targets the box grid even
+-- if the stylus slides back over the panel.
+function T.party_drag_lowering_latches_until_the_drop()
+  local mons = monService()
+  addPartyMon(mons, 0x1234)
+  local state = PcStorageState.new(openOptions(mons, 0, "wide"))
+  local rect = PcStorageGeometry.partySlotRect(0, "left")
+  local x, y = rect.x + rect.width / 2, rect.y + rect.height / 2
+  state:updateFixed({ { type = "storage_touch", target = { kind = "party", slot = 0 }, x = x, y = y, pointerId = "pen" } })
+  Assert.equal(state:_view().tray, "left")
+  local toX, toY = boxCenter(5)
+  state:updateFixed({ { type = "storage_drag_move", x = toX, y = toY, pointerId = "pen" } })
+  Assert.equal(state:_view().tray, "left", "leaving the band never hides the panel")
+  Assert.isTrue(state:_view().partyPanelLowered, "the panel lowers once")
+  state:updateFixed({ { type = "storage_drag_move", x = x, y = y, pointerId = "pen" } })
+  Assert.isTrue(state:_view().partyPanelLowered, "sliding back never raises the panel")
+  state:updateFixed({ { type = "storage_drag_release", x = toX, y = toY, pointerId = "pen" } })
+  Assert.notNil(mons:boxMon(0, 5), "the lowered drop targets the box grid")
+  state:dispose()
+end
+
+-- The top screen shows a Move/Item sub-panel only while the state has a
+-- selection or a held mon: browsing with info set publishes no panel.
+function T.storage_view_publishes_the_visible_info_panel()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({ { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } } })
+  local browse = state:_view()
+  Assert.notNil(browse.info, "the focused mon publishes info")
+  Assert.isNil(browse.infoPanel, "browsing shows no sub-panel")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:_view().infoPanel, "moves", "the open list slides the Move panel in")
+  state:updateFixed({ { type = "confirm" } })
+  Assert.equal(state:_view().infoPanel, "moves", "the held mon keeps the Move panel")
+  state:dispose()
+
+  local items = PcStorageState.new(openOptions(mons, 3, "wide"))
+  items:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+  })
+  Assert.notNil(items:status().menu, "Item mode lists its rows")
+  Assert.equal(items:_view().infoPanel, "item", "the item list slides the Item panel in")
+  items:dispose()
+end
+
+-- The title arrows name the scroll side for the animator, including across
+-- the wrap; a change-box jump leaves it unset for the numeric fallback.
+function T.box_switch_publishes_the_arrow_side_for_the_scroll()
+  local mons = monService()
+  local state = PcStorageState.new(openOptions(mons, 1, "wide"))
+  Assert.isNil(state:_view().boxScrollDirection, "no switch names no side")
+  state:updateFixed({ { type = "box_next" } })
+  Assert.equal(state:_view().activeBox, 1)
+  Assert.equal(state:_view().boxScrollDirection, "next", "the next arrow scrolls like a next step")
+  state:updateFixed({ { type = "box_prev" } })
+  Assert.equal(state:_view().activeBox, 0)
+  Assert.equal(state:_view().boxScrollDirection, "prev", "the prev arrow scrolls like a prev step")
+  state:dispose()
+end
+
+-- The release prompt publishes its subject so the dimming can keep the
+-- subject's side: the subject cell stays opaque while its side dims.
+function T.release_prompt_publishes_the_subject_side_for_dimming()
+  local mons = monService()
+  storePartyMon(mons, 0, 0, 4)
+  local state = PcStorageState.new(openOptions(mons, 2, "wide"))
+  state:updateFixed({
+    { type = "storage_target", target = { kind = "box", box = 0, slot = 4 } },
+    { type = "confirm" },
+    { type = "action", action = "release" },
+  })
+  Assert.equal(state:status().releaseCheck.outcome, "confirm", "the release arms its prompt")
+  Assert.deepEqual(
+    state:_view().releaseSubject,
+    { kind = "box", box = 0, slot = 4 },
+    "the prompt names the release subject"
+  )
   state:dispose()
 end
 

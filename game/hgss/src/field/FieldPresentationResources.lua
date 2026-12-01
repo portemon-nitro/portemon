@@ -584,8 +584,12 @@ function FieldPresentationResources.new(runtime)
     local textRenderer = FieldTextRenderer.new({ cacheFs = runtime.cacheFs, imagePool = sharedImages })
     self.textRenderer = textRenderer
     -- PC framed plates print with the source's small button font (font 4)
-    -- while info text and messages keep the field font.
+    -- while info text keeps the field font and prompts keep the message font.
     self.labelTextRenderer = FieldTextRenderer.new({ cacheFs = runtime.cacheFs, imagePool = sharedImages, fontId = 4 })
+    -- PCBox_PrintMessage and PCBox_PrintPanelHint print with font 1, never
+    -- the field font behind the info text.
+    self.pcMessageTextRenderer =
+      FieldTextRenderer.new({ cacheFs = runtime.cacheFs, imagePool = sharedImages, fontId = 1 })
     -- The transient area-name banner borrows this one text atlas and the
     -- generated field-entry skins. The renderer holds no image itself; the
     -- selected skin is leased lazily here and released on replacement or
@@ -788,6 +792,7 @@ function FieldPresentationResources.new(runtime)
       manifest = self.pcManifest,
       text = textRenderer,
       labelText = assert(self.labelTextRenderer, "PC labels borrow the button-font text renderer"),
+      messageText = assert(self.pcMessageTextRenderer, "PC prompts borrow the message-font text renderer"),
       imagePool = sharedImages,
     })
     self.mailboxRenderer = MailboxRenderer.new({
@@ -1238,6 +1243,9 @@ local function iconKeysForStorageView(view, iconKeys, seen)
   if type(view.carry) == "table" then
     add(view.carry.mon)
   end
+  if type(view.release) == "table" then
+    add(view.release.mon)
+  end
   return iconKeys
 end
 
@@ -1258,23 +1266,15 @@ function FieldPresentationResources:preparePcApplication(status, runtime)
         assert(status.bagChildStatus, "Storage picker preparation requires its Bag leaf")
       )
     end
-    for _, mon in ipairs(assert(status.boxSlots, "Storage status publishes box icon snapshots")) do
-      if mon ~= false then
-        iconKeys[#iconKeys + 1] = mon.iconKey
-      end
-    end
-    for _, mon in ipairs(assert(status.party, "Storage status publishes party icon snapshots")) do
-      iconKeys[#iconKeys + 1] = mon.iconKey
-    end
-    local carry = status.carry
-    if type(carry) == "table" and type(carry.mon) == "table" then
-      iconKeys[#iconKeys + 1] = carry.mon.iconKey
+    local seen = {} ---@type table<string, boolean>
+    local visualView = assert(status.visualView, "Storage preparation requires its published view")
+    iconKeysForStorageView(visualView, iconKeys, seen)
+    -- Animations keep painting the icons of the views they started from
+    -- (a box scroll's outgoing box, moving mons).
+    for _, view in ipairs(assert(self.storageRenderer, "Storage borrows its owned renderer"):animatedViews(visualView)) do
+      iconKeysForStorageView(view, iconKeys, seen)
     end
     local desiredCount = #iconKeys
-    local seen = {} ---@type table<string, boolean>
-    for _, key in ipairs(iconKeys) do
-      seen[key] = true
-    end
     -- The previously presented parent stays drawable while its replacement
     -- prepares, so its icon pages join the demand until the full cutover.
     iconKeysForStorageView(status.admittedParentView, iconKeys, seen)
@@ -1295,7 +1295,6 @@ function FieldPresentationResources:preparePcApplication(status, runtime)
     -- leases until an editor-free replacement commits. Installing the
     -- editor chrome would retire paths a later pending fallback still
     -- needs, and the fallback must never show transient chooser state.
-    local visualView = assert(status.visualView, "Storage preparation requires its published view")
     if status.editor == nil then
       assert(self.storageRenderer, "Storage borrows its owned renderer"):commitPrepared(visualView)
       if #iconKeys > desiredCount then
@@ -2168,6 +2167,10 @@ function FieldPresentationResources:dispose()
   if self.labelTextRenderer then
     self.labelTextRenderer:release()
     self.labelTextRenderer = nil
+  end
+  if self.pcMessageTextRenderer then
+    self.pcMessageTextRenderer:release()
+    self.pcMessageTextRenderer = nil
   end
   if self.textRenderer then
     self.textRenderer:release()

@@ -2,6 +2,8 @@
 -- Authority: the retail ROM — the touch hit table, the box icon sprite
 -- placement, and the wallpaper tilemap writer.
 
+local PcStorageGrid = require("libs.hgss.src.ui.PcStorageGrid")
+
 local PcStorageGeometry = {}
 
 PcStorageGeometry.BOX_COLUMNS = 6
@@ -117,7 +119,9 @@ PcStorageGeometry.TRAY_COUNT_OFFSET = { x = 32, y = -8 }
 PcStorageGeometry.TRAY_BOX_TOP = 11
 PcStorageGeometry.DEPOSIT_BOX_TOP = 68
 PcStorageGeometry.TRAY_CHANGE_BOX_RECT = { x = 0, y = 168, width = 136, height = 24 }
-PcStorageGeometry.DEPOSIT_TITLE_RECT = { x = 176, y = 128, width = 72, height = 32 }
+-- The deposit selector's DEPOSIT POKéMON title shares window 0x29 with the
+-- box-menu and wallpaper titles: the same 88x48 framed plate below the strip.
+PcStorageGeometry.DEPOSIT_TITLE_RECT = { x = 168, y = 112, width = 88, height = 48 }
 PcStorageGeometry.DEPOSIT_CONFIRM_RECT = { x = 168, y = 112, width = 88, height = 48 }
 
 ---@param column integer zero-based tray column
@@ -282,11 +286,17 @@ function PcStorageGeometry.bottomButtons(view)
     local buttons = {}
     if view.boxTray.mode == "box" then
       -- The tray strip's left plate is SUMMARY while the cursor sits on an
-      -- occupied box slot and CHANGE BOX while it sits on another box.
+      -- occupied box or party cell and CHANGE BOX while it sits on another
+      -- box.
       local node = view.cursor and view.cursor.node
-      local onSlot = type(node) == "number" and node < 30 and view.cursor.layout == "tray"
-      local onThumbnail = type(node) == "number" and node >= 37 and node <= 42 and view.cursor.layout == "tray"
-      local occupied = onSlot and type(view.boxSlots) == "table" and type(view.boxSlots[node + 1]) == "table"
+      local inTray = type(node) == "number" and view.cursor.layout == "tray"
+      local onThumbnail = inTray and node >= 37 and node <= 42
+      local occupied = false
+      if inTray and node < 30 then
+        occupied = type(view.boxSlots) == "table" and type(view.boxSlots[node + 1]) == "table"
+      elseif inTray and node < 36 then
+        occupied = type(view.party) == "table" and type(view.party[node - 29]) == "table"
+      end
       if occupied then
         buttons[#buttons + 1] = {
           rect = PcStorageGeometry.TRAY_CHANGE_BOX_RECT,
@@ -324,12 +334,13 @@ function PcStorageGeometry.bottomButtons(view)
 end
 
 -- The party panel's own label plate: SWITCH opens the box tray, EXIT closes
--- the panel. The strip sits at panel-local (2,15) tiles.
+-- the panel. The strip sits at panel-local (2,15) tiles; its touch target is
+-- the larger grid node (moveParty/itemParty node 6, tray node 36).
 PcStorageGeometry.PARTY_PANEL_LABEL = { x = 16, y = 120, width = 56, height = 16 }
 PcStorageGeometry.PARTY_PANEL_LABEL_MESSAGES = { switch = 74, exit = 75 }
 
 ---@param view table<string, unknown>
----@return { x: integer, y: integer, width: integer, height: integer, messageId: integer, target: table<string, unknown> }?
+---@return { x: integer, y: integer, width: integer, height: integer, hit: PcStorageGrid.HitBox, messageId: integer, target: table<string, unknown> }?
 function PcStorageGeometry.partyPanelLabel(view)
   if view.mode < 2 or view.tray == "closed" or view.editor ~= nil then
     return nil
@@ -338,11 +349,14 @@ function PcStorageGeometry.partyPanelLabel(view)
   local label = PcStorageGeometry.PARTY_PANEL_LABEL
   -- One plate: SWITCH opens the box tray beside the party, EXIT closes it.
   local open = view.boxTray ~= nil
+  local node = open and PcStorageGrid.node("tray", 36)
+    or PcStorageGrid.node(view.mode == 3 and "itemParty" or "moveParty", 6)
   return {
     x = origin.x + label.x,
     y = origin.y + label.y,
     width = label.width,
     height = label.height,
+    hit = assert(node.hit),
     messageId = open and PcStorageGeometry.PARTY_PANEL_LABEL_MESSAGES.exit
       or PcStorageGeometry.PARTY_PANEL_LABEL_MESSAGES["switch"],
     target = open and { type = "tray_close" } or { type = "box_tray_open" },

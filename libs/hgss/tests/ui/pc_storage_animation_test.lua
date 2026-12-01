@@ -29,6 +29,12 @@ local function view(options)
     party = options.party or {},
     carry = options.carry,
     release = options.release,
+    boxScrollDirection = options.boxScrollDirection,
+    menu = options.menu,
+    focus = options.focus,
+    boxTray = options.boxTray,
+    editor = options.editor,
+    infoPanel = options.infoPanel,
     cursor = options.cursor or { x = 24, y = 36 },
   }
 end
@@ -298,6 +304,10 @@ function T.tests.release_projects_the_screen_state_shrink_and_grow()
   Assert.isTrue(math.abs(grow.release[1].scale - 0.05) < 1e-9, "a protected move grows back one step per tick")
   local grown = animator:step(releasing(19, "grow"))
   Assert.isTrue(math.abs(grown.release[1].scale - 1.0) < 1e-9, "the twentieth grow tick returns the icon")
+  -- The affine pivot sits 8 px below the sprite (translation (0, 8)): a full
+  -- icon keeps its resting centre and a shrinking one sinks toward the pivot.
+  Assert.equal(grown.release[1].y, 64, "a full-scale icon keeps its sprite centre")
+  Assert.isTrue(math.abs(first.release[1].y - (64 + 8 * 0.025)) < 1e-9, "the shrink pulls the centre to the pivot")
 end
 
 function T.tests.box_scroll_slides_both_wallpapers_and_wraps_icons()
@@ -322,6 +332,112 @@ function T.tests.box_scroll_slides_both_wallpapers_and_wraps_icons()
   Assert.equal(last.icons.box[0].x, 24, "the icon grid returns to its home column")
   Assert.equal(wrapped.icons.box[0].x, 176, "an icon wraps to the far side mid-scroll")
   Assert.equal(wrapped.icons.box[0].mon, incoming[1], "the wrapped icon shows the incoming box's mon")
+end
+
+-- The arrow names the scroll side, so the wrap from the last box to the
+-- first still scrolls like any other "next" step.
+function T.tests.box_scroll_side_follows_the_published_arrow()
+  local animator = PcStorageAnimation.new()
+  animator:step(view({ activeBox = 17, wallpaperId = 0 }))
+  local wrapped = view({ activeBox = 0, wallpaperId = 1, boxScrollDirection = "next" })
+  local first = animator:step(wrapped)
+  Assert.deepEqual(first.wallpaper[1], { id = 0, x = -8 }, "a next step scrolls the walls left across the wrap")
+  local back = PcStorageAnimation.new()
+  back:step(view({ activeBox = 0, wallpaperId = 0 }))
+  local previous = back:step(view({ activeBox = 17, wallpaperId = 1, boxScrollDirection = "prev" }))
+  Assert.deepEqual(previous.wallpaper[1], { id = 0, x = 8 }, "a prev step scrolls the walls right across the wrap")
+end
+
+function T.tests.box_scroll_leaves_the_cursor_where_it_was()
+  local animator = PcStorageAnimation.new()
+  animator:step(view({ activeBox = 0, cursor = { x = 156, y = 28 } }))
+  local frame = animator:step(view({ activeBox = 1, wallpaperId = 1, cursor = { x = 156, y = 28 } }))
+  Assert.deepEqual(frame.cursor, { x = 156, y = 28 }, "the scroll never moves the hand")
+end
+
+-- Selecting a held item in Item mode grows its sprite over five ticks and
+-- deselecting shrinks it away (anims 1 and 2 of the item cell set).
+function T.tests.item_mode_selection_grows_and_deselection_shrinks_the_held_item()
+  local animator = PcStorageAnimation.new()
+  local holder = { personality = 4, heldItem = "POTION", itemIconKey = "potion", iconKey = "icon-4" }
+  local function itemView(menu)
+    local result = view({ boxSlots = { holder }, focus = { domain = "box", slot = 0 }, menu = menu })
+    result.mode = 3
+    return result
+  end
+  animator:step(itemView(nil))
+  local selected = itemView({ actions = { "takeItem" }, selected = 1 })
+  local scales = {}
+  for _ = 1, 6 do
+    scales[#scales + 1] = animator:step(selected).heldItemScale
+  end
+  Assert.deepEqual(scales, { 0.2, 0.4, 0.6, 0.8, 1, nil }, "selection grows in five source ticks")
+  local shrinking = {}
+  for _ = 1, 5 do
+    local frame = animator:step(itemView(nil))
+    shrinking[#shrinking + 1] = frame.heldItemShrink and frame.heldItemShrink.scale or false
+  end
+  Assert.deepEqual(shrinking, { 0.8, 0.6, 0.4, 0.2, false }, "deselection shrinks away in four ticks")
+end
+
+-- Panel slide tracks ease 8 px per frame toward the published visibility:
+-- the party panel 18 frames, the L/R shift 19, the action menu 11, bottom
+-- buttons 3, the box tray 6, the wallpaper list 7, the title 11, marking
+-- 18, moves 12, item 9, and the deposit selector unfolds in 6 steps. The
+-- first sighting starts placed, so boot shows no motion.
+function T.tests.panel_tracks_ease_eight_pixels_per_frame_toward_visibility()
+  local animator = PcStorageAnimation.new()
+  local opened = animator:step(view({
+    tray = "left",
+    boxTray = { mode = "box", changeBox = false },
+    menu = { actions = { "move" }, selected = 1 },
+    infoPanel = "moves",
+  }))
+  Assert.equal(opened.panels.partyX, 16, "the party panel opens placed")
+  Assert.equal(opened.panels.trayY, 0, "the tray strip opens placed")
+  Assert.equal(opened.panels.menuX, 0, "the action list opens placed")
+  Assert.equal(opened.panels.movesX, 0, "the Move panel opens placed")
+  Assert.equal(opened.panels.buttonsY, 0, "the buttons open placed")
+  local closed = view({ tray = "closed" })
+  local xs = {}
+  for _ = 1, 19 do
+    xs[#xs + 1] = animator:step(closed).panels.partyX
+  end
+  Assert.equal(xs[1], 8, "the panel eases eight pixels per frame")
+  Assert.equal(xs[18], -128, "the panel hides fully left after eighteen frames")
+  Assert.equal(xs[19], -128, "a settled panel stays hidden")
+  local shifted = view({ tray = "right" })
+  local rights = {}
+  for _ = 1, 37 do
+    rights[#rights + 1] = animator:step(shifted).panels.partyX
+  end
+  Assert.equal(rights[1], -120, "reopening eases from the hidden edge")
+  Assert.equal(rights[19], 24, "the shift advances eight pixels per frame")
+  Assert.equal(rights[37], 168, "the panel arrives after thirty-seven frames")
+end
+
+-- A direct L/R shift crosses in nineteen frames without hiding first.
+function T.tests.party_panel_shifts_sides_without_hiding()
+  local animator = PcStorageAnimation.new()
+  animator:step(view({ tray = "left" }))
+  local shifted = view({ tray = "right" })
+  local xs = {}
+  for _ = 1, 19 do
+    xs[#xs + 1] = animator:step(shifted).panels.partyX
+  end
+  Assert.equal(xs[1], 24, "the shift eases right from the left edge")
+  Assert.equal(xs[19], 168, "the 152 px shift lands after nineteen frames")
+end
+
+-- Rest panels name the static offsets an unstepped draw uses: visible
+-- panels sit at their origin while hidden ones stay skipped.
+function T.tests.rest_panels_name_static_offsets()
+  local animator = PcStorageAnimation.new()
+  local rest = animator:restPanels(view({ tray = "left", infoPanel = "moves" }))
+  Assert.equal(rest.partyX, 16, "the open panel rests at its origin")
+  Assert.equal(rest.movesX, 0, "the published sub-panel rests shown")
+  Assert.equal(rest.itemY, 72, "the hidden sub-panel rests hidden")
+  Assert.equal(rest.trayY, -48, "the closed strip rests hidden")
 end
 
 function T.tests.held_item_flight_follows_the_item_to_its_new_mon()
@@ -352,6 +468,22 @@ function T.tests.pick_up_bobs_the_cursor_once()
     last = animator:step(carried)
   end
   Assert.equal(last.cursor.y, 36, "the cursor returns to its anchor after the dip")
+end
+
+-- PCBox_AnimateTrayPickUp: the open hand (anim 9) descends four steps while
+-- the icon stays in its slot, then the closed hand lifts both together.
+function T.tests.pick_up_dip_lowers_the_open_hand_before_lifting_the_icon()
+  local animator = PcStorageAnimation.new()
+  animator:step(view({ cursor = { x = 24, y = 36 } }))
+  local carried = view({ cursor = { x = 24, y = 36 }, carry = { kind = "mon" } })
+  local poses, lifts = {}, {}
+  for _ = 1, 9 do
+    local frame = animator:step(carried)
+    poses[#poses + 1] = frame.cursorPose or "view"
+    lifts[#lifts + 1] = frame.carryDrop or 0
+  end
+  Assert.deepEqual(poses, { "grab", "grab", "grab", "grab", "view", "view", "view", "view", "view" })
+  Assert.deepEqual(lifts, { 6, 4, 2, 0, 0, 0, 0, 0, 0 }, "the icon holds its slot while the hand descends")
 end
 
 return T

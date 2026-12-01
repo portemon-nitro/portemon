@@ -782,7 +782,10 @@ function FieldInput:uiSnapshot(tick, profile)
       tick - self.uiRepeatStartedAt >= self.uiRepeatDelay
       and (self.uiRepeatLastAt == nil or tick - self.uiRepeatLastAt >= self.uiRepeatInterval)
     then
-      events[#events + 1] = { type = "navigate", direction = direction }
+      -- Held-direction repeats carry their repeat edge so modal inputs
+      -- with fresh-press-only shortcuts (the PC title arrows) can ignore
+      -- them; grid cursor movement keeps consuming every repeat.
+      events[#events + 1] = { type = "navigate", direction = direction, ["repeat"] = true }
       self.uiRepeatLastAt = tick
     end
   end

@@ -316,6 +316,9 @@ local function buildDoubles(sink, calls)
         function renderer:commitPrepared(view)
           calls.pcStorageCommits[#calls.pcStorageCommits + 1] = view
         end
+        function renderer:animatedViews(_)
+          return {}
+        end
         return renderer
       end,
     },
@@ -1605,12 +1608,12 @@ function T.dispose_releases_owned_resources_exactly_once()
       Assert.equal(calls.hero, 1, "repeat disposal never releases the hero model renderer twice")
       Assert.equal(calls.dialogue, 1, "repeat disposal never releases the dialogue renderer twice")
       Assert.equal(calls.signpost, 1, "repeat disposal never releases the signpost renderer twice")
-      -- The field owns five text renderers sharing one constructor seam:
+      -- The field owns six text renderers sharing one constructor seam:
       -- the field text renderer, the battle narration, menu, and health-box
-      -- renderers, and the PC button-label renderer. The phone list borrows
-      -- the battle menu renderer for its font-4 names. Repeat disposal
-      -- releases each exactly once.
-      Assert.equal(calls.text, 5, "repeat disposal releases each owned text renderer exactly once")
+      -- renderers, and the PC button-label and message renderers. The phone
+      -- list borrows the battle menu renderer for its font-4 names. Repeat
+      -- disposal releases each exactly once.
+      Assert.equal(calls.text, 6, "repeat disposal releases each owned text renderer exactly once")
       Assert.equal(calls.renderer, 1, "repeat disposal never releases the field renderer twice")
       Assert.equal(calls.staticEffect, 2, "repeat disposal releases each static effect renderer once")
       Assert.equal(calls.terrain, 1, "repeat disposal never releases the terrain effect renderer twice")
@@ -1649,7 +1652,7 @@ function T.phone_names_borrow_the_battle_menu_renderer()
       "the phone name renderer borrows the battle menu instance by reference"
     )
     resources:dispose()
-    Assert.equal(calls.text, 5, "disposal releases the five owned text renderers exactly once")
+    Assert.equal(calls.text, 6, "disposal releases the six owned text renderers exactly once")
   end)
 end
 
@@ -1692,9 +1695,7 @@ function T.storage_icon_preparation_skips_empty_box_sentinels()
     local prepared, ready = pcall(function()
       return resources:preparePcApplication({
         app = "storage",
-        boxSlots = boxSlots,
-        party = {},
-        visualView = {},
+        visualView = { boxSlots = boxSlots, party = {} },
       }, { monCatalog = {} })
     end)
     Assert.isTrue(prepared, "Storage icon preparation skips explicit empty slots: " .. tostring(ready))
@@ -2877,6 +2878,53 @@ function T.delayed_icon_page_keeps_the_admitted_view_and_its_icons_until_admissi
       Assert.isNil(failure, "the admitted replacement reports no failure")
     end
     Assert.equal(inner.uploads, uploadsAtAdmission, "one admission performs no second commit")
+    host:close(handle)
+    renderer:dispose()
+    icons:release()
+    Assert.equal(inner:stats().outstandingLeases, 0, "closing returns every visual and icon lease")
+  end)
+  rawset(_G, "love", savedLove)
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- A box switch scrolls the outgoing box's icons out beside the incoming
+-- box: the outgoing icon page and wallpaper stay prepared until the scroll
+-- completes, then retire.
+function T.box_scroll_keeps_the_outgoing_icons_until_it_completes()
+  local pool, inner = transitionImageOwner()
+  local renderer, graphics = transitionRenderer(pool)
+  local icons = transitionIconProvider(pool, graphics)
+  local preparation = transitionPreparation(icons, renderer)
+  local mons = transitionMonService()
+  local factory = CatalogFixture.makeFactory(0x33333333, mons:catalog())
+  local totodile = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))
+  local stored = assert(mons:preparePcChanges({
+    partyRevision = mons:partyRevision(),
+    boxRevision = mons:boxRevision(),
+  }, { boxUpdates = { { box = 0, slot = 0, mon = mons:partyMon(0) }, { box = 1, slot = 0, mon = totodile } } }))
+  stored.publish()
+  local partyTotodile = factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))
+  assert(mons:preparePartyChanges(mons:partyRevision(), { { slot = 0, mon = partyTotodile } })).publish()
+  local child = openTransitionStorage(mons, 2)
+  local host = hostForTransitionChild(child)
+  local handle = host:open({ app = "storage", mode = 2 })
+  local resources = transitionResources(renderer, icons)
+  local savedLove = scopeTransitionLove(graphics)
+  local ok, err = pcall(function()
+    admitTransitionBox(host, handle, preparation, "first open")
+    host:draw(resources)
+    local ready = tickTransitionPc(host, handle, preparation, { { type = "box_next" } })
+    Assert.isTrue(ready, "the warm box switch admits at once")
+    for _ = 1, 30 do
+      host:draw(resources)
+      tickTransitionPc(host, handle, preparation, {})
+    end
+    local retired, _ = pcall(function()
+      icons:handleFor("CHIKORITA/f0")
+    end)
+    Assert.isFalse(retired, "the outgoing box's icon page retires once the scroll completes")
     host:close(handle)
     renderer:dispose()
     icons:release()

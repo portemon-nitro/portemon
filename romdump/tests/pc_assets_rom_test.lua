@@ -549,6 +549,26 @@ function T.real_source_compiles_tray_thumbnails_and_info_panels(romFs, _)
     end
   end
   Assert.equal(#assert(storage.ui.cursors.carry).frames, 1, "the carrying hand is a single source frame")
+  Assert.notNil(storage.ui.cursors.grab, "the pick-up dip's open hand compiles")
+  -- Overridden OBJ slot 8 paints every outline pixel one red.
+  Assert.deepEqual(storage.ui.selectionOutline, { r = 255, g = 0, b = 0 }, "the selection outline is OBJ slot 8")
+  -- Framed plates print cream ink over a grey shadow; tab/SUMMARY plates and
+  -- the panel labels print white ink; the panel labels fill their window.
+  local labels = storage.ui.labelColors
+  Assert.deepEqual(labels.button.ink, { r = 255, g = 247, b = 222 }, "framed plate labels use window palette 12 ink")
+  Assert.deepEqual(labels.button.shadow, { r = 82, g = 82, b = 82 }, "framed plate labels use window palette 12 shadow")
+  Assert.isNil(labels.button.background, "framed plate labels print over their own fill")
+  Assert.deepEqual(labels.plate.ink, { r = 255, g = 255, b = 255 }, "tab and SUMMARY labels print white")
+  Assert.deepEqual(labels.panel.background, { r = 255, g = 247, b = 222 }, "panel labels fill their window")
+  Assert.notNil(labels.trayName, "the tray name text object colours compile")
+  Assert.equal(storage.ui.plates.summary.left.width, 24, "SUMMARY keeps its 24px ball cap")
+  Assert.equal(storage.ui.plates.tab.left.width, 8, "the tab keeps one cap column")
+  Assert.equal(storage.ui.wallpaperGap.width, 16, "the scroll gap spans the two filled BG3 columns")
+  Assert.equal(storage.ui.wallpaperGap.height, 160, "the scroll gap spans the twenty filled rows")
+  for wallpaperId in pairs(storage.wallpapers) do
+    local colors = assert(storage.wallpaperNameColors[wallpaperId], "wallpaper name colours compile: " .. wallpaperId)
+    Assert.isTrue(colors.ink ~= nil and colors.shadow ~= nil, "the box name prints wallpaper ink and shadow")
+  end
   -- The info panel's raw 16x8 bitmaps and the compact 48x32 prompt buttons.
   Assert.equal(storage.ui.infoGlyphs.lv.width, 16, "Lv. keeps its source bitmap width")
   Assert.equal(storage.ui.infoGlyphs.lv.height, 8, "Lv. keeps its source bitmap height")

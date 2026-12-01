@@ -166,6 +166,38 @@ local function checkWallpaperSwatches(swatches)
   checkColor(swatches.locked, "storage.wallpaperSwatches.locked")
 end
 
+local function checkLabelColors(colors)
+  exactKeys(colors, { button = true, plate = true, panel = true, trayName = true }, "storage.ui.labelColors")
+  for role, record in pairs(colors) do
+    local label = "storage.ui.labelColors." .. role
+    if type(record) ~= "table" then
+      fail(label .. " must be a record")
+    end
+    local allowed = { ink = true, shadow = true, background = role == "panel" or nil }
+    exactKeys(record, allowed, label)
+    for key in pairs(allowed) do
+      checkColor(record[key], label .. "." .. key)
+    end
+  end
+end
+
+local function checkWallpaperNameColors(colors, wallpapers)
+  if type(colors) ~= "table" then
+    fail("storage.wallpaperNameColors must be a record")
+  end
+  for wallpaperId in pairs(colors) do
+    if wallpapers[wallpaperId] == nil then
+      fail("storage.wallpaperNameColors names an unknown wallpaper " .. tostring(wallpaperId))
+    end
+  end
+  for wallpaperId in pairs(wallpapers) do
+    local label = "storage.wallpaperNameColors[" .. tostring(wallpaperId) .. "]"
+    exactKeys(colors[wallpaperId], { ink = true, shadow = true }, label)
+    checkColor(colors[wallpaperId].ink, label .. ".ink")
+    checkColor(colors[wallpaperId].shadow, label .. ".shadow")
+  end
+end
+
 local function checkTextBanks(value)
   if type(value) ~= "table" then
     fail("text.banks must be a record")
@@ -408,6 +440,7 @@ function PcAssetSchema.assertManifest(manifest)
   exactKeys(storage, {
     backgrounds = true,
     wallpapers = true,
+    wallpaperNameColors = true,
     wallpaperSwatches = true,
     wallpaperSwatchArt = true,
     boxThumbnail = true,
@@ -418,6 +451,7 @@ function PcAssetSchema.assertManifest(manifest)
   }, "storage")
   checkVisualMap(storage.backgrounds, "storage.backgrounds", 1)
   checkVisualMap(storage.wallpapers, "storage.wallpapers", 24)
+  checkWallpaperNameColors(storage.wallpaperNameColors, storage.wallpapers)
   exactKeys(storage.ui, {
     boxPane = true,
     infoPane = true,
@@ -432,6 +466,9 @@ function PcAssetSchema.assertManifest(manifest)
     boxTray = true,
     depositBoxTray = true,
     itemPanelFill = true,
+    labelColors = true,
+    selectionOutline = true,
+    wallpaperGap = true,
     arrows = true,
     cursors = true,
     tray = true,
@@ -446,8 +483,8 @@ function PcAssetSchema.assertManifest(manifest)
   exactKeys(storage.ui.arrows, { left = true, right = true }, "storage.ui.arrows")
   checkVisual(storage.ui.arrows.left, "storage.ui.arrows.left")
   checkVisual(storage.ui.arrows.right, "storage.ui.arrows.right")
-  exactKeys(storage.ui.cursors, { browse = true, menu = true, carry = true }, "storage.ui.cursors")
-  for _, pose in ipairs({ "browse", "menu", "carry" }) do
+  exactKeys(storage.ui.cursors, { browse = true, menu = true, carry = true, grab = true }, "storage.ui.cursors")
+  for _, pose in ipairs({ "browse", "menu", "carry", "grab" }) do
     local label = "storage.ui.cursors." .. pose
     local sequence = storage.ui.cursors[pose]
     exactKeys(sequence, { frames = true, loop = true }, label)
@@ -500,6 +537,9 @@ function PcAssetSchema.assertManifest(manifest)
   checkVisual(storage.ui.boxTray, "storage.ui.boxTray")
   checkVisual(storage.ui.depositBoxTray, "storage.ui.depositBoxTray")
   checkColor(storage.ui.itemPanelFill, "storage.ui.itemPanelFill")
+  checkLabelColors(storage.ui.labelColors)
+  checkColor(storage.ui.selectionOutline, "storage.ui.selectionOutline")
+  checkVisual(storage.ui.wallpaperGap, "storage.ui.wallpaperGap")
   if storage.ui.movesPanel.width ~= 96 or storage.ui.movesPanel.height ~= 80 then
     fail("storage.ui.movesPanel must be the 96x80 Move info panel")
   end
@@ -536,8 +576,9 @@ function PcAssetSchema.assertManifest(manifest)
     for _, part in ipairs({ "left", "middle", "right" }) do
       local visual = storage.ui.plates[role][part]
       checkVisual(visual, "storage.ui.plates." .. role .. "." .. part)
-      if visual.width ~= 8 or visual.height ~= 24 then
-        fail("storage.ui.plates." .. role .. "." .. part .. " must preserve one 8x24 plate column")
+      local columns = part == "left" and visual.width % 8 == 0 or visual.width == 8
+      if not columns or visual.height ~= 24 then
+        fail("storage.ui.plates." .. role .. "." .. part .. " must preserve whole 8x24 plate columns")
       end
     end
   end

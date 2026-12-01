@@ -30,7 +30,11 @@ local Personality = require("libs.mons.src.gen4.Personality")
 ---@field _admittedParentView table<string, unknown>?
 ---@field _admittedParentPlan table<string, unknown>?
 ---@field _dexNumber fun(speciesKey: string): integer?
----@field _tray "left"|"right"|"closed"
+---@field _tray "left"|"right"|"closed" derived panel side, refreshed by _syncPanelSide
+---@field _partyPanelOpen boolean source partyPanelOpen: the party panel stands open
+---@field _trayOpen boolean source trayOpen: the box tray strip reads open
+---@field _trayFromPartyPanel boolean source trayFromPartyPanel: the tray opened from the party panel
+---@field _boxScrollDirection "next"|"prev"? the arrow side of the last title switch
 ---@field _transferSide "right"?
 ---@field _transferGeneration integer
 ---@field _transfer { moves: { fromDomain: "box"|"party", from: integer, toDomain: "box"|"party", to: integer, mon: table<string, unknown>? }[] }?
@@ -57,9 +61,11 @@ local Personality = require("libs.mons.src.gen4.Personality")
 ---@field _childKind string?
 ---@field _childRequest table<string, unknown>?
 ---@field _pendingIntent table<string, unknown>?
+---@field _markingReturnMenu table<string, unknown>? the action list a marking edit returns to
 ---@field _children table<string, fun(request: table<string, unknown>): table<string, unknown>>
 ---@field _releaseCheck table<string, unknown>?
 ---@field _releaseIntent table<string, unknown>?
+---@field _releaseReturnMenu table<string, unknown>? the action list a release returns to
 ---@field _releaseRevisions table<string, integer>?
 ---@field _transitionTick integer
 ---@field _closed boolean
@@ -147,8 +153,12 @@ function StorageScreenState.new(options)
     _infoVisible = true,
     _dexNumber = assert(options.dexNumber, "Storage needs its dex number reader"),
     -- The party tray starts open at the left only in Deposit mode; the other
-    -- modes open it from the PARTY button (EB2EC, EC354).
-    _tray = options.mode == 0 and "left" or "closed",
+    -- modes open it from the PARTY button (EB2EC, EC354). The side derives
+    -- from the source flags through _syncPanelSide; the tray starts closed.
+    _tray = "closed",
+    _partyPanelOpen = options.mode == 0,
+    _trayOpen = false,
+    _trayFromPartyPanel = false,
     _transferSide = nil,
     _transferGeneration = 0,
     _transfer = nil,
@@ -171,8 +181,10 @@ function StorageScreenState.new(options)
     _child = nil,
     _childKind = nil,
     _childRequest = nil,
+    _markingReturnMenu = nil,
     _releaseCheck = nil,
     _releaseIntent = nil,
+    _releaseReturnMenu = nil,
     _releaseRevisions = nil,
     _transitionTick = 0,
     _booted = false,
@@ -181,6 +193,7 @@ function StorageScreenState.new(options)
     _disposed = false,
     _state = "browse",
   }, StorageScreenState)
+  self:_syncPanelSide()
   self._session = ApplicationPresentation.new(StorageInterface.defaults(manifest), options.overrides)
   local fallbackBuilt, fallbackSession =
     pcall(ApplicationPresentation.new, StorageInterface.defaults(manifest), options.overrides)
@@ -491,6 +504,34 @@ function StorageScreenState:_message()
   }
 end
 
+-- The sub-panel the top screen shows: the Move panel slides in on selection
+-- or a held mon, the Item panel on an item selection or held item; browsing
+-- with info set shows neither (PCBox_DrawMonInfoPanels draws both hidden).
+---@return string?
+function StorageScreenState:_infoPanel()
+  local selected = (self._menu ~= nil and self._menu.address ~= nil)
+    or self._carry ~= nil
+    or (
+      self._releaseCheck ~= nil
+      and (self._releaseCheck.outcome == "confirm" or self._releaseCheck.outcome == "pending")
+    )
+  if not selected then
+    return nil
+  end
+  return self._mode == 3 and "item" or "moves"
+end
+
+-- The release subject the prompt dims around: its side dims while the
+-- subject cell itself stays opaque (PCBox_State_TryRelease).
+---@return table<string, unknown>?
+function StorageScreenState:_releaseSubject()
+  local check = self._releaseCheck
+  if check == nil or (check.outcome ~= "confirm" and check.outcome ~= "pending") then
+    return nil
+  end
+  return copy(check.address)
+end
+
 -- The facts the top-screen info panel prints for the carried or highlighted
 -- Pokémon (source window table ov14_021F84B4); nil when nothing is selected.
 ---@return table<string, unknown>?
@@ -528,7 +569,12 @@ function StorageScreenState:_selectedInfo()
     info.level = self._mons:derive(mon).level
     info.dexNumber = self._dexNumber(mon.species)
     local gender = Personality.gender(species.genderRatio, mon.personality)
-    info.gender = gender ~= "genderless" and gender or nil
+    -- Nidoran of either sex shows no symbol: the species name already
+    -- carries it (the source clears showGender for both Nidoran).
+    local unnamedNidoran = mon.nickname == nil and (mon.species == "NIDORAN_F" or mon.species == "NIDORAN_M")
+    if gender ~= "genderless" and not unnamedNidoran then
+      info.gender = gender
+    end
     info.natureName = HgssMonService.natureName(Personality.nature(mon.personality))
     info.abilityName = catalog:ability(mon.ability).name
     info.moves = {}
@@ -600,6 +646,10 @@ function StorageScreenState:_buildView()
     end or nil,
     message = self:_message(),
     focus = copy(self._focus),
+    partyPanelLowered = self._drag ~= nil and (self._drag.panelLowered or 0) >= 1 or nil,
+    infoPanel = self:_infoPanel(),
+    releaseSubject = self:_releaseSubject(),
+    boxScrollDirection = self._boxScrollDirection,
     cursor = self:_cursorView(),
     boxTray = self:_boxTrayView(),
     release = self:_releaseView(),
@@ -631,6 +681,36 @@ end
 
 function StorageScreenState:_defaultBoxName()
   return self:_boxName(self._activeBox)
+end
+
+-- Derives the presented party-panel side from the source flags: the tray
+-- strip reads right while open, the party panel reads left while open (or
+-- always in Deposit), and nothing shows otherwise. Every flag transition
+-- refreshes the side, so no call site guesses it from custody.
+function StorageScreenState:_syncPanelSide()
+  if self._trayOpen then
+    self._tray = "right"
+  elseif self._partyPanelOpen or self._mode == 0 then
+    self._tray = "left"
+  else
+    self._tray = "closed"
+  end
+end
+
+-- Restores a published side after a presentation-only detour (pointer
+-- capture loss): the flags follow the side that was showing.
+---@param side "left"|"right"|"closed"
+function StorageScreenState:_flagsFromSide(side)
+  if side == "right" then
+    self._trayOpen = true
+  elseif side == "left" then
+    self._trayOpen = false
+    self._partyPanelOpen = true
+  else
+    self._trayOpen = false
+    self._partyPanelOpen = false
+  end
+  self:_syncPanelSide()
 end
 
 -- The visible six-box page of the open box tray: names, counts, wallpapers
@@ -868,6 +948,17 @@ function StorageScreenState:_cue(sequenceName)
   end
 end
 
+-- The confirm cue for one chosen list action. Choosing a full-party
+-- withdrawal refuses with the error cue alone: case 34 of the withdraw
+-- menu plays BOX03 instead of the confirm cue.
+---@param action string
+function StorageScreenState:_confirmActionCue(action)
+  if action == "withdraw" and self._mons:partyCount() >= 6 then
+    return
+  end
+  self:_cue("SEQ_SE_DP_DECIDE")
+end
+
 -- First empty slot of one box, or nil when the box is full.
 ---@param box integer
 ---@return integer?
@@ -905,6 +996,8 @@ end
 
 -- A tap on a mon: Move mode picks it up at once with its list showing, the item
 -- mode picks up the held item directly, and the other modes list actions.
+-- The list itself slides in silently; the A press plays DECIDE at its call
+-- site while a touch plays BOX02 at its own.
 function StorageScreenState:_openMenu()
   if self._boxTray ~= "closed" then
     self._boxTray = "closed"
@@ -919,7 +1012,6 @@ function StorageScreenState:_openMenu()
     end
     -- PCBox_SelectItemModeBoxMon: the item list has one row, BAG when the mon
     -- already holds something and GIVE when the player can hand one over.
-    self:_cue("SEQ_SE_DP_BOX02")
     local holding = mon.heldItem ~= "NONE"
     self._menu = { actions = { holding and "bagItem" or "giveItem" }, selected = 1, address = address }
     if holding then
@@ -936,7 +1028,6 @@ function StorageScreenState:_openMenu()
     self._menu = nil
     return
   end
-  self:_cue("SEQ_SE_DP_BOX02")
   -- Opening the list only selects the mon; the picked-up hand comes from the
   -- list's MOVE row (PCBox_SelectMoveModeBoxMon keeps the icon in place).
   self._menu = { actions = actions, selected = 1, address = address }
@@ -951,7 +1042,42 @@ end
 -- from either input origin. A second request while a live decision
 -- (confirm/pending) is underway is rejected; a terminal outcome admits a
 -- fresh request that retires the previous result.
-function StorageScreenState:_startRelease(address)
+-- The Y shortcut opens SUMMARY where the plate shows: an occupied tray cell
+-- summaries its mon, with nothing to show elsewhere.
+function StorageScreenState:_summaryShortcut()
+  if self._menu ~= nil or self._child ~= nil or self._editor ~= nil or self._prompt ~= nil then
+    return
+  end
+  if self._boxTray ~= "box" then
+    return
+  end
+  local address = self:_address(self._focus)
+  if self:_occupant(address) == nil then
+    return
+  end
+  self:_cue("SEQ_SE_DP_DECIDE")
+  self:_beginAction("summary", nil, address)
+end
+
+-- Restores a returned action list with the cursor on the row it came from,
+-- matching PCBox_State_ReturnToActionMenu. A touch choice leaves the stale
+-- highlight behind, so the restored row is the action's own row.
+function StorageScreenState:_restoreActionMenu(menu, action)
+  local restored = copy(menu)
+  if action ~= nil then
+    for index, name in ipairs(restored.actions) do
+      if name == action then
+        restored.selected = index
+      end
+    end
+  end
+  self._menu = restored
+  self:_syncGridAvailability()
+  local first = assert(self:_firstMenuNode(), "the returned list carries source row nodes")
+  self:_placeCursor(first + (assert(restored.selected, "the returned list keeps its row") - 1))
+end
+
+function StorageScreenState:_startRelease(address, returnMenu)
   local existing = self._releaseCheck
   if existing ~= nil then
     assert(
@@ -963,6 +1089,7 @@ function StorageScreenState:_startRelease(address)
     )
   end
   self._releaseCheck, self._releaseIntent, self._releaseRevisions = nil, nil, nil
+  self._releaseReturnMenu = returnMenu ~= nil and copy(returnMenu) or nil
   local source = copy(address)
   local intent = self:_preview({ kind = "release", source = source })
   local occupant = self:_occupant(source)
@@ -1079,16 +1206,37 @@ function StorageScreenState:_beginAction(action, data, address)
       self:_cue("SEQ_SE_DP_BOX03")
       return
     end
-    -- The source slides the party panel in on the right while the mon travels
-    -- into the party's last slot.
-    self._tray = "right"
-    self._carry = {
-      kind = "mon",
-      action = action,
-      source = source,
-      mon = self:_monVisual(source),
-      destination = { kind = "party", slot = self._mons:partyCount() },
-    }
+    -- PCBox_TryWithdraw commits on choice: the party panel slides in on the
+    -- right while the mon travels into the party's last slot, then slides
+    -- back out (SlideInWithdrawParty / StartWithdrawMove / EndWithdrawMove).
+    -- The hand never arms, so a second press cannot withdraw twice.
+    local partySlot = self._mons:partyCount()
+    local mon = self:_monVisual(source)
+    local result = self._actions:commit(intent)
+    self._lastAction = result
+    if result.kind == "changed" or result.kind == "unchanged" then
+      self._transferGeneration = self._transferGeneration + 1
+      self._transferSide = "right"
+      self._transfer = {
+        moves = {
+          {
+            fromDomain = "box",
+            from = source.slot,
+            toDomain = "party",
+            to = partySlot,
+            mon = copy(mon),
+          },
+        },
+      }
+      self._focus = { domain = "box", slot = source.slot }
+      self:_cue("SEQ_SE_DP_BOX01")
+      self:_restoreBrowseGrid()
+      return
+    end
+    self._lastAction = { kind = "refused", reason = result.reason, action = action }
+    self._menu = previousMenu
+    self:_cue("SEQ_SE_DP_BOX03")
+    return
   elseif action == "move" then
     -- PCBox_State_ChooseMoveFromBox: the MOVE row slides the box tray open and
     -- puts the mon on the hand, so the next confirm drops it on a box slot, a
@@ -1101,7 +1249,9 @@ function StorageScreenState:_beginAction(action, data, address)
       holding = true,
     }
     self._boxTray = "box"
-    self._tray = "right"
+    self._trayOpen = true
+    self._trayFromPartyPanel = false
+    self:_syncPanelSide()
     self._trayBox = self._activeBox
     self._boxTrayChangeBox = false
     self._grid:setLayout("tray", 0)
@@ -1111,6 +1261,16 @@ function StorageScreenState:_beginAction(action, data, address)
   elseif action == "swapItems" then
     self._carry = { kind = "items", action = action, source = source, mon = self:_monVisual(source) }
   elseif action == "giveItem" then
+    -- HandleBagGiveCommand refuses an Egg before the Bag opens.
+    local target = self:_occupant(source)
+    if target ~= nil and target.isEgg == true then
+      self._lastAction = { kind = "refused", reason = "egg", action = action }
+      if previousMenu ~= nil then
+        self:_restoreActionMenu(previousMenu, "giveItem")
+      end
+      self:_cue("SEQ_SE_DP_BOX03")
+      return
+    end
     self:_openChild("heldItemPicker", { source = source })
   elseif action == "takeItem" then
     -- PCBox_TakeHeldItemToBag and its BAG half share the domain transfer; the
@@ -1153,12 +1313,23 @@ function StorageScreenState:_beginAction(action, data, address)
       self:_beginAction("takeItem", nil, source)
     end
   elseif action == "release" then
-    self:_startRelease(source)
+    self:_startRelease(source, previousMenu)
     if self._releaseCheck ~= nil and self._releaseCheck.outcome ~= "confirm" then
-      self._menu = previousMenu
+      self:_restoreActionMenu(previousMenu, "release")
     end
   elseif action == "markings" then
     local mon = assert(self:_monVisual(source), "markings edit an occupied address")
+    if previousMenu ~= nil then
+      local returning = copy(previousMenu)
+      for index, name in ipairs(returning.actions) do
+        if name == "markings" then
+          returning.selected = index
+        end
+      end
+      self._markingReturnMenu = returning
+    else
+      self._markingReturnMenu = nil
+    end
     self._editor = { kind = "markings", source = source, mask = mon.markings, selected = 0, focus = "marks" }
     self._grid:setLayout("marking", 0)
     self:_applyCursorFocus()
@@ -1198,6 +1369,20 @@ function StorageScreenState:_updateEditor(events)
     self._editor = nil
     self:_restoreBrowseGrid()
   end
+  -- Closing the marking editor returns to the action list it came from
+  -- (CloseMarkingMenu ends at RETURN_TO_ACTION_MENU); an editor opened
+  -- without a list falls back to browse.
+  local function closeMarkings()
+    local menu = self._markingReturnMenu
+    self._markingReturnMenu = nil
+    self._editor = nil
+    if menu == nil then
+      self:_restoreBrowseGrid()
+      return
+    end
+    self:_restoreBrowseGrid()
+    self:_restoreActionMenu(menu)
+  end
   local function submit()
     local action
     if editor.kind == "markings" then
@@ -1217,7 +1402,11 @@ function StorageScreenState:_updateEditor(events)
         self._activeBox = editor.box
         self._actions:commit(self:_preview({ kind = "activeBox", box = editor.box }))
       end
-      close()
+      if editor.kind == "markings" then
+        closeMarkings()
+      else
+        close()
+      end
       return true
     end
     return false
@@ -1234,15 +1423,31 @@ function StorageScreenState:_updateEditor(events)
   end
   for _, event in ipairs(events) do
     if event.type == "cancel" then
-      close()
+      if editor.kind == "markings" then
+        self:_cue("SEQ_SE_DP_SELECT")
+        closeMarkings()
+      else
+        close()
+      end
       return
     elseif event.type == "pointer_cancel" then
       -- Pointer capture cancellation does not change the local draft.
     elseif event.type == "navigate" then
-      local moved = self._grid:move(assert(event.direction))
+      local direction = assert(event.direction)
+      local before = self._grid:index()
+      local selectedBefore = editor.kind == "wallpaper" and editor.selected or nil
+      local moved = self._grid:move(direction)
       if moved ~= nil then
         self:_cue("SEQ_SE_DP_SELECT")
         self:_applyCursorFocus()
+        if editor.kind == "wallpaper" and selectedBefore ~= nil and (direction == "left" or direction == "right") then
+          -- The swatch row wraps one wallpaper across its 24 entries.
+          if before == 3 and moved == 0 then
+            editor.selected = (selectedBefore + 1) % 24
+          elseif before == 0 and moved == 3 then
+            editor.selected = (selectedBefore - 1) % 24
+          end
+        end
       end
     elseif event.type == "confirm" then
       local kind = self._grid:kind()
@@ -1250,11 +1455,13 @@ function StorageScreenState:_updateEditor(events)
         if kind == "mark" then
           toggleMarking(editor.selected)
         elseif kind == "confirm" then
+          self:_cue("SEQ_SE_DP_DECIDE")
           if submit() then
             return
           end
         else
-          close()
+          self:_cue("SEQ_SE_DP_SELECT")
+          closeMarkings()
           return
         end
       else
@@ -1401,10 +1608,11 @@ function StorageScreenState:_confirmCarry()
       return
     end
     if destination == nil then
+      -- EXIT while holding only puts the mon back; the tray input resumes
+      -- with the cursor where it stands.
+      self._focus = { domain = carry.source.kind, slot = carry.source.slot }
       self._carry, self._menu = nil, nil
-      self._boxTray, self._boxTrayChangeBox = "closed", false
       self:_cue("SEQ_SE_DP_SELECT")
-      self:_restoreBrowseGrid()
       return
     end
     self:_finishCarry(destination)
@@ -1474,10 +1682,25 @@ function StorageScreenState:_refuseHeldDestination()
   self:_cue("SEQ_SE_DP_BOX03")
 end
 
--- Commits one carry onto its destination and closes the hand/tray on success.
+-- Commits one carry onto its destination. A tray drop returns to the tray
+-- input it came from with the tray and panel still open; a cancelled drop
+-- (destination == source) only ends the hold. Browse drops restore the
+-- browse grid at the destination cell.
 ---@param destination table<string, unknown>
 function StorageScreenState:_finishCarry(destination)
   local carry = assert(self._carry)
+  -- Seeks the grid at the settled cell without changing the open tray or
+  -- panel: tray drops stay in the tray layout, browse drops restore theirs.
+  local function settleAt(address)
+    self._focus = { domain = address.kind, slot = address.slot }
+    if self._boxTray == "box" then
+      self._grid:setNode(self:_nodeForSlot(address.kind, address.slot) or self._grid:index())
+      self:_syncGridAvailability()
+      self:_applyCursorFocus()
+    else
+      self:_restoreBrowseGrid()
+    end
+  end
   if
     destination.kind == carry.source.kind and destination.kind == "party" and destination.slot == carry.source.slot
     or destination.kind == "box"
@@ -1486,9 +1709,7 @@ function StorageScreenState:_finishCarry(destination)
       and destination.slot == carry.source.slot
   then
     self._carry, self._menu = nil, nil
-    self._boxTray, self._boxTrayChangeBox = "closed", false
-    self._tray = carry.source.kind == "party" and "left" or "closed"
-    self:_restoreBrowseGrid()
+    settleAt(destination)
     return
   end
   if carry.kind == "items" then
@@ -1496,9 +1717,8 @@ function StorageScreenState:_finishCarry(destination)
     self._lastAction = self._actions:commit(intent)
     self._carry, self._menu = nil, nil
     if self._lastAction.kind == "changed" or self._lastAction.kind == "unchanged" then
-      self._focus = { domain = destination.kind, slot = destination.slot }
       self:_cue("SEQ_SE_DP_BOX01")
-      self:_restoreBrowseGrid()
+      settleAt(destination)
     elseif self._lastAction.kind == "refused" then
       self:_cue("SEQ_SE_DP_BOX03")
     end
@@ -1514,6 +1734,12 @@ function StorageScreenState:_finishCarry(destination)
   local intent = self:_preview({ kind = kind, source = carry.source, destination = destination })
   self._lastAction = self._actions:commit(intent)
   if self._lastAction.kind == "changed" or self._lastAction.kind == "unchanged" then
+    if carry.action == "withdraw" then
+      -- The withdraw flight borrows the right panel, then slides it back out
+      -- (SlideInWithdrawParty / EndWithdrawMove): the drawer ends closed.
+      self._trayOpen = false
+      self:_syncPanelSide()
+    end
     if destination.kind == "party" and carry.source.kind == "box" then
       self._transferGeneration = self._transferGeneration + 1
       self._transferSide = "right"
@@ -1538,11 +1764,9 @@ function StorageScreenState:_finishCarry(destination)
         }
       end
     end
-    self._tray = carry.source.kind == "party" and "left" or "closed"
-    self._boxTray, self._boxTrayChangeBox = "closed", false
     self._focus, self._carry, self._menu = { domain = destination.kind, slot = destination.slot }, nil, nil
     self:_cue("SEQ_SE_DP_BOX01")
-    self:_restoreBrowseGrid()
+    settleAt(destination)
   elseif self._lastAction.kind == "refused" then
     self:_cue("SEQ_SE_DP_BOX03")
   end
@@ -1639,14 +1863,21 @@ end
 -- Slides the party tray out (modes 2 and 3 only: Deposit keeps it open).
 function StorageScreenState:_closeTray()
   if self._boxTray ~= "closed" then
+    -- The EXIT label with the tray open closes the tray strip, never the
+    -- drawer behind it.
     self:_closeBoxTray()
+    return
   end
   if self._mode >= 2 and self._tray ~= "closed" then
-    self._tray = "closed"
-    if self._focus.domain == "party" then
-      self._focus = { domain = "box", slot = 0 }
-    end
+    self:_cue("SEQ_SE_DP_CLOSE7")
+    self._partyPanelOpen = false
+    self._trayFromPartyPanel = false
+    self:_syncPanelSide()
     self:_restoreBrowseGrid()
+    -- Party-panel close returns to PARTY (0x21), the party button row.
+    self._grid:setNode(33)
+    self:_syncGridAvailability()
+    self:_applyCursorFocus()
   end
 end
 
@@ -1655,6 +1886,10 @@ end
 ---@param delta integer
 function StorageScreenState:_switchBox(delta)
   local count = self._mons:boxCount()
+  -- The box arrows name their side for the scroll, including across the
+  -- wrap; any other box change (the Change Box jump, a deposit) leaves the
+  -- side unset so the animator falls back to numeric order.
+  self._boxScrollDirection = delta > 0 and "next" or "prev"
   self._activeBox = (self._activeBox + delta) % count
   self._focus = { domain = "box", slot = 0 }
   self._actions:commit(self:_preview({ kind = "activeBox", box = self._activeBox }))
@@ -1664,26 +1899,31 @@ function StorageScreenState:_switchBox(delta)
   self._infoVisible = false
 end
 
--- Opens the Move/Item box tray at the active box page. The source starts the
--- cursor on the box slot the player came from; the tray plate shows the
--- selected column.
-function StorageScreenState:_openBoxTray()
+-- Opens the Move/Item box tray at the active box page. Tab and SWITCH begin
+-- on slot 0 (moveFromSlot); a held mon starts on its own cell so the next
+-- confirm drops it, and a touch entry starts on the source cell with nothing
+-- held (moveWithButtons=0). The SWITCH opens the tray beside the party panel.
+---@param fromParty boolean
+---@param node integer? grid node to start on (slot 0 when omitted)
+function StorageScreenState:_openBoxTray(fromParty, node)
   if self._mode < 2 or self._boxTray ~= "closed" then
     return
   end
   self._boxTray = "box"
-  self._tray = "right"
+  self._trayOpen = true
+  self._trayFromPartyPanel = fromParty
+  self:_syncPanelSide()
   self._trayBox = self._activeBox
   self._boxTrayChangeBox = false
   local carry = self._carry
   self._grid:setLayout("tray", 0)
-  local node = 37 + self._trayBox % PcStorageGeometry.TRAY_PAGE_SIZE
+  local start = node or 0
   if carry ~= nil and carry.holding == true and carry.source ~= nil then
     -- The party panel's SWITCH keeps the held mon on the hand and starts the
     -- tray cursor on its own cell, so the next confirm drops it in a box.
-    node = self:_nodeForSlot(carry.source.kind, carry.source.slot) or node
+    start = self:_nodeForSlot(carry.source.kind, carry.source.slot) or start
   end
-  self._grid:setNode(node)
+  self._grid:setNode(start)
   self:_syncGridAvailability()
   self:_applyCursorFocus()
 end
@@ -1692,12 +1932,28 @@ function StorageScreenState:_closeBoxTray()
   if self._boxTray == "closed" then
     return
   end
-  local carry = self._carry
   self._boxTray = "closed"
   self._boxTrayChangeBox = false
   self._carry = nil
-  self._tray = carry ~= nil and carry.source.kind == "party" and "left" or "closed"
+  self:_cue("SEQ_SE_DP_CLOSE7")
+  if self._trayFromPartyPanel then
+    -- Closing the tray the SWITCH opened shifts the panel back left and
+    -- returns to party input at the first cell.
+    self._trayFromPartyPanel = false
+    self._trayOpen = false
+    self:_syncPanelSide()
+    self._focus = { domain = "party", slot = 0 }
+    self._infoVisible = true
+    self:_restoreBrowseGrid()
+    return
+  end
+  self._trayOpen = false
+  self:_syncPanelSide()
   self:_restoreBrowseGrid()
+  -- A full tray close returns to the BOX LIST tab (0x22).
+  self._grid:setNode(34)
+  self:_syncGridAvailability()
+  self:_applyCursorFocus()
 end
 
 -- Stages a deposit: the party mon stays in carry while the selector chooses
@@ -1736,6 +1992,7 @@ function StorageScreenState:_switchToTrayBox()
   if self._trayBox == self._activeBox then
     return
   end
+  self._boxScrollDirection = nil
   self._activeBox = self._trayBox
   self._focus = { domain = "box", slot = 0 }
   self._infoVisible = false
@@ -1839,23 +2096,32 @@ function StorageScreenState:_syncGridAvailability()
   end
 end
 
--- Moves the source cursor one direction through the active grid.
----@param direction "up"|"down"|"left"|"right"
-function StorageScreenState:_navigate(direction)
+-- Moves the source cursor one direction through the active grid. Held
+-- repeats move the cursor but never auto-switch boxes on the title.
+---@param event { direction: "up"|"down"|"left"|"right", ["repeat"]: boolean? }
+function StorageScreenState:_navigate(event)
+  local direction = assert(event.direction, "Storage navigation names a direction")
   local node = self._grid:current()
   if node.kind == "title" and (direction == "left" or direction == "right") then
+    -- The title arrows switch boxes on fresh presses only (the source reads
+    -- newKeys); a held repeat never auto-switches.
+    if event["repeat"] then
+      return
+    end
     self:_cue("SEQ_SE_DP_SELECT")
     self:_switchBox(direction == "left" and -1 or 1)
     return
   end
   self:_syncGridAvailability()
   local before = self._grid:index()
+  local layout = self._grid:layoutName()
+  local trayBoxBefore = self._trayBox
   local moved = self._grid:move(direction)
   if moved == nil then
     return
   end
   self:_cue("SEQ_SE_DP_SELECT")
-  if self._grid:layoutName() == "depositBox" and (direction == "left" or direction == "right") then
+  if layout == "depositBox" and (direction == "left" or direction == "right") then
     -- PCBox_DepositBoxGridOnKeyMove wraps box-by-box across all boxes, not
     -- inside the visible six-box page: leaving the first column steps back a
     -- box and leaving the last column steps forward.
@@ -1867,6 +2133,21 @@ function StorageScreenState:_navigate(direction)
     end
   end
   self:_applyCursorFocus()
+  if (direction == "left" or direction == "right") and (layout == "tray" or layout == "boxMenu") then
+    -- The thumbnail rows wrap one box across pages while staying on the row
+    -- (the focus handler already reseated the cursor on the wrapped cell).
+    local count = self._mons:boxCount()
+    local first, last = layout == "tray" and 37 or 0, layout == "tray" and 42 or 5
+    if before == last and moved == first then
+      self._trayBox = (trayBoxBefore + 1) % count
+    elseif before == first and moved == last then
+      self._trayBox = (trayBoxBefore - 1) % count
+    else
+      return
+    end
+    self._boxTrayChangeBox = self._boxTray == "box" and self._trayBox ~= self._activeBox
+    self:_syncGridAvailability()
+  end
 end
 
 -- Whether one box holds any mon (the move-party hint's second condition).
@@ -1967,8 +2248,9 @@ function StorageScreenState:_startDrag(target, pointerId, x, y)
     action = action,
     source = address,
     mon = monVisual,
-    x = x or 0,
-    y = y or 0,
+    -- DS sprites sit on the pixel grid: the logical touch point floors.
+    x = x ~= nil and math.floor(x) or 0,
+    y = y ~= nil and math.floor(y) or 0,
     -- The panel the stylus carries along: party sources keep their panel
     -- visible until the stylus leaves it; a withdraw drag raises the right
     -- panel once the stylus leaves the source cell.
@@ -1982,18 +2264,18 @@ function StorageScreenState:_startDrag(target, pointerId, x, y)
 end
 
 -- Ends the current drag, returning the browse grid to the source cell.
+-- Ends the current drag. The tray and panel stay exactly as they are: a
+-- tap that never leaves its cell reopens its list, and drops settle through
+-- the carry path with the tray still open.
 function StorageScreenState:_endDrag()
   self._drag = nil
   self._hint = nil
   self._carry, self._menu = nil, nil
-  self._boxTray, self._boxTrayChangeBox = "closed", false
-  if self._mode >= 2 and self._tray ~= "closed" then
-    self._tray = "closed"
-  end
 end
 
 -- Restores the source's action list after a drag that never left its cell,
--- matching the source's slide-in menu on release.
+-- matching the source's slide-in menu on release: the panel raises and the
+-- list opens on the source cell with the drawer still open.
 function StorageScreenState:_returnDragToSource()
   local drag = assert(self._drag)
   local source = drag.source
@@ -2024,6 +2306,11 @@ end
 -- Keeps the panel the drag carries in step with the stylus: a party source
 -- lowers its panel once the stylus leaves the panel band, and a withdraw
 -- drag raises the right panel once the stylus leaves the source cell.
+-- Keeps the panel the drag carries in step with the stylus: a browse-origin
+-- party source lowers its panel once the stylus leaves the panel band and
+-- never recomputes it afterwards (the latch kills the flicker); a withdraw
+-- drag raises the right panel once it leaves the source cell. Tray-origin
+-- drags leave the panel exactly where it is.
 ---@param drag table<string, unknown>
 function StorageScreenState:_updateDragPanel(drag)
   local x, y = drag.x, drag.y
@@ -2033,17 +2320,19 @@ function StorageScreenState:_updateDragPanel(drag)
       or x >= rect.x + rect.width + 16
       or y < rect.y - 16
       or y >= rect.y + rect.height + 16
-    self._tray = outside and drag.panelSide or "closed"
+    self._trayOpen = outside
+    self:_syncPanelSide()
     return
   end
-  if drag.source.kind ~= "party" then
-    if drag.trayBefore ~= "closed" then
-      self._tray = drag.trayBefore
+  if drag.source.kind ~= "party" or drag.boxTrayBefore ~= "closed" then
+    return
+  end
+  if (drag.panelLowered or 0) == 0 then
+    local outside = x < 16 or x >= 104 or y < 48
+    if outside then
+      drag.panelLowered = 1
     end
-    return
   end
-  local inside = x >= 16 and x < 104 and y >= 48
-  self._tray = inside and drag.panelSide or "closed"
 end
 
 -- Resolves the last held stylus point into the custody drop it names: the
@@ -2053,6 +2342,19 @@ end
 function StorageScreenState:_dragDestination()
   local drag = assert(self._drag)
   local x, y = drag.x, drag.y
+  if
+    drag.source.kind == "party"
+    and drag.boxTrayBefore == "closed"
+    and drag.action ~= "withdraw"
+    and (drag.panelLowered or 0) >= 1
+  then
+    -- A lowered panel is off the screen: the drop targets the box grid only.
+    local slot = PcStorageGeometry.boxDropSlot(x, y)
+    if slot == nil then
+      return nil
+    end
+    return { kind = "box", box = self._activeBox, slot = slot }
+  end
   local partySlot
   if self._tray == "left" then
     partySlot = PcStorageGeometry.partyDropSlot(x, y, "left")
@@ -2142,6 +2444,7 @@ function StorageScreenState:_handleStorageTouch(event)
   end
   self:_touchTarget(target)
   if self._mode == 3 and self._boxTray == "closed" then
+    self:_cue("SEQ_SE_DP_BOX02")
     self:_openMenu()
   end
 end
@@ -2152,7 +2455,10 @@ function StorageScreenState:_handleDragMove(event)
   if drag == nil or (drag.pointerId ~= nil and event.pointerId ~= nil and event.pointerId ~= drag.pointerId) then
     return
   end
-  drag.x, drag.y = event.x, event.y
+  drag.x, drag.y = math.floor(event.x), math.floor(event.y)
+  if drag.panelLowered == 1 then
+    drag.panelLowered = 2
+  end
   self:_updateDragPanel(drag)
 end
 
@@ -2162,7 +2468,10 @@ function StorageScreenState:_handleDragRelease(event)
   if drag == nil or (drag.pointerId ~= nil and event.pointerId ~= nil and event.pointerId ~= drag.pointerId) then
     return
   end
-  drag.x, drag.y = event.x, event.y
+  drag.x, drag.y = math.floor(event.x), math.floor(event.y)
+  if drag.panelLowered == 1 then
+    drag.panelLowered = 2
+  end
   self:_updateDragPanel(drag)
   local destination = self:_dragDestination()
   if destination == nil or destination == false then
@@ -2181,14 +2490,25 @@ function StorageScreenState:_handleDragRelease(event)
     self:_returnDragToSource()
     return
   end
-  self._tray = drag.trayBefore
-  self._boxTray = drag.boxTrayBefore
+  -- A drop settles through the carry path with the tray and panel still
+  -- open; only a refusal returns to the source.
   self:_finishCarry(destination)
   if self._carry ~= nil then
     -- Pointer capture ended; a refused drop returns custody and presentation
     -- to the source rather than leaving a ghost attached to a released pen.
     self:_returnDragToSource()
     return
+  end
+  if drag.kind ~= "items" and drag.boxTrayBefore ~= "box" and self._mode == 2 then
+    -- A browse-origin stylus drop slides the move list in on the
+    -- destination with MOVE selected; the tray never opened for it.
+    local address = copy(destination)
+    local actions = self:_actionsFor(address, self:_occupant(address))
+    if actions ~= nil then
+      self._menu = { actions = actions, selected = 1, address = address }
+      self:_syncGridAvailability()
+      self:_placeCursor(assert(self:_firstMenuNode(), "the drop list carries source row nodes"))
+    end
   end
   self._drag = nil
   self._hint = nil
@@ -2201,8 +2521,8 @@ function StorageScreenState:_cancelDrag()
     return
   end
   self:_endDrag()
-  self._tray = drag.trayBefore
   self._boxTray = drag.boxTrayBefore
+  self:_flagsFromSide(drag.trayBefore)
   self._focus = { domain = drag.source.kind, slot = drag.source.slot }
   self:_restoreBrowseGrid()
 end
@@ -2241,7 +2561,11 @@ function StorageScreenState:_resolvePromptInput(event)
   local yes = event.type == "confirm"
   if yes or event.type == "cancel" then
     local leave = (self._prompt.kind == "exit") == yes
+    local loggingOff = leave and self._prompt.kind == "exit" and yes
     self._prompt = nil
+    if loggingOff then
+      self:_cue("SEQ_SE_DP_PC_LOGOFF")
+    end
     if leave then
       self:cancel("input")
     end
@@ -2264,6 +2588,11 @@ function StorageScreenState:_handleCancelInput()
     self._releaseIntent = nil
     self._releaseRevisions = nil
     self._pendingResultAction, self._pendingResultItem = nil, nil
+    if self._releaseReturnMenu ~= nil then
+      -- Cancelling NO returns to the action menu the release came from.
+      self:_restoreActionMenu(self._releaseReturnMenu, "release")
+      self._releaseReturnMenu = nil
+    end
     self:_cue("SEQ_SE_DP_SELECT")
   elseif self._pendingIntent ~= nil then
     self._pendingIntent = nil
@@ -2271,23 +2600,23 @@ function StorageScreenState:_handleCancelInput()
   elseif self._carry ~= nil then
     local carry = assert(self._carry)
     local drag = self._drag
-    local boxTrayWasOpen = self._boxTray ~= "closed"
     if drag ~= nil then
-      self._tray = drag.trayBefore
       self._boxTray = drag.boxTrayBefore
+      self:_flagsFromSide(drag.trayBefore)
     end
-    if carry.action == "withdraw" then
-      self._tray = "closed"
-    end
-    -- A cancelled hold puts the mon back and closes the tray it opened from.
+    -- Cancelling a hold only puts the mon back: the tray and panel stay
+    -- open with the cursor on the source cell.
     self._carry, self._menu = nil, nil
-    if boxTrayWasOpen then
-      self._boxTray, self._boxTrayChangeBox = "closed", false
-      self._tray = carry.source.kind == "party" and "left" or "closed"
-    end
     self._drag, self._hint = nil, nil
     self:_cue("SEQ_SE_DP_SELECT")
-    self:_restoreBrowseGrid()
+    if self._boxTray == "box" then
+      self._focus = { domain = carry.source.kind, slot = carry.source.slot }
+      self._grid:setNode(self:_nodeForSlot(carry.source.kind, carry.source.slot) or self._grid:index())
+      self:_syncGridAvailability()
+      self:_applyCursorFocus()
+    else
+      self:_restoreBrowseGrid()
+    end
   elseif self._menu ~= nil then
     local titleMenu = self._menu.address == nil
     self._menu = nil
@@ -2305,6 +2634,7 @@ function StorageScreenState:_handleCancelInput()
   elseif self._mode >= 2 and self._tray ~= "closed" then
     self:_closeTray()
   else
+    self:_cue("SEQ_SE_DP_DECIDE")
     self._prompt = { kind = "continue" }
   end
 end
@@ -2318,7 +2648,10 @@ function StorageScreenState:_handleFocusInput(event)
     end
   elseif event.type == "party" then
     if self._mode >= 2 and self._carry == nil then
-      self._tray, self._focus = "left", { domain = "party", slot = 0 }
+      self:_cue("SEQ_SE_DP_OPEN7")
+      self._partyPanelOpen = true
+      self:_syncPanelSide()
+      self._focus = { domain = "party", slot = 0 }
       self._grid:setLayout(self:_browseLayout(), 0)
       self:_applyCursorFocus()
     end
@@ -2331,7 +2664,12 @@ function StorageScreenState:_handleFocusInput(event)
   elseif event.type == "box_tab" or event.type == "box_tray_open" then
     local holding = self._carry ~= nil and self._carry.holding == true
     if (self._carry == nil and self._menu == nil) or holding then
-      self:_openBoxTray()
+      if event.type == "box_tab" then
+        self:_cue("SEQ_SE_DP_OPEN7")
+      else
+        self:_cue("SEQ_SE_DP_DECIDE")
+      end
+      self:_openBoxTray(event.type == "box_tray_open")
     end
   elseif event.type == "box_tray_page" then
     if self._boxTray ~= "closed" then
@@ -2342,7 +2680,14 @@ function StorageScreenState:_handleFocusInput(event)
     if self._boxTray == "box" then
       self:_cue("SEQ_SE_DP_DECIDE")
       self:_switchToTrayBox()
-      self._grid:setNode(45)
+      self._grid:setNode(37 + self._trayBox % PcStorageGeometry.TRAY_PAGE_SIZE)
+      self:_syncGridAvailability()
+      self:_applyCursorFocus()
+    end
+  elseif event.type == "box_menu_title" then
+    if self._grid:layoutName() == "boxMenu" then
+      self:_switchToTrayBox()
+      self._grid:setNode(8)
       self:_applyCursorFocus()
     end
   elseif event.type == "box_tray_select" then
@@ -2391,7 +2736,7 @@ function StorageScreenState:_handleFocusInput(event)
       self:_switchBox(event.type == "box_prev" and -1 or 1)
     end
   elseif event.type == "navigate" then
-    self:_navigate(assert(event.direction))
+    self:_navigate(event)
   else
     assert(false, "unknown Storage focus event " .. tostring(event.type))
   end
@@ -2406,7 +2751,7 @@ function StorageScreenState:_handleConfirmInput(event)
     if self._menu ~= nil and onMenuRow then
       local menu = assert(self._menu)
       local selectedAction = assert(menu.actions[menu.selected], "Storage selection resolves to a menu action")
-      self:_cue("SEQ_SE_DP_DECIDE")
+      self:_confirmActionCue(selectedAction)
       self:_beginAction(selectedAction)
     elseif self._pendingIntent ~= nil then
       ---@type table<string, unknown>
@@ -2422,16 +2767,38 @@ function StorageScreenState:_handleConfirmInput(event)
     elseif self._carry ~= nil then
       self:_confirmCarry()
     elseif self._menu ~= nil then
-      local menu = assert(self._menu)
-      local selectedAction = assert(menu.actions[menu.selected], "Storage selection resolves to a menu action")
-      self:_cue("SEQ_SE_DP_DECIDE")
-      self:_beginAction(selectedAction)
+      local node = self._grid:current()
+      if (node.kind == "box_tray" or node.kind == "title") and self._grid:layoutName() == "boxMenu" then
+        -- The box menu shares one grid between its thumbnails, title and
+        -- rows: a press off the rows confirms the node under the cursor.
+        self:_confirmNode()
+      else
+        local menu = assert(self._menu)
+        local selectedAction = assert(menu.actions[menu.selected], "Storage selection resolves to a menu action")
+        self:_confirmActionCue(selectedAction)
+        self:_beginAction(selectedAction)
+      end
     else
       self:_confirmNode()
     end
   elseif event.type == "action" then
-    self:_cue("SEQ_SE_DP_DECIDE")
     local action = assert(event.action)
+    if action == "move" and self._mode == 2 and self._menu ~= nil and self._menu.address ~= nil then
+      -- Touching MOVE opens the box tray without picking up: the tray input
+      -- starts at the source cell with nothing held, so a later button press
+      -- picks the mon up from there.
+      self:_cue("SEQ_SE_DP_DECIDE")
+      local source = copy(assert(self._menu).address)
+      self._menu = nil
+      self._focus = { domain = source.kind, slot = source.slot }
+      if source.kind == "box" then
+        self._activeBox = source.box or self._activeBox
+      end
+      self._infoVisible = true
+      self:_openBoxTray(false, self:_nodeForSlot(source.kind, source.slot))
+      return
+    end
+    self:_confirmActionCue(action)
     local carry = self._carry
     local address = self._menu == nil and self:_address(self._focus) or nil
     if action == "summary" and carry ~= nil and carry.holding == true then
@@ -2443,23 +2810,49 @@ function StorageScreenState:_handleConfirmInput(event)
   end
 end
 
+-- Picks the focused tray cell up directly (PCBox_PickUpTrayMon / _PickUpTrayItem
+-- play BOX02 with no menu); an empty or item-less cell does nothing.
+function StorageScreenState:_pickUpTrayCell()
+  local address = self:_address(self._focus)
+  local mon = self:_occupant(address)
+  if mon == nil then
+    return
+  end
+  if self._mode == 3 then
+    if mon.heldItem == "NONE" then
+      return
+    end
+    self:_cue("SEQ_SE_DP_BOX02")
+    self._carry = { kind = "items", action = "swapItems", source = address, mon = self:_monVisual(address) }
+  else
+    self:_cue("SEQ_SE_DP_BOX02")
+    self._carry = { kind = "mon", action = "move", source = address, mon = self:_monVisual(address), holding = true }
+  end
+  self:_syncCarryGrid()
+  self:_syncGridAvailability()
+end
+
 -- Confirms the focused source control when no list is open.
 function StorageScreenState:_confirmNode()
   local node = self._grid:current()
   local kind = node.kind
   if kind == "box" or kind == "party" then
-    self:_openMenu()
+    if self._grid:layoutName() == "tray" then
+      self:_pickUpTrayCell()
+    else
+      self:_cue("SEQ_SE_DP_DECIDE")
+      self:_openMenu()
+    end
   elseif kind == "box_tray" then
     if self._boxTray == "deposit" then
       self:_confirmDepositSelection()
     elseif self._grid:layoutName() == "boxMenu" then
-      if self._trayBox == self._activeBox then
-        self:_cue("SEQ_SE_DP_BOX03")
-      else
-        self._grid:setNode(8)
-        self:_syncGridAvailability()
-        self:_applyCursorFocus()
-      end
+      -- A on a thumbnail always moves to the title with DECIDE, even the
+      -- current box's own (PCBox_SelectTrayBox always DECIDEs to node 8).
+      self:_cue("SEQ_SE_DP_DECIDE")
+      self._grid:setNode(8)
+      self:_syncGridAvailability()
+      self:_applyCursorFocus()
     elseif self._trayBox == self._activeBox then
       self:_cue("SEQ_SE_DP_BOX03")
     else
@@ -2491,7 +2884,7 @@ function StorageScreenState:_confirmNode()
     end
   elseif kind == "menu" then
     local menu = assert(self._menu)
-    self:_cue("SEQ_SE_DP_DECIDE")
+    self:_confirmActionCue(assert(menu.actions[menu.selected]))
     self:_beginAction(assert(menu.actions[menu.selected]))
   elseif kind == "menu_exit" then
     self:_handleCancelInput()
@@ -2503,7 +2896,8 @@ function StorageScreenState:_confirmNode()
     if self._boxTray == "box" then
       self:_closeBoxTray()
     else
-      self:_openBoxTray()
+      self:_cue("SEQ_SE_DP_DECIDE")
+      self:_openBoxTray(true)
     end
   elseif kind == "item_button" then
     local holding = self._carry ~= nil and self._carry.kind == "items"
@@ -2511,7 +2905,8 @@ function StorageScreenState:_confirmNode()
     self:_beginAction(holding and "bagItem" or "giveItem")
   elseif kind == "tray_tab" then
     if self._carry == nil and self._menu == nil then
-      self:_openBoxTray()
+      self:_cue("SEQ_SE_DP_OPEN7")
+      self:_openBoxTray(false)
     end
   elseif kind == "prev_box" or kind == "next_box" or kind == "page_prev" or kind == "page_next" then
     -- Source touch-only plates; the D-pad keeps the cursor on them.
@@ -2553,6 +2948,7 @@ function StorageScreenState:_dispatchStorageEvent(event)
     or eventType == "box_tray_select"
     or eventType == "box_tray_change"
     or eventType == "box_tray_cancel"
+    or eventType == "box_menu_title"
     or eventType == "navigate"
   then
     self:_handleFocusInput(event)
@@ -2578,6 +2974,11 @@ function StorageScreenState:_dispatchStorageEvent(event)
     return true
   elseif eventType == "cancel" then
     self:_handleCancelInput()
+    return false
+  elseif eventType == "button" then
+    if event.button == "y" then
+      self:_summaryShortcut()
+    end
     return false
   elseif eventType == "pointer_cancel" then
     -- The paired session has already discarded the invalid pointer capture.
@@ -2701,6 +3102,18 @@ function StorageScreenState:updateFixed(events)
   end
   if #events > 0 then
     -- A message stays until the next input, then the result is acknowledged.
+    -- Dismissing it with a press plays DECIDE, like the source wait-button.
+    local dismisses = false
+    for _, event in ipairs(events) do
+      local kind = event.type
+      if kind == "confirm" or kind == "cancel" or kind == "storage_touch" then
+        dismisses = true
+        break
+      end
+    end
+    if self._notice ~= nil and dismisses then
+      self:_cue("SEQ_SE_DP_DECIDE")
+    end
     self._notice = nil
     local acknowledged = self._releaseCheck
     local releaseMessageOpen = acknowledged ~= nil

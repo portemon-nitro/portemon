@@ -141,23 +141,52 @@ PcSources.storageWindowFrames = {
 }
 -- PCBox_DrawTabWindow (tray MOVE / SORT ITEMS tab) and PCBox_DrawSummaryButton
 -- compose their plates from member 14 tiles through BG cell palette bank 2:
--- an 8px left cap, a repeatable 8px middle and an 8px right cap per 8px row.
+-- a left cap, a repeatable 8px middle and an 8px right cap, one tile row per
+-- 8px row. The tab's middle loop starts at column 1, so only the first tile
+-- of its 24px left blit survives; SUMMARY's starts at column 3, keeping its
+-- whole 24px ball cap.
 PcSources.storagePlateRoles = {
   tab = {
     palette = 4,
     paletteBank = 2,
-    left = { 87, 91, 89 },
-    middle = { 88, 92, 90 },
-    right = { 107, 105, 106 },
+    left = { { 87 }, { 91 }, { 89 } },
+    middle = { { 88 }, { 92 }, { 90 } },
+    right = { { 107 }, { 105 }, { 106 } },
   },
   summary = {
     palette = 4,
     paletteBank = 2,
-    left = { 61, 93, 125 },
-    middle = { 97, 101, 100 },
-    right = { 104, 103, 102 },
+    left = { { 61, 62, 63 }, { 93, 94, 95 }, { 125, 126, 127 } },
+    middle = { { 97 }, { 101 }, { 100 } },
+    right = { { 104 }, { 103 }, { 102 } },
   },
 }
+-- Label ink/shadow per text role (MAKE_TEXT_COLOR foreground/shadow/fill
+-- indices) through the palette the printing window resolves:
+-- PCBox_DrawButtonWindow/_PrintWindowMessage print (14,15,0) through window
+-- palette 12 (member 65 bank 0); the tab and SUMMARY plates print 0x90A00
+-- through palette 2 (member 4 bank 2); PCBox_PrintCenteredLabel fills with 13
+-- and prints 0x90A0D through palette 1 (member 4 bank 1); the tray name,
+-- count and wallpaper name text objects print 0x10200 through OBJ palette
+-- offset 1 of the member-69 set (bank 1). A nil background stays clear.
+PcSources.storageLabelColors = {
+  button = { palette = 65, paletteBank = 0, ink = 14, shadow = 15 },
+  plate = { palette = 4, paletteBank = 2, ink = 9, shadow = 10 },
+  panel = { palette = 4, paletteBank = 1, ink = 9, shadow = 10, background = 13 },
+  trayName = { palette = 69, paletteBank = 1, ink = 1, shadow = 2 },
+}
+-- PCBox_DrawBoxNameOnWallpaper prints 0x20100 into the wallpaper's own tiles:
+-- ink entry 2 and shadow entry 1 of each wallpaper palette.
+PcSources.storageWallpaperNameColor = { ink = 2, shadow = 1 }
+-- The selected-icon and held-item outlines override OBJ palette slot 8. Main
+-- OBJ palettes allocate in PCBox_LoadSpriteResources order (member 71 one
+-- slot, member 75 two, mon icons three, member 69 three), so slot 8 is
+-- member 69 bank 2, whose fifteen visible entries share one colour.
+PcSources.storageSelectionOutline = { palette = 69, paletteBank = 2 }
+-- PCBox_LoadWallpaperTilemap fills the two BG3 columns after each 21-column
+-- wallpaper with tile 1 / palette 1 for rows 0..19; the box scroll carries
+-- that strip between the outgoing and incoming wallpapers.
+PcSources.storageWallpaperGap = { character = 1, palette = 4, tile = 1, paletteBank = 1, columns = 2, rows = 20 }
 -- The marking editor writes one 8x8 member-14 tile per mark into the member-10
 -- panel map, keeping the cell's palette bank (member 4 bank 1).
 PcSources.storagePanelMarkings = {
@@ -218,8 +247,9 @@ PcSources.storageArrows = {
   animations = { left = 1, right = 3 },
 }
 -- The hand cursor is OBJ set A's anim 8 (browsing), 14 (menu rows and
--- wallpaper swatches) and 10 (carrying), anchored at the nav-table node.
-PcSources.storageCursorAnimations = { browse = 8, menu = 14, carry = 10 }
+-- wallpaper swatches), 10 (carrying) and 9 (the open hand of the pick-up
+-- dip and drop), anchored at the nav-table node.
+PcSources.storageCursorAnimations = { browse = 8, menu = 14, carry = 10, grab = 9 }
 PcSources.storageWallpaperSwatches = { palette = 75, count = 24, colorBase = 16, lockedColorIndex = 0x28 }
 -- Box thumbnails and the wallpaper list swatches are colored character art:
 -- a source palette index is replaced by the wallpaper color before the sprite

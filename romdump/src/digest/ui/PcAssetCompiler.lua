@@ -115,9 +115,9 @@ local function compileStorageWindowFrames(archive, fileId, assets, dependencies,
 end
 
 -- Composes the member-14 plate roles (the tray MOVE/SORT ITEMS tab and the box
--- tray SUMMARY plate) as three 8x24 strips the renderer tiles across a rect:
--- an 8px left cap, a repeatable 8px middle and an 8px right cap, each with one
--- source tile per 8px row.
+-- tray SUMMARY plate) as three 24px-tall strips the renderer tiles across a
+-- rect: a left cap as wide as its source tile rows, a repeatable 8px middle
+-- and an 8px right cap.
 local function compileStoragePlates(archive, fileId, assets, dependencies, selections)
   local palettes = {}
   local character
@@ -137,15 +137,22 @@ local function compileStoragePlates(archive, fileId, assets, dependencies, selec
     end
     local plate = {}
     for _, part in ipairs({ "left", "middle", "right" }) do
-      local image = G2dRasterizer.renderScreen(character, palettes[role.palette], {
-        width = 8,
-        height = 24,
-        entries = {
-          { tile = role[part][1], palette = role.paletteBank, flipH = false, flipV = false },
-          { tile = role[part][2], palette = role.paletteBank, flipH = false, flipV = false },
-          { tile = role[part][3], palette = role.paletteBank, flipH = false, flipV = false },
-        },
-      }, { role = "storage.plates." .. roleName .. "." .. part })
+      local rows = role[part]
+      assert(#rows == 3, "Storage plates are three tile rows tall")
+      local columns = #rows[1]
+      local entries = {}
+      for _, row in ipairs(rows) do
+        assert(#row == columns, "Storage plate rows share one width")
+        for _, tile in ipairs(row) do
+          entries[#entries + 1] = { tile = tile, palette = role.paletteBank, flipH = false, flipV = false }
+        end
+      end
+      local image = G2dRasterizer.renderScreen(
+        character,
+        palettes[role.palette],
+        { width = columns * 8, height = 24, entries = entries },
+        { role = "storage.plates." .. roleName .. "." .. part }
+      )
       local path = PcCache.assetDir() .. "/storage-plate-" .. roleName .. "-" .. part .. ".g4im"
       assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
       plate[part] = { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
@@ -153,13 +160,91 @@ local function compileStoragePlates(archive, fileId, assets, dependencies, selec
         path = PcSources.archives.storage.path,
         fileId = fileId,
         members = { character = role.character or 14, palette = role.palette },
-        tiles = { role[part][1], role[part][2], role[part][3] },
+        tiles = rows,
         paletteBank = role.paletteBank,
       }
     end
     plates[roleName] = plate
   end
   return plates
+end
+
+-- Decodes one source palette member once per compile.
+local function paletteMember(archive, palettes, memberId, role, dependencies)
+  if palettes[memberId] == nil then
+    local bytes, digest = unpackMember(archive, memberId)
+    dependencies[#dependencies + 1] = { role = role, sha1 = digest }
+    palettes[memberId] = decode("decodePalette", bytes, role)
+  end
+  return palettes[memberId]
+end
+
+local function paletteEntry(palette, bank, index, role)
+  local color = assert(palette.colors[bank * 16 + index + 1], "Storage palette covers " .. role)
+  return { r = color.r, g = color.g, b = color.b }
+end
+
+-- The per-role label ink/shadow (and window fill, where the source fills
+-- the label window) resolved through the palette each printing window uses.
+local function compileStorageLabelColors(archive, palettes, dependencies)
+  local colors = {}
+  for roleName, role in pairs(PcSources.storageLabelColors) do
+    local label = "storage.labelColors." .. roleName
+    local palette = paletteMember(archive, palettes, role.palette, label .. ".palette", dependencies)
+    colors[roleName] = {
+      ink = paletteEntry(palette, role.paletteBank, role.ink, label .. ".ink"),
+      shadow = paletteEntry(palette, role.paletteBank, role.shadow, label .. ".shadow"),
+      background = role.background ~= nil
+          and paletteEntry(palette, role.paletteBank, role.background, label .. ".background")
+        or nil,
+    }
+  end
+  return colors
+end
+
+-- The outline override paints every visible pixel with one bank colour; the
+-- compiled colour is only faithful while the bank's fifteen visible entries
+-- agree.
+local function compileStorageSelectionOutline(archive, palettes, dependencies)
+  local source = PcSources.storageSelectionOutline
+  local palette = paletteMember(archive, palettes, source.palette, "storage.selectionOutline.palette", dependencies)
+  local color = paletteEntry(palette, source.paletteBank, 1, "storage.selectionOutline")
+  for index = 2, 15 do
+    local other = paletteEntry(palette, source.paletteBank, index, "storage.selectionOutline")
+    if other.r ~= color.r or other.g ~= color.g or other.b ~= color.b then
+      error("Storage outline palette bank " .. source.paletteBank .. " is not one silhouette colour", 0)
+    end
+  end
+  return color
+end
+
+-- The BG3 strip filled after each wallpaper, rendered at its source size.
+local function compileStorageWallpaperGap(archive, assets, dependencies, selections, fileId)
+  local source = PcSources.storageWallpaperGap
+  local charBytes, charHash = unpackMember(archive, source.character)
+  local paletteBytes, paletteHash = unpackMember(archive, source.palette)
+  dependencies[#dependencies + 1] = { role = "storage.wallpaperGap.character", sha1 = charHash }
+  dependencies[#dependencies + 1] = { role = "storage.wallpaperGap.palette", sha1 = paletteHash }
+  local entries = {}
+  for _ = 1, source.columns * source.rows do
+    entries[#entries + 1] = { tile = source.tile, palette = source.paletteBank, flipH = false, flipV = false }
+  end
+  local image = G2dRasterizer.renderScreen(
+    decode("decodeChar", charBytes, "storage.wallpaperGap.character"),
+    decode("decodePalette", paletteBytes, "storage.wallpaperGap.palette"),
+    { width = source.columns * 8, height = source.rows * 8, entries = entries },
+    { role = "storage.wallpaperGap" }
+  )
+  local path = PcCache.assetDir() .. "/storage-wallpaper-gap.g4im"
+  assets[path] = RasterEncoder.encode(image.width, image.height, image.pixels)
+  selections["storage.ui.wallpaperGap"] = {
+    path = PcSources.archives.storage.path,
+    fileId = fileId,
+    members = { character = source.character, palette = source.palette },
+    tile = source.tile,
+    paletteBank = source.paletteBank,
+  }
+  return { image = path, width = image.width, height = image.height, anchorX = 0, anchorY = 0 }
 end
 
 -- The marking editor's own mark set: member 14 mark tiles through member 4 bank
@@ -1193,6 +1278,11 @@ local function _compile(romFs)
   storageUi.panelMarkings =
     compileStoragePanelMarkings(storageArchive, archives.storage.fileId, assets, dependencies, selections)
   storageUi.markings = compileStorageMarkings(storageArchive, archives.storage.fileId, assets, dependencies, selections)
+  local labelPalettes = {}
+  storageUi.labelColors = compileStorageLabelColors(storageArchive, labelPalettes, dependencies)
+  storageUi.selectionOutline = compileStorageSelectionOutline(storageArchive, labelPalettes, dependencies)
+  storageUi.wallpaperGap =
+    compileStorageWallpaperGap(storageArchive, assets, dependencies, selections, archives.storage.fileId)
   do
     local fillSource = PcSources.storageItemPanelFill
     local fillBytes, fillHash = unpackMember(storageArchive, fillSource.palette)
@@ -1208,7 +1298,7 @@ local function _compile(romFs)
   local wallpaperSwatchArt =
     compileStorageWallpaperSwatchSprites(storageArchive, wallpaperSwatches, assets, dependencies)
 
-  local wallpapers = {}
+  local wallpapers, wallpaperNameColors = {}, {}
   for _, wallpaperId in ipairs(PcSources.wallpaperIds) do
     local artOrdinal = PcSources.geometry.wallpaperArtOrdinals(wallpaperId)
     local members = {
@@ -1223,6 +1313,16 @@ local function _compile(romFs)
     }
     wallpapers[wallpaperId] =
       renderBackground(storageArchive, members, "wallpaper-" .. wallpaperId, assets, dependencies)
+    local namePalette = decode(
+      "decodePalette",
+      (unpackMember(storageArchive, members.palette)),
+      "storage.wallpaperNameColors." .. wallpaperId
+    )
+    local nameColor = PcSources.storageWallpaperNameColor
+    wallpaperNameColors[wallpaperId] = {
+      ink = paletteEntry(namePalette, 0, nameColor.ink, "storage.wallpaperNameColors.ink"),
+      shadow = paletteEntry(namePalette, 0, nameColor.shadow, "storage.wallpaperNameColors.shadow"),
+    }
   end
 
   selections["storage.backgrounds.default"] = {
@@ -1326,6 +1426,7 @@ local function _compile(romFs)
     storage = {
       backgrounds = { default = storageBase },
       wallpapers = wallpapers,
+      wallpaperNameColors = wallpaperNameColors,
       wallpaperSwatches = wallpaperSwatches,
       wallpaperSwatchArt = wallpaperSwatchArt,
       boxThumbnail = boxThumbnail,

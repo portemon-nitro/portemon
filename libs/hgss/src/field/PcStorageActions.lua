@@ -246,15 +246,21 @@ function PcStorageActions:_previewCustodyMove(request, normalized, decision)
     end
   end
   if partyExitAddress ~= nil then
+    local partyRemainsUsable = self:lastUsableAfterRemoving(partyExitAddress)
+    if incomingPartyMon ~= nil and not incomingPartyMon.isEgg and incomingPartyMon.condition.currentHp > 0 then
+      partyRemainsUsable = true
+    end
+    -- PCBox_State_TryDeposit checks the last usable mon first; in-PC moves
+    -- (PCBox_State_EndTrayHoldingDrop) check it after Mail and the capsule.
+    local lastFirst = request.kind == "deposit"
+    if lastFirst and not partyRemainsUsable then
+      return refusal("last_usable")
+    end
     if hasMail(partyExitMon) then
       return refusal("mail_attached")
     end
     if hasCapsule(partyExitMon) then
       return refusal("capsule_attached")
-    end
-    local partyRemainsUsable = self:lastUsableAfterRemoving(partyExitAddress)
-    if incomingPartyMon ~= nil and not incomingPartyMon.isEgg and incomingPartyMon.condition.currentHp > 0 then
-      partyRemainsUsable = true
     end
     if not partyRemainsUsable then
       return refusal("last_usable")
@@ -269,8 +275,10 @@ function PcStorageActions:_previewRelease(request, decision)
   if mon == nil then
     return refusal("empty_source")
   end
-  if mon.isEgg then
-    return refusal("egg")
+  -- PCBox_State_TryRelease checks the last usable mon, Mail and the Ball
+  -- Capsule before the Egg.
+  if request.source.kind == "party" and not self:lastUsableAfterRemoving(request.source) then
+    return refusal("last_usable")
   end
   if hasMail(mon) then
     return refusal("mail_attached")
@@ -278,8 +286,8 @@ function PcStorageActions:_previewRelease(request, decision)
   if hasCapsule(mon) then
     return refusal("capsule_attached")
   end
-  if request.source.kind == "party" and not self:lastUsableAfterRemoving(request.source) then
-    return refusal("last_usable")
+  if mon.isEgg then
+    return refusal("egg")
   end
   -- Every release-check move on the mon must be known by another mon; one
   -- uncovered move brings the mon back (PCBox_RunReleaseMoveCheck).

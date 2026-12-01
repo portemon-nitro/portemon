@@ -159,6 +159,40 @@ function T.party_move_cannot_remove_the_last_usable_mon()
   Assert.isNil(mons:boxMon(0, 0), "refused move leaves destination empty")
 end
 
+function T.refusals_follow_the_source_check_order_for_deposit_and_party_release()
+  -- PCBox_State_TryDeposit and PCBox_State_TryRelease check the last usable
+  -- mon before Mail and the Ball Capsule; release checks the Egg last.
+  local mons, bag = services()
+  partyUpdate(mons, 0, function(mon)
+    mon.mail = authoredMail()
+    mon.heldItem = "ITEM_9"
+  end)
+  local actions = PcStorageActions.new({ mons = mons, bag = bag })
+  local source = { kind = "party", slot = 0 }
+  Assert.equal(
+    actions:preview({ kind = "deposit", source = source, destination = { kind = "box", box = 0, slot = 0 } }).reason,
+    "last_usable",
+    "depositing the last usable mon refuses before its Mail"
+  )
+  Assert.equal(
+    actions:preview({ kind = "release", source = source }).reason,
+    "last_usable",
+    "releasing the last usable mon refuses before its Mail"
+  )
+
+  local factory = CatalogFixture.makeFactory(0x66778899, mons:catalog())
+  Assert.isTrue(mons:addMon(factory:createNormal(CatalogFixture.normalRequest({ species = "TOTODILE" }))))
+  partyUpdate(mons, 1, function(mon)
+    mon.isEgg = true
+    mon.capsule = { id = 3, seals = {} }
+  end)
+  Assert.equal(
+    actions:preview({ kind = "release", source = { kind = "party", slot = 1 } }).reason,
+    "capsule_attached",
+    "a party Egg reports its Ball Capsule before the Egg itself"
+  )
+end
+
 function T.party_to_party_swap_preserves_both_records()
   local mons, bag = services()
   local factory = CatalogFixture.makeFactory(0x66778899, mons:catalog())

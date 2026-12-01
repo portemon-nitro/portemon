@@ -90,6 +90,7 @@ local function visuals(manifest)
     all[#all + 1] = visual
   end
   all[#all + 1] = storage.boxThumbnail.locked
+  all[#all + 1] = storage.ui.wallpaperGap
   for _, visual in pairs(storage.wallpapers) do
     all[#all + 1] = visual
   end
@@ -423,6 +424,7 @@ function T.top_screen_prints_the_selected_mon_info_at_the_source_windows()
     abilityName = "Overgrow",
     itemName = nil,
   })
+  firstInfo.infoPanel = "moves"
   admit(renderer, firstInfo)
   renderer:drawPane(firstInfo, {}, "upper", placement())
   Assert.deepEqual(drawn, {
@@ -1013,6 +1015,7 @@ function T.top_screen_draws_the_portrait_types_and_move_rows()
       moves = { "TACKLE", "GROWL", "RAZOR LEAF", "SYNTHESIS" },
       portraitSelector = "CHIKORITA/f0/male/plain",
     },
+    infoPanel = "moves",
   }
   admit(renderer, view)
   renderer:drawPane(view, {}, "upper", placement())
@@ -1200,10 +1203,14 @@ function T.box_arrows_hide_behind_trays_editors_and_prompts()
   admit(renderer, rawView)
   renderer:drawPane(rawView, {}, "lower", placement())
   local arrowImage = renderer._images[arrow.image]
-  local function arrowDrawn(view)
+  local promptResources = {
+    applicationFrameIndex = 1,
+    windowRenderer = { drawWindow = function() end, drawStandardWindow = function() end },
+  }
+  local function arrowDrawn(view, resources)
     local start = #graphics.draws
     admit(renderer, view)
-    renderer:drawPane(view, {}, "lower", placement())
+    renderer:drawPane(view, resources or {}, "lower", placement())
     for index = start + 1, #graphics.draws do
       if graphics.draws[index].image == arrowImage then
         return true
@@ -1234,10 +1241,6 @@ function T.box_arrows_hide_behind_trays_editors_and_prompts()
       return { 1, 1, 1, 1 }
     end,
   }
-  local promptResources = {
-    applicationFrameIndex = 1,
-    windowRenderer = { drawWindow = function() end, drawStandardWindow = function() end },
-  }
   local function promptArrowDrawn()
     local start = #graphics.draws
     admit(renderer, prompting)
@@ -1261,6 +1264,30 @@ function T.box_arrows_hide_behind_trays_editors_and_prompts()
   }
   Assert.isFalse(arrowDrawn(editing), "an editor hides the box arrows")
   Assert.notNil(base)
+  -- Withdraw keeps its standing message (WHICH_ONE) up while the arrows
+  -- stay touchable: the arrows gate on mode and state, not message presence.
+  local withdrawing = {
+    mode = 1,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    boxSlots = { false },
+    party = {},
+    message = { id = 39, window = "W39", yesNo = false },
+  }
+  renderer._text = {
+    drawText = function() end,
+    textWidth = function()
+      return 0
+    end,
+    windowBackgroundColor = function()
+      return { 1, 1, 1, 1 }
+    end,
+  }
+  Assert.isTrue(
+    arrowDrawn(withdrawing, promptResources),
+    "the withdraw prompt leaves the box arrows up"
+  )
   renderer:release()
 end
 
@@ -1298,6 +1325,10 @@ function T.box_tray_plate_switches_between_summary_and_change_box()
   local change = assert(plateFor(38, false), "another box's thumbnail offers the wide plate")
   Assert.equal(change.messageId, 63, "the wide plate is CHANGE BOX on a thumbnail")
   Assert.deepEqual(change.target, { type = "box_tray_change" })
+end
+
+local function colorOf(color)
+  return { color.r / 255, color.g / 255, color.b / 255 }
 end
 
 function T.hand_cursor_alternates_its_two_source_frames()
@@ -1364,7 +1395,7 @@ local function recordingIcons()
 end
 
 function T.selected_icon_outline_draws_eight_silhouette_copies_behind_the_icon()
-  local renderer, graphics = rendererFixture()
+  local renderer, graphics, manifest = rendererFixture()
   local icons, iconImage = recordingIcons()
   local slots = {}
   for slot = 1, 30 do
@@ -1412,12 +1443,539 @@ function T.selected_icon_outline_draws_eight_silhouette_copies_behind_the_icon()
       { icon.x + offset[1], icon.y + offset[2] },
       "outline copy " .. index .. " sits in the one-pixel neighbourhood"
     )
-    Assert.deepEqual({ copy.color[1], copy.color[2], copy.color[3] }, { 0, 0, 0 }, "outline copies are silhouettes")
+    Assert.deepEqual(
+      { copy.color[1], copy.color[2], copy.color[3] },
+      colorOf(manifest.storage.ui.selectionOutline),
+      "outline copies paint the OBJ slot-8 silhouette colour"
+    )
   end
 end
 
-function T.held_item_outline_wraps_the_item_icon_in_item_mode()
+-- Every plate the admitted view paints was admitted with it: the tray's
+-- SUMMARY plate shows alone (never beside a tab plate).
+function T.box_tray_summary_plate_is_admitted_with_its_view()
+  local renderer = rendererFixture()
+  local boxes = {}
+  for column = 0, 5 do
+    boxes[column + 1] = { box = column, name = "BOX " .. column, count = 0, wallpaperId = column, dots = {} }
+  end
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "right",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = { [5] = { iconKey = "k", heldItem = "NONE", markings = 0 } },
+    party = {},
+    cursor = { x = 24, y = 36, pose = "menu", layout = "tray", node = 4 },
+    boxTray = { mode = "box", trayBox = 0, page = 0, changeBox = false, boxes = boxes },
+  }
+  admit(renderer, view)
+  renderer:drawPane(view, {}, "lower", placement())
+  renderer:release()
+end
+
+-- A box switch scrolls the outgoing wallpaper out beside the incoming one,
+-- so the outgoing wallpaper stays admitted until the scroll finishes.
+function T.box_scroll_keeps_the_outgoing_wallpaper_admitted()
+  local graphics, cache, manifest, text, pool = storageFixture()
+  local renderer = openStorage(graphics, cache, manifest, text, pool)
+  local first = browseView(0)
+  admit(renderer, first)
+  renderer:drawPane(first, {}, "lower", placement(), renderer:stepAnimation(first))
+  local second = browseView(1)
+  second.activeBox = 1
+  for _ = 1, 30 do
+    admit(renderer, second)
+    renderer:drawPane(second, {}, "lower", placement(), renderer:stepAnimation(second))
+  end
+  assertNoDrawAfterFree(graphics)
+  renderer:release()
+end
+
+-- A text double recording every plain and palette draw with the graphics
+-- draw count at that moment, so tests can order text against sprites.
+local function recordingText(graphics, widthOf)
+  local drawn = {}
+  local function record(value, x, y, palette)
+    drawn[#drawn + 1] = { value, x, y, palette = palette, at = #graphics.draws }
+  end
+  return {
+    textWidth = function(_, value)
+      return widthOf ~= nil and widthOf(value) or 0
+    end,
+    windowBackgroundColor = function()
+      return { 1, 1, 1, 1 }
+    end,
+    drawText = function(_, value, x, y)
+      record(value, x, y)
+    end,
+    drawTextWithPalette = function(_, value, x, y, palette)
+      record(value, x, y, palette)
+    end,
+    drawTextWithColorVariant = function(_, value, x, y)
+      record(value, x, y)
+    end,
+  },
+    drawn
+end
+
+local function findText(drawn, value)
+  for _, record in ipairs(drawn) do
+    if record[1] == value then
+      return record
+    end
+  end
+  return nil
+end
+
+local function emptySlots()
+  local slots = {}
+  for slot = 1, 30 do
+    slots[slot] = false
+  end
+  return slots
+end
+
+local function trayBoxes()
+  local boxes = {}
+  for column = 0, 5 do
+    boxes[column + 1] = { box = column, name = "BOX " .. column, count = 0, wallpaperId = column, dots = {} }
+  end
+  return boxes
+end
+
+-- Every label role prints through its source palette: framed plates and
+-- window titles, the tab/SUMMARY plates, the centred panel labels over
+-- their window fill, the tray text objects, and the box name in its
+-- wallpaper's own ink.
+function T.labels_print_through_their_source_role_palettes()
+  local renderer, graphics, manifest = rendererFixture()
+  local text, drawn = recordingText(graphics)
+  renderer._text = text
+  local labels = manifest.storage.ui.labelColors
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 3,
+    boxName = "MY BOX",
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+  }
+  admit(renderer, view)
+  renderer:drawPane(view, {}, "lower", placement())
+  local framed = assert(findText(drawn, "b24:60"), "PARTY labels its framed plate")
+  Assert.deepEqual(framed.palette.foreground, labels.button.ink, "framed plates print window palette 12 ink")
+  Assert.deepEqual(framed.palette.shadow, labels.button.shadow, "framed plates print window palette 12 shadow")
+  Assert.equal(framed.palette.background.a, 0, "framed plate labels leave the plate fill showing")
+  local tab = assert(findText(drawn, "b24:61"), "MOVE labels its tab plate")
+  Assert.deepEqual(tab.palette.foreground, labels.plate.ink, "tab plates print the plate palette")
+  local name = assert(findText(drawn, "MY BOX"), "the box name prints on the wallpaper")
+  Assert.deepEqual(name.palette.foreground, manifest.storage.wallpaperNameColors[3].ink, "the name uses wallpaper ink")
+  Assert.deepEqual(name.palette.shadow, manifest.storage.wallpaperNameColors[3].shadow, "and wallpaper shadow")
+
+  local marking = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+    editor = { kind = "markings", mask = 0, selected = 0 },
+  }
+  admit(renderer, marking)
+  local fills = #graphics.rectangles
+  renderer:drawPane(marking, {}, "lower", placement())
+  local confirm = assert(findText(drawn, "b24:72"), "CONFIRM labels the marking panel")
+  Assert.deepEqual(confirm.palette.foreground, labels.panel.ink, "panel labels print the panel palette")
+  local filled = false
+  local rect = PcStorageGeometry.MARKING_CONFIRM_RECT
+  for index = fills + 1, #graphics.rectangles do
+    local rectangle = graphics.rectangles[index]
+    if rectangle.x == rect.x and rectangle.y == rect.y and rectangle.w == rect.width and rectangle.h == rect.height then
+      filled = { rectangle.color[1], rectangle.color[2], rectangle.color[3] }
+    end
+  end
+  Assert.deepEqual(filled, colorOf(labels.panel.background), "panel labels fill their window first")
+
+  local tray = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+    cursor = { x = 77, y = 23, pose = "menu", layout = "tray", node = 38 },
+    boxTray = { mode = "box", trayBox = 1, page = 0, changeBox = true, boxes = trayBoxes() },
+  }
+  admit(renderer, tray)
+  renderer:drawPane(tray, {}, "lower", placement())
+  local trayName = assert(findText(drawn, "BOX 1"), "the tray prints the selected box name")
+  Assert.deepEqual(trayName.palette.foreground, labels.trayName.ink, "tray text objects print OBJ palette ink")
+  renderer:release()
+end
+
+-- PCBox_PrintAligned subtracts the integer half width, and align 3 offsets
+-- every line of a title by the widest line's half.
+function T.centred_text_uses_integer_half_widths_and_one_title_column()
+  local renderer, graphics, manifest = rendererFixture()
+  local text, drawn = recordingText(graphics, function(value)
+    return value == "b24:62" and 25 or #value * 5
+  end)
+  renderer._text = text
+  manifest.text.banks[24][78] = {
+    { kind = "glyph", text = "LONG LINE" },
+    { kind = "line_break" },
+    { kind = "glyph", text = "AB" },
+  }
+  local view = {
+    mode = 0,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = { true },
+    boxSlots = emptySlots(),
+    party = {},
+  }
+  admit(renderer, view)
+  renderer:drawPane(view, {}, "lower", placement())
+  Assert.equal(assert(findText(drawn, "b24:62"))[2], 224 - 12, "odd widths centre on the integer half")
+  local wallpaper = {
+    mode = 0,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = { true },
+    boxSlots = emptySlots(),
+    party = {},
+    editor = { kind = "wallpaper", selected = 0, focus = "slots" },
+    cursor = { x = 59, y = 31, pose = "menu" },
+  }
+  admit(renderer, wallpaper)
+  renderer:drawPane(wallpaper, {}, "lower", placement())
+  local first = assert(findText(drawn, "LONG LINE"), "the title's first line prints")
+  local second = assert(findText(drawn, "AB"), "the title's second line prints")
+  Assert.equal(first[2], 212 - 22, "the title column centres the widest line")
+  Assert.equal(second[2], first[2], "every title line starts on the same column")
+  Assert.equal(second[3], first[3] + 16, "title lines advance one text row")
+  renderer:release()
+end
+
+-- The SUMMARY plate keeps its 24px ball cap before the repeating middle.
+function T.summary_plate_draws_its_wide_left_cap()
+  local renderer, graphics, manifest = rendererFixture()
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = { [5] = { iconKey = "k", heldItem = "NONE", markings = 0 } },
+    party = {},
+    cursor = { x = 24, y = 36, pose = "menu", layout = "tray", node = 4 },
+    boxTray = { mode = "box", trayBox = 0, page = 0, changeBox = false, boxes = trayBoxes() },
+  }
+  renderer._text = recordingText(graphics)
+  admit(renderer, view)
+  renderer:drawPane(view, {}, "lower", placement())
+  local plate = manifest.storage.ui.plates.summary
+  local left = renderer._images[plate.left.image]
+  local middle = renderer._images[plate.middle.image]
+  local firstMiddle
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == middle and draw.y == 168 and (firstMiddle == nil or draw.x < firstMiddle) then
+      firstMiddle = draw.x
+    end
+  end
+  renderer:release()
+  Assert.isTrue(left ~= nil, "the cap was admitted")
+  Assert.equal(firstMiddle, 24, "the middle starts after the 24px cap")
+end
+
+-- The deposit selector draws its DEPOSIT POKéMON title window.
+function T.deposit_selector_draws_its_title_window()
+  local renderer, graphics, manifest = rendererFixture()
+  local text, drawn = recordingText(graphics)
+  renderer._text = text
+  local view = {
+    mode = 0,
+    activeBox = 0,
+    tray = "left",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+    cursor = { x = 43, y = 84, pose = "menu", layout = "depositBox", node = 0 },
+    boxTray = { mode = "deposit", trayBox = 0, page = 0, changeBox = false, boxes = trayBoxes() },
+  }
+  admit(renderer, view)
+  renderer:drawPane(view, {}, "lower", placement())
+  local atlas = renderer._images[manifest.storage.ui.windowFrames.standard.paletteBank0.image]
+  renderer:release()
+  local title = assert(findText(drawn, "b24:79"), "the selector prints its title")
+  Assert.deepEqual({ title[2], title[3] }, { 212, 120 }, "the title prints inside the title cell")
+  local corner = false
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == atlas and draw.x == 168 and draw.y == 112 then
+      corner = true
+    end
+  end
+  Assert.isTrue(corner, "the title cell frames its window")
+end
+
+-- Prompts print with the source message font (font 1).
+function T.prompt_messages_print_with_the_message_font()
   local renderer, graphics = rendererFixture()
+  local field = recordingText(graphics)
+  local message, drawn = recordingText(graphics)
+  renderer._text = field
+  renderer._messageText = message
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+    message = { id = 11, window = "W37", yesNo = false },
+  }
+  admit(renderer, view)
+  renderer:drawPane(view, {
+    applicationFrameIndex = 1,
+    windowRenderer = { drawWindow = function() end },
+  }, "lower", placement())
+  renderer:release()
+  Assert.notNil(findText(drawn, "b25:11"), "the prompt prints through the message font")
+end
+
+-- Only the sub-panel the state shows draws on the top screen, and an
+-- empty selection clears the marking row.
+function T.top_screen_draws_only_the_published_info_panel()
+  local renderer, graphics, manifest = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local function topView(infoPanel, info)
+    return {
+      mode = 2,
+      activeBox = 0,
+      tray = "closed",
+      wallpaperId = 0,
+      wallpaperUnlocks = {},
+      boxSlots = { { iconKey = "k", heldItem = "NONE", markings = 63 } },
+      party = {},
+      focus = { domain = "box", slot = 0 },
+      info = info,
+      infoPanel = infoPanel,
+    }
+  end
+  local info = { nickname = "A", moves = {}, types = {} }
+  local hidden = topView(nil, info)
+  admit(renderer, hidden)
+  local moves = manifest.storage.ui.movesPanel
+  local start = #graphics.draws
+  renderer:drawPane(hidden, {}, "upper", placement())
+  local movesImage = renderer._images[moves.image]
+  local function drew(image, from)
+    for index = from + 1, #graphics.draws do
+      if image ~= nil and graphics.draws[index].image == image then
+        return true
+      end
+    end
+    return false
+  end
+  Assert.isFalse(drew(movesImage, start), "a hidden sub-panel stays off the top screen")
+  local shown = topView("moves", info)
+  admit(renderer, shown)
+  movesImage = renderer._images[moves.image]
+  start = #graphics.draws
+  renderer:drawPane(shown, {}, "upper", placement())
+  Assert.isTrue(drew(movesImage, start), "the published Move panel draws")
+  local cleared = topView(nil, nil)
+  admit(renderer, cleared)
+  start = #graphics.draws
+  renderer:drawPane(cleared, {}, "upper", placement())
+  local clear = renderer._images[manifest.storage.ui.markings[0].clear.image]
+  local set = renderer._images[manifest.storage.ui.markings[0].set.image]
+  Assert.isTrue(drew(clear, start), "no info draws the cleared marking row")
+  Assert.isFalse(drew(set, start), "no info never shows the focused mon's marks")
+  renderer:release()
+end
+
+-- A lowered party panel sits below the screen with its icons.
+function T.lowered_party_panel_leaves_the_screen()
+  local renderer, graphics, manifest = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local icons, iconImage = (function()
+    local image = { setFilter = function() end }
+    return {
+      dimensions = function()
+        return { width = 32, height = 32 }
+      end,
+      handleFor = function()
+        return { image = image, kind = "rgba8" }
+      end,
+      quadFor = function()
+        return { icon = true }
+      end,
+    },
+      image
+  end)()
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "left",
+    partyPanelLowered = true,
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = { { iconKey = "a", heldItem = "NONE", markings = 0 } },
+  }
+  admit(renderer, view)
+  renderer:drawPane(view, { icons = icons }, "lower", placement())
+  local panel = renderer._images[manifest.storage.ui.partyTrayMove.image]
+  renderer:release()
+  for _, draw in ipairs(graphics.draws) do
+    Assert.isTrue(panel == nil or draw.image ~= panel, "the lowered panel is off screen")
+    Assert.isTrue(draw.image ~= iconImage, "the lowered panel's icons are off screen")
+  end
+end
+
+-- The held mon (OBJ priority 0) draws over plates and prompts but under the
+-- hand; a held mon carries no outline.
+function T.held_mon_draws_over_prompts_without_an_outline()
+  local renderer, graphics, manifest = rendererFixture()
+  local text, drawn = recordingText(graphics)
+  renderer._text = text
+  local image = { setFilter = function() end }
+  local icons = {
+    dimensions = function()
+      return { width = 32, height = 32 }
+    end,
+    handleFor = function()
+      return { image = image, kind = "rgba8" }
+    end,
+    quadFor = function()
+      return { icon = true }
+    end,
+  }
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+    carry = { kind = "mon", mon = { iconKey = "held", heldItem = "NONE", markings = 0 }, source = { kind = "box", box = 1, slot = 0 } },
+    message = { id = 11, window = "W37", yesNo = false },
+    cursor = { x = 48, y = 36, pose = "carry" },
+  }
+  admit(renderer, view)
+  renderer:drawPane(view, {
+    icons = icons,
+    applicationFrameIndex = 1,
+    windowRenderer = { drawWindow = function() end },
+  }, "lower", placement())
+  local hand = renderer._images[manifest.storage.ui.cursors.carry.frames[1].image]
+  renderer:release()
+  local iconDraws, iconIndex, handIndex = 0, nil, nil
+  for index, draw in ipairs(graphics.draws) do
+    if draw.image == image then
+      iconDraws = iconDraws + 1
+      iconIndex = index
+    elseif draw.image == hand then
+      handIndex = index
+    end
+  end
+  Assert.equal(iconDraws, 1, "the held mon draws once, without outline copies")
+  Assert.isTrue(iconIndex > assert(findText(drawn, "b25:11")).at, "the held mon draws over the prompt")
+  Assert.isTrue(handIndex > iconIndex, "the hand draws over the held mon")
+end
+
+-- Translucency follows the source: 6/16 blend, box icons behind the open
+-- party panel, item-less mons in Item mode, and the release subject's side
+-- with the subject itself opaque.
+function T.icon_translucency_follows_the_source_cases()
+  local renderer, graphics = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local images = {}
+  local icons = {
+    dimensions = function()
+      return { width = 32, height = 32 }
+    end,
+    handleFor = function(_, key)
+      images[key] = images[key] or { setFilter = function() end }
+      return { image = images[key], kind = "rgba8" }
+    end,
+    quadFor = function()
+      return { icon = true }
+    end,
+  }
+  local function alphas(view, resources)
+    admit(renderer, view)
+    local start = #graphics.draws
+    resources = resources or {}
+    resources.icons = icons
+    renderer:drawPane(view, resources, "lower", placement())
+    local result = {}
+    for index = start + 1, #graphics.draws do
+      local draw = graphics.draws[index]
+      for key, image in pairs(images) do
+        if draw.image == image then
+          result[key] = draw.color[4]
+        end
+      end
+    end
+    return result
+  end
+  local slots = emptySlots()
+  slots[1] = { iconKey = "plain", heldItem = "NONE", markings = 0 }
+  slots[2] = { iconKey = "holder", heldItem = "POTION", itemIconKey = "potion", markings = 0 }
+  local base = function(fields)
+    local view = {
+      mode = 2,
+      activeBox = 0,
+      tray = "closed",
+      wallpaperId = 0,
+      wallpaperUnlocks = {},
+      boxSlots = slots,
+      party = { { iconKey = "member", heldItem = "NONE", markings = 0 } },
+    }
+    for key, value in pairs(fields) do
+      view[key] = value
+    end
+    return view
+  end
+  Assert.deepEqual(alphas(base({})), { plain = 1, holder = 1 }, "browsing keeps every icon opaque")
+  local panel = alphas(base({ tray = "left" }))
+  Assert.equal(panel.plain, 0.375, "the open party panel dims the box at the 6/16 blend")
+  Assert.equal(panel.member, 1, "the party icons stay opaque")
+  local carrying = alphas(base({
+    carry = { kind = "mon", mon = { iconKey = "held", heldItem = "NONE", markings = 0 }, source = { kind = "box", box = 1, slot = 0 } },
+  }))
+  Assert.equal(carrying.plain, 1, "holding a mon dims nothing")
+  local items = alphas(base({ mode = 3 }))
+  Assert.equal(items.plain, 0.375, "Item mode dims mons without an item")
+  Assert.equal(items.holder, 1, "Item mode keeps item holders opaque")
+  local releasing = alphas(base({
+    focus = { domain = "box", slot = 1 },
+    releaseSubject = { kind = "box", box = 0, slot = 1 },
+    message = { id = 1, window = "W37", yesNo = true, yesNoChoice = "no" },
+  }), { applicationFrameIndex = 1, windowRenderer = { drawWindow = function() end } })
+  Assert.equal(releasing.plain, 0.375, "the release dims the subject's side")
+  Assert.equal(releasing.holder, 1, "the release subject stays opaque")
+  renderer:release()
+end
+
+-- Item mode shows the held-item sprite only for a selected or held item,
+-- 12 px up-left of its sprite position; the selected mon is not outlined.
+function T.item_mode_held_item_sprite_follows_selection()
+  local renderer, graphics, manifest = rendererFixture()
+  renderer._text = recordingText(graphics)
   local itemImage = { setFilter = function() end }
   local itemIcons = {
     dimensions = function()
@@ -1430,12 +1988,36 @@ function T.held_item_outline_wraps_the_item_icon_in_item_mode()
       return { item = true }
     end,
   }
-  local slots = {}
-  for slot = 1, 30 do
-    slots[slot] = false
-  end
+  local monImage = { setFilter = function() end }
+  local icons = {
+    dimensions = function()
+      return { width = 32, height = 32 }
+    end,
+    handleFor = function()
+      return { image = monImage, kind = "rgba8" }
+    end,
+    quadFor = function()
+      return { icon = true }
+    end,
+  }
+  local slots = emptySlots()
   slots[1] = { heldItem = "POTION", itemIconKey = "item-potion", markings = 0, iconKey = "holder" }
-  local view = {
+  local function itemDraws(view)
+    admit(renderer, view)
+    local start = #graphics.draws
+    renderer:drawPane(view, { icons = icons, itemIcons = itemIcons }, "lower", placement())
+    local found, mons = {}, 0
+    for index = start + 1, #graphics.draws do
+      local draw = graphics.draws[index]
+      if draw.image == itemImage then
+        found[#found + 1] = draw
+      elseif draw.image == monImage then
+        mons = mons + 1
+      end
+    end
+    return found, mons
+  end
+  local hover = {
     mode = 3,
     activeBox = 0,
     tray = "closed",
@@ -1444,32 +2026,288 @@ function T.held_item_outline_wraps_the_item_icon_in_item_mode()
     boxSlots = slots,
     party = {},
     focus = { domain = "box", slot = 0 },
-    cursor = { x = 120, y = 80, pose = "browse" },
+    cursor = { x = 24, y = 36, pose = "browse" },
   }
-  admit(renderer, view)
-  renderer:drawPane(view, { itemIcons = itemIcons }, "lower", placement(), true)
-  local itemDraws = {}
-  for _, draw in ipairs(graphics.draws) do
-    if draw.image == itemImage then
-      itemDraws[#itemDraws + 1] = draw
+  Assert.equal(#itemDraws(hover), 0, "hovering an item holder shows no held-item sprite")
+  local selected = {}
+  for key, value in pairs(hover) do
+    selected[key] = value
+  end
+  selected.menu = { actions = { "takeItem" }, selected = 1, address = { kind = "box", slot = 0 } }
+  local draws, mons = itemDraws(selected)
+  Assert.equal(#draws, 9, "the selected item draws with its eight-copy outline")
+  Assert.deepEqual({ draws[9].x, draws[9].y }, { 24 + 8 - 12, 48 + 8 - 12 }, "the sprite sits at slot + 8, cell - 12")
+  Assert.deepEqual(
+    { draws[1].color[1], draws[1].color[2], draws[1].color[3] },
+    colorOf(manifest.storage.ui.selectionOutline),
+    "the item outline uses OBJ slot 8"
+  )
+  Assert.equal(mons, 1, "the item holder itself carries no outline")
+  local held = {}
+  for key, value in pairs(hover) do
+    held[key] = value
+  end
+  held.carry = { kind = "items", mon = slots[1], source = { kind = "box", box = 0, slot = 0 } }
+  held.cursor = { x = 60, y = 40, pose = "carry" }
+  draws = itemDraws(held)
+  Assert.deepEqual({ draws[#draws].x, draws[#draws].y }, { 60 - 12, 40 + 8 - 12 }, "a held item rides the hand + 8")
+  renderer:release()
+end
+
+-- Opened panels slide in from their hidden edge at 8 px per frame: the
+-- party panel eases in from off-screen, the tray strip drops from above,
+-- and the deposit selector unfolds top-down in six steps.
+function T.sliding_panels_ease_in_from_their_hidden_edge()
+  local renderer, graphics, manifest = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local function panelView(tray, boxTray)
+    return {
+      mode = 2,
+      activeBox = 0,
+      tray = tray,
+      wallpaperId = 0,
+      wallpaperUnlocks = {},
+      boxSlots = emptySlots(),
+      party = {},
+      boxTray = boxTray,
+    }
+  end
+  local closed = panelView("closed", nil)
+  admit(renderer, closed)
+  renderer:stepAnimation(closed)
+  renderer:drawPane(closed, {}, "lower", placement())
+  local open = panelView("left", nil)
+  admit(renderer, open)
+  local frame = renderer:stepAnimation(open)
+  Assert.equal(frame.panels.partyX, -120, "one step eases the panel eight pixels off its hidden edge")
+  local start = #graphics.draws
+  renderer:drawPane(open, {}, "lower", placement(), frame)
+  local panel = renderer._images[manifest.storage.ui.partyTrayMove.image]
+  local drewAt = nil
+  for index = start + 1, #graphics.draws do
+    if graphics.draws[index].image == panel then
+      drewAt = graphics.draws[index].x
     end
   end
   renderer:release()
-  Assert.equal(#itemDraws, 9, "the held item draws eight silhouette copies and the item itself")
-  local icon = itemDraws[#itemDraws]
-  Assert.deepEqual({ icon.color[1], icon.color[2], icon.color[3] }, { 1, 1, 1 }, "the item keeps its own colours")
-  for index = 1, 8 do
-    local copy = assert(itemDraws[index], "item outline copy " .. index)
-    Assert.deepEqual(
-      { copy.color[1], copy.color[2], copy.color[3] },
-      { 0, 0, 0 },
-      "item outline copies are silhouettes"
-    )
-    Assert.isTrue(
-      math.abs(copy.x - icon.x) <= 1 and math.abs(copy.y - icon.y) <= 1 and (copy.x ~= icon.x or copy.y ~= icon.y),
-      "item outline copy " .. index .. " sits in the one-pixel neighbourhood"
-    )
+  Assert.equal(drewAt, -120, "the sliding panel draws at its eased offset")
+end
+
+function T.box_tray_strip_slides_down_from_above()
+  local renderer, graphics, manifest = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local boxes = trayBoxes()
+  local function trayView(boxTray)
+    return {
+      mode = 2,
+      activeBox = 0,
+      tray = "right",
+      wallpaperId = 0,
+      wallpaperUnlocks = {},
+      boxSlots = emptySlots(),
+      party = {},
+      cursor = { x = 24, y = 36, pose = "menu", layout = "tray", node = 0 },
+      boxTray = boxTray,
+    }
   end
+  admit(renderer, trayView(nil))
+  renderer:stepAnimation(trayView(nil))
+  local open = trayView({ mode = "box", trayBox = 0, page = 0, changeBox = false, boxes = boxes })
+  admit(renderer, open)
+  local frame = renderer:stepAnimation(open)
+  Assert.equal(frame.panels.trayY, -40, "one step eases the strip eight pixels")
+  local start = #graphics.draws
+  renderer:drawPane(open, {}, "lower", placement(), frame)
+  local strip = renderer._images[manifest.storage.ui.boxTray.image]
+  local drewAt = nil
+  for index = start + 1, #graphics.draws do
+    if graphics.draws[index].image == strip then
+      drewAt = graphics.draws[index].y
+    end
+  end
+  renderer:release()
+  Assert.equal(drewAt, -40, "the sliding strip draws at its eased offset")
+end
+
+function T.deposit_selector_unfolds_top_down_in_six_steps()
+  local renderer, graphics, manifest = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local boxes = trayBoxes()
+  local function depositView(boxTray)
+    return {
+      mode = 0,
+      activeBox = 0,
+      tray = "left",
+      wallpaperId = 0,
+      wallpaperUnlocks = {},
+      boxSlots = emptySlots(),
+      party = {},
+      boxTray = boxTray,
+    }
+  end
+  admit(renderer, depositView(nil))
+  renderer:stepAnimation(depositView(nil))
+  local open = depositView({ mode = "deposit", trayBox = 0, page = 0, changeBox = false, boxes = boxes })
+  admit(renderer, open)
+  local frame = renderer:stepAnimation(open)
+  Assert.equal(frame.panels.trayUnfold, 1, "one step unfolds one row")
+  local start = #graphics.draws
+  renderer:drawPane(open, {}, "lower", placement(), frame)
+  local strip = renderer._images[manifest.storage.ui.depositBoxTray.image]
+  local height, thumbnails = nil, 0
+  local thumbnail = renderer._images[manifest.storage.boxThumbnail.variants[0].image]
+  for index = start + 1, #graphics.draws do
+    local draw = graphics.draws[index]
+    if draw.image == strip then
+      height = draw.quad ~= nil and draw.quad.h or nil
+    elseif draw.image == thumbnail then
+      thumbnails = thumbnails + 1
+    end
+  end
+  renderer:release()
+  Assert.equal(height, math.floor(56 / 6), "the strip reveals one row per step")
+  Assert.equal(thumbnails, 0, "the contents wait for the full unfold")
+end
+
+-- A closing panel slides out before hiding: one step after closing, the
+-- party panel and the Move panel still draw at their eased offsets.
+function T.closing_panels_slide_out_before_hiding()
+  local renderer, graphics, manifest = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local function panelView(tray, infoPanel, menu)
+    return {
+      mode = 2,
+      activeBox = 0,
+      tray = tray,
+      wallpaperId = 0,
+      wallpaperUnlocks = {},
+      boxSlots = { { iconKey = "k", heldItem = "NONE", markings = 0 } },
+      party = {},
+      focus = { domain = "box", slot = 0 },
+      info = { nickname = "A", moves = {}, types = {} },
+      infoPanel = infoPanel,
+      menu = menu,
+    }
+  end
+  local open = panelView("left", "moves", { actions = { "move" }, selected = 1 })
+  admit(renderer, open)
+  renderer:stepAnimation(open)
+  local shut = panelView("closed", nil, nil)
+  admit(renderer, shut)
+  local frame = renderer:stepAnimation(shut)
+  local start = #graphics.draws
+  renderer:drawPane(shut, {}, "lower", placement(), frame)
+  local partyPanel = renderer._images[manifest.storage.ui.partyTrayMove.image]
+  local partyX = nil
+  for index = start + 1, #graphics.draws do
+    if graphics.draws[index].image == partyPanel then
+      partyX = graphics.draws[index].x
+    end
+  end
+  renderer:release()
+  Assert.equal(partyX, 8, "the party panel slides out before hiding")
+end
+
+function T.closing_move_panel_slides_out_before_hiding()
+  local renderer, graphics, manifest = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local function infoView(infoPanel, menu)
+    return {
+      mode = 2,
+      activeBox = 0,
+      tray = "closed",
+      wallpaperId = 0,
+      wallpaperUnlocks = {},
+      boxSlots = { { iconKey = "k", heldItem = "NONE", markings = 0 } },
+      party = {},
+      focus = { domain = "box", slot = 0 },
+      info = { nickname = "A", moves = {}, types = {} },
+      infoPanel = infoPanel,
+      menu = menu,
+    }
+  end
+  local open = infoView("moves", { actions = { "move" }, selected = 1 })
+  admit(renderer, open)
+  renderer:stepAnimation(open)
+  local shut = infoView(nil, nil)
+  admit(renderer, shut)
+  local frame = renderer:stepAnimation(shut)
+  local start = #graphics.draws
+  renderer:drawPane(shut, {}, "upper", placement(), frame)
+  local movesPanel = renderer._images[manifest.storage.ui.movesPanel.image]
+  local movesX = nil
+  for index = start + 1, #graphics.draws do
+    if graphics.draws[index].image == movesPanel then
+      movesX = graphics.draws[index].x
+    end
+  end
+  renderer:release()
+  Assert.equal(movesX, 168, "the Move panel slides out before hiding")
+end
+
+-- The BG3 strip after each wallpaper scrolls with it.
+function T.wallpaper_layers_carry_their_gap_strip()
+  local renderer, graphics, manifest = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local view = {
+    mode = 2,
+    activeBox = 0,
+    tray = "closed",
+    wallpaperId = 0,
+    wallpaperUnlocks = {},
+    boxSlots = emptySlots(),
+    party = {},
+  }
+  admit(renderer, view)
+  renderer:drawPane(view, {}, "lower", placement(), {
+    cursor = { x = 0, y = 0 },
+    wallpaper = { { id = 0, x = -40 }, { id = 0, x = 144 } },
+  })
+  local gap = renderer._images[manifest.storage.ui.wallpaperGap.image]
+  renderer:release()
+  local xs = {}
+  for _, draw in ipairs(graphics.draws) do
+    if draw.image == gap then
+      xs[#xs + 1] = { draw.x, draw.y }
+    end
+  end
+  Assert.deepEqual(xs, { { 128, 0 }, { 312, 0 } }, "each wallpaper's gap strip follows its right edge")
+end
+
+-- The hand restarts its pulse whenever its pose changes.
+function T.hand_pulse_restarts_on_a_pose_change()
+  local renderer, graphics, manifest = rendererFixture()
+  local menu = manifest.storage.ui.cursors.menu
+  local function cursorView(pose)
+    return {
+      mode = 0,
+      activeBox = 0,
+      tray = "closed",
+      wallpaperId = 0,
+      wallpaperUnlocks = {},
+      boxSlots = {},
+      party = {},
+      cursor = { x = 120, y = 80, pose = pose },
+    }
+  end
+  local browse = cursorView("browse")
+  for _ = 1, menu.frames[1].duration + 3 do
+    renderer:stepAnimation(browse)
+  end
+  local menuView = cursorView("menu")
+  admit(renderer, menuView)
+  local frame = renderer:stepAnimation(menuView)
+  local first = renderer._images[menu.frames[1].image]
+  local start = #graphics.draws
+  renderer:drawPane(menuView, {}, "lower", placement(), frame)
+  local drewFirst = false
+  for index = start + 1, #graphics.draws do
+    if graphics.draws[index].image == first then
+      drewFirst = true
+    end
+  end
+  renderer:release()
+  Assert.isTrue(drewFirst, "a new pose opens on its first source frame")
 end
 
 return { tests = T }

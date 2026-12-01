@@ -116,7 +116,7 @@ local function geometry(view)
   end
   local panelLabel = PcStorageGeometry.partyPanelLabel(view)
   if panelLabel ~= nil then
-    controls[#controls + 1] = { rect = panelLabel, target = panelLabel.target }
+    controls[#controls + 1] = { rect = panelLabel.hit, target = panelLabel.target }
   end
   if view.boxTray ~= nil then
     local deposit = view.boxTray.mode == "deposit"
@@ -164,6 +164,12 @@ local function geometry(view)
       and view.transferSide == nil
     if browseControlsVisible then
       controls[#controls + 1] = { rect = PcStorageGeometry.BOX_TITLE_RECT, target = { type = "box_title" } }
+    end
+    -- The box menu's CHANGE BOX title answers touch while the Wallpaper /
+    -- Name pair is open: the strip shares window 0x29 with the box-menu
+    -- title plate.
+    if view.menu ~= nil and view.menu.address == nil and view.boxTray ~= nil and view.boxTray.mode == "box" then
+      controls[#controls + 1] = { rect = PcStorageGeometry.BOX_MENU_TITLE_RECT, target = { type = "box_menu_title" } }
     end
     if browseControlsVisible and view.message == nil then
       controls[#controls + 1] = { rect = PcStorageGeometry.BOX_ARROW_RECTS.left, target = { type = "box_prev" } }

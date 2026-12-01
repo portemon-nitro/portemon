@@ -3,6 +3,8 @@
 -- VBlank step per call; it owns no love objects, no clock, and never mutates
 -- a view. The renderer calls step once per presented lower pane.
 
+local PcStorageGeometry = require("libs.hgss.src.ui.PcStorageGeometry")
+
 ---@class PcStorageAnimation.Slide
 ---@field x number
 ---@field y number
@@ -60,6 +62,10 @@
 ---@field private _scroll PcStorageAnimation.Scroll?
 ---@field private _item PcStorageAnimation.ItemFlight?
 ---@field private _dip integer?
+---@field private _itemGrow integer?
+---@field private _itemShrink { iconKey: string, x: number, y: number, tick: integer }?
+---@field private _panels table<string, number>? current slide-track positions in pixels (or unfold steps)
+---@field private _partySide "left"|"right"? the last shown party-panel side
 ---@field private _frame PcStorageAnimation.Frame?
 local PcStorageAnimation = {}
 PcStorageAnimation.__index = PcStorageAnimation
@@ -77,10 +83,40 @@ local SCROLL_WRAP_RIGHT = 176
 local SCROLL_WRAP_LEFT = -8
 local MOVE_TICKS = 8
 local ITEM_TICKS = 8
--- PCBox_AnimateTrayPickUp: four 2 px down steps then four back up (2..8,6..0).
+-- PCBox_AnimateTrayPickUp: the open hand takes four 2 px down steps while the
+-- icon stays in its slot, then the closed hand lifts both four steps back up.
 local DIP = { 2, 4, 6, 8, 6, 4, 2, 0 }
+local DIP_DESCENT = 4
+-- The held icon rides 4 px below the hand; at rest in its slot it sits 12 px
+-- below the hand's resting node.
+local DIP_ICON_SLOT_OFFSET = 8
+-- Item cell set anims 1 and 2: the held-item sprite grows over five ticks on
+-- selection and shrinks over four (then hides) on deselection.
+local ITEM_GROW = { 0.2, 0.4, 0.6, 0.8, 1 }
+local ITEM_SHRINK = { 0.8, 0.6, 0.4, 0.2 }
+-- The held-item sprite sits at the selected slot's sprite position + (8, 8).
+local ITEM_SLOT_OFFSET = 8
 -- PCBox_UpdateReleaseShrink/UpdateReleaseGrow: forty -0.025 shrink steps and
 -- twenty +0.05 grow steps, both anchored eight pixels below the slot centre.
+-- Panel slide tracks ease 8 px per frame toward the published visibility;
+-- the deposit selector unfolds one step per frame instead. Distances name
+-- the travelled pixels: the party panel 18 frames, the L/R shift 19, the
+-- action menu 11, bottom buttons 3, the box tray 6, the wallpaper list 7,
+-- the title 11, marking 18, moves 12, item 9, and the deposit unfold 6.
+local PANEL_RATE = 8
+local PARTY_LEFT_X = 16
+local PARTY_RIGHT_X = 168
+local PARTY_HIDDEN_LEFT_X = -128
+local PARTY_HIDDEN_RIGHT_X = 312
+local TRAY_HIDDEN_Y = -48
+local BUTTONS_HIDDEN_Y = 24
+local MENU_HIDDEN_X = 88
+local MOVES_HIDDEN_X = 96
+local ITEM_HIDDEN_Y = 72
+local MARKING_HIDDEN_X = 144
+local WALLPAPER_HIDDEN_Y = -56
+local TITLE_HIDDEN_X = 88
+local UNFOLD_STEPS = 6
 local RELEASE_SHRINK_STEP = 0.025
 local RELEASE_GROW_STEP = 0.05
 
@@ -90,7 +126,12 @@ local RELEASE_GROW_STEP = 0.05
 ---@field icons table<string, table<integer, { x: number, y: number, mon: PcStorageAnimation.Mon?, scale: number? }>>?
 ---@field release table<integer, { x: number, y: number, mon: PcStorageAnimation.Mon?, scale: number }>?
 ---@field item { iconKey: string, x: number, y: number }?
----@field cursorDip integer
+---@field cursorPose string? the hand pose the frame overrides the view's with
+---@field carryDrop integer? pixels the carried icon still sits below the hand's ride
+---@field heldItemScale number? scale of the selected held-item sprite while it grows
+---@field heldItemShrink { iconKey: string, x: number, y: number, scale: number }? a deselected held item shrinking at its sprite position
+---@field panels table<string, number>? per-panel slide offsets: partyX is absolute, trayUnfold counts 0..6, the rest are pixel offsets
+---@field panelSide "left"|"right"? the last shown party-panel side, for painting a closing slide
 ---@field itemFrom { domain: string, slot: integer }?
 ---@field itemTo { domain: string, slot: integer }?
 ---@field transferComplete boolean?
@@ -107,11 +148,17 @@ function PcStorageAnimation.new()
     _scroll = nil,
     _item = nil,
     _dip = nil,
+    _itemGrow = nil,
+    _itemShrink = nil,
+    _panels = nil,
+    _partySide = nil,
     _frame = nil,
   }, PcStorageAnimation)
 end
 
 function PcStorageAnimation:beginSession()
+  self._panels = nil
+  self._partySide = nil
   self._prev = nil
   self._lastCursor = nil
   self._cursorSlide = nil
@@ -121,6 +168,8 @@ function PcStorageAnimation:beginSession()
   self._scroll = nil
   self._item = nil
   self._dip = nil
+  self._itemGrow = nil
+  self._itemShrink = nil
   self._frame = nil
 end
 
@@ -339,10 +388,19 @@ end
 ---@param previous table<string, unknown>
 ---@param view table<string, unknown>
 function PcStorageAnimation:_startScroll(previous, view)
-  -- The source chooses the scroll side by numeric order: a higher target
-  -- scrolls the walls left, a lower target scrolls them right, regardless of
-  -- how many boxes the tray jump skipped.
-  local direction = view.activeBox > previous.activeBox and -1 or 1
+  -- The box arrows name their side, including across the 0/last wrap; a
+  -- tray jump chooses by numeric order: a higher target scrolls the walls
+  -- left, a lower target scrolls them right.
+  local side = view.boxScrollDirection
+  local direction
+  if side == "next" then
+    direction = -1
+  elseif side == "prev" then
+    direction = 1
+  else
+    assert(side == nil, "box scroll direction is prev, next, or derived")
+    direction = view.activeBox > previous.activeBox and -1 or 1
+  end
   self._scroll = {
     direction = direction,
     frame = 0,
@@ -360,7 +418,11 @@ function PcStorageAnimation:_stepScroll()
   local direction = scroll.direction
   local previous, view = scroll.previous, scroll.view
   local frame = restedFrame(view)
-  frame.cursor = { x = 0, y = 0 }
+  -- The scroll moves BG3 and the box icons only; the hand stays put.
+  local cursor = self._lastCursor
+  if cursor ~= nil then
+    frame.cursor = { x = cursor.x, y = cursor.y }
+  end
   frame.icons = { box = {}, party = {} }
   for slot = 0, 29 do
     local x = BOX_ICON_CENTER_X + (slot % BOX_COLUMNS) * BOX_ICON_PITCH
@@ -391,6 +453,97 @@ function PcStorageAnimation:_stepScroll()
   return frame
 end
 
+-- The views the next frames of this view can still paint from besides it:
+-- the last presented box when the view starts a scroll away from it, a
+-- scroll's outgoing and incoming boxes, and the mons of moves in flight.
+---@param view table<string, unknown>
+---@return table<string, unknown>[]
+function PcStorageAnimation:retainedViews(view)
+  local views = {}
+  local previous = self._prev
+  if previous ~= nil and previous.activeBox ~= view.activeBox then
+    views[#views + 1] = previous
+  end
+  local scroll = self._scroll
+  if scroll ~= nil then
+    views[#views + 1] = scroll.previous
+    views[#views + 1] = scroll.view
+  end
+  if self._moves ~= nil then
+    local party = {}
+    for _, move in ipairs(self._moves) do
+      party[#party + 1] = move.mon
+    end
+    views[#views + 1] = { party = party }
+  end
+  return views
+end
+
+-- The slide-track targets for one published view: absolute party-panel x,
+-- tray strip y, deposit unfold steps, and pixel offsets for the buttons,
+-- action menu, info sub-panels, marking panel, wallpaper bar and title.
+---@param view table<string, unknown>
+---@param lastSide "left"|"right"
+---@return table<string, number>
+local function panelTargets(view, lastSide)
+  local traySide = view.tray ~= "closed" and view.tray or view.transferSide
+  local side = traySide or (view.mode == 0 and "left") or nil
+  local targets = {} ---@type table<string, number>
+  if side ~= nil then
+    targets.partyX = side == "right" and PARTY_RIGHT_X or PARTY_LEFT_X
+  else
+    targets.partyX = lastSide == "right" and PARTY_HIDDEN_RIGHT_X or PARTY_HIDDEN_LEFT_X
+  end
+  local boxTray = view.boxTray
+  targets.trayY = type(boxTray) == "table" and boxTray.mode == "box" and 0 or TRAY_HIDDEN_Y
+  targets.trayUnfold = type(boxTray) == "table" and boxTray.mode == "deposit" and UNFOLD_STEPS or 0
+  targets.buttonsY = #PcStorageGeometry.bottomButtons(view) > 0 and 0 or BUTTONS_HIDDEN_Y
+  targets.menuX = view.menu ~= nil and 0 or MENU_HIDDEN_X
+  targets.movesX = view.infoPanel == "moves" and 0 or MOVES_HIDDEN_X
+  targets.itemY = view.infoPanel == "item" and 0 or ITEM_HIDDEN_Y
+  local editorKind = type(view.editor) == "table" and view.editor.kind or nil
+  targets.markingX = editorKind == "markings" and 0 or MARKING_HIDDEN_X
+  targets.wallpaperY = editorKind == "wallpaper" and 0 or WALLPAPER_HIDDEN_Y
+  targets.titleX = view.menu ~= nil
+      and view.menu.address == nil
+      and type(boxTray) == "table"
+      and boxTray.mode == "box"
+      and 0
+    or TITLE_HIDDEN_X
+  return targets
+end
+
+-- The static offsets an unstepped draw uses: visible panels rest at their
+-- origin while hidden ones rest off-screen (and stay undrawn).
+--- The slide tracks currently in transit for one view: tracks whose eased
+--- position has not reached the published target yet. Preparation enrolls
+--- their visuals so a closing slide keeps drawing until it hides.
+---@param view table<string, unknown>
+---@return string[]
+function PcStorageAnimation:transitPanels(view)
+  if self._panels == nil then
+    return {}
+  end
+  local targets = panelTargets(view, self._partySide or "left")
+  local inTransit = {} ---@type string[]
+  for id, target in pairs(targets) do
+    if self._panels[id] ~= nil and self._panels[id] ~= target then
+      inTransit[#inTransit + 1] = id
+    end
+  end
+  return inTransit
+end
+
+---@param view table<string, unknown>
+---@return table<string, number>
+function PcStorageAnimation:restPanels(view)
+  local panels = {} ---@type table<string, number>
+  for id, target in pairs(panelTargets(view, "left")) do
+    panels[id] = target
+  end
+  return panels
+end
+
 -- Advances one presented frame from the last observed view.
 ---@param view table<string, unknown>
 ---@return PcStorageAnimation.Frame
@@ -416,6 +569,7 @@ function PcStorageAnimation:step(view)
       end
       self._lastCursor = { x = view.cursor and view.cursor.x or 0, y = view.cursor and view.cursor.y or 0 }
     end
+    self:_stepPanels(view, frame)
     self._frame = frame
     return frame
   end
@@ -423,6 +577,7 @@ function PcStorageAnimation:step(view)
     self:_startScroll(previous, view)
     if self._scroll ~= nil then
       local frame = self:_stepScroll()
+      self:_stepPanels(view, frame)
       self._frame = frame
       return frame
     end
@@ -512,8 +667,11 @@ function PcStorageAnimation:step(view)
       scale = math.min(1, (release.tick + 1) * RELEASE_GROW_STEP)
     end
     if scale ~= nil then
+      -- The affine pivot sits 8 px below the sprite
+      -- (ManagedSprite_SetAffineTranslation(..., 0, 8)), so the scaled
+      -- icon's centre slides from the sprite toward that pivot.
       frame.release = {
-        { domain = domain, slot = address.slot, x = x, y = y + 8, mon = release.mon, scale = scale },
+        { domain = domain, slot = address.slot, x = x, y = y + 8 - 8 * scale, mon = release.mon, scale = scale },
       }
     end
   end
@@ -541,14 +699,107 @@ function PcStorageAnimation:step(view)
     local offset = DIP[self._dip]
     if offset ~= nil then
       frame.cursor = { x = frame.cursor.x, y = frame.cursor.y + offset }
+      if self._dip <= DIP_DESCENT then
+        frame.cursorPose = "grab"
+        frame.carryDrop = DIP_ICON_SLOT_OFFSET - offset
+      end
       self._dip = self._dip + 1
     else
       self._dip = nil
     end
   end
+  self:_stepHeldItemScale(previous, view, frame)
+  self:_stepPanels(view, frame)
   self._prev = view
   self._frame = frame
   return frame
+end
+
+-- Eases every slide track one step toward the published visibility (the
+-- first sighting starts placed so boot shows no motion) and publishes the
+-- current offsets on the frame.
+---@param view table<string, unknown>
+---@param frame PcStorageAnimation.Frame
+function PcStorageAnimation:_stepPanels(view, frame)
+  local targets = panelTargets(view, self._partySide or "left")
+  if targets.partyX == PARTY_LEFT_X or targets.partyX == PARTY_RIGHT_X then
+    self._partySide = targets.partyX == PARTY_RIGHT_X and "right" or "left"
+  end
+  if self._panels == nil then
+    self._panels = {}
+  end
+  local panels = {} ---@type table<string, number>
+  for id, target in pairs(targets) do
+    local current = self._panels[id]
+    if current == nil then
+      current = target
+    elseif id == "trayUnfold" then
+      current = current + math.max(-1, math.min(1, target - current))
+    else
+      current = current + math.max(-PANEL_RATE, math.min(PANEL_RATE, target - current))
+    end
+    self._panels[id] = current
+    panels[id] = current
+  end
+  frame.panels = panels
+  frame.panelSide = self._partySide
+end
+
+-- The Item-mode held-item sprite of the focused mon while its item menu is
+-- open: the item key and the sprite position.
+---@param view table<string, unknown>
+---@return string? iconKey
+---@return number? x
+---@return number? y
+local function selectedHeldItem(view)
+  if view.mode ~= 3 or view.menu == nil or view.focus == nil then
+    return nil
+  end
+  local focus = view.focus
+  local domain = focus.domain == "party" and "party" or "box"
+  local slots = domain == "party" and view.party or view.boxSlots
+  local mon = slots and slots[focus.slot + 1]
+  if type(mon) ~= "table" or mon.heldItem == nil or mon.heldItem == "NONE" then
+    return nil
+  end
+  local x, y = slotCenter(domain, focus.slot, view.tray)
+  return mon.itemIconKey, x + ITEM_SLOT_OFFSET, y + ITEM_SLOT_OFFSET
+end
+
+-- PCBox_WaitItemModeSelect/Deselect: opening an Item-mode list on a held
+-- item grows its sprite; closing it without lifting the item shrinks it.
+---@param previous table<string, unknown>
+---@param view table<string, unknown>
+---@param frame PcStorageAnimation.Frame
+function PcStorageAnimation:_stepHeldItemScale(previous, view, frame)
+  local selectedKey = selectedHeldItem(view)
+  local previousKey, previousX, previousY = selectedHeldItem(previous)
+  if previous ~= view then
+    if selectedKey ~= nil and previousKey == nil then
+      self._itemGrow, self._itemShrink = 1, nil
+    elseif selectedKey == nil and previousKey ~= nil and view.carry == nil and view.drag == nil then
+      self._itemGrow = nil
+      self._itemShrink = { iconKey = previousKey, x = assert(previousX), y = assert(previousY), tick = 1 }
+    end
+  end
+  if self._itemGrow ~= nil then
+    if selectedKey == nil then
+      self._itemGrow = nil
+    else
+      frame.heldItemScale = ITEM_GROW[self._itemGrow]
+      self._itemGrow = self._itemGrow < #ITEM_GROW and self._itemGrow + 1 or nil
+    end
+  end
+  local shrink = self._itemShrink
+  if shrink ~= nil then
+    local scale = ITEM_SHRINK[shrink.tick]
+    if scale == nil then
+      self._itemShrink = nil
+    else
+      frame.heldItemShrink = { iconKey = shrink.iconKey, x = shrink.x, y = shrink.y, scale = scale }
+      shrink.tick = shrink.tick + 1
+    end
+  end
 end
 
 ---@return PcStorageAnimation.Frame

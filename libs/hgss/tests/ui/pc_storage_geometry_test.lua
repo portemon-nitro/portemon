@@ -45,6 +45,39 @@ function T.tray_drop_columns_use_the_source_thumbnail_rects()
   )
 end
 
+function T.tray_summary_plate_covers_occupied_box_and_party_cells()
+  -- PCBox_State_BoxTrayInput offers SUMMARY on any occupied input below 0x25.
+  local function trayView(node)
+    return {
+      mode = 2,
+      tray = "right",
+      boxTray = { mode = "box", changeBox = false },
+      cursor = { layout = "tray", node = node },
+      boxSlots = { [1] = { species = "CHIKORITA" } },
+      party = { { species = "CYNDAQUIL" } },
+    }
+  end
+  local function hasSummary(view)
+    for _, button in ipairs(PcStorageGeometry.bottomButtons(view)) do
+      if button.style == "summary" then
+        return true
+      end
+    end
+    return false
+  end
+  Assert.isTrue(hasSummary(trayView(0)), "an occupied box cell offers SUMMARY")
+  Assert.isTrue(hasSummary(trayView(30)), "an occupied party cell offers SUMMARY")
+  Assert.isFalse(hasSummary(trayView(31)), "an empty party cell offers nothing")
+  Assert.isFalse(hasSummary(trayView(1)), "an empty box cell offers nothing")
+end
+
+function T.party_panel_label_touch_uses_the_source_node_rect()
+  local left = assert(PcStorageGeometry.partyPanelLabel({ mode = 2, tray = "left" }))
+  Assert.deepEqual(left.hit, { x = 26, y = 162, width = 67, height = 27 }, "SWITCH answers the 67x27 node rect")
+  local right = assert(PcStorageGeometry.partyPanelLabel({ mode = 2, tray = "right", boxTray = { mode = "box" } }))
+  Assert.deepEqual(right.hit, { x = 178, y = 162, width = 67, height = 27 }, "EXIT answers the right node rect")
+end
+
 function T.release_timing_matches_the_source_affine_contract()
   Assert.equal(PcStorageGeometry.RELEASE_SHRINK_TICKS, 40, "the shrink runs forty fixed ticks")
   Assert.equal(PcStorageGeometry.RELEASE_GROW_TICKS, 20, "the grow-back runs twenty fixed ticks")

@@ -38,14 +38,12 @@ local DIRECTIONS = {
   right = { field = "right", opposite = "left" },
 }
 
--- Node kinds whose anchor is a grid cell: the source picks the pointing hand
--- animation there and the open hand over titles, rows and buttons.
-local CELL_KINDS = {
-  box = true,
-  party = true,
+-- Node kinds the source points at with cursor animation 14: the tray and
+-- box-menu thumbnails and the wallpaper swatches. Every other node, box and
+-- party cells included, keeps the open hand (animation 8).
+local POINTING_KINDS = {
   box_tray = true,
   wallpaper = true,
-  mark = true,
 }
 
 -- Browser layouts by retail mode and party-panel state.
@@ -123,7 +121,7 @@ end
 
 ---@return string
 function PcStorageGrid:pose()
-  return CELL_KINDS[self:current().kind] and "menu" or "browse"
+  return POINTING_KINDS[self:current().kind] and "menu" or "browse"
 end
 
 ---@param index integer
@@ -233,7 +231,9 @@ function PcStorageGrid:move(direction)
 end
 
 -- Source callbacks remember the last cell of a row and restore it when a
--- wrapped move lands on the first cell of a tray, page or menu.
+-- wrapped move lands on the first cell of a tray, page or menu. The tray
+-- keeps the return input the move computed; the wallpaper and box-menu rows
+-- return to their confirm node.
 ---@param previous integer
 function PcStorageGrid:_applyReturnColumn(previous)
   local name = self._name
@@ -242,7 +242,6 @@ function PcStorageGrid:_applyReturnColumn(previous)
     local fromBoxRow = (previous >= 0 and previous <= 5) or (previous >= 24 and previous <= 29)
     if node == 37 and (fromBoxRow or (previous >= 30 and previous <= 31) or previous == 36) then
       self._node = self._rowCursor
-      self._returnInput = previous
     end
     if self._node >= 37 and self._node <= 42 then
       self._rowCursor = self._node

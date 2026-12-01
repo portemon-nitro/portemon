@@ -48,6 +48,16 @@ function T.tests.tray_and_wallpaper_restore_the_last_cell_of_a_row()
   Assert.equal(wallpaper:move("up"), 1, "Confirm rises to the remembered swatch")
 end
 
+function T.tests.entering_the_tray_row_keeps_the_return_input_the_move_computed()
+  -- PCBox_TrayGridOnKeyMove redirects onto the remembered thumbnail but keeps
+  -- the handler's own return input: the bottom box row reaches the tray
+  -- through an unforced wrap, so the next down follows the tray's own link.
+  local tray = grid("tray", 24)
+  tray:setRowCursor(40)
+  Assert.equal(tray:move("down"), 40, "the bottom row wraps into the remembered thumbnail")
+  Assert.equal(tray:move("down"), 0, "down from the thumbnail follows its own forced link")
+end
+
 function T.tests.editor_controls_follow_the_source_graph()
   local marking = grid("marking", 0)
   Assert.equal(marking:move("right"), 1, "marks step across their column pair")
@@ -107,10 +117,13 @@ function T.tests.disabled_nodes_are_skipped_along_the_source_direction()
 end
 
 function T.tests.cursor_pose_follows_the_source_animation_roles()
-  Assert.equal(grid("move", 0):pose(), "menu", "box cells use the pointing hand")
+  Assert.equal(grid("move", 0):pose(), "browse", "box cells use the open hand")
+  Assert.equal(grid("tray", 30):pose(), "browse", "party cells use the open hand")
+  Assert.equal(grid("tray", 37):pose(), "menu", "tray thumbnails use the pointing hand")
+  Assert.equal(grid("boxMenu", 0):pose(), "menu", "box menu thumbnails use the pointing hand")
   Assert.equal(grid("move", 30):pose(), "browse", "the title uses the open hand")
   Assert.equal(grid("deposit", 7):pose(), "browse", "action rows use the open hand")
-  Assert.equal(grid("marking", 2):pose(), "menu", "marks use the pointing hand")
+  Assert.equal(grid("marking", 2):pose(), "browse", "marks use the open hand")
   Assert.equal(grid("wallpaper", 0):pose(), "menu", "wallpaper swatches use the pointing hand")
   Assert.equal(grid("wallpaper", 6):pose(), "browse", "Confirm uses the open hand")
 end
