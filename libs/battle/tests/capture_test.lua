@@ -196,6 +196,22 @@ function T.caught_identity_survives_bit_for_bit()
   Assert.deepEqual(stream:capture(), { used = 0 }, "a guaranteed throw draws nothing extra")
 end
 
+-- A caught mon enters with the health it was captured at: the owned
+-- caught record syncs its condition to the live battle HP instead of
+-- the full-health source record, which stays untouched.
+function T.caught_mon_carries_its_capture_time_health()
+  local Capture = captureOwner("throwing, calculating, and settling own captures")
+  local mon = wildMon(11)
+  local fullHp = mon.condition.currentHp
+  assert(fullHp > 1, "the source record starts above the capture health")
+  local battle = wildBattle(mon, "MASTER_BALL", 1)
+  battle.combatants[2].hp = 1
+  local outcome = Capture.execute(wildAttempt("MASTER_BALL"), battle, scriptedStream({ 0, 0, 0 }))
+  Assert.isTrue(outcome.result.success, "the guaranteed throw lands")
+  Assert.equal(outcome.result.mon.condition.currentHp, 1, "the caught mon keeps its capture-time health")
+  Assert.equal(mon.condition.currentHp, fullHp, "the source record keeps its own health")
+end
+
 -- Every native Ball identity survives success, and Friend Ball applies its
 -- fixed friendship consequence only to the owned caught record.
 function T.success_records_each_thrown_ball_and_friendship()

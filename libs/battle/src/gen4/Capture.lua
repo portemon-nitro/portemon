@@ -597,17 +597,33 @@ end
 
 ---@param mon table<string, unknown> source wild mon being caught
 ---@param ball string Ball used for the successful throw
+---@param hp integer live battle health at capture time
 ---@return table<string, unknown> owned caught mon with its actual Ball provenance
-local function copyCaughtMon(mon, ball)
+local function copyCaughtMon(mon, ball, hp)
   local origin = mon.origin
   if type(origin) ~= "table" or type(origin.ball) ~= "string" then
     error(
       failure("invalid_captured_mon", "a caught mon requires a valid origin record", { code = "invalid_captured_mon" })
     )
   end
+  if type(hp) ~= "number" or hp % 1 ~= 0 or hp < 0 then
+    error(
+      failure("invalid_captured_mon", "a caught mon carries its capture-time health", { code = "invalid_captured_mon" })
+    )
+  end
   local caught = copyMonValue(mon) --[[@as table<string, unknown>]]
   local caughtOrigin = caught.origin --[[@as table<string, unknown>]]
   caughtOrigin.ball = ball
+  -- Battle damage lives on the combatant slot, not the persistent
+  -- record, so the caught copy syncs its condition to the health the
+  -- target was captured at instead of the full-health source record.
+  local caughtCondition = caught.condition --[[@as table<string, unknown>]]
+  if type(caughtCondition) ~= "table" then
+    error(
+      failure("invalid_captured_mon", "a caught mon carries its capture-time health", { code = "invalid_captured_mon" })
+    )
+  end
+  caughtCondition.currentHp = hp
   if ball == "FRIEND_BALL" then
     caught.friendship = 200
   end
@@ -648,7 +664,7 @@ function Capture.execute(attempt, battle, stream)
     target = targetId,
     source = mon.origin,
     ball = ball,
-    mon = calculation.success and copyCaughtMon(mon, ball) or mon,
+    mon = calculation.success and copyCaughtMon(mon, ball, combatant.hp) or mon,
     shakes = calculation.shakes,
     context = context,
     success = calculation.success,

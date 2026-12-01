@@ -167,7 +167,7 @@ function T.safari_throws_spend_the_safari_counter_once()
     ledger = {},
     round = 1,
     environment = {},
-    combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" } }, hp = 1, maxHp = 100 } },
+    combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } }, hp = 1, maxHp = 100 } },
   }
   local stream = scriptedStream({ 0, 0, 0 })
   local outcome = Capture.execute(attempt, battle, stream)
@@ -248,7 +248,7 @@ function T.contest_throws_record_the_candidate_for_judging()
     ledger = {},
     round = 1,
     environment = {},
-    combatants = { [2] = { mon = { species = "SCYTHER", origin = { ball = "POKE_BALL" } }, hp = 1, maxHp = 100 } },
+    combatants = { [2] = { mon = { species = "SCYTHER", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } }, hp = 1, maxHp = 100 } },
   }
   local stream = scriptedStream({ 0, 0, 0 })
   local outcome = Capture.execute(attempt, battle, stream)
@@ -309,7 +309,7 @@ function T.pal_park_admits_only_park_balls_and_always_lands()
     ledger = {},
     round = 1,
     environment = {},
-    combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" } }, hp = 100, maxHp = 100 } },
+    combatants = { [2] = { mon = { species = "PIKACHU", origin = { ball = "POKE_BALL" }, condition = { currentHp = 100, effects = {} } }, hp = 100, maxHp = 100 } },
   }
   local stream = scriptedStream({ 65535 })
   local outcome = Capture.execute(attempt, battle, stream)
