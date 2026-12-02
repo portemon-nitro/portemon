@@ -243,6 +243,7 @@ function T.north_facing_pc_metatile_resolves_to_its_closed_standard_script()
     sourceSurfaceId = 0,
     targetFieldX = 4,
     targetFieldZ = 13,
+    targetSurfaceId = 0,
     playerFacing = "north",
     scriptBankId = 843,
     scriptId = "common.pokecenter_pc",

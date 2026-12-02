@@ -807,7 +807,7 @@ function StarterChoicePresentation:_detectEntry(snapshot)
   end
   if snapshot.transition == "rotate" then
     self._rotationAccum = 0
-    self._rotateSign = snapshot.direction == "left" and -1 or 1
+    self._rotateSign = snapshot.direction == "left" and 1 or -1
   elseif snapshot.transition == "zoomIn" then
     self._cameraStep = 0
     self._arcStep = 0

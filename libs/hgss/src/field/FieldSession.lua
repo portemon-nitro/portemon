@@ -971,6 +971,13 @@ function FieldSession:_navigationQuery()
     local trigger = self:_navigationInputTrigger(direction)
     return trigger ~= nil and trigger.warp ~= nil and trigger.warp.x == targetX and trigger.warp.z == targetZ
   end
+  local function queryLiveWarpTarget(direction)
+    local trigger = self:_navigationInputTrigger(direction)
+    if trigger ~= nil and trigger.warp ~= nil then
+      return { fieldX = trigger.warp.x, fieldZ = trigger.warp.z }
+    end
+    return nil
+  end
   return {
     idle = true,
     player = {
@@ -991,6 +998,7 @@ function FieldSession:_navigationQuery()
     actorTile = queryActorTile,
     resolveDirection = queryResolveDirection,
     isLiveIntendedEntry = queryLiveIntendedEntry,
+    liveWarpTarget = queryLiveWarpTarget,
   }
 end
 
@@ -2526,6 +2534,10 @@ function FieldSession:updateFixed(inputSnapshot)
       playerStationary(self)
       and passiveDirection == self.player.facing
       and not hasCoordinateAhead(self, passiveDirection)
+      -- A tap-to-walk leg never stops to read en route: the passive sign
+      -- only fires for hand-steered input. Tapping the sign itself still
+      -- reads it through the Action branch below.
+      and (self._navigation == nil or not self._navigation:isActive())
     then
       local intent = resolvePassiveSign(self)
       if intent then
@@ -2767,7 +2779,14 @@ function FieldSession:updateFixed(inputSnapshot)
         self:_advanceTick()
         return
       end
-      local passiveIntent = resolvePassiveSign(self)
+      -- A tap-to-walk leg never stops to read en route: the completed
+      -- step only offers its passive sign while hand-steered. The request
+      -- is still active through its arrival step, so arrivals retire
+      -- quietly; tapping the sign itself still reads it.
+      local passiveIntent = nil
+      if self._navigation == nil or not self._navigation:isActive() then
+        passiveIntent = resolvePassiveSign(self)
+      end
       if passiveIntent then
         consumePassiveIntent(self, passiveIntent)
         self:_advanceTick()

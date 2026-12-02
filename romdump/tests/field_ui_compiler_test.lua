@@ -2755,4 +2755,57 @@ function T.compiled_field_ui_publishes_the_semantic_badge_section()
   Assert.notNil(bundle.assets[assert(entry).image], "the badge asset bytes resolve")
 end
 
+-- The keyboard badges keep the source sprite white and bake the button
+-- text's own shadow: the outline ink stays white, every ink pixel drops
+-- one shadow pixel down and right in the label shadow gray, and the
+-- background stays transparent, so the key reads exactly like the MENU
+-- text beside it.
+function T.keyboard_badges_keep_white_ink_with_a_text_style_shadow()
+  local romFs, sha1, hashLua = fixture()
+  local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
+  local section = assert(bundle.manifest.inputGlyphs, "the compiled field UI publishes its badge section")
+  local rect = assert(section.glyphs.keyTab, "the badge section carries the Tab key")
+  local entry = assert(
+    bundle.manifest.assets[assert(section.asset, "the badge section names its staged asset")],
+    "the badge asset is staged through the shared asset index"
+  )
+  local width, _, rgba = PngReader.rgba(assert(bundle.assets[entry.image], "the badge asset bytes resolve"))
+  local seen = {}
+  local transparent, opaque = 0, 0
+  for y = 0, rect.height - 1 do
+    for x = 0, rect.width - 1 do
+      local r, g, b, a = PngReader.pixel(rgba, width, rect.x + x, rect.y + y)
+      if a == 0 then
+        transparent = transparent + 1
+      else
+        opaque = opaque + 1
+        seen[string.format("%d,%d,%d", r, g, b)] = true
+      end
+    end
+  end
+  Assert.isTrue(transparent > 0, "the key background stays transparent")
+  Assert.isTrue(opaque > 0, "the white ink keeps opaque pixels")
+  Assert.isTrue(seen["251,251,251"], "the outline ink stays white")
+  Assert.isTrue(seen["105,105,105"], "the ink drops the label shadow gray")
+  for color in pairs(seen) do
+    Assert.isTrue(
+      color == "251,251,251" or color == "105,105,105",
+      "opaque key pixels stay white ink or label shadow: " .. color
+    )
+  end
+  for _, corner in ipairs({ { 0, 0 }, { rect.width - 1, 0 }, { 0, rect.height - 1 }, { rect.width - 1, rect.height - 1 } }) do
+    local _, _, _, a = PngReader.pixel(rgba, width, rect.x + corner[1], rect.y + corner[2])
+    Assert.equal(a, 0, "the key corners stay transparent")
+  end
+  for y = 0, rect.height - 1 do
+    for x = 0, rect.width - 1 do
+      local r, g, b, a = PngReader.pixel(rgba, width, rect.x + x, rect.y + y)
+      if a ~= 0 and r == 105 and g == 105 and b == 105 then
+        local pr, pg, pb, pa = PngReader.pixel(rgba, width, rect.x + x - 1, rect.y + y - 1)
+        Assert.deepEqual({ pr, pg, pb, pa }, { 251, 251, 251, 255 }, "every shadow pixel sits down-right of white ink")
+      end
+    end
+  end
+end
+
 return { tests = T }

@@ -664,6 +664,112 @@ function T.executed_edges_never_exceed_the_request_budget()
   Assert.isFalse(navigation:isActive(), "an edge-exhausted request ends")
 end
 
+function T.partial_arrival_with_a_live_facing_warp_executes_it()
+  local blocked = {}
+  for z = 0, 31 do
+    blocked["6:" .. z] = true
+  end
+  local map = fakeMap(blocked, { { x = 6, z = 1 } })
+  local player = playerAt(4, 1, "east")
+  local query = queryFor(map, player, {
+    liveWarpTarget = function(direction)
+      if player.fieldX == 5 and player.fieldZ == 1 and direction == "east" then
+        return { fieldX = 6, fieldZ = 1 }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the partial plan emits its reachable walk edge")
+  driveEdge(navigation, query, first)
+  Assert.equal(player.fieldX, 5)
+  local warp = navigation:nextIntent(query)
+  Assert.notNil(warp, "the arrival tile offers its live warp instead of failing")
+  Assert.equal(warp.direction, "east")
+  Assert.isNil(warp.heldDirection, "the warp edge never synthesizes held keys")
+  -- The ordinary transition claims the warp edge: no commit observation follows.
+  Assert.isNil(navigation:nextIntent(query), "the warp edge retires the request")
+  Assert.isFalse(navigation:isActive())
+  Assert.isFalse(navigation:takeFailure(), "a completed walk-then-warp reports no failure")
+end
+
+function T.partial_arrival_prefers_current_facing_then_fixed_order()
+  local blocked = { ["3:1"] = true, ["5:1"] = true, ["4:0"] = true, ["4:2"] = true }
+  local map = fakeMap(blocked, nil)
+  local function warpQuery(player)
+    return queryFor(map, player, {
+      liveWarpTarget = function(direction)
+        if direction == "north" or direction == "east" then
+          return { fieldX = 9, fieldZ = 9 }
+        end
+        return nil
+      end,
+    })
+  end
+  local south = playerAt(4, 1, "south")
+  local southNavigation = FieldNavigation.new()
+  Assert.isTrue(southNavigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local southWarp = southNavigation:nextIntent(warpQuery(south))
+  Assert.notNil(southWarp, "a boxed arrival tile still offers its live warp")
+  Assert.equal(southWarp.direction, "north", "a facing with no warp falls through to fixed order")
+  local east = playerAt(4, 1, "east")
+  local eastNavigation = FieldNavigation.new()
+  Assert.isTrue(eastNavigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local eastWarp = eastNavigation:nextIntent(warpQuery(east))
+  Assert.notNil(eastWarp)
+  Assert.equal(eastWarp.direction, "east", "the current facing wins when it warps")
+end
+
+function T.partial_arrival_without_a_live_warp_still_fails()
+  local blocked = { ["3:1"] = true, ["5:1"] = true, ["4:0"] = true, ["4:2"] = true }
+  local map = fakeMap(blocked, nil)
+  local player = playerAt(4, 1, "south")
+  local query = queryFor(map, player, {
+    liveWarpTarget = function()
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  Assert.isNil(navigation:nextIntent(query), "no walk and no warp ends the request")
+  Assert.isFalse(navigation:isActive())
+  Assert.isTrue(navigation:takeFailure(), "an unreachable tap with no warp still reports failure")
+end
+
+function T.partial_arrival_steps_into_an_active_script_trigger_then_stops()
+  -- A single-row corridor: the rows above and below are walled off, so
+  -- the only walkable path to the goal crosses the terminal tile.
+  local blocked = {}
+  for x = 0, 31 do
+    blocked[x .. ":0"] = true
+    blocked[x .. ":2"] = true
+  end
+  local map = fakeMap(blocked, nil)
+  local player = playerAt(4, 1, "east")
+  local query = queryFor(map, player, {
+    isTerminal = function(fieldX, fieldZ)
+      return fieldX == 6 and fieldZ == 1
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the partial plan emits its reachable walk edge")
+  driveEdge(navigation, query, first)
+  Assert.equal(player.fieldX, 5)
+  local trigger = navigation:nextIntent(query)
+  Assert.notNil(trigger, "the arrival tile steps into the script trigger instead of stopping before it")
+  Assert.equal(trigger.direction, "east")
+  Assert.isNil(trigger.heldDirection, "the trigger edge never synthesizes held keys")
+  driveEdge(navigation, query, trigger)
+  Assert.equal(player.fieldX, 6, "navigation stops after stepping into the trigger zone")
+  Assert.isNil(navigation:nextIntent(query), "the trigger step retires the request")
+  Assert.isFalse(navigation:isActive())
+  Assert.isFalse(navigation:takeFailure(), "a completed walk-then-trigger reports no failure")
+end
+
 function T.malformed_requests_are_refused()
   local navigation = FieldNavigation.new()
   Assert.isFalse(navigation:request(nil), "a missing target is refused")

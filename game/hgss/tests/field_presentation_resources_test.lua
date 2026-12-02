@@ -15,6 +15,7 @@ function T.tests.closed_menu_badge_draws_through_its_image_lease()
     translate = function() end,
     scale = function() end,
     setColor = function() end,
+    rectangle = function() end,
     newQuad = function(_, _, _, _, width, height)
       Assert.equal(width, 64, "the quad uses the atlas lease width")
       Assert.equal(height, 16, "the quad uses the atlas lease height")

@@ -1,9 +1,9 @@
 -- Bounded producer for the independent input-glyph atlas: the native A/B
 -- face badges decoded from the retail dump, fallback X/Y and PlayStation
 -- symbols on that same bezel, and the actually bound keyboard keys in
--- plain white on charcoal. Reads only the pinned Bag tab members and the
--- offline CC0 mask cells; publishes one canonical G4IM raster with a
--- semantic glyph section.
+-- white with a baked text-style shadow. Reads only the
+-- pinned Bag tab members and the offline CC0 mask cells; publishes one
+-- canonical G4IM raster with a semantic glyph section.
 
 local Errors = require("libs.errors.src.Errors")
 local Hashing = require("romdump.src.digest.Hashing")
@@ -354,9 +354,14 @@ local function stampMark(plane, ink, bank)
   end
 end
 
--- The exact keyboard transform: opaque outline and letter pixels keep
--- their shape in face white, the border-connected exterior stays fully
--- transparent, and only the enclosed holes take charcoal. A key whose
+-- The keyboard ink shadow: the same dark gray as the MENU label shadow
+-- beside the badge, so the white key reads exactly like the button text.
+local KEY_SHADOW = { r = 105, g = 105, b = 105 }
+
+-- The exact keyboard transform: the opaque outline and letter ink keeps
+-- its white shape, the border-connected exterior and the enclosed holes
+-- stay fully transparent, and every ink pixel drops a text-style shadow
+-- one pixel down and right wherever it does not cover ink. A key whose
 -- outline leaks (no enclosed pixels) or loses opaque pixels is malformed
 -- source, never a filled exterior.
 ---@param samples { opaque: boolean[][], count: integer } ink plane plus dimensions
@@ -406,12 +411,25 @@ local function transformKey(samples, width, height)
         pixels[index] = { r = 0, g = 0, b = 0, a = 0 }
       else
         enclosed = enclosed + 1
-        pixels[index] = { r = 56, g = 56, b = 56, a = 255 }
+        pixels[index] = { r = 0, g = 0, b = 0, a = 0 }
       end
     end
   end
   if enclosed == 0 then
     sourceError("a keyboard key outline leaks: no enclosed fill", { width = width, height = height })
+  end
+  -- The text-style drop shadow: every ink pixel paints one shadow pixel
+  -- down and right, never covering ink. Edge ink simply drops its shadow:
+  -- the guard keeps every target inside the crop.
+  for row = 0, height - 1 do
+    for column = 0, width - 1 do
+      if samples.opaque[row][column] and column + 1 < width and row + 1 < height then
+        local target = (row + 1) * width + column + 1
+        if not samples.opaque[row + 1][column + 1] then
+          pixels[target] = { r = KEY_SHADOW.r, g = KEY_SHADOW.g, b = KEY_SHADOW.b, a = 255 }
+        end
+      end
+    end
   end
   return pixels
 end

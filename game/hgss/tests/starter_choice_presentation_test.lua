@@ -865,25 +865,25 @@ function T.turntable_slot_step_completes_on_the_eleventh_fixed_update()
   Assert.isFalse(observation.rotationComplete, "the slot step is still travelling after ten fixed updates")
   Assert.near(
     presentation:yawForSnapshot(forward),
-    math.rad(112.5),
+    -math.rad(112.5),
     1e-9,
-    "right turns counterclockwise through positive yaw"
+    "right turns clockwise through negative yaw"
   )
   observation = presentation:update(forward)
   Assert.isTrue(observation.rotationComplete, "the slot step completes on the eleventh fixed update")
   Assert.near(
     presentation:yawForSnapshot(forward),
-    math.rad(120),
+    -math.rad(120),
     1e-9,
-    "right turn completion clamps to positive 120 degrees"
+    "right turn completion clamps to negative 120 degrees"
   )
   observation = presentation:update(forward)
   Assert.isTrue(observation.rotationComplete, "a settled rotation never overshoots its slot")
   Assert.near(
     presentation:yawForSnapshot(forward),
-    math.rad(120),
+    -math.rad(120),
     1e-9,
-    "repeated right ticks hold the positive clamped slot"
+    "repeated right ticks hold the negative clamped slot"
   )
 
   presentation:reset()
@@ -894,19 +894,19 @@ function T.turntable_slot_step_completes_on_the_eleventh_fixed_update()
   Assert.isFalse(observation.rotationComplete, "the reverse slot step is still travelling after ten fixed updates")
   Assert.near(
     presentation:yawForSnapshot(backward),
-    -math.rad(112.5),
+    math.rad(112.5),
     1e-9,
-    "left turns clockwise through negative yaw"
+    "left turns counterclockwise through positive yaw"
   )
   observation = presentation:update(backward)
   Assert.isTrue(observation.rotationComplete, "the reverse slot step completes on the eleventh fixed update")
   Assert.near(
     presentation:yawForSnapshot(backward),
-    -math.rad(120),
+    math.rad(120),
     1e-9,
-    "left turn completion clamps to negative 120 degrees"
+    "left turn completion clamps to positive 120 degrees"
   )
-  Assert.isTrue(presentation:yawForSnapshot(backward) < 0, "left turns clockwise through negative yaw")
+  Assert.isTrue(presentation:yawForSnapshot(backward) > 0, "left turns counterclockwise through positive yaw")
 end
 
 -- Starter surfaces draw prepared lines through the generated chooser

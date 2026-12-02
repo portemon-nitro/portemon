@@ -978,4 +978,116 @@ function T.script_party_selection_draws_over_the_faded_field()
   end
 end
 
+-- A dialogue hold slides the closed HUD out instead of vanishing it: while
+-- the hold is active the plan is still resolved at the live slide offset
+-- and the MENU button still paints, but pointer input stays owned by the
+-- modal dialogue.
+function T.closed_hud_slides_out_under_dialogue_instead_of_vanishing()
+  local state, sink = drawableState({ hostStatus = { phase = "closed" }, dialogueModal = true })
+  local recorded = {}
+  state.presentationResources.closedHudPlan = function(_, usable, registeredCount, shoesVisible, slideOffset, _, menuVisible)
+    recorded.slideOffset = slideOffset
+    recorded.menuVisible = menuVisible
+    return {
+      usable = usable,
+      placement = {},
+      menu = menuVisible == true
+          and { hit = { x = 8, y = 144, width = 40, height = 40 }, visualLogical = { x = 0, y = 0, width = 40, height = 22 } }
+        or nil,
+      slots = {},
+    }
+  end
+  local painted = 0
+  state.presentationResources.drawClosedHudMenu = function()
+    painted = painted + 1
+    sink[#sink + 1] = { "menu" }
+  end
+  state.runtime.shortcutSlide:updateFixed(true)
+  local offset = state.runtime.shortcutSlide:offset()
+  Assert.isTrue(offset > 0, "one held tick starts the slide-out")
+  drawSpying(state, sink)
+  Assert.equal(recorded.slideOffset, offset, "a held field still resolves the HUD at its live offset")
+  Assert.equal(recorded.menuVisible, true, "an unlocked field keeps the MENU target while sliding")
+  Assert.equal(painted, 1, "the MENU button paints through the slide-out instead of vanishing")
+  Assert.isNil(state:_hitClosedHud(28, 164), "the sliding MENU captures no pointer while dialogue owns the field")
+end
+
+-- Before Mom grants the first Start Menu actions the MENU button stays
+-- hidden: the plan omits it and nothing paints. The first grant slides it
+-- in through the shared offset.
+function T.locked_menu_omits_the_menu_target_until_mom_grants_it()
+  local state, sink = drawableState({ hostStatus = { phase = "closed" } })
+  state.runtime.closedHudMenuUnlocked = function()
+    return false
+  end
+  local recorded = {}
+  state.presentationResources.closedHudPlan = function(_, usable, registeredCount, shoesVisible, slideOffset, _, menuVisible)
+    recorded.menuVisible = menuVisible
+    return { usable = usable, placement = {}, menu = nil, slots = {} }
+  end
+  local painted = 0
+  state.presentationResources.drawClosedHudMenu = function()
+    painted = painted + 1
+  end
+  Assert.isFalse(state:_closedHudMenuUnlocked(), "a fresh field reports the MENU button locked")
+  drawSpying(state, sink)
+  Assert.equal(recorded.menuVisible, false, "a locked field omits the MENU target from its plan")
+  Assert.equal(painted, 0, "a locked MENU button paints nothing")
+  Assert.isNil(state:_hitClosedHud(28, 164), "a locked MENU button answers no pointer")
+end
+
+-- The MENU unlock follows the source progression facts Mom grants (plus the
+-- later gates): no flags means locked, any one of them means unlocked, and
+-- a missing world owner stays admissible for headless compositions.
+function T.closed_hud_menu_unlock_follows_the_mom_progression_flags()
+  local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
+  local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
+  local flags = FieldScriptSymbols.flagsByName
+  Assert.isTrue(
+    FieldRuntime.closedHudMenuUnlocked({ scripts = nil }),
+    "a missing world owner cannot lock the field"
+  )
+  local function worldWith(set)
+    local lookup = {}
+    for _, id in ipairs(set) do
+      lookup[id] = true
+    end
+    return {
+      isFlagSet = function(_, id)
+        return lookup[id] == true
+      end,
+    }
+  end
+  local locked = {
+    scripts = { worldState = worldWith({}) },
+    dexKnowledge = { hasPokedex = function()
+      return false
+    end },
+  }
+  Assert.isFalse(FieldRuntime.closedHudMenuUnlocked(locked), "no progression fact keeps the MENU button hidden")
+  for _, name in ipairs({
+    "FLAG_GOT_BAG",
+    "FLAG_GOT_TRAINER_CARD",
+    "FLAG_GOT_SAVE_BUTTON",
+    "FLAG_GOT_OPTIONS_BUTTON",
+    "FLAG_GOT_STARTER",
+    "FLAG_GOT_POKEGEAR",
+  }) do
+    local self = {
+      scripts = { worldState = worldWith({ flags[name] }) },
+      dexKnowledge = { hasPokedex = function()
+        return false
+      end },
+    }
+    Assert.isTrue(FieldRuntime.closedHudMenuUnlocked(self), name .. " unlocks the MENU button")
+  end
+  local dexOnly = {
+    scripts = { worldState = worldWith({}) },
+    dexKnowledge = { hasPokedex = function()
+      return true
+    end },
+  }
+  Assert.isTrue(FieldRuntime.closedHudMenuUnlocked(dexOnly), "the Pokedex gate unlocks the MENU button")
+end
+
 return { tests = T }

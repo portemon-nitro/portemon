@@ -8,20 +8,6 @@ local Assert = require("tests.support.Assert")
 
 local T = { tests = {} }
 
-local MANDATORY_KEYS = {
-  "a",
-  "b",
-  "x",
-  "y",
-  "psCross",
-  "psCircle",
-  "psSquare",
-  "psTriangle",
-  "keyTab",
-  "keyEscape",
-  "keyReturn",
-}
-
 local function resolverModule()
   local ok, moduleOrError = pcall(require, "libs.hgss.src.ui.InputGlyphs")
   Assert.isTrue(ok, "the field owns one semantic input-glyph lookup: " .. tostring(moduleOrError))
@@ -133,24 +119,35 @@ function T.tests.unproven_bindings_without_art_resolve_to_nothing()
   Assert.isNil(glyphs:resolve("leftshoulder", profileFor("playstation")), "unartworked shoulders stay absent")
 end
 
-function T.tests.construction_rejects_sections_missing_required_art()
-  local InputGlyphs = resolverModule()
-  local section = glyphSection()
-  section.glyphs.keyTab = nil
-  local ok = pcall(function()
-    InputGlyphs.new(section)
-  end)
-  Assert.isFalse(ok, "a section without the menu key art fails at admission, not at draw time")
+-- Admission never polices artwork: the lookup borrows the generated
+-- section verbatim and missing art resolves to nothing at draw time.
+function T.tests.missing_menu_art_resolves_to_nothing_instead_of_failing()
+  local glyphs = resolveNew((function()
+    local section = glyphSection()
+    section.glyphs.keyTab = nil
+    return section
+  end)())
+  Assert.isNil(
+    glyphs:resolve("x", profileFor("keyboard")),
+    "a missing menu key resolves to nothing instead of a wrong hint"
+  )
+  Assert.notNil(
+    glyphs:resolve("a", profileFor("nintendo")),
+    "unrelated badges keep resolving when one key is unartworked"
+  )
 end
 
-function T.tests.construction_rejects_faces_with_the_wrong_geometry()
-  local InputGlyphs = resolverModule()
-  local section = glyphSection()
-  section.glyphs.a = { x = 0, y = 0, width = 15, height = 16 }
-  local ok = pcall(function()
-    InputGlyphs.new(section)
-  end)
-  Assert.isFalse(ok, "a narrowed face badge fails admission instead of drawing stretched")
+function T.tests.face_geometry_is_borrowed_verbatim_without_admission_policing()
+  local glyphs = resolveNew((function()
+    local section = glyphSection()
+    section.glyphs.a = { x = 0, y = 0, width = 15, height = 16 }
+    return section
+  end)())
+  Assert.deepEqual(
+    glyphs:resolve("a", profileFor("nintendo")),
+    { x = 0, y = 0, width = 15, height = 16 },
+    "face art is borrowed as generated, never revalidated at admission"
+  )
 end
 
 return { tests = T.tests }

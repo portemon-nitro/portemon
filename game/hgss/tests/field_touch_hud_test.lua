@@ -450,6 +450,139 @@ function T.sliding_plan_rectangles_stay_bounded_and_disjoint()
   end
 end
 
+function T.menu_slides_left_with_the_shared_hud_offset()
+  local resources = shortcutResources(256, 192)
+  resources.textRenderer = {
+    textWidth = function()
+      return 40
+    end,
+  }
+  local profile = { family = "keyboard" }
+  local rest = assert(FieldPresentationResources.closedHudPlan(resources, BOUNDS, 0, false, 0, profile, true))
+  local slid = assert(FieldPresentationResources.closedHudPlan(resources, BOUNDS, 0, false, 16, profile, true))
+  Assert.equal(
+    slid.menu.visual.x,
+    rest.menu.visual.x - 16,
+    "the menu tracks the shared slide offset toward the left edge"
+  )
+  Assert.equal(slid.menu.hit.y, rest.menu.hit.y, "the menu keeps its row while sliding")
+  local menuX = math.floor(slid.menu.hit.x + slid.menu.hit.width / 2)
+  local menuY = math.floor(slid.menu.hit.y + slid.menu.hit.height / 2)
+  Assert.equal(
+    FieldPresentationResources.shortcutAt(resources, 0, false, 16, BOUNDS, menuX, menuY, profile, true),
+    "menu",
+    "hit testing follows the slid menu"
+  )
+  Assert.isNil(
+    FieldPresentationResources.closedHudPlan(resources, BOUNDS, 0, false, 200, profile, true),
+    "a fully slid menu leaves no plan behind"
+  )
+end
+
+function T.menu_button_paints_transparent_label_with_badge_left_of_text()
+  local realGraphics = assert(love and love.graphics, "the HUD test runs inside the L\214VE process")
+  local captured = {}
+  local stubGraphics = {
+    push = function() end,
+    pop = function() end,
+    origin = function() end,
+    intersectScissor = function() end,
+    translate = function() end,
+    scale = function() end,
+    setColor = function() end,
+    rectangle = function() end,
+    getLineWidth = function()
+      return 1
+    end,
+    setLineWidth = function() end,
+    newQuad = function()
+      return {}
+    end,
+  }
+  love.graphics = stubGraphics
+  local ok, err = pcall(function()
+    local resources = setmetatable({
+      textRenderer = {
+        fontDef = { palette = { [2] = { 1, 1, 1 }, [3] = { 0, 0, 0 }, [16] = { 255, 255, 255 } } },
+        textWidth = function()
+          return 40
+        end,
+        drawTextWithPalette = function(_, label, x, _, palette)
+          captured.label = label
+          captured.labelX = x
+          captured.palette = palette
+        end,
+      },
+      _inputGlyphLease = {
+        width = 64,
+        height = 64,
+        drawQuad = function(_, _, _, x, _, _, sx, sy)
+          captured.badgeX = x
+          captured.badgeScaleX = sx
+          captured.badgeScaleY = sy
+        end,
+      },
+    }, FieldPresentationResources)
+    resources:drawClosedHudMenu({
+      visualLogical = { x = 0, y = 0, width = 100, height = 22 },
+      hint = { x = 1, y = 2, width = 10, height = 12 },
+    }, {
+      frame = { x = 0, y = 0, width = 100, height = 22 },
+      scale = 1,
+      origin = { x = 0, y = 0 },
+      clipRect = { x = 0, y = 0, width = 100, height = 22 },
+    })
+    -- captured inside the pcall while the stub graphics are installed
+  end)
+  love.graphics = realGraphics
+  if not ok then
+    error(err, 0)
+  end
+  Assert.equal(captured.label, "MENU")
+  local palette = assert(captured.palette, "the menu label draws through a palette")
+  Assert.equal(
+    palette.background.a,
+    0,
+    "the label background stays transparent over the green face"
+  )
+  Assert.deepEqual(
+    { palette.foreground.r, palette.foreground.g, palette.foreground.b },
+    { 255, 255, 255 },
+    "the label ink is white over the green face"
+  )
+  Assert.equal(captured.badgeX, 8, "the key badge rides the button's left pad")
+  Assert.equal(captured.badgeScaleX, 0.75, "the key badge draws under native size")
+  Assert.equal(captured.badgeScaleY, 0.75, "the key badge keeps uniform scale")
+  Assert.equal(
+    captured.labelX,
+    captured.badgeX + 10 * 0.75 + 4,
+    "the label starts past the scaled badge plus the badge gap"
+  )
+end
+
+function T.transition_closes_the_closed_hud_input_gate()
+  local state = setmetatable({
+    runtime = {
+      transition = { phase = "fade_out" },
+      destinationWorldPresentable = function()
+        return true
+      end,
+      overworld = {
+        isPresent = function()
+          return true
+        end,
+      },
+    },
+    battleEnvelope = nil,
+  }, FieldState)
+  Assert.isFalse(
+    state:_hudMenuOwnersClear(),
+    "a warp transition still closes the closed-HUD input gate"
+  )
+  state.runtime.transition.phase = "idle"
+  Assert.isTrue(state:_hudMenuOwnersClear(), "an idle transition reopens the input gate")
+end
+
 -- The real roaming guard rejects while dialogue owns the field; the
 -- closed-HUD press must decline exactly there instead of toggling shoes or
 -- holding a slot.
@@ -632,6 +765,88 @@ function T.focus_loss_clears_held_shortcut_sources_before_a_fresh_press()
   state:touchpressed(7, TAB_PROBE.x, TAB_PROBE.y)
   Assert.equal(input:snapshot().registeredSlotPressed, 1, "a fresh press after focus loss holds its slot again")
   state:touchreleased(7, TAB_PROBE.x, TAB_PROBE.y)
+end
+
+-- The MENU button label rides a dark shadow for contrast against the green
+-- face, and the face carries its intermediate mid-band between the split
+-- tones (tmp/menushades.png): the shadow matches the reference dark gray
+-- and one mid-band rect paints in the inner-border green at the split.
+function T.menu_button_uses_dark_shadow_and_mid_face_shading()
+  local realGraphics = assert(love and love.graphics, "the HUD test runs inside the L\214VE process")
+  local capturedPalette = nil
+  local rects = {}
+  local current = { 1, 1, 1, 1 }
+  local stubGraphics = {
+    push = function() end,
+    pop = function() end,
+    origin = function() end,
+    intersectScissor = function() end,
+    translate = function() end,
+    scale = function() end,
+    setColor = function(r, g, b, a)
+      current = { r, g, b, a }
+    end,
+    rectangle = function(mode, x, y, w, h)
+      rects[#rects + 1] = { mode = mode, x = x, y = y, w = w, h = h, color = { current[1], current[2], current[3], current[4] } }
+    end,
+    getLineWidth = function()
+      return 1
+    end,
+    setLineWidth = function() end,
+    newQuad = function()
+      return {}
+    end,
+  }
+  love.graphics = stubGraphics
+  local ok, err = pcall(function()
+    local resources = setmetatable({
+      textRenderer = {
+        fontDef = { palette = { [2] = { 1, 1, 1 }, [3] = { 0, 0, 0 }, [16] = { 255, 255, 255 } } },
+        textWidth = function()
+          return 40
+        end,
+        drawTextWithPalette = function(_, _, _, _, palette)
+          capturedPalette = palette
+        end,
+      },
+    }, FieldPresentationResources)
+    resources:drawClosedHudMenu({
+      visualLogical = { x = 0, y = 0, width = 100, height = 22 },
+      hint = nil,
+    }, {
+      frame = { x = 0, y = 0, width = 100, height = 22 },
+      scale = 1,
+      origin = { x = 0, y = 0 },
+      clipRect = { x = 0, y = 0, width = 100, height = 22 },
+    })
+  end)
+  love.graphics = realGraphics
+  if not ok then
+    error(err, 0)
+  end
+  local palette = assert(capturedPalette, "the menu label draws through a palette")
+  Assert.deepEqual(
+    { palette.shadow.r, palette.shadow.g, palette.shadow.b },
+    { 105, 105, 105 },
+    "the label shadow is the darker reference gray"
+  )
+  local midGreen = { 24 / 255, 170 / 255, 89 / 255, 1 }
+  local found = false
+  for _, rect in ipairs(rects) do
+    local color = rect.color
+    if
+      math.abs(color[1] - midGreen[1]) < 1e-9
+      and math.abs(color[2] - midGreen[2]) < 1e-9
+      and math.abs(color[3] - midGreen[3]) < 1e-9
+      and rect.w == 94
+      and rect.h == 2
+      and rect.x == 3
+      and rect.y == 11
+    then
+      found = true
+    end
+  end
+  Assert.isTrue(found, "the face carries its intermediate mid-band at the split")
 end
 
 return { tests = T }

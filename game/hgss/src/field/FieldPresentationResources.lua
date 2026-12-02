@@ -25,6 +25,7 @@ local FieldDialogueRenderer = require("libs.hgss.src.ui.FieldDialogueRenderer")
 local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
 local FieldYesNoRenderer = require("libs.hgss.src.ui.FieldYesNoRenderer")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
+local Button = require("libs.ui.src.Button")
 local PixelScale = require("libs.ui.src.PixelScale")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local FieldMenuRenderer = require("libs.hgss.src.ui.FieldMenuRenderer")
@@ -1753,13 +1754,39 @@ local NO_VIEW = {}
 local MIN_HUD_HIT = 44
 
 -- The compact closed-field menu label and its logical box metrics: a
--- 6px margin from the usable corner and a 20px tall box holding the
--- native label plus the optional badge.
+-- 6px margin from the usable corner and a 22px tall button holding the
+-- native label plus the optional badge. The height fits the 16px field
+-- font inside the 1px border/rim/inner chrome with no overlap.
 local MENU_LABEL = "MENU"
 local MENU_MARGIN = 6
-local MENU_BOX_HEIGHT = 20
+local MENU_BOX_HEIGHT = 22
 local MENU_LABEL_PAD = 8
 local MENU_BADGE_GAP = 4
+
+-- The MENU button chrome, sampled from the green button reference: the dark
+-- outer border, the light mint rim, the mid-green inner border, and the
+-- split green face (darker top, brighter bottom).
+local MENU_BUTTON_COLORS = {
+  border = { 36 / 255, 36 / 255, 36 / 255, 1 },
+  rim = { 178 / 255, 243 / 255, 211 / 255, 1 },
+  innerBorder = { 24 / 255, 170 / 255, 89 / 255, 1 },
+  faceTop = { 24 / 255, 130 / 255, 65 / 255, 1 },
+  faceBottom = { 24 / 255, 203 / 255, 113 / 255, 1 },
+}
+local MENU_BUTTON_CORNER_RADIUS = 4
+
+-- The MENU face mid-band: the intermediate shading stripe between the
+-- split tones, reusing the inner-border green. Two logical pixels tall,
+-- sitting on the split so the dark top keeps its full half.
+local MENU_BUTTON_MID_HEIGHT = 2
+
+-- The MENU label shadow: the darker reference gray for contrast against
+-- the green face. The dialogue shadow stays too light on this chrome.
+local MENU_LABEL_SHADOW = { r = 105, g = 105, b = 105 }
+
+-- The MENU badge scale: the key glyph renders slightly under native size
+-- so its cap height sits closer to the label text beside it.
+local MENU_BADGE_SCALE = 0.75
 
 -- Grows one host span toward its minimum size inside its bounds, claiming
 -- free room on the low side first so a stack keeps its resting edges.
@@ -1842,8 +1869,11 @@ end
 ---@param scale number host pixels per source pixel
 ---@param profile table<string, unknown>? observed host input snapshot; nil draws label-only
 ---@param origin { x: number, y: number } the placement origin mapping cluster-local zero
+---@param slideOffset integer? logical displacement toward the left edge; the menu slides left with the shared HUD offset
 ---@return { visual: LayoutGeometry.Rect, visualLogical: LayoutGeometry.Rect, hit: LayoutGeometry.Rect, hint: table<string, integer>? }?
-local function closedHudMenu(self, usable, scale, profile, origin)
+local function closedHudMenu(self, usable, scale, profile, origin, slideOffset)
+  local offset = slideOffset or 0
+  assert(type(offset) == "number" and offset % 1 == 0 and offset >= 0, "the menu slide needs a non-negative offset")
   local text = assert(self.textRenderer, "the closed menu needs its text renderer")
   local section = assert(self.uiManifest.inputGlyphs, "field UI manifest carries no badge section")
   local slotWidth = 0
@@ -1853,7 +1883,7 @@ local function closedHudMenu(self, usable, scale, profile, origin)
   local boxWidth = MENU_LABEL_PAD * 2 + text:textWidth(MENU_LABEL) + MENU_BADGE_GAP + slotWidth
   local hint = profile ~= nil and self._inputGlyphs ~= nil and self._inputGlyphs:resolve("x", profile) or nil
   local visual = {
-    x = usable.x + MENU_MARGIN * scale,
+    x = usable.x + MENU_MARGIN * scale - offset * scale,
     y = usable.y + usable.height - MENU_MARGIN * scale - MENU_BOX_HEIGHT * scale,
     width = boxWidth * scale,
     height = MENU_BOX_HEIGHT * scale,
@@ -1931,7 +1961,7 @@ local function closedHudPlan(self, usable, slideOffset, registeredCount, shoesVi
     shoes = nil,
   }
   if menuVisible == true or menuProfile ~= nil then
-    plan.menu = closedHudMenu(self, usable, scale, menuProfile, origin)
+    plan.menu = closedHudMenu(self, usable, scale, menuProfile, origin, slideOffset)
     if plan.menu == nil then
       return nil
     end
@@ -2101,25 +2131,49 @@ function FieldPresentationResources:drawFieldShortcuts(shortcuts, plan)
 end
 
 -- Draws the compact closed-field menu button from its plan record: the
--- player-owned pixel-art frame, the high-contrast label, and the
--- family-truthful badge only when the plan reserved its space.
+-- shared green Button chrome with its intermediate mid-band, the
+-- high-contrast label, and the family-truthful badge only when the plan
+-- reserved its space.
 ---@param menu { visualLogical: LayoutGeometry.Rect, hint: table<string, integer>? } the menu plan record
 ---@param placement LayoutGeometry.Placement the closed-HUD placement
 function FieldPresentationResources:drawClosedHudMenu(menu, placement)
   local graphics = assert(love and love.graphics, "the closed menu needs its host graphics namespace")
   local text = assert(self.textRenderer, "the closed menu needs its text renderer")
-  local windowRenderer = assert(self.windowRenderer, "the closed menu needs the shared window renderer")
   local logical = assert(menu.visualLogical, "the menu plan carries its logical box")
   local palette = FieldTextRenderer.dialoguePalette(assert(text.fontDef, "menu text requires the field font"))
+  -- The glyph background class must stay transparent here: the dialogue
+  -- palette's window fill suits window frames, but on the button it would
+  -- paint an opaque box behind each glyph over the green face. The ink
+  -- goes white for contrast against the green; the shadow goes darker
+  -- than the dialogue shadow, which stays too light on this chrome.
+  palette.background = { r = 0, g = 0, b = 0, a = 0 }
+  palette.foreground = { r = 255, g = 255, b = 255 }
+  palette.shadow = MENU_LABEL_SHADOW
+  local button = Button.resolve({
+    rect = { x = logical.x, y = logical.y, width = logical.width, height = logical.height },
+    borderWidth = 1,
+    rimWidth = 1,
+    innerBorderWidth = 1,
+    cornerRadius = MENU_BUTTON_CORNER_RADIUS,
+    faceSplit = 0.5,
+    contentInsetX = 4,
+    contentInsetY = 2,
+  })
   graphics.push("all")
   LogicalSurface.draw(graphics, placement, function()
     graphics.setColor(1, 1, 1, 1)
-    windowRenderer:drawWindow(logical, assert(self.applicationFrameIndex), text:windowBackgroundColor())
+    Button.draw(graphics, button, MENU_BUTTON_COLORS)
+    local faceRect = button.face.rect
+    local mid = MENU_BUTTON_COLORS.innerBorder
+    graphics.setColor(mid[1], mid[2], mid[3], mid[4])
+    graphics.rectangle("fill", faceRect.x, button.face.splitY, faceRect.width, MENU_BUTTON_MID_HEIGHT)
+    graphics.setColor(1, 1, 1, 1)
     local labelY = logical.y + (logical.height - 16) / 2
     if menu.hint ~= nil then
-      text:drawTextWithPalette(MENU_LABEL, logical.x + MENU_LABEL_PAD, labelY, palette)
-      local badgeX = logical.x + logical.width - MENU_LABEL_PAD - menu.hint.width
-      local badgeY = logical.y + (logical.height - menu.hint.height) / 2
+      local badgeWidth = menu.hint.width * MENU_BADGE_SCALE
+      local badgeHeight = menu.hint.height * MENU_BADGE_SCALE
+      local badgeX = logical.x + MENU_LABEL_PAD
+      local badgeY = logical.y + (logical.height - badgeHeight) / 2
       local lease = assert(self._inputGlyphLease, "a reserved badge needs its prepared atlas lease")
       local quadKey = string.format("%d:%d:%d:%d", menu.hint.x, menu.hint.y, menu.hint.width, menu.hint.height)
       local cached = self._menuBadgeQuad
@@ -2138,7 +2192,8 @@ function FieldPresentationResources:drawClosedHudMenu(menu, placement)
         }
         self._menuBadgeQuad = cached
       end
-      lease:drawQuad(graphics, cached.quad, badgeX, badgeY)
+      lease:drawQuad(graphics, cached.quad, badgeX, badgeY, 0, MENU_BADGE_SCALE, MENU_BADGE_SCALE)
+      text:drawTextWithPalette(MENU_LABEL, badgeX + badgeWidth + MENU_BADGE_GAP, labelY, palette)
     else
       local labelWidth = text:textWidth(MENU_LABEL)
       text:drawTextWithPalette(MENU_LABEL, logical.x + (logical.width - labelWidth) / 2, labelY, palette)
@@ -2153,7 +2208,7 @@ end
 -- plan answers, so hit testing matches the painted cluster exactly.
 ---@param registeredCount integer how many slots hold a registered item
 ---@param shoesVisible boolean whether the Running Shoes button shows
----@param slideOffset integer logical displacement toward the right edge
+---@param slideOffset integer shared HUD slide displacement in logical pixels
 ---@param bounds LayoutGeometry.Rect actual host screen bounds
 ---@param x number host x
 ---@param y number host y

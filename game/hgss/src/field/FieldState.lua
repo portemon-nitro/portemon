@@ -2702,32 +2702,27 @@ function FieldState:draw()
     resources:drawMapNameBanner(banner, self.runtime.viewport.worldViewport)
   end
   -- Resolve one closed-HUD plan for this presented frame; rendering and the
-  -- next pointer event consume these same rectangles.
-  if
-    overworldPresent
-    and hudTopologyIsSingle(settledTopology or self:_hudTopology())
-    and self:_hudMenuOwnersClear()
-  then
+  -- next pointer event consume these same rectangles. The plan stays drawn
+  -- while a hold slides it out, so the MENU button and the shortcut cluster
+  -- never just vanish (dialogue, the Start Menu, and warp transitions slide
+  -- them out and back in); only a fully slid-out cluster draws nothing.
+  if overworldPresent and hudTopologyIsSingle(settledTopology or self:_hudTopology()) then
     local usable = self:_hudUsableBounds()
     if usable ~= nil then
       local shortcutSlide = self.runtime.shortcutSlide
+      local slideOffset = shortcutSlide ~= nil and shortcutSlide:offset() or 0
+      local menuUnlocked = self:_closedHudMenuUnlocked()
       local shortcuts = nil
-      if
-        shortcutSlide ~= nil
-        and not shortcutSlide:isHidden()
-        and self:_closedHudVisible(settledTopology)
-        and self:_closedHudAvailable()
-      then
+      if shortcutSlide ~= nil and not shortcutSlide:isHidden() and self:_closedHudVisible(settledTopology) then
         shortcuts = self.runtime:fieldShortcuts()
       end
-      local slideOffset = shortcuts ~= nil and assert(shortcutSlide):offset() or 0
       local plan = resources:closedHudPlan(
         usable,
         shortcuts ~= nil and #shortcuts.registeredItems or 0,
         shortcuts ~= nil and shortcuts.runningShoes ~= nil,
         slideOffset,
         hudObservedProfile(self),
-        true
+        menuUnlocked
       )
       if plan ~= nil then
         if shortcuts ~= nil and (shortcuts.runningShoes ~= nil or #shortcuts.registeredItems > 0) then
@@ -3660,6 +3655,22 @@ function FieldState:_closedHudVisible(drawTopology)
   return profile.keyboardPresent ~= true and profile.physicalGamepadPresent ~= true
 end
 
+-- Whether the closed-HUD MENU button has anything to open yet: the Mom
+-- opening grants the first actions, so the button stays hidden before that.
+-- A missing runtime owner cannot lock the field, so headless compositions
+-- without that owner stay admissible.
+---@return boolean
+function FieldState:_closedHudMenuUnlocked()
+  local runtime = self.runtime
+  if runtime == nil then
+    return true
+  end
+  if type(runtime.closedHudMenuUnlocked) == "function" then
+    return runtime:closedHudMenuUnlocked()
+  end
+  return true
+end
+
 -- Whether a soft overlay owns the screen: the Start Menu or a child
 -- application, a companion screen, or a naming/starter modal. HUD chrome
 -- taps over these never toggle or leak; they stay owned by the HUD.
@@ -3779,7 +3790,7 @@ function FieldState:_hitClosedHud(x, y)
   if not self:_hudMenuOwnersClear() then
     return nil
   end
-  if presented.menu ~= nil and hudContains(presented.menu.hit, x, y) then
+  if presented.menu ~= nil and self:_closedHudMenuUnlocked() and hudContains(presented.menu.hit, x, y) then
     return "menu"
   end
   if not self:_closedHudVisible() or not self:_closedHudAvailable() then

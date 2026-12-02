@@ -6,6 +6,7 @@
 local Assert = require("tests.support.Assert")
 local FieldPlayer = require("libs.hgss.src.actors.FieldPlayer")
 local FieldSession = require("libs.hgss.src.field.FieldSession")
+local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local ScriptInteractionClient = require("libs.hgss.src.script.ScriptInteractionClient")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
 
@@ -213,6 +214,35 @@ local function ticksUntil(session, input, idle, limit)
   return false
 end
 
+-- A sign readable from one stand tile: the fixture resolver mirrors the
+-- production rule (face the sign from the tile next to it) without
+-- needing background event data on the map.
+---@param signX integer stand tile x the sign is read from
+---@param signZ integer stand tile z the sign is read from
+---@param signFacing string facing that reads the sign
+local function signResolver(signX, signZ, signFacing)
+  return {
+    resolveCoordinate = function()
+      return nil
+    end,
+    resolvePassiveSign = function(_, player)
+      if player.fieldX == signX and player.fieldZ == signZ and player.facing == signFacing then
+        return { kind = "background", background = { eventIndex = 3, type = 1, direction = 0 } }
+      end
+      return nil
+    end,
+  }
+end
+
+local function recordingClient(consumed)
+  return {
+    consume = function(_, intent)
+      consumed[#consumed + 1] = intent
+      return ScriptInteractionClient.RESULTS.blocked
+    end,
+  }
+end
+
 function T.walk_request_completes_through_ordinary_ticks()
   local session, input = navigationSession()
   Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0 }))
@@ -221,6 +251,61 @@ function T.walk_request_completes_through_ordinary_ticks()
   Assert.equal(session.player.fieldX, 6)
   Assert.equal(session.player.fieldZ, 0)
   Assert.isFalse(session._navigation:isActive())
+end
+
+function T.navigation_ignores_a_sign_faced_on_departure()
+  local consumed = {}
+  local session, input = navigationSession({
+    eventResolver = signResolver(6, 4, "north"),
+    scriptClient = recordingClient(consumed),
+  })
+  session.player.fieldX, session.player.fieldZ = 6, 4
+  session.player.facing = "north"
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 6, fieldZ = 0, surfaceId = 0 }))
+  Assert.isTrue(ticksUntil(session, input, {}, 300), "tap-to-walk must not stop to read en route")
+  Assert.equal(session.player.fieldX, 6)
+  Assert.equal(session.player.fieldZ, 0)
+  Assert.equal(#consumed, 0, "no sign is read while navigation drives")
+end
+
+function T.navigation_ignores_a_sign_faced_mid_route_when_turning_away()
+  local consumed = {}
+  local session, input = navigationSession({
+    eventResolver = signResolver(6, 1, "east"),
+    scriptClient = recordingClient(consumed),
+  })
+  session.player.fieldX, session.player.fieldZ = 4, 1
+  session.player.facing = "east"
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 6, fieldZ = 3, surfaceId = 0 }))
+  Assert.isTrue(ticksUntil(session, input, {}, 300), "a sign passed mid-route must not end the walk")
+  Assert.equal(session.player.fieldX, 6)
+  Assert.equal(session.player.fieldZ, 3)
+  Assert.equal(#consumed, 0, "no sign is read while navigation drives")
+end
+
+function T.manual_walk_still_reads_a_faced_sign()
+  local consumed = {}
+  local session, input = navigationSession({
+    eventResolver = signResolver(5, 1, "east"),
+    scriptClient = recordingClient(consumed),
+  })
+  session.player.fieldX, session.player.fieldZ = 4, 1
+  session.player.facing = "south"
+  local read = false
+  for _ = 1, 60 do
+    input:set({ pressedDirection = "east" })
+    session:updateFixed()
+    for _, intent in ipairs(consumed) do
+      if intent.kind == "background" then
+        read = true
+      end
+    end
+    if read then
+      break
+    end
+  end
+  Assert.isTrue(read, "a hand-steered walk into a faced sign still reads it")
+  Assert.isFalse(session._navigation:isActive(), "manual input never starts a route")
 end
 
 function T.physical_direction_cancels_the_route_immediately()
@@ -345,6 +430,117 @@ function T.wrong_identity_at_action_time_never_acts()
   Assert.isTrue(session:requestNavigation({ kind = "actor", actorId = "npc:1", fieldX = 7, fieldZ = 1 }))
   ticksUntil(session, input, {}, 300)
   Assert.equal(consumed, 0, "an unconfirmed target never fires the Action branch")
+end
+
+-- An unreachable tap past a door wall walks to the door stand and warps:
+-- the arrival tile's live input-path warp fires through the ordinary
+-- facing-trigger path instead of failing the request.
+function T.unreachable_tap_ending_at_a_door_warps_through_it()
+  local started = {}
+  local map = {
+    mapId = 61,
+    coordinateOrigin = { x = 0, z = 0 },
+    collision = {
+      containsLocal = function(_, x, z)
+        return x >= 0 and x < 32 and z >= 0 and z < 32
+      end,
+      isBlockedLocal = function(_, x, z)
+        return x == 6
+      end,
+      getLocal = function(_, x, z)
+        if x == 6 and z == 1 then
+          return { behavior = MetatileBehavior.BEHAVIOR.DOOR }
+        end
+        return { behavior = 255 }
+      end,
+    },
+    terrain = TerrainSurface.new({ plates = { flatPlate(0, 0) } }),
+    fieldData = { events = { warps = { { x = 6, z = 1 } }, coordinates = {} } },
+    updateAnimated = function() end,
+  }
+  local session, input = navigationSession({
+    currentMap = map,
+    player = FieldPlayer.new({ currentMap = map, fieldX = 4, fieldZ = 1, surfaceId = 0, occupancy = nil }),
+    transition = {
+      phase = "idle",
+      locked = false,
+      updateFixed = function() end,
+      start = function(_, _, trigger, direction)
+        started[#started + 1] = { trigger = trigger, direction = direction }
+      end,
+    },
+  })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  for _ = 1, 300 do
+    input:set({})
+    session:updateFixed()
+    if #started > 0 or not session._navigation:isActive() then
+      break
+    end
+  end
+  Assert.equal(#started, 1, "the arrival door warp executes through the facing-trigger path")
+  Assert.equal(started[1].direction, "east")
+  Assert.equal(started[1].trigger.warp.x, 6)
+  Assert.equal(started[1].trigger.warp.z, 1)
+  Assert.equal(session.player.fieldX, 5, "the walk stops on the door stand")
+  Assert.equal(session.player.fieldZ, 1)
+end
+
+-- A tap past an active script trigger walks to its stand and steps in:
+-- the arrival tile's coordinate script fires through the ordinary
+-- completed-step path instead of the walk stopping before the zone.
+function T.navigation_steps_into_a_script_trigger_and_fires_it()
+  local consumed = {}
+  local blocked = {}
+  for x = 0, 31 do
+    blocked[x .. ":0"] = true
+    blocked[x .. ":2"] = true
+  end
+  local map = {
+    mapId = 61,
+    coordinateOrigin = { x = 0, z = 0 },
+    collision = {
+      containsLocal = function(_, x, z)
+        return x >= 0 and x < 32 and z >= 0 and z < 32
+      end,
+      isBlockedLocal = function(_, x, z)
+        return blocked[x .. ":" .. z] or false
+      end,
+    },
+    terrain = TerrainSurface.new({ plates = { flatPlate(0, 0) } }),
+    fieldData = { events = { warps = {}, coordinates = {
+      { x = 6, z = 1, width = 1, height = 1, variableId = 7, requiredValue = 0 },
+    } } },
+    updateAnimated = function() end,
+  }
+  local session, input = navigationSession({
+    currentMap = map,
+    player = FieldPlayer.new({ currentMap = map, fieldX = 4, fieldZ = 1, surfaceId = 0, occupancy = nil }),
+    eventState = {
+      getVar = function()
+        return 0
+      end,
+      setFlag = function() end,
+    },
+    eventResolver = {
+      resolveCoordinate = function(_, player)
+        if player.fieldX == 6 and player.fieldZ == 1 then
+          return { kind = "coordinate", mapId = 61 }
+        end
+        return nil
+      end,
+      resolvePassiveSign = function()
+        return nil
+      end,
+    },
+    scriptClient = recordingClient(consumed),
+  })
+  Assert.isTrue(session:requestNavigation({ kind = "tile", fieldX = 8, fieldZ = 1, surfaceId = 0 }))
+  Assert.isTrue(ticksUntil(session, input, {}, 300), "navigation must settle inside its budgets")
+  Assert.equal(session.player.fieldX, 6, "navigation stops after stepping into the trigger zone")
+  Assert.equal(session.player.fieldZ, 1)
+  Assert.equal(#consumed, 1, "the arrival script activates")
+  Assert.isFalse(session:takeNavigationFailure(), "the trigger arrival reports no failure")
 end
 
 function T.reset_and_dispose_clear_the_route()

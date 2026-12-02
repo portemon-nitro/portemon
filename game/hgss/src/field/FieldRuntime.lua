@@ -2692,6 +2692,13 @@ function FieldRuntime:_startFieldSession(boot)
   self.playTime = boot.loadedGame and PlayTime.new(boot.loadedGame.playTimeSeconds) or self.game.playTime
   assert(self.playTime and self.playTime.start and self.playTime.advance, "game play time is required")
   self.playTime:start()
+  -- A locked MENU button never flashes on its first frame: park the shared
+  -- slide fully out until the Mom unlock frees it, so the unlock slides in.
+  if self.shortcutSlide ~= nil and not self:closedHudMenuUnlocked() then
+    while not self.shortcutSlide:isHidden() do
+      self.shortcutSlide:updateFixed(true)
+    end
+  end
 
   self.weatherRuntime = { mapId = self.runtimeMap.mapId }
 end
@@ -2899,10 +2906,19 @@ function FieldRuntime:update(dt)
     if self.trainerEncounter then
       self.trainerEncounter:updateFixed()
     end
-    -- The shortcut cluster slides out while the start menu is open and
-    -- whenever a cutscene, dialogue, or other modal holds the field.
+    -- The shortcut cluster slides out while the start menu is open,
+    -- whenever a cutscene, dialogue, or other modal holds the field, and
+    -- while a warp transition runs. Overworld streaming (map connections)
+    -- never takes the transition, so the cluster stays put there.
     if self.shortcutSlide then
-      self.shortcutSlide:updateFixed(self.applicationHost:isActive() or not self.session:isRoamingFree())
+      local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
+      local transitionHeld = self.transition ~= nil and self.transition.phase ~= FieldTransition.PHASES.idle
+      self.shortcutSlide:updateFixed(
+        self.applicationHost:isActive()
+          or not self.session:isRoamingFree()
+          or transitionHeld
+          or not self:closedHudMenuUnlocked()
+      )
     end
     local inputSnapshot = self.input:snapshot()
     self.session:updateFixed(inputSnapshot)
@@ -3428,6 +3444,38 @@ end
 ---@class FieldShortcuts
 ---@field runningShoes { locked: boolean }? the toggle, while the shoes are owned and usable
 ---@field registeredItems string[] the registered items' icon keys in slot order
+
+-- Whether the closed-HUD MENU button has any source-present action to open:
+-- the seven Start Menu unlock facts (the Mom opening grants Bag plus the
+-- right column). A missing world owner cannot lock the field, so headless
+-- compositions without that owner stay admissible.
+---@return boolean
+function FieldRuntime:closedHudMenuUnlocked()
+  local scripts = self.scripts
+  local world = scripts ~= nil and scripts.worldState or nil
+  if world == nil then
+    return true
+  end
+  local flags = FieldScriptSymbols.flagsByName
+  local unlockIds = {
+    flags.FLAG_GOT_BAG,
+    flags.FLAG_GOT_TRAINER_CARD,
+    flags.FLAG_GOT_SAVE_BUTTON,
+    flags.FLAG_GOT_OPTIONS_BUTTON,
+    flags.FLAG_GOT_STARTER,
+    flags.FLAG_GOT_POKEGEAR,
+  }
+  for _, id in ipairs(unlockIds) do
+    if type(id) == "number" and world:isFlagSet(id) then
+      return true
+    end
+  end
+  local dex = self.dexKnowledge
+  if dex ~= nil and type(dex.hasPokedex) == "function" and dex:hasPokedex() == true then
+    return true
+  end
+  return false
+end
 
 -- The live shortcut state the start menu and the closed-menu cluster draw:
 -- the Running Shoes toggle while the shoes are owned and the avatar is not

@@ -687,10 +687,15 @@ function FieldRoutePlanner.plan(context, goal, limits)
     end
   end
 
-  if boundary ~= nil and (partial == nil or boundary.distance < partial.distance) then
-    -- A candidate is recorded only when its real crossing step reduces the
-    -- selected goal's Manhattan distance from its source. Report the walk
-    -- to that edge plus the crossing step, then replan from the settled side.
+  if boundary ~= nil then
+    -- A found crossing always beats a nearer explored state: the crossing
+    -- step plus the engine recenter is the only way past the resident
+    -- region or into the next logical zone, while a nearer explored state
+    -- is a dead end the heap already emptied (a pocket that merely looks
+    -- closer by Manhattan distance). Report the walk to the edge plus its
+    -- one crossing step: the caller drives both, then replans from the
+    -- settled side. A candidate is recorded only when its real crossing
+    -- step reduces the selected goal's Manhattan distance from its source.
     local steps = reconstructSteps(boundary.node)
     return {
       status = "boundary",

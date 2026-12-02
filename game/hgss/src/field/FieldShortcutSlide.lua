@@ -1,8 +1,10 @@
--- Fixed-tick slide of the closed-menu shortcut cluster (the Running Shoes
--- toggle and registered-item tabs pinned to the field's bottom-right corner):
--- it slides out past the screen's right edge while the field is held (the
--- start menu, a cutscene, or dialogue) and back in once it is free, at the
--- area-name banner's scroll step.
+-- Fixed-tick slide of the closed-menu HUD (the Running Shoes toggle and
+-- registered-item tabs pinned to the field's bottom-right corner, plus the
+-- MENU button pinned to the bottom-left): it slides out past the screen's
+-- edges while the field is held (the start menu, a cutscene, dialogue, or a
+-- warp transition) and back in once it is free, at the area-name banner's
+-- scroll step. The right cluster slides right; the MENU button reuses the
+-- same offset to slide left.
 
 local FieldMapNameBanner = require("libs.hgss.src.ui.FieldMapNameBanner")
 
