@@ -60,6 +60,15 @@ function EasyChatComposition.open(runtime, request)
   local cacheFs = assert(runtime.cacheFs, "the editor factory borrows the derived asset cache")
   local font1 = FieldFontLoader.load(cacheFs, 1)
   local metrics = FieldDialogueTheme.fontMetrics(font1)
+  -- Sentence geometry measures through the same Font1 advances the
+  -- renderer draws with, plus the font's own letter spacing.
+  local layoutMetrics = {
+    glyphWidth = metrics.glyphWidth,
+    letterSpacing = (type(font1) == "table" and font1.letterSpacing) or 0,
+  }
+  local playerData = runtime.playerData
+  local options = type(playerData) == "table" and playerData.options or nil
+  local frameIndex = type(options) == "table" and options.textFrame or nil
   local uiManifest = assert(runtime.uiManifest, "the editor factory reads the field UI manifest")
   local yesNo = assert(uiManifest.yesNoPrompt, "the field UI manifest carries its prompt section")
   local shapes = assert(yesNo.shapes, "the prompt section carries its shapes")
@@ -80,7 +89,7 @@ function EasyChatComposition.open(runtime, request)
     catalog = catalog,
     request = request,
     menu = menu,
-    fontMetrics = metrics,
+    fontMetrics = layoutMetrics,
     promptShape = compact,
     effect = playSequence,
     observe = observeNavigation,
@@ -112,7 +121,7 @@ function EasyChatComposition.open(runtime, request)
     overrides = easyChatOverrides,
     catalog = catalog,
     menu = menu,
-    cacheFs = cacheFs,
+    frameIndex = frameIndex,
   })
   if not okScreen then
     local okRelease, releaseFailure = pcall(lease.release, lease)

@@ -17,8 +17,8 @@ local EasyChatInterface = require("game.hgss.src.easychat.EasyChatInterface")
 ---@field _effect fun(sequence: unknown)? borrowed audio effect sink
 ---@field _session ApplicationPresentation owned presentation session
 ---@field _catalog table<string, unknown>? borrowed word catalog behind sentence drawing
----@field _cacheFs CacheFs? borrowed cache filesystem for stub-lease text
 ---@field _menu table<string, unknown>? detached per-open menu snapshot
+---@field _frameIndex integer? per-open user frame choice
 ---@field _assets table<string, unknown>? last committed whole ready bundle
 ---@field _phase string preparing, editor, exit, done, failed
 ---@field _entryTick integer entry fade updates since commit
@@ -75,8 +75,8 @@ end
 ---@field overrides table<string, unknown>? existing presentation overrides
 ---@field effect (fun(sequence: unknown))? borrowed audio effect sink
 ---@field catalog table<string, unknown>? borrowed word catalog behind sentence drawing
----@field cacheFs CacheFs? borrowed cache filesystem for stub-lease text
 ---@field menu table<string, unknown>? detached per-open menu snapshot
+---@field frameIndex integer? per-open user frame choice
 
 ---@param opts EasyChatScreenState.Options
 ---@return EasyChatScreenState
@@ -105,8 +105,8 @@ function EasyChatScreenState.new(opts)
     _effect = opts.effect,
     _session = session,
     _catalog = opts.catalog,
-    _cacheFs = opts.cacheFs,
     _menu = opts.menu,
+    _frameIndex = opts.frameIndex,
     _assets = nil,
     _phase = "preparing",
     _entryTick = 0,
@@ -137,86 +137,30 @@ end
 
 ---@param self EasyChatScreenState
 ---@param assets table<string, unknown> committed whole ready bundle
----@return table<string, unknown> enriched bundle with its renderer
+---@return table<string, unknown> same bundle after validating its renderer port
 function EasyChatScreenState:_commitBundle(assets)
   assert(type(assets) == "table", "the committed bundle stays a record")
-  -- Stub leases behind the documented binding carry no GPU bundle; the
-  -- editor still commits its lifecycle over an empty presentation while
-  -- production leases always carry the whole bundle.
-  local manifest = assets.manifest
-  if manifest == nil then
-    manifest = { layers = {}, buttons = {}, sequences = {}, palettes = {} }
+  -- A ready bundle is committable only through its renderer port: a
+  -- renderer-less bundle fails instead of drawing a blank presentation.
+  local renderer = assets.renderer
+  assert(
+    type(renderer) == "table" and type(renderer.drawPair) == "function",
+    "the ready bundle carries no renderer port: status.assets.renderer must draw the native pair"
+  )
+  local bundle = assets
+  if bundle.menu == nil then
+    bundle.menu = self._menu
   end
-  local images = assets.images
-  if images == nil then
-    images = {}
-  end
-  local bundle = {
-    manifest = manifest,
-    images = images,
-    text0 = assets.text0,
-    text1 = assets.text1,
-    text4 = assets.text4,
-    window = assets.window,
-    prompt = assets.prompt,
-    menu = assets.menu or self._menu,
-    interface = assets.interface,
-  }
   local catalog = self._catalog
   if bundle.interface == nil and type(catalog) == "table" and type(catalog.interface) == "table" then
     bundle.interface = catalog.interface
   end
-  if assets.renderer ~= nil then
-    bundle.renderer = assets.renderer
-    return bundle
+  if bundle.catalog == nil then
+    bundle.catalog = catalog
   end
-  -- Stub leases without realized images commit textless: attempting GPU
-  -- realization here would trip the headless render trap. Leases carrying
-  -- realized images prove a GPU-backed presentation context, so the
-  -- screen realizes its standalone text owners then.
-  local realizedImages = false
-  for _ in pairs(images) do
-    realizedImages = true
-    break
+  if bundle.frameIndex == nil then
+    bundle.frameIndex = self._frameIndex
   end
-  if bundle.text0 == nil and realizedImages and self._cacheFs ~= nil then
-    local ok, text0 = pcall(function()
-      local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
-      return FieldTextRenderer.new({ cacheFs = self._cacheFs, fontId = 0 })
-    end)
-    if ok then
-      bundle.text0 = text0
-    end
-  end
-  if bundle.text1 == nil and realizedImages and self._cacheFs ~= nil then
-    local ok, text1 = pcall(function()
-      local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
-      return FieldTextRenderer.new({ cacheFs = self._cacheFs, fontId = 1 })
-    end)
-    if ok then
-      bundle.text1 = text1
-    end
-  end
-  if bundle.text4 == nil and realizedImages and self._cacheFs ~= nil then
-    local ok, text4 = pcall(function()
-      local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
-      return FieldTextRenderer.new({ cacheFs = self._cacheFs, fontId = 4 })
-    end)
-    if ok then
-      bundle.text4 = text4
-    end
-  end
-  local EasyChatRenderer = require("libs.hgss.src.ui.EasyChatRenderer")
-  local renderer = EasyChatRenderer.new({
-    manifest = manifest,
-    images = images,
-    text0 = bundle.text0,
-    text1 = bundle.text1,
-    text4 = bundle.text4,
-    window = bundle.window,
-    prompt = bundle.prompt,
-  })
-  bundle.renderer = renderer
   return bundle
 end
 
@@ -254,6 +198,7 @@ function EasyChatScreenState:_stepPreparing(events)
     self._assets = bundle
     self._phase = "editor"
     self._entryTick = 0
+    self._view = self:_projectView()
   end
 end
 
@@ -381,6 +326,12 @@ function EasyChatScreenState:status()
   end
   if self._catalog ~= nil then
     status.catalog = self._catalog
+  end
+  if self._menu ~= nil then
+    status.menu = self._menu
+  end
+  if self._frameIndex ~= nil then
+    status.frameIndex = self._frameIndex
   end
   return status
 end

@@ -30,6 +30,102 @@ local function textOwner(positions)
         positions[#positions + 1] = { x = x, y = y }
       end
     end,
+    lineWidth = function()
+      return 0
+    end,
+  }
+end
+
+---@return table v2 manifest double with the roles the grid surface draws
+local function manifestDouble()
+  local layers = {}
+  for _, role in ipairs({
+    "controlsBackdrop",
+    "categoryPlane",
+    "controlsSentence",
+    "informationPage",
+    "informationSentence",
+  }) do
+    layers[role] = { image = "assets/generated/easy-chat/test-" .. role .. ".g4im", width = 256, height = 192 }
+  end
+  local patches = {}
+  for _, role in ipairs({
+    "mainButtons",
+    "mainButtonsClear",
+    "listButton",
+    "listButtonClear",
+    "groupSelected",
+    "groupNormal",
+    "abcSelected",
+    "abcNormal",
+  }) do
+    patches[role] =
+      { image = "assets/generated/easy-chat/test-" .. role .. ".g4im", width = 8, height = 8, x = 0, y = 0 }
+  end
+  local sequences = {}
+  for _, role in ipairs({
+    "wordSlotCursorActive",
+    "wordSlotCursorInactive",
+    "mainButtonCursorActive",
+    "mainButtonCursorInactive",
+    "categoryCursorActive",
+    "initialCursorActive",
+    "listWordCursorActive",
+    "sentenceCursorActive",
+    "sentenceCursorInactive",
+    "backCursor",
+    "sliderThumb",
+    "templateArrowLeft",
+    "templateArrowRight",
+    "sliderBar",
+    "listArrowUp",
+    "listArrowDown",
+  }) do
+    sequences[role] = {
+      playMode = "forward_loop",
+      loopStartFrameIdx = 0,
+      frames = {
+        {
+          image = "assets/generated/easy-chat/test-" .. role .. ".g4im",
+          width = 8,
+          height = 8,
+          offsetX = 0,
+          offsetY = 0,
+          duration = 4,
+        },
+      },
+    }
+  end
+  local function rgb()
+    return { r = 255, g = 255, b = 255 }
+  end
+  local function triple()
+    return { foreground = rgb(), shadow = rgb(), background = { r = 0, g = 0, b = 0, a = 1 } }
+  end
+  local colors = {
+    controlsBackdrop = rgb(),
+    informationBackdrop = rgb(),
+    sentenceFill = rgb(),
+    slotFill = rgb(),
+    literal = triple(),
+    word = triple(),
+    instruction = triple(),
+    buttons = triple(),
+    categoryEnabled = triple(),
+    categoryDisabled = triple(),
+    listWord = triple(),
+    tab = triple(),
+  }
+  local variants = {}
+  for _ = 1, 6 do
+    variants[#variants + 1] = { layers = layers, patches = patches, colors = colors }
+  end
+  return { schema = "hgss-easy-chat-ui-v2", variants = variants, sequences = sequences }
+end
+
+local function windowDouble()
+  return {
+    drawWindow = function() end,
   }
 end
 
@@ -42,9 +138,12 @@ function T.tests.abc_initials_draw_once_each_on_distinct_grid_rows()
   local positions = {}
   local text0 = textOwner(positions)
   local renderer = EasyChatRenderer.new({
-    manifest = { layers = {}, sequences = {} },
+    manifest = manifestDouble(),
     images = {},
     text0 = text0,
+    text1 = textOwner({}),
+    text4 = textOwner({}),
+    window = windowDouble(),
   })
   local initials, grid = {}, {}
   for index = 1, 27 do

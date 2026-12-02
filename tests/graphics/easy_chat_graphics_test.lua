@@ -242,10 +242,54 @@ local function openScreen(scope, versionId, topologyName, request)
   local uiManifest = assert(fontCache:loadLua(FieldUiAssetCache.manifestPath()))
 
   local topology, width, height = makeTopology(topologyName)
+  -- The rig commits the same complete renderer port production uses:
+  -- the manifest and realized images resolve through the real text,
+  -- window, and prompt owners into one native pair renderer. No pool
+  -- enters the smoke; staged bytes back every realized image.
+  local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
+  local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
+  local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
+  local Renderer = require("libs.hgss.src.ui.EasyChatRenderer")
+  local text0 = FieldTextRenderer.new({ cacheFs = fontCache, fontId = 0 })
+  local text1 = FieldTextRenderer.new({ cacheFs = fontCache, fontId = 1 })
+  local text4 = FieldTextRenderer.new({ cacheFs = fontCache, fontId = 4 })
+  local window = FieldWindowRenderer.new({ cacheFs = fontCache, manifest = uiManifest })
+  local prompt = YesNoPromptRenderer.new({ cacheFs = fontCache, manifest = uiManifest })
+  scope:own(text0)
+  scope:own(text1)
+  scope:own(text4)
+  scope:own(window)
+  scope:own(prompt)
+  local handles = {}
+  for path, image in pairs(images) do
+    handles[path] = { kind = "rgba8", image = image }
+  end
+  local renderer = Renderer.new({
+    manifest = manifest,
+    images = handles,
+    text0 = text0,
+    text1 = text1,
+    text4 = text4,
+    window = window,
+    prompt = prompt,
+  })
+  scope:own(renderer)
   local releases = 0
   local lease = {
     prepare = function()
-      return { kind = "ready", assets = { manifest = manifest, images = images } }
+      return {
+        kind = "ready",
+        assets = {
+          renderer = renderer,
+          manifest = manifest,
+          images = handles,
+          text0 = text0,
+          text1 = text1,
+          text4 = text4,
+          window = window,
+          prompt = prompt,
+        },
+      }
     end,
     release = function()
       releases = releases + 1
@@ -682,6 +726,130 @@ function T.committed_bundle_tokens_reach_draw_calls(scope, context)
       Assert.equal(rig.releases(), 1, versionId .. " the sentence screen releases its lease exactly once")
       rig.closeBundles()
     end
+  end
+end
+
+-- Counts non-black pixels inside one host rectangle of a drawn frame.
+---@param imageData table
+---@param width integer
+---@param x0 integer
+---@param y0 integer
+---@param w integer
+---@param h integer
+---@return integer
+local function regionPixels(imageData, width, x0, y0, w, h)
+  local pixels = imageData:getString()
+  local stride = width * 4
+  local count = 0
+  for y = y0, y0 + h - 1 do
+    for x = x0, x0 + w - 1 do
+      local base = y * stride + x * 4 + 1
+      local red, green, blue = pixels:byte(base, base + 2)
+      if math.abs(red) > 8 or math.abs(green) > 8 or math.abs(blue) > 8 then
+        count = count + 1
+      end
+    end
+  end
+  return count
+end
+
+-- The initial editor frame is a source composition, not a backdrop plus
+-- labels: the staged manifest carries the six native palette variants
+-- with all five planes per variant and role-keyed sprite animations,
+-- and every mode draws both panes with its sentence window fields and
+-- the ordinary instruction reaching real draw calls.
+function T.initial_frames_carry_native_backdrops_sentence_fields_and_instruction(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local _, presentation, closeBundles = compileBundles(versionId)
+    local manifest = assert(presentation.manifest, versionId .. " the bundle carries its manifest")
+    Assert.equal(manifest.schema, "hgss-easy-chat-ui-v2", versionId .. " the staged manifest carries the native schema")
+    local variants = assert(manifest.variants, versionId .. " the staged manifest carries its six variants")
+    Assert.equal(#variants, 6, versionId .. " the staged variants cover ordinary plus one per bank")
+    for _, role in ipairs({
+      "controlsBackdrop",
+      "categoryPlane",
+      "controlsSentence",
+      "informationPage",
+      "informationSentence",
+    }) do
+      local plane = variants[1].layers ~= nil and variants[1].layers[role] or nil
+      Assert.notNil(plane, versionId .. " the ordinary variant carries its " .. role .. " plane")
+    end
+    local sequences = assert(manifest.sequences, versionId .. " the staged manifest carries its animations")
+    Assert.notNil(sequences.wordSlotCursorActive, versionId .. " the animations expose the word-slot cursor by role")
+    closeBundles()
+    for _, mode in ipairs({ 0, 1, 2 }) do
+      local request = mode == 2
+          and {
+            mode = 2,
+            message = { bank = 0, number = 0, words = { NULL_WORD, NULL_WORD } },
+            promptId = 0,
+            alwaysConfirm = false,
+            inputMode = "buttons",
+          }
+        or { mode = mode, words = { NULL_WORD, NULL_WORD }, promptId = 0, alwaysConfirm = false, inputMode = "buttons" }
+      local rig = openScreen(scope, versionId, "dual", request)
+      waitReady(rig)
+      settleEntry(rig)
+      local assets = assert(rig.screen:status().assets, versionId .. " mode " .. mode .. " commits its bundle")
+      Assert.isTrue(
+        type(assets.renderer) == "table" and type(assets.renderer.drawPair) == "function",
+        versionId .. " mode " .. mode .. " commits its renderer port"
+      )
+      -- The sentence window sits on the controls pane (the lower native
+      -- half): its reserved fields are filled, never the bare backdrop.
+      local frame = draw(scope, rig)
+      Assert.isTrue(
+        regionPixels(frame, rig.width, 24, 192 + 8, 216, 32) >= 200,
+        versionId .. " mode " .. mode .. " fills its sentence window fields"
+      )
+      local text1 = assert(assets.text1, versionId .. " mode " .. mode .. " commits its sentence text owner")
+      local counts = {}
+      recordDraws(text1, counts, "text1")
+      draw(scope, rig)
+      Assert.isTrue(
+        (counts.text1 or 0) > 0,
+        versionId .. " mode " .. mode .. " draws its ordinary instruction through the sentence owner"
+      )
+      rig.screen:dispose()
+      rig.closeBundles()
+    end
+  end
+end
+
+-- The confirmation prompt hides the composition buttons while it answers:
+-- no button label reaches draw calls under the prompt, and declining
+-- the prompt restores the button row.
+function T.prompt_hides_its_main_buttons_and_restores_them_on_decline(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual", {
+      mode = 0,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = true,
+      inputMode = "buttons",
+    })
+    waitReady(rig)
+    settleEntry(rig)
+    local assets = assert(rig.screen:status().assets, versionId .. " commits its bundle before drawing")
+    local text4 = assert(assets.text4, versionId .. " commits its button text owner")
+    local counts = {}
+    recordDraws(text4, counts, "text4")
+    draw(scope, rig)
+    Assert.isTrue((counts.text4 or 0) > 0, versionId .. " composition draws its button labels")
+    focusConfirmButton(rig)
+    rig.screen:updateFixed({ { type = "confirm" } })
+    waitLevel(rig, "prompt", 20)
+    counts.text4 = nil
+    draw(scope, rig)
+    Assert.isNil(counts.text4, versionId .. " the prompt draws no composition button labels")
+    rig.screen:updateFixed({ { type = "cancel" } })
+    waitLevel(rig, "composition", 30)
+    draw(scope, rig)
+    Assert.isTrue((counts.text4 or 0) > 0, versionId .. " declining restores the button labels")
+    rig.screen:dispose()
+    Assert.equal(rig.releases(), 1, versionId .. " the prompt screen releases its lease exactly once")
+    rig.closeBundles()
   end
 end
 

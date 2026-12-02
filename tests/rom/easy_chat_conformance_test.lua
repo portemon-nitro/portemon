@@ -242,17 +242,92 @@ function T.compiled_catalog_keeps_the_full_word_menu_template_and_consumer_closu
     versionId .. " compiled presentation validates: " .. tostring(manifestReason)
   )
   local manifest = assert(presentation.manifest, versionId .. " the presentation bundle carries its manifest")
-  Assert.isTrue(#manifest.layers > 0, versionId .. " the presentation keeps its native layers")
-  Assert.isTrue(#manifest.sequences > 0, versionId .. " the presentation keeps its animation sequences")
-  for _, sequence in ipairs(manifest.sequences) do
+  Assert.isTrue(
+    type(manifest.variants) == "table" and #manifest.variants == 6,
+    versionId .. " the presentation keeps its six native variants"
+  )
+  Assert.isTrue(
+    type(manifest.sequences) == "table" and manifest.sequences.wordSlotCursorActive ~= nil,
+    versionId .. " the presentation keeps its role-keyed animation sequences"
+  )
+  for role, sequence in pairs(manifest.sequences) do
     for _, frame in ipairs(assert(sequence.frames, versionId .. " sequences carry frames")) do
-      Assert.notNil(frame.image, versionId .. " sequence frames name their image")
+      Assert.notNil(frame.image, versionId .. " sequence " .. role .. " frames name their image")
       Assert.isTrue(
-        type(frame.duration) == "number" and type(frame.originX) == "number" and type(frame.originY) == "number",
-        versionId .. " sequence frames carry timing and anchor facts"
+        type(frame.duration) == "number" and type(frame.offsetX) == "number" and type(frame.offsetY) == "number",
+        versionId .. " sequence " .. role .. " frames carry timing and signed anchor offsets"
       )
     end
   end
+end
+
+-- The real dump compiles the versioned native closure: six palette
+-- variants with all five native planes, exact source patch rects and
+-- palette roles per variant, role-keyed sprite animations with signed
+-- anchor offsets, and mandatory ordinary instruction tokens. Word and
+-- catalog identities stay unchanged.
+function T.real_dump_compiles_the_versioned_native_variant_closure(romFs, versionId)
+  local Compiler = require("romdump.src.digest.ui.EasyChatCompiler")
+  local MonCatalogCompiler = require("romdump.src.digest.mons.MonCatalogCompiler")
+  local ItemFixture = require("libs.items.tests.item_fixture")
+  local MonCatalog = require("libs.mons.src.MonCatalog")
+  local monRoot = assert(
+    MonCatalogCompiler.compileCatalog(romFs, { versionId = versionId }),
+    versionId .. " compiles its mon catalog for the species join"
+  )
+  local monCatalog = MonCatalog.new(monRoot, ItemFixture.makeCatalog())
+  local data = assert(Compiler.compileData(romFs, versionId, monCatalog), versionId .. " compiles its word editor data")
+  local bundle =
+    assert(Compiler.compilePresentation(romFs, versionId, data), versionId .. " compiles its word editor presentation")
+  local manifest = assert(bundle.manifest, versionId .. " the presentation bundle carries its manifest")
+  Assert.equal(manifest.schema, "hgss-easy-chat-ui-v2", versionId .. " the manifest carries the native schema")
+  local variants = assert(manifest.variants, versionId .. " the manifest carries its six palette variants")
+  Assert.equal(#variants, 6, versionId .. " the variants cover ordinary plus one per sentence bank")
+  local requiredLayers =
+    { "controlsBackdrop", "categoryPlane", "controlsSentence", "informationPage", "informationSentence" }
+  local requiredPatches = {
+    mainButtons = { width = 72, height = 56, x = 184, y = 104 },
+    listButton = { width = 64, height = 32, x = 192, y = 160 },
+  }
+  for index, variant in ipairs(variants) do
+    for _, role in ipairs(requiredLayers) do
+      local layer = variant.layers ~= nil and variant.layers[role] or nil
+      Assert.notNil(layer, versionId .. " variant " .. index .. " carries its " .. role .. " plane")
+      assert(layer ~= nil, "layer asserted above")
+      Assert.isTrue(
+        type(layer.image) == "string" and layer.width > 0 and layer.height > 0,
+        versionId .. " variant " .. index .. " plane " .. role .. " names a sized image"
+      )
+    end
+    local patches = assert(variant.patches, versionId .. " variant " .. index .. " carries its source patches")
+    for role, box in pairs(requiredPatches) do
+      local patch = assert(patches[role], versionId .. " variant " .. index .. " carries its " .. role .. " patch")
+      Assert.equal(patch.width, box.width, versionId .. " " .. role .. " keeps its source width")
+      Assert.equal(patch.height, box.height, versionId .. " " .. role .. " keeps its source height")
+      Assert.equal(patch.x, box.x, versionId .. " " .. role .. " keeps its source column")
+      Assert.equal(patch.y, box.y, versionId .. " " .. role .. " keeps its source row")
+    end
+    Assert.notNil(
+      variant.colors ~= nil and variant.colors.sentenceFill or nil,
+      versionId .. " variant " .. index .. " carries its sentence palette roles"
+    )
+  end
+  local sequences = assert(manifest.sequences, versionId .. " the manifest carries its sprite animations")
+  for _, role in ipairs({ "wordSlotCursorActive", "mainButtonCursorActive", "sliderThumb" }) do
+    local sequence = assert(sequences[role], versionId .. " the animations expose " .. role .. " by role")
+    Assert.isTrue(#sequence.frames > 0, versionId .. " " .. role .. " carries its frames")
+    for _, frame in ipairs(sequence.frames) do
+      Assert.isTrue(
+        type(frame.offsetX) == "number" and type(frame.offsetY) == "number",
+        versionId .. " " .. role .. " frames carry signed anchor offsets"
+      )
+    end
+  end
+  local ordinary = data.interface ~= nil and data.interface.ordinary or nil
+  Assert.isTrue(
+    type(ordinary) == "table" and #ordinary > 0,
+    versionId .. " the catalog keeps its mandatory ordinary instruction tokens"
+  )
 end
 
 local suite = RomSuite.fromFacts(T)

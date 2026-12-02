@@ -153,6 +153,146 @@ function T.tests.cancelling_the_owner_releases_the_pending_editor_without_publis
   end)
 end
 
+-- The answer confirmation exposes its complete choice rows through the
+-- production script host: the prompt is active, starts on YES, and names
+-- both row targets. Declining restores composition with the draft
+-- untouched, and accepting publishes its terminal result exactly once
+-- without ever drawing through the headless renderer port.
+function T.tests.answer_prompt_exposes_complete_choice_rows_and_declining_restores()
+  Fixture.withGame(Fixture.TOWN, function(game)
+    Drive.requireScriptModules()
+    local runtime = game.runtime
+    local state = assert(runtime.easyChatState, "the field runtime owns the saved word state")
+    local catalog = assert(runtime.easyChatCatalog, "the field runtime owns the shared word catalog")
+    Assert.equal(
+      catalog:messageStatus(state:terminalGreeting()),
+      "complete",
+      "the default terminal phrase is complete, so acceptance takes the answer path"
+    )
+    local binding, releases = Drive.bindHeadlessEditor(runtime)
+    local unbind =
+      assert(runtime.unbindEasyChatPreparation, "the field runtime releases the word editor preparation binding")
+
+    local host, handle = openGreetingEditor(game)
+    local ready = Drive.waitEditorReady(game, host)
+    local port = assert(ready.assets ~= nil and ready.assets.renderer, "the ready bundle carries its renderer port")
+    Assert.isTrue(type(port.drawPair) == "function", "the ready bundle draws through the renderer port")
+    Drive.focusConfirm(game)
+    Drive.send(game, { { type = "confirm" } })
+    local status = nil
+    for _ = 1, 240 do
+      status = host:status()
+      if status ~= nil and status.view ~= nil and status.view.level == "prompt" then
+        break
+      end
+      game:step()
+    end
+    status = assert(host:status(), "the complete draft answers with its confirmation")
+    Assert.equal(status.view.prompt.kind, "answer", "the complete draft takes the answer path")
+    local choice = assert(status.view.prompt.status, "the answer forwards its complete choice status")
+    Assert.isTrue(choice.active, "the answer prompt is an active choice")
+    Assert.equal(choice.selected, "yes", "the answer confirmation starts on YES")
+    local yesRow = assert(choice.buttons ~= nil and choice.buttons.yes, "the answer names its YES row")
+    local noRow = assert(choice.buttons ~= nil and choice.buttons.no, "the answer names its NO row")
+    Assert.equal(yesRow.width, 48, "the YES row keeps its compact width")
+    Assert.equal(yesRow.height, 32, "the YES row keeps its compact height")
+    Assert.equal(noRow.width, 48, "the NO row keeps its compact width")
+    Assert.equal(noRow.height, 32, "the NO row keeps its compact height")
+    Drive.send(game, { { type = "cancel" } })
+    game:advanceUntil("declining restores composition", function()
+      return host:status().view.level == "composition"
+    end, 240)
+    Drive.focusConfirm(game)
+    Drive.send(game, { { type = "confirm" } })
+    Drive.acceptAnswerPrompt(game, host)
+    local result = Drive.takeResult(game, host, handle)
+    Assert.isFalse(result.cancelled, "confirming YES accepts the greeting")
+    -- The screen publishes its terminal payload once per open (that
+    -- one-shot is pinned at the screen level by the map-journey suite);
+    -- the host caches the publication while the child is live because the
+    -- owning task polls host:result every tick across its restore/fade
+    -- phases, so repeat host reads share the one terminal payload here.
+    local reread = host:result(handle)
+    Assert.isTrue(reread == result, "repeat host reads share the one terminal payload")
+    -- The first pollable read lands while the owning task is still
+    -- walking its restore/fade phases, so let the greeting script run to
+    -- release before pinning the lease: same release boundary the first
+    -- journey in this file uses.
+    game:advanceUntil("the greeting script releases the field", function(snapshot)
+      if snapshot.dialogue.modal then
+        game:pressAction()
+        return false
+      end
+      return snapshot.foregroundScript == nil and not snapshot.fieldLocked and not snapshot.dialogue.modal
+    end, 480)
+    Assert.equal(
+      runtime.scripts.worldState:getVar(VAR_GREETING_RESULT),
+      1,
+      "an accepted greeting publishes its greeting result"
+    )
+    unbind(runtime, binding)
+    Assert.equal(releases(), 1, "the per-open lease releases exactly once")
+    Assert.equal(game:renderAttempts(), 0, "the answer journey stops before GPU rendering")
+  end)
+end
+
+-- A renderer-less ready bundle faults instead of manufacturing a blank
+-- presentation: the injected seam port is the only committable renderer,
+-- a legacy bundle without one propagates its attributed cause to the
+-- owning script, and the trapped port never draws.
+function T.tests.headless_ready_bundle_without_a_renderer_port_faults_loudly()
+  Fixture.withGame(Fixture.TOWN, function(game)
+    Drive.requireScriptModules()
+    local runtime = game.runtime
+    assert(runtime.easyChatState, "the field runtime owns the saved word state")
+    local releases = 0
+    local bind = assert(runtime.bindEasyChatPreparation, "the field runtime binds the word editor preparation lease")
+    local unbind =
+      assert(runtime.unbindEasyChatPreparation, "the field runtime releases the word editor preparation binding")
+    local binding = bind(runtime, function()
+      return {
+        prepare = function()
+          return { kind = "ready", assets = {} }
+        end,
+        release = function()
+          releases = releases + 1
+        end,
+      }
+    end)
+    game:startScript(GREETING_SCRIPT)
+    game:advanceUntil("the greeting interaction locks the field", function(snapshot)
+      return snapshot.fieldLocked
+    end, 480)
+    game:advanceUntil("the greeting question opens its choice", function()
+      if game:contextChoiceStatus() ~= nil then
+        return true
+      end
+      if game:snapshot().dialogue.modal then
+        game:pressAction()
+      end
+      return false
+    end, 480)
+    Drive.send(game, { { type = "confirm" } })
+    for _ = 1, 120 do
+      game:step()
+    end
+    Assert.isTrue(Fixture.scriptFaults(game) > 0, "a renderer-less ready bundle faults its owning script")
+    local found = false
+    for _, record in ipairs(game:hostEvents().records) do
+      if
+        record.name == "script.error"
+        and tostring(record.payload and record.payload.message):find("renderer", 1, true) ~= nil
+      then
+        found = true
+      end
+    end
+    Assert.isTrue(found, "the fault names the missing renderer port")
+    Assert.equal(game:renderAttempts(), 0, "the failed open never draws")
+    unbind(runtime, binding)
+    Assert.equal(releases, 1, "the failed open still releases its lease exactly once")
+  end)
+end
+
 -- A preparation failure is not a player cancel: the original error
 -- propagates to the owning script, owned leases still release, and the
 -- player stays where the last good scene left them.

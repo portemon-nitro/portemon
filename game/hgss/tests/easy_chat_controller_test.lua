@@ -37,6 +37,21 @@ local function syntheticData()
     { bank = 0, number = 1, wordCount = 2, tokens = { slot(0), slot(1) } },
     { bank = 4, number = 0, wordCount = 0, tokens = {} },
   }
+  -- Fillers for every other template identity: template navigation
+  -- wraps the full 0..99 index and drags across banks, so the
+  -- synthetic catalog resolves every identity the tests can reach.
+  -- Zero-slot fillers never affect the pinned templates above.
+  local known = {}
+  for _, template in ipairs(templates) do
+    known[template.bank * 20 + template.number] = true
+  end
+  for bank = 0, 4 do
+    for number = 0, 19 do
+      if not known[bank * 20 + number] then
+        templates[#templates + 1] = { bank = bank, number = number, wordCount = 0, tokens = {} }
+      end
+    end
+  end
   local groups, initials = {}, {}
   for index = 1, 12 do
     groups[index] = { key = string.format("group%02d", index - 1), labelTokens = {}, wordIds = {} }
@@ -301,6 +316,10 @@ function T.tests.unchanged_drafts_take_the_quit_path_with_no_first()
   Assert.equal(status.level, "prompt", "an unchanged draft still prompts")
   Assert.equal(status.prompt.kind, "quit", "an unchanged draft takes the quit path")
   Assert.equal(status.prompt.selected, "no", "the quit confirmation starts on NO")
+  Assert.isTrue(
+    status.prompt.status ~= nil and status.prompt.status.active == true,
+    "the quit choice projects its live status"
+  )
   send(controller, { { type = "confirm" } })
   for _ = 1, 12 do
     send(controller, {})
@@ -668,6 +687,195 @@ function T.tests.touch_switches_tabs_and_selects_an_abc_cell()
   waitLevel(controller, "composition", 30)
 end
 
+-- The composition view projects one shared sentence layout and a detached
+-- menu focus: the native window, literal runs, and slot rects match the
+-- drawn geometry, the menu focus starts on edit, and the word slot starts
+-- on the first field. This is the same layout the renderer consumes.
+function T.tests.composition_view_projects_one_sentence_layout_and_menu_focus()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  local status = view(controller)
+  Assert.equal(status.menuFocus, "edit", "composition starts with the sentence focused")
+  Assert.equal(status.slot, 1, "composition starts on the first field")
+  local layout = status.sentenceLayout
+  Assert.notNil(layout, "composition projects its sentence layout")
+  assert(layout ~= nil, "layout asserted above")
+  Assert.deepEqual(
+    layout.window,
+    { x = 24, y = 8, width = 216, height = 32 },
+    "the sentence window keeps its native rect"
+  )
+  Assert.equal(#layout.slots, 1, "single-word mode reserves one field")
+  Assert.deepEqual(layout.slots[1].rect, { x = 80, y = 16, width = 96, height = 16 }, "the field keeps its native rect")
+  Assert.deepEqual(layout.slots[1].cursor, { x = 128, y = 24 }, "the field keeps its cursor anchor")
+  local pair = openEditor(catalog, {
+    mode = 1,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(pair, {})
+  end
+  local pairView = view(pair)
+  Assert.equal(pairView.menuFocus, "edit", "pair composition starts with the sentence focused")
+  local pairLayout = assert(pairView.sentenceLayout, "pair composition projects its sentence layout")
+  Assert.equal(#pairLayout.slots, 2, "pair mode reserves two fields")
+  Assert.deepEqual(
+    pairLayout.slots[2].rect,
+    { x = 136, y = 16, width = 96, height = 16 },
+    "the second field keeps its native rect"
+  )
+end
+
+-- Changing the sentence template resets the edited field to the first
+-- slot and rebuilds the layout atomically: the old slot never addresses
+-- the new arity.
+function T.tests.switching_sentence_templates_resets_the_slot_and_rebuilds_layout()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 2,
+    message = { bank = 0, number = 1, words = { NULL_WORD, NULL_WORD } },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "touch",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  tap(controller, 184, 24)
+  waitLevel(controller, "categories")
+  send(controller, { { type = "cancel" } })
+  waitLevel(controller, "composition")
+  Assert.equal(view(controller).slot, 2, "touching the second field selects it")
+  tap(controller, 24, 64)
+  local status = view(controller)
+  Assert.equal(status.template.bank, 0, "the left arrow steps the template bank")
+  Assert.equal(status.template.number, 0, "the left arrow steps the template number")
+  Assert.equal(status.slot, 1, "a template change resets the edited field")
+  local layout = assert(status.sentenceLayout, "a template change rebuilds the layout")
+  Assert.equal(#layout.slots, 1, "the rebuilt layout matches the new arity")
+end
+
+-- Pair Left and Right toggle the word field without leaving the sentence:
+-- the menu focus stays on edit and no browser opens.
+function T.tests.pair_left_and_right_toggle_the_word_field_without_leaving_edit()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 1,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "navigate", direction = "left" } })
+  local toggled = view(controller)
+  Assert.equal(toggled.slot, 2, "pair Left selects the second field")
+  Assert.equal(toggled.menuFocus, "edit", "toggling fields keeps the sentence focused")
+  Assert.equal(toggled.level, "composition", "toggling fields opens no browser")
+  send(controller, { { type = "navigate", direction = "right" } })
+  local restored = view(controller)
+  Assert.equal(restored.slot, 1, "pair Right selects the first field")
+  Assert.equal(restored.menuFocus, "edit", "toggling back keeps the sentence focused")
+end
+
+-- Shoulder buttons never cycle sentence templates: template navigation
+-- answers directions and the slider only.
+function T.tests.shoulders_never_cycle_sentence_templates()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 2,
+    message = { bank = 0, number = 0, words = { NULL_WORD, NULL_WORD } },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "button", button = "l" } })
+  local kept = view(controller).template
+  Assert.equal(kept.bank, 0, "the left shoulder keeps the template bank")
+  Assert.equal(kept.number, 0, "the left shoulder keeps the template number")
+  send(controller, { { type = "button", button = "r" } })
+  local keptRight = view(controller).template
+  Assert.equal(keptRight.bank, 0, "the right shoulder keeps the template bank")
+  Assert.equal(keptRight.number, 0, "the right shoulder keeps the template number")
+end
+
+-- The answer confirmation forwards the complete choice status: the prompt
+-- is active, starts on YES, and names both row targets. Declining
+-- returns to composition with the draft untouched.
+function T.tests.answer_confirmation_forwards_the_complete_choice_status()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  chooseFirstWord(controller)
+  local draft = { view(controller).words[1], view(controller).words[2] }
+  focusConfirm(controller)
+  send(controller, { { type = "confirm" } })
+  local status = view(controller)
+  Assert.equal(status.level, "prompt", "a complete changed draft asks its answer confirmation")
+  Assert.equal(status.prompt.kind, "answer", "the complete draft takes the answer path")
+  local choice = assert(status.prompt.status, "the answer forwards its complete choice status")
+  Assert.isTrue(choice.active, "the answer prompt is an active choice")
+  Assert.equal(choice.selected, "yes", "the answer confirmation starts on YES")
+  Assert.notNil(choice.buttons ~= nil and choice.buttons.yes or nil, "the answer names its YES row")
+  Assert.notNil(choice.buttons ~= nil and choice.buttons.no or nil, "the answer names its NO row")
+  send(controller, { { type = "cancel" } })
+  for _ = 1, 12 do
+    send(controller, {})
+  end
+  local declined = view(controller)
+  Assert.equal(declined.level, "composition", "declining returns to composition")
+  Assert.deepEqual({ declined.words[1], declined.words[2] }, draft, "declining leaves the draft untouched")
+end
+
+-- An incomplete draft takes the notice path: the prompt carries no
+-- active choice, and dismissing it returns to composition.
+function T.tests.incomplete_drafts_take_a_choiceless_notice()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = true,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  focusConfirm(controller)
+  send(controller, { { type = "confirm" } })
+  local status = view(controller)
+  Assert.equal(status.level, "prompt", "an incomplete draft still raises its notice")
+  Assert.isTrue(status.prompt.status == nil or status.prompt.status.active == false, "the notice is no active choice")
+  send(controller, { { type = "confirm" } })
+  for _ = 1, 12 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).level, "composition", "dismissing the notice returns to composition")
+  Assert.isNil(controller:takeResult(), "the dismissed notice publishes nothing")
+end
+
 -- Sentence-mode template arrows answer touch on either pane, and the
 -- slider thumb drags the template index without opening the browser.
 function T.tests.touch_template_arrows_and_slider_drag()
@@ -698,6 +906,167 @@ function T.tests.touch_template_arrows_and_slider_drag()
     afterDrag.bank ~= afterArrow.bank or afterDrag.number ~= afterArrow.number,
     "dragging the slider thumb moves the template index"
   )
+end
+
+-- Per-role blink clocks (a/0/7/6 m8: 16 ticks on, 16 off): the
+-- composition cursor free-runs its 16/16 shape from its own elapsed
+-- ticks while visible, and every role key is projected.
+function T.tests.sentence_cursor_free_runs_its_16_on_16_off_phase()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  })
+  local blinkRoles = {
+    "wordSlotCursorActive",
+    "mainButtonCursorActive",
+    "categoryCursorActive",
+    "initialCursorActive",
+    "listWordCursorActive",
+    "sentenceCursorActive",
+    "backCursor",
+  }
+  local initial = view(controller).spriteTicks
+  for _, role in ipairs(blinkRoles) do
+    Assert.equal(initial[role], 0, "the " .. role .. " clock starts at frame 0")
+  end
+  for _ = 1, 15 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).spriteTicks.wordSlotCursorActive, 15, "the sentence cursor advances while visible")
+  Assert.isTrue(view(controller).spriteTicks.wordSlotCursorActive % 32 < 16, "tick 15 stays on-phase")
+  send(controller, {})
+  Assert.equal(view(controller).spriteTicks.wordSlotCursorActive, 16, "the sentence cursor reaches its off edge")
+  Assert.isFalse(view(controller).spriteTicks.wordSlotCursorActive % 32 < 16, "tick 16 turns off-phase")
+  for _ = 1, 15 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).spriteTicks.wordSlotCursorActive, 31, "the off-phase holds its full half period")
+  send(controller, {})
+  Assert.equal(view(controller).spriteTicks.wordSlotCursorActive % 32, 0, "the blink wraps its 32-tick period")
+  Assert.equal(
+    view(controller).spriteTicks.sentenceCursorActive,
+    0,
+    "the empty-sentence role stays frozen off its plane"
+  )
+  Assert.equal(view(controller).time, 32, "the lifetime clock keeps counting for command timing")
+end
+
+-- Composition re-sequences restart both composition roles at frame 0:
+-- moving between the field and CONFIRM hides one cursor and shows the
+-- other, and the hidden role freezes until its next show.
+function T.tests.composition_moves_restart_the_sentence_and_button_phases()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  })
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).spriteTicks.wordSlotCursorActive, 10, "the sentence cursor runs before the move")
+  send(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(view(controller).menuFocus, "confirm", "the move arms the CONFIRM button")
+  Assert.equal(view(controller).spriteTicks.wordSlotCursorActive, 0, "the sentence cursor restarts on move")
+  Assert.equal(view(controller).spriteTicks.mainButtonCursorActive, 0, "the button cursor shows from frame 0")
+  for _ = 1, 5 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).spriteTicks.mainButtonCursorActive, 5, "the button cursor runs while shown")
+  Assert.equal(view(controller).spriteTicks.wordSlotCursorActive, 0, "the hidden sentence cursor freezes")
+  send(controller, { { type = "navigate", direction = "up" } })
+  Assert.equal(view(controller).menuFocus, "edit", "the move returns to the field")
+  Assert.equal(view(controller).spriteTicks.wordSlotCursorActive, 0, "the sentence cursor shows from frame 0")
+  Assert.equal(view(controller).spriteTicks.mainButtonCursorActive, 0, "the hidden button cursor restarts too")
+end
+
+-- Browser and list planes own independent phases: entering a plane
+-- shows its cursor from frame 0, moves restart only that plane, and
+-- hidden planes freeze instead of following the visible clock.
+function T.tests.category_and_list_phases_advance_independently()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  })
+  for _ = 1, 4 do
+    send(controller, {})
+  end
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "categories", 30)
+  Assert.equal(view(controller).spriteTicks.categoryCursorActive, 0, "the category cursor shows from frame 0")
+  Assert.equal(view(controller).spriteTicks.wordSlotCursorActive, 0, "selecting the slot restarts the sentence cursor")
+  for _ = 1, 6 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).spriteTicks.categoryCursorActive, 6, "the category cursor runs while shown")
+  send(controller, { { type = "navigate", direction = "right" } })
+  Assert.equal(view(controller).browser.group, 1, "the move reaches the nonempty group")
+  Assert.equal(view(controller).spriteTicks.categoryCursorActive, 0, "the category cursor restarts on move")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "list", 30)
+  Assert.equal(view(controller).spriteTicks.listWordCursorActive, 0, "the list cursor shows from frame 0")
+  local frozenCategory = view(controller).spriteTicks.categoryCursorActive
+  for _ = 1, 3 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).spriteTicks.listWordCursorActive, 3, "the list cursor runs while shown")
+  Assert.equal(view(controller).spriteTicks.categoryCursorActive, frozenCategory, "the hidden category cursor freezes")
+  send(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(view(controller).spriteTicks.listWordCursorActive, 0, "the list cursor restarts on move")
+  Assert.equal(
+    view(controller).spriteTicks.categoryCursorActive,
+    frozenCategory,
+    "the list move leaves the category frozen"
+  )
+  send(controller, { { type = "cancel" } })
+  waitLevel(controller, "categories", 30)
+  Assert.equal(view(controller).spriteTicks.categoryCursorActive, 0, "returning to the browser restarts its cursor")
+  local frozenList = view(controller).spriteTicks.listWordCursorActive
+  for _ = 1, 2 do
+    send(controller, {})
+  end
+  Assert.equal(
+    view(controller).spriteTicks.listWordCursorActive,
+    frozenList,
+    "the hidden list cursor freezes off its plane"
+  )
+end
+
+-- The BACK affordance shares one blink role across both planes: moving
+-- onto BACK restarts it, leaving it freezes it, and the tab cursors
+-- never advance while BACK owns the visible cursor.
+function T.tests.back_cursor_restarts_on_either_plane_and_freezes_off_it()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  })
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "categories", 30)
+  send(controller, { { type = "navigate", direction = "up" } })
+  Assert.equal(view(controller).browser.group, 0xFE, "the move reaches BACK")
+  Assert.equal(view(controller).spriteTicks.backCursor, 0, "BACK shows from frame 0")
+  for _ = 1, 5 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).spriteTicks.backCursor, 5, "BACK runs while selected")
+  Assert.equal(view(controller).spriteTicks.categoryCursorActive, 0, "the group cursor freezes under BACK")
+  send(controller, { { type = "navigate", direction = "down" } })
+  Assert.isFalse(view(controller).browser.group == 0xFE, "leaving BACK returns to a group entry")
+  Assert.equal(view(controller).spriteTicks.backCursor, 0, "leaving BACK restarts its shared role")
 end
 
 return T

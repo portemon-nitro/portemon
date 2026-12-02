@@ -189,23 +189,19 @@ end
 function EasyChatInterface.render(resources, view, plan)
   local graphics = assert(resources.graphics, "editor rendering requires its host graphics namespace")
   local assets = view.assets
-  if assets == nil or assets.renderer == nil then
-    for _, pane in ipairs(plan.panes or {}) do
-      local LogicalSurface = require("libs.ui.src.LogicalSurface")
-      LogicalSurface.draw(graphics, pane.placement, function()
-        graphics.setColor(0, 0, 0, 1)
-        graphics.rectangle("fill", 0, 0, 256, 192)
-        graphics.setColor(1, 1, 1, 1)
-      end)
-    end
-    return
-  end
-  assets.renderer:drawPair(graphics, view, plan)
+  local renderer = type(assets) == "table" and assets.renderer or nil
+  assert(
+    type(renderer) == "table" and type(renderer.drawPair) == "function",
+    "editor rendering requires its committed renderer port"
+  )
+  renderer:drawPair(graphics, view, plan)
 end
 
 -- Inverts one pointer event into native editor coordinates. Only the
--- controls pane is interactive; information-pane touches observe without
--- activating. Pointer geometry follows the drawn target exactly.
+-- controls pane is interactive: information-pane touches observe without
+-- activating, so a down, move, or up at information coordinates maps to
+-- nil and never starts a touch. Pointer geometry follows the drawn target
+-- exactly.
 ---@param event table<string, unknown>
 ---@param _ table<string, unknown> unused committed status
 ---@param plan table<string, unknown>
@@ -242,14 +238,7 @@ function EasyChatInterface.mapInput(event, _, plan)
   if information ~= nil then
     local x, y = LayoutGeometry.hostToLogical(information.placement, event.x, event.y)
     if x ~= nil and y ~= nil then
-      if event.type == "pointer_down" then
-        return { type = "touch", phase = "down", x = x, y = y, pane = "information", pointerId = event.pointerId }
-      elseif event.type == "pointer_move" then
-        return { type = "touch", phase = "move", x = x, y = y, pane = "information", pointerId = event.pointerId }
-      elseif event.type == "pointer_up" then
-        return { type = "touch", phase = "up", x = x, y = y, pane = "information", pointerId = event.pointerId }
-      end
-      return event
+      return nil
     end
   end
   return nil

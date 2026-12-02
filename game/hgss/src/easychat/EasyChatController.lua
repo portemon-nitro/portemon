@@ -7,6 +7,7 @@
 -- tables follow the source grid records.
 
 local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
+local EasyChatLayout = require("libs.hgss.src.ui.EasyChatLayout")
 
 ---@class EasyChatController
 ---@field _catalog table<string, unknown> borrowed message validator
@@ -20,9 +21,11 @@ local YesNoPromptController = require("libs.hgss.src.ui.YesNoPromptController")
 ---@field _effect (fun(sequence: string))? optional semantic sound boundary
 ---@field _observe (fun(): table<string, unknown>?)? read-only navigation observation
 ---@field _ticks integer fixed-tick lifetime clock
+---@field _spriteTicks table<string, integer> per-role elapsed blink ticks
 ---@field _level string visible editor level
 ---@field _focus integer composition focus index
 ---@field _slot integer edited word field
+---@field _sentenceLayout table<string, unknown> immutable shared sentence geometry
 ---@field _tab string browser tab
 ---@field _group integer browser group cursor
 ---@field _prevGroup integer browser group cursor before BACK
@@ -51,6 +54,22 @@ EasyChatController.BACK = 0xFE
 local SELECT_SOUND = "SEQ_SE_DP_SELECT"
 local TAB_SOUND = "SEQ_SE_DP_BUTTON9"
 local DISABLED_SOUND = "SEQ_SE_DP_CUSTOM06"
+
+-- Retail NANR blink roles (a/0/7/6 m8, 16 ticks on / 16 ticks off):
+-- every target sequence re-sequences to frame 0 on cursor move/show.
+local BLINK_ROLES = {
+  "wordSlotCursorActive",
+  "mainButtonCursorActive",
+  "categoryCursorActive",
+  "initialCursorActive",
+  "listWordCursorActive",
+  "sentenceCursorActive",
+  "backCursor",
+}
+local CATEGORY_PLANE_ROLES = { "categoryCursorActive", "initialCursorActive", "backCursor" }
+local LIST_PLANE_ROLES = { "listWordCursorActive", "backCursor" }
+local COMPOSITION_ROLES = { "wordSlotCursorActive", "sentenceCursorActive", "mainButtonCursorActive" }
+local SENTENCE_ROLES = { "wordSlotCursorActive", "sentenceCursorActive" }
 
 -- Initial repeat delay then continuous interval for held directions,
 -- matching the source eight/two cadence counted on new frames.
@@ -224,6 +243,7 @@ function EasyChatController.new(opts)
     _effect = opts.effect,
     _observe = opts.observe,
     _ticks = 0,
+    _spriteTicks = {},
     _level = "composition",
     _focus = 1,
     _slot = 1,
@@ -245,9 +265,12 @@ function EasyChatController.new(opts)
     _repeatDirection = nil,
     _repeatStart = 0,
     _repeatLast = 0,
+    _sentenceLayout = nil,
     _disposed = false,
   }, EasyChatController)
+  self:_resetSprites(BLINK_ROLES)
   self:_clampFocus()
+  self:_rebuildLayout()
   return self
 end
 
@@ -259,8 +282,71 @@ function EasyChatController:_play(sequence)
   end
 end
 
+-- Restarts the named blink roles at frame 0: the retail re-sequence
+-- point for cursor move/show. Counters stay frozen while hidden; the
+-- per-tick advance restarts from zero on the next visible update.
+---@param self EasyChatController
+---@param roles string[]
+function EasyChatController:_resetSprites(roles)
+  for _, role in ipairs(roles) do
+    self._spriteTicks[role] = 0
+  end
+end
+
+-- Advances exactly the blink roles whose sprite is visible this tick:
+-- sentence slots while the composition cursor shows, the button cursor
+-- while its menu focus shows, the category/initial/back cursor while
+-- the browser cursor shows, the list/quit cursor while the list cursor
+-- shows. Mirrors the projected drawFlag conditions; hidden roles freeze.
+---@param self EasyChatController
+function EasyChatController:_advanceSprites()
+  local seen = {}
+  local function bump(role)
+    if not seen[role] then
+      seen[role] = true
+      self._spriteTicks[role] = (self._spriteTicks[role] or 0) + 1
+    end
+  end
+  if self._command == nil and self._level == "composition" and self._prompt == nil then
+    local focus = self:_menuFocus()
+    if focus == "edit" then
+      local slots = self._sentenceLayout ~= nil and self._sentenceLayout.slots or {}
+      if #slots == 0 then
+        bump("sentenceCursorActive")
+      else
+        bump("wordSlotCursorActive")
+      end
+    elseif focus == "confirm" or focus == "cancel" then
+      bump("mainButtonCursorActive")
+    end
+  end
+  local panels = self:_panels()
+  if type(panels) == "table" then
+    local category = panels.category
+    if type(category) == "table" and category.cursorVisible == true then
+      local selection = category.selection
+      if selection == 0xFE then
+        bump("backCursor")
+      elseif (category.tab or self._tab) == "abc" then
+        bump("initialCursorActive")
+      else
+        bump("categoryCursorActive")
+      end
+    end
+    local listed = panels.list
+    if type(listed) == "table" and listed.cursorVisible == true then
+      if listed.onCancel then
+        bump("backCursor")
+      else
+        bump("listWordCursorActive")
+      end
+    end
+  end
+end
+
 -- Ordered composition focus entries for the current draft: word fields,
--- then CONFIRM, then CANCEL. Zero-slot sentences offer no fields.
+-- then CONFIRM, then CANCEL. A zero-slot sentence keeps one inert edit
+-- entry so the menu focus stays on the sentence.
 ---@param self EasyChatController
 ---@return string[] entries
 function EasyChatController:_compositionEntries()
@@ -268,8 +354,12 @@ function EasyChatController:_compositionEntries()
   if self._mode == 2 then
     local template = self._catalog:template(self._draft.bank, self._draft.number)
     local arity = template ~= nil and template.wordCount or 0
-    for slot = 1, arity do
-      entries[#entries + 1] = "field" .. slot
+    if arity == 0 then
+      entries[#entries + 1] = "field0"
+    else
+      for slot = 1, arity do
+        entries[#entries + 1] = "field" .. slot
+      end
     end
   else
     entries[#entries + 1] = "field1"
@@ -298,6 +388,53 @@ end
 function EasyChatController:_focusedEntry()
   local entries = self:_compositionEntries()
   return entries[self._focus]
+end
+
+-- Recomputes the shared sentence geometry from the current template.
+-- Layouts are word-independent: only template changes rebuild.
+---@param self EasyChatController
+function EasyChatController:_rebuildLayout()
+  local template = nil
+  if self._mode == 2 then
+    template = self._catalog:template(self._draft.bank, self._draft.number)
+    assert(template ~= nil, "sentence layouts resolve their template")
+  end
+  local metrics = self._fontMetrics
+  self._sentenceLayout = EasyChatLayout.sentence(self._mode, template, {
+    glyphWidth = type(metrics) == "table" and metrics.glyphWidth or nil,
+    letterSpacing = type(metrics) == "table" and metrics.letterSpacing or 0,
+  })
+end
+
+-- Applies one template change atomically: new identity, first slot, and
+-- a rebuilt layout so the old arity never addresses the new draft.
+---@param self EasyChatController
+---@param bank integer
+---@param number integer
+function EasyChatController:_setTemplate(bank, number)
+  assert(self._catalog:template(bank, number) ~= nil, "template changes resolve known templates")
+  self._draft.bank = bank
+  self._draft.number = number
+  self._slot = 1
+  self:_clampFocus()
+  self:_rebuildLayout()
+  self:_resetSprites(SENTENCE_ROLES)
+  self:_play(SELECT_SOUND)
+end
+
+-- Projects the focused entry onto the source menu focus: word fields
+-- edit the sentence, CONFIRM/CANCEL arm the matching button.
+---@param self EasyChatController
+---@return string menuFocus
+function EasyChatController:_menuFocus()
+  local entry = self:_focusedEntry()
+  if entry == "confirm" then
+    return "confirm"
+  end
+  if entry == "cancel" then
+    return "cancel"
+  end
+  return "edit"
 end
 
 -- Pre-confirmation change test over the unnormalized draft: mode-aware
@@ -381,6 +518,7 @@ function EasyChatController:_openPrompt(kind, initialSelection)
   self._prompt = prompt
   self._promptKind = kind
   self._level = "prompt"
+  self:_resetSprites(COMPOSITION_ROLES)
 end
 
 ---@param self EasyChatController
@@ -399,13 +537,19 @@ function EasyChatController:_confirmComposition()
   self:_openPrompt("quit", "no")
 end
 
--- Applies one resolved prompt verdict to the draft or lifetime.
+-- Applies one resolved prompt verdict to the draft or lifetime. The
+-- prompt controller is disposed exactly once whether the draft
+-- resumes or the terminal latches.
 ---@param self EasyChatController
 ---@param verdict string yes or no
 function EasyChatController:_applyPrompt(verdict)
   local kind = self._promptKind
+  local prompt = self._prompt
   self._prompt = nil
   self._promptKind = nil
+  if prompt ~= nil then
+    prompt:dispose()
+  end
   if kind == "answer" then
     if verdict == "yes" then
       local accepted = self:_acceptedPayload()
@@ -423,6 +567,7 @@ function EasyChatController:_applyPrompt(verdict)
       self._level = "exit"
     else
       self._level = "composition"
+      self:_resetSprites(COMPOSITION_ROLES)
     end
     return
   end
@@ -436,6 +581,7 @@ function EasyChatController:_applyPrompt(verdict)
     self._level = "exit"
   else
     self._level = "composition"
+    self:_resetSprites(COMPOSITION_ROLES)
   end
 end
 
@@ -592,9 +738,7 @@ end
 ---@param delta integer signed template steps with 99/0 wrap
 function EasyChatController:_moveTemplate(delta)
   local index = (self:_templateIndex() + delta) % 100
-  self._draft.bank = math.floor(index / 20)
-  self._draft.number = index % 20
-  self:_play(SELECT_SOUND)
+  self:_setTemplate(math.floor(index / 20), index % 20)
 end
 
 -- Chooses the focused list word into the edited field and returns to
@@ -632,15 +776,22 @@ function EasyChatController:_moveComposition(direction)
   if direction == "up" then
     if self._focus > 1 then
       self._focus = self._focus - 1
+      self:_resetSprites(COMPOSITION_ROLES)
       self:_play(SELECT_SOUND)
     end
   elseif direction == "down" then
     if self._focus < #entries then
       self._focus = self._focus + 1
+      self:_resetSprites(COMPOSITION_ROLES)
       self:_play(SELECT_SOUND)
     end
   elseif direction == "left" or direction == "right" then
-    if self._mode == 2 then
+    if self._mode == 1 then
+      self._slot = self._slot == 1 and 2 or 1
+      self._focus = self._slot
+      self:_resetSprites(COMPOSITION_ROLES)
+      self:_play(SELECT_SOUND)
+    elseif self._mode == 2 then
       self:_moveTemplate(direction == "left" and -1 or 1)
     end
   end
@@ -658,9 +809,13 @@ function EasyChatController:_activateComposition()
     return
   end
   assert(type(entry) == "string", "composition commands resolve their focused entry")
+  if entry == "field0" then
+    return
+  end
   local slot = assert(tonumber(entry:match("field(%d)")) --[[@as integer]], "word fields carry their slot")
   if slot ~= nil then
     self._slot = slot
+    self:_resetSprites(SENTENCE_ROLES)
     self:_openBrowser()
   end
 end
@@ -803,7 +958,9 @@ function EasyChatController:_stepComposition(events, observation)
   for _, event in ipairs(events) do
     if type(event) == "table" and type(event.type) == "string" then
       local kind = event.type
-      if kind == "confirm" then
+      if kind == "pointer_cancel" then
+        self:cancelPointerCapture()
+      elseif kind == "confirm" then
         self:_activateComposition()
         return
       elseif kind == "cancel" then
@@ -867,6 +1024,7 @@ function EasyChatController:_pressButton(button)
     if self._mode == 1 and (button == "l" or button == "r") then
       self._slot = self._slot == 1 and 2 or 1
       self._focus = self._slot
+      self:_resetSprites(COMPOSITION_ROLES)
       self:_play(SELECT_SOUND)
     elseif button == "start" and (self._mode == 0 or self._mode == 1) then
       local entries = self:_compositionEntries()
@@ -876,9 +1034,8 @@ function EasyChatController:_pressButton(button)
           break
         end
       end
+      self:_resetSprites(COMPOSITION_ROLES)
       self:_play(SELECT_SOUND)
-    elseif self._mode == 2 and (button == "l" or button == "r") then
-      self:_moveTemplate(button == "l" and -1 or 1)
     end
   elseif self._level == "list" then
     local list = self._list
@@ -952,9 +1109,7 @@ function EasyChatController:_dragSliderTouch(x, y, phase)
   local bank = math.floor(index / 20)
   local number = index % 20
   if bank ~= self._draft.bank or number ~= self._draft.number then
-    self._draft.bank = bank
-    self._draft.number = number
-    self:_play(SELECT_SOUND)
+    self:_setTemplate(bank, number)
   end
 end
 
@@ -985,6 +1140,7 @@ function EasyChatController:_pressCompositionTouch(x, y)
     if inBox(x, y, { 80, 176, 16, 32 }) then
       self._slot = 1
       self._focus = 1
+      self:_resetSprites(SENTENCE_ROLES)
       self:_openBrowser()
       return true
     end
@@ -994,12 +1150,14 @@ function EasyChatController:_pressCompositionTouch(x, y)
     if inBox(x, y, { 24, 120, 16, 32 }) then
       self._slot = 1
       self._focus = 1
+      self:_resetSprites(SENTENCE_ROLES)
       self:_openBrowser()
       return true
     end
     if inBox(x, y, { 136, 232, 16, 32 }) then
       self._slot = 2
       self._focus = 2
+      self:_resetSprites(SENTENCE_ROLES)
       self:_openBrowser()
       return true
     end
@@ -1027,17 +1185,20 @@ function EasyChatController:_pressCompositionTouch(x, y)
   if arity == 1 then
     if inBox(x, y, { 24, 232, 8, 48 }) then
       self._slot = 1
+      self:_resetSprites(SENTENCE_ROLES)
       self:_openBrowser()
       return true
     end
   elseif arity == 2 then
     if inBox(x, y, { 24, 136, 8, 48 }) then
       self._slot = 1
+      self:_resetSprites(SENTENCE_ROLES)
       self:_openBrowser()
       return true
     end
     if inBox(x, y, { 136, 232, 8, 48 }) then
       self._slot = 2
+      self:_resetSprites(SENTENCE_ROLES)
       self:_openBrowser()
       return true
     end
@@ -1199,7 +1360,9 @@ function EasyChatController:_stepBrowser(events, observation)
   for _, event in ipairs(events) do
     if type(event) == "table" and type(event.type) == "string" then
       local kind = event.type
-      if kind == "confirm" then
+      if kind == "pointer_cancel" then
+        self:cancelPointerCapture()
+      elseif kind == "confirm" then
         self:_activateBrowser()
         return
       elseif kind == "cancel" then
@@ -1231,7 +1394,9 @@ function EasyChatController:_stepList(events, observation)
   for _, event in ipairs(events) do
     if type(event) == "table" and type(event.type) == "string" then
       local kind = event.type
-      if kind == "confirm" then
+      if kind == "pointer_cancel" then
+        self:cancelPointerCapture()
+      elseif kind == "confirm" then
         self:_chooseListWord()
         return
       elseif kind == "cancel" then
@@ -1278,6 +1443,7 @@ function EasyChatController:updateFixed(events)
   assert(not self._disposed, "a disposed editor steps nothing")
   assert(type(events) == "table", "the editor input must be an event list")
   self._ticks = self._ticks + 1
+  self:_advanceSprites()
   if self._terminal ~= nil then
     return
   end
@@ -1307,9 +1473,11 @@ function EasyChatController:updateFixed(events)
         local kind = event.type
         if kind == "confirm" or kind == "cancel" or kind == "navigate" then
           self._level = "composition"
+          self:_resetSprites(COMPOSITION_ROLES)
           break
         elseif kind == "touch" and event.phase == "down" then
           self._level = "composition"
+          self:_resetSprites(COMPOSITION_ROLES)
           break
         end
       end
@@ -1343,15 +1511,28 @@ function EasyChatController:updateFixed(events)
 end
 
 -- The detached editor projection: mode, level, focus, browser, prompt,
--- template, timing, and modality facts. Fresh tables per call; status
--- performs no mutation and never publishes the terminal result.
+-- template, timing, and modality facts, plus the shared sentence layout
+-- and the source menu focus the renderer draws. Fresh tables per call;
+-- status performs no mutation and never publishes the terminal result.
 ---@return table<string, unknown>
 function EasyChatController:view()
   local view = {
     mode = self._mode,
     level = self._level,
     time = self._ticks,
+    spriteTicks = {
+      wordSlotCursorActive = self._spriteTicks.wordSlotCursorActive or 0,
+      mainButtonCursorActive = self._spriteTicks.mainButtonCursorActive or 0,
+      categoryCursorActive = self._spriteTicks.categoryCursorActive or 0,
+      initialCursorActive = self._spriteTicks.initialCursorActive or 0,
+      listWordCursorActive = self._spriteTicks.listWordCursorActive or 0,
+      sentenceCursorActive = self._spriteTicks.sentenceCursorActive or 0,
+      backCursor = self._spriteTicks.backCursor or 0,
+    },
     inputMode = self._inputMode,
+    sentenceLayout = self._sentenceLayout,
+    menuFocus = self:_menuFocus(),
+    slot = self._slot,
   }
   if self._mode == 2 then
     view.template = { bank = self._draft.bank, number = self._draft.number }
@@ -1361,7 +1542,6 @@ function EasyChatController:view()
   end
   if self._level == "composition" then
     view.focus = self:_focusedEntry()
-    view.slot = self._slot
   elseif self._level == "categories" or self._level == "abc" then
     view.browser = { tab = self._tab, group = self._group }
   elseif self._level == "list" then
@@ -1370,10 +1550,24 @@ function EasyChatController:view()
     view.browser = { tab = self._tab, group = self._group }
   elseif self._level == "prompt" then
     local prompt = self._prompt
-    view.prompt = {
-      kind = self._promptKind,
-      selected = prompt ~= nil and prompt:status().selected or "yes",
-    }
+    if self._promptKind == "answer" then
+      local status = prompt ~= nil and prompt:status() or { active = false }
+      view.prompt = {
+        kind = self._promptKind,
+        selected = status.selected or "yes",
+        status = status,
+      }
+    else
+      -- The quit path reuses the live choice controller for its
+      -- toggle and verdict, so it projects the same live status the
+      -- renderer draws; only the notice is an inert message.
+      local status = prompt ~= nil and prompt:status() or { active = false, selected = "no" }
+      view.prompt = {
+        kind = self._promptKind,
+        selected = status.selected or "no",
+        status = status,
+      }
+    end
   elseif self._level == "notice" then
     view.level = "prompt"
     view.prompt = { kind = "incomplete", selected = "yes" }

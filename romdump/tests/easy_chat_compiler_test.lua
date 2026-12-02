@@ -51,9 +51,12 @@ local function charBlock(tiles)
   return block("CHAR", payload)
 end
 
-local function paletteBlock()
+-- Synthetic palette member: the color count matches the source
+-- archive (MAIN 224, OBJ 32, SUB 48, variant bank 256) so the staged
+-- closure exercises the same palette authority as the real dump.
+local function paletteBlock(colorCount)
   local body = {}
-  for i = 1, 16 do
+  for i = 1, (colorCount or 16) do
     body[#body + 1] = u16((i * 0x39B) % 0x8000)
   end
   local bytes = table.concat(body)
@@ -230,17 +233,17 @@ local function graphicsMembers(sequenceCount)
   members[3 + 1] = container("RGCN", { charBlock(32) })
   members[4 + 1] = container("RGCN", { screenBlock(256, 192) })
   members[5 + 1] = container("RGCN", { charBlock(112) })
-  members[6 + 1] = paletteBlock()
+  members[6 + 1] = paletteBlock(224)
   members[7 + 1] = cellBlock()
   members[8 + 1] = animBlock(sequenceCount or 28)
   members[9 + 1] = container("RGCN", { charBlock(410) })
-  members[10 + 1] = paletteBlock()
+  members[10 + 1] = paletteBlock(32)
   members[11 + 1] = container("RGCN", { screenBlock(256, 192) })
   members[12 + 1] = container("RGCN", { charBlock(8) })
-  members[13 + 1] = paletteBlock()
+  members[13 + 1] = paletteBlock(48)
   members[14 + 1] = container("RGCN", { screenBlock(88, 96) })
   members[15 + 1] = container("RGCN", { screenBlock(256, 256) })
-  members[16 + 1] = paletteBlock()
+  members[16 + 1] = paletteBlock(256)
   local encoded = {}
   local lz10 = {
     [0] = true,
@@ -382,6 +385,75 @@ function T.tests.unsupported_versions_fail_loudly()
   local Compiler = require("romdump.src.digest.ui.EasyChatCompiler")
   local unsupported = Compiler.compileData(stubRomFs(), "soulsilver-x", stubMonCatalog())
   Assert.isNil(unsupported, "an unsupported version fails instead of compiling")
+end
+
+-- The native presentation closure: one schema identity for six palette
+-- variants (ordinary plus one per sentence bank), each variant carrying
+-- its five native layer planes, source patch rects, and palette roles,
+-- with animations keyed by semantic sprite role and signed anchor
+-- offsets. A flat manifest without native variants never validates.
+function T.tests.synthetic_archives_compile_to_a_versioned_native_variant_closure()
+  local Compiler = require("romdump.src.digest.ui.EasyChatCompiler")
+  local data = Compiler.compileData(stubRomFs(), "heartgold", stubMonCatalog())
+  local bundle = Compiler.compilePresentation(stubRomFs(), "heartgold", assert(data))
+  Assert.notNil(bundle, "the synthetic archives compile their presentation")
+  local manifest = assert(assert(bundle).manifest, "the presentation bundle carries its manifest")
+  Assert.equal(manifest.schema, "hgss-easy-chat-ui-v2", "the presentation manifest carries the native variant schema")
+  local variants = manifest.variants
+  Assert.notNil(variants, "the presentation compiles its six palette variants")
+  assert(variants ~= nil, "variants asserted above")
+  Assert.equal(#variants, 6, "the variants cover ordinary plus one per sentence bank")
+  local requiredLayers =
+    { "controlsBackdrop", "categoryPlane", "controlsSentence", "informationPage", "informationSentence" }
+  for index, variant in ipairs(variants) do
+    for _, role in ipairs(requiredLayers) do
+      local layer = variant.layers ~= nil and variant.layers[role] or nil
+      Assert.notNil(layer, "variant " .. index .. " carries its " .. role .. " plane")
+      assert(layer ~= nil, "layer asserted above")
+      Assert.isTrue(
+        type(layer.image) == "string" and layer.width > 0 and layer.height > 0,
+        "variant " .. index .. " plane " .. role .. " names a sized image"
+      )
+    end
+    Assert.notNil(
+      variant.patches ~= nil and variant.patches.mainButtons or nil,
+      "variant " .. index .. " carries its main button patch"
+    )
+    Assert.notNil(
+      variant.colors ~= nil and variant.colors.sentenceFill or nil,
+      "variant " .. index .. " carries its sentence palette roles"
+    )
+  end
+  local sequences = manifest.sequences
+  Assert.notNil(sequences, "the presentation compiles its animation sequences")
+  assert(sequences ~= nil, "sequences asserted above")
+  Assert.notNil(sequences.wordSlotCursorActive, "the animations expose the active word-slot cursor by semantic role")
+  local cursor = assert(sequences.wordSlotCursorActive, "cursor role asserted above")
+  Assert.isTrue(#cursor.frames > 0, "the cursor role carries its frames")
+  for _, frame in ipairs(cursor.frames) do
+    Assert.isTrue(
+      type(frame.offsetX) == "number" and type(frame.offsetY) == "number",
+      "sequence frames carry signed anchor offsets"
+    )
+    Assert.isTrue(type(frame.duration) == "number" and frame.duration > 0, "sequence frames carry positive timing")
+  end
+  local Contract = require("libs.assets.src.DerivedAssetContract")
+  Assert.equal(
+    Contract.easyChat.schema,
+    "hgss-easy-chat-ui-v2",
+    "the derived contract publishes the native variant schema"
+  )
+  local Schema = require("libs.assets.src.EasyChatAssetSchema")
+  local legacy = {
+    schema = "hgss-easy-chat-ui-v1",
+    versionId = "heartgold",
+    layers = manifest.layers,
+    sequences = manifest.sequences,
+    buttons = manifest.buttons,
+    palettes = manifest.palettes,
+  }
+  local valid, _ = Schema.validateManifest(legacy)
+  Assert.isTrue(valid == nil, "a flat manifest without native variants never validates")
 end
 
 return T

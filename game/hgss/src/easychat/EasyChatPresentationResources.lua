@@ -154,6 +154,10 @@ local function prepareLease(owner, lease)
         owner:_releaseLeaseInterests(lease)
         return { kind = "failed", error = "easy chat image acquire failed: " .. tostring(acquired) }
       end
+      if acquired == nil then
+        owner:_releaseLeaseInterests(lease)
+        return { kind = "failed", error = "easy chat image acquire failed: missing handle at " .. path }
+      end
       lease._acquired[path] = acquired
       for index, pending in ipairs(lease._pendingTokens) do
         if pending == token then
@@ -162,10 +166,32 @@ local function prepareLease(owner, lease)
         end
       end
     end
-    local acquired = lease._acquired[path]
-    images[path] = (type(acquired) == "table" and acquired.image) or acquired
+    images[path] = lease._acquired[path]
   end
   local manifest = assert(lease._manifest, "prepared leases resolve their manifest before commit")
+  -- The compact choice prompt renders through its own owner over the
+  -- shared pool: when the field UI manifest carries the prompt section
+  -- the lease owns the prompt renderer beside the editor renderer.
+  -- Synthetic lease doubles without the prompt section commit the
+  -- renderer port alone; production manifests always carry it.
+  if lease._prompt == nil then
+    local section = type(owner._uiManifest) == "table" and owner._uiManifest.yesNoPrompt or nil
+    local compact = type(section) == "table" and section.shapes ~= nil and section.shapes.compact or nil
+    if compact ~= nil then
+      local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
+      local okPrompt, prompt = pcall(YesNoPromptRenderer.new, {
+        cacheFs = owner._cacheFs,
+        manifest = owner._uiManifest,
+        graphics = owner._graphics,
+        imagePool = owner._imagePool,
+      })
+      if not okPrompt then
+        owner:_releaseLeaseInterests(lease)
+        return { kind = "failed", error = "easy chat prompt failed: " .. tostring(prompt) }
+      end
+      lease._prompt = prompt
+    end
+  end
   local EasyChatRenderer = require("libs.hgss.src.ui.EasyChatRenderer")
   local okRenderer, renderer = pcall(EasyChatRenderer.new, {
     manifest = manifest,
@@ -180,6 +206,7 @@ local function prepareLease(owner, lease)
     owner:_releaseLeaseInterests(lease)
     return { kind = "failed", error = "easy chat renderer failed: " .. tostring(renderer) }
   end
+  lease._renderer = renderer
   local committed = {
     manifest = manifest,
     images = images,
@@ -243,7 +270,7 @@ end
 
 -- Idempotent release of the field lifetime: invalidates the active
 -- lease, returns every acquired image lease exactly once, and releases
--- only the owned renderer. Borrowed fonts, frame renderer, image pool,
+-- only the owned prompt and renderer. Borrowed fonts, frame renderer, image pool,
 -- filesystem, and derived request service stay alive.
 function EasyChatPresentationResources:release()
   if self._released then

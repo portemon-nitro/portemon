@@ -40,11 +40,12 @@ function Drive.requireScriptModules()
 end
 
 -- Binds the documented headless preparation lease: the acceptance runtime
--- never realizes GPU images, so the editor commits a ready bundle of stub
--- assets at the field preparation seam instead of the real image pool.
--- The stub stands in for the GPU-owned bundle only; input, lifecycle, and
--- results stay production. Returns the binding identity and a release
--- counter proving every per-open lease releases exactly once.
+-- never realizes GPU images, so the editor commits a ready bundle carrying
+-- the same renderer draw port production uses, with drawing trapped, at
+-- the field preparation seam instead of the real image pool. The trap
+-- stands in for the GPU-owned bundle only; input, lifecycle, and results
+-- stay production. Returns the binding identity and a release counter
+-- proving every per-open lease releases exactly once.
 ---@param runtime table
 ---@return unknown bindingId, fun(): integer releases
 function Drive.bindHeadlessEditor(runtime)
@@ -53,7 +54,11 @@ function Drive.bindHeadlessEditor(runtime)
   local binding = bind(runtime, function()
     return {
       prepare = function()
-        return { kind = "ready", assets = {} }
+        local port = { headlessTrap = true }
+        function port.drawPair()
+          error("the headless word editor never draws through its renderer port", 0)
+        end
+        return { kind = "ready", assets = { renderer = port } }
       end,
       release = function()
         releases = releases + 1
