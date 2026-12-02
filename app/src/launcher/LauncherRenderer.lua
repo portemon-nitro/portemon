@@ -266,7 +266,7 @@ function LauncherRenderer:drawSelectionPrompt(layout, elapsed)
   graphics.setFont(font)
   local pulse = (math.sin((elapsed or 0) * math.pi * 2 / 2.2) + 1) / 2
   color(graphics, { 0.468 + pulse * 0.012, 0.486 + pulse * 0.012, 0.502 + pulse * 0.012, 1 })
-  local text = "Press a button for game selection"
+  local text = "Press any button or tap to continue"
   local prompt = layout.promptRect
   local _, lines = font:getWrap(text, prompt.width)
   local lineHeight = font:getHeight()

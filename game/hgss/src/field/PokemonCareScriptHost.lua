@@ -372,6 +372,7 @@ end
 ---@param input table<string, unknown>? scheduler input snapshot
 function PokemonCareScriptHost:step(handle, input)
   local active = activeFor(self, handle)
+  local questionPresented = active.state:snapshot().question == true
   local lease = active.lease
   local isSummary = active.request ~= nil and active.request.kind == PokemonCareInterface.KINDS.summary_application
   -- The enclosing care lease owns readiness, not the child's renderer
@@ -476,6 +477,7 @@ function PokemonCareScriptHost:step(handle, input)
     and #pointerEvents > 0
     and type(active.state.handlePointer) == "function"
     and not active.state:isDone()
+    and (active.request == nil or active.request.kind ~= PokemonCareInterface.KINDS.hatch or questionPresented)
   then
     local presented = lease ~= nil and lease:presentation() or nil
     local renderer = presented ~= nil and presented.renderer or nil
@@ -533,6 +535,11 @@ function PokemonCareScriptHost:close(handle)
     return
   end
   assert(handle == active.handle, "care application handle is stale or foreign")
+  local presentation = active.lease ~= nil and active.lease:presentation() or nil
+  local renderer = presentation ~= nil and presentation.renderer or nil
+  if renderer ~= nil and type(renderer.cancelPointerCapture) == "function" then
+    renderer:cancelPointerCapture()
+  end
   local result = active.state:isDone() and active.state:result() or nil
   if active.lease ~= nil then
     active.lease:release()
@@ -541,6 +548,19 @@ function PokemonCareScriptHost:close(handle)
   self._active = nil
   self._activeAssets = nil
   self._last = { handle = active.handle, result = result }
+end
+
+---@return nil
+function PokemonCareScriptHost:cancelPointerCapture()
+  local active = self._active
+  if active == nil or active.lease == nil then
+    return
+  end
+  local presentation = active.lease:presentation()
+  local renderer = presentation ~= nil and presentation.renderer or nil
+  if renderer ~= nil and type(renderer.cancelPointerCapture) == "function" then
+    renderer:cancelPointerCapture()
+  end
 end
 
 ---@return boolean

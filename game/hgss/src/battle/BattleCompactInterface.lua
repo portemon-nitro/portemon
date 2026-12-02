@@ -119,17 +119,47 @@ local function contentOf(outer)
   }
 end
 
+---@param enabledCount integer admitted enabled target rows behind the dock
+---@return table<string, unknown> plan-resolved target dock outer allocation
+local function targetDockOuter(enabledCount)
+  -- The two-row body is fixed: each extra enabled row extends the dock
+  -- upward one 16px line, so Back stays on its established line and every
+  -- legal target keeps its own hit row inside the 192-line surface.
+  local extraRows = math.max(0, enabledCount - 2)
+  return {
+    x = TARGET_OUTER.x,
+    y = TARGET_OUTER.y - extraRows * TARGET_ROW_HEIGHT,
+    width = TARGET_OUTER.width,
+    height = TARGET_OUTER.height + extraRows * TARGET_ROW_HEIGHT,
+  }
+end
+
+---@param enabledCount integer admitted enabled target rows behind the dock
+---@return integer plan-resolved first target row origin
+local function targetFirstY(enabledCount)
+  return TARGET_FIRST_Y - math.max(0, enabledCount - 2) * TARGET_ROW_HEIGHT
+end
+
 ---@param rows table<integer, table<string, unknown>> target rows under layout
 ---@return table<integer, table<string, unknown>> positioned target rows with a Back row beneath
 local function dockRows(rows)
+  local firstY = targetFirstY(#rows)
   local out = {}
   for index, row in ipairs(rows) do
     out[#out + 1] = {
       id = row.id,
       name = row.name,
       level = row.level,
+      gender = row.gender,
+      iconKey = row.iconKey,
+      iconFrameIndex = row.iconFrameIndex,
+      position = row.position,
+      combatant = row.combatant,
+      side = row.side,
+      sideType = row.sideType,
+      tag = row.tag,
       x = TARGET_ROW_X,
-      y = TARGET_FIRST_Y + (index - 1) * TARGET_ROW_HEIGHT,
+      y = firstY + (index - 1) * TARGET_ROW_HEIGHT,
       width = TARGET_ROW_WIDTH,
       height = TARGET_ROW_HEIGHT,
     }
@@ -137,23 +167,57 @@ local function dockRows(rows)
   out[#out + 1] = {
     id = "cancel",
     x = TARGET_ROW_X,
-    y = TARGET_FIRST_Y + #rows * TARGET_ROW_HEIGHT,
+    y = firstY + #rows * TARGET_ROW_HEIGHT,
     width = TARGET_ROW_WIDTH,
     height = TARGET_ROW_HEIGHT,
   }
   return out
 end
 
+-- Concise side/slot identity for same-label battlers: the side letter
+-- with the ordinal of the candidate's native position within its side.
+-- Ordinals count every admitted candidate on the side, never the
+-- filtered row index, so a disabled neighbor never renumbers a survivor.
+---@param candidates table<integer, table<string, unknown>> admitted candidates in snapshot order
+---@param candidate table<string, unknown> enabled candidate under tagging
+---@return string? stable side/slot tag, nil without side and position identity
+local function slotTag(candidates, candidate)
+  if type(candidate.side) ~= "number" or type(candidate.position) ~= "number" then
+    return nil
+  end
+  local ordinal = 1
+  for _, other in ipairs(candidates) do
+    if
+      type(other) == "table"
+      and other ~= candidate
+      and other.side == candidate.side
+      and type(other.position) == "number"
+      and other.position < candidate.position
+    then
+      ordinal = ordinal + 1
+    end
+  end
+  return (candidate.side == 1 and "A" or "F") .. tostring(ordinal)
+end
+
 ---@param view table<string, unknown> internal semantic snapshot under resolution
 ---@return table<integer, table<string, unknown>> admitted target rows with a Back row beneath
 local function targetRows(view)
+  -- The internal snapshot carries the admitted records as
+  -- targetCandidates; the detached public view carries those same
+  -- records as targets. The compact plan resolves from either published
+  -- shape so a detached translation names the same controls the screen
+  -- consumes, with the internal snapshot winning when both exist.
   local candidates = view.targetCandidates --[[@as table<integer, table<string, unknown>>?]]
+  if type(candidates) ~= "table" then
+    candidates = view.targets --[[@as table<integer, table<string, unknown>>?]]
+  end
   if type(candidates) == "table" then
-    -- Projected candidate order owns the rows: the kernel's admitted foe
-    -- positions map to hit regions in exactly this order.
+    -- Projected candidate order owns the rows: every enabled candidate
+    -- resolves in exactly this order, never truncated to a fixed count.
     local rows = {}
     for _, candidate in ipairs(candidates) do
-      if type(candidate) == "table" and candidate.enabled == true and type(candidate.id) == "string" and #rows < 2 then
+      if type(candidate) == "table" and candidate.enabled == true and type(candidate.id) == "string" then
         rows[#rows + 1] = {
           id = candidate.id,
           name = candidate.name,
@@ -161,6 +225,11 @@ local function targetRows(view)
           gender = candidate.gender,
           iconKey = candidate.iconKey,
           iconFrameIndex = candidate.iconFrameIndex,
+          position = candidate.position,
+          combatant = candidate.combatant,
+          side = candidate.side,
+          sideType = candidate.sideType,
+          tag = slotTag(candidates, candidate),
         }
       end
     end
@@ -644,9 +713,17 @@ end
 ---@return table<string, unknown> canonical compact plan content
 function BattleCompactInterface.contentFor(view)
   local mode = view.mode
+  -- The target plan resolves once: draw, hit mapping, and the dock
+  -- frame all consume these same rows, never a recalculated subset.
+  local targetPlanRows = nil
+  if mode == "target" then
+    targetPlanRows = targetRows(view)
+  end
   local dock = NARRATION_OUTER
-  if mode == "moves" or mode == "target" then
+  if mode == "moves" then
     dock = MOVE_DOCK
+  elseif mode == "target" then
+    dock = targetDockOuter(#targetPlanRows - 1)
   elseif mode == "command" then
     dock = { x = 0, y = 136, width = 256, height = 56 }
   end
@@ -735,8 +812,8 @@ function BattleCompactInterface.contentFor(view)
     moveSlots = moveSlots,
     moveLabels = moveLabels,
     child = childPlan,
-    targetBox = contentOf(TARGET_OUTER),
-    targetRows = targetRows(view),
+    targetBox = contentOf(mode == "target" and dock or TARGET_OUTER),
+    targetRows = targetPlanRows or targetRows(view),
     narration = {
       content = contentOf(NARRATION_OUTER),
       origin = { x = NARRATION_ORIGIN.x, y = NARRATION_ORIGIN.y },
@@ -1028,7 +1105,7 @@ function BattleCompactInterface.mapInput(event, view, plan)
     return { type = gesture, control = control, pointerId = event.pointerId, x = event.x, y = event.y }
   end
   if eventType == "confirm" or eventType == "cancel" then
-    return { type = eventType }
+    return { type = eventType, source = event.source }
   end
   if eventType == "navigate" then
     return { type = "navigate", direction = event.direction, pointerId = event.pointerId }
@@ -1393,12 +1470,16 @@ local function drawTargetDock(resources, view, content)
   local text = assert(resources.text, "the compact render borrows its text services")
   local windows = assert(resources.windows, "the compact render borrows its window services")
   local background = backgroundOf(resources)
-  fillBox(resources.graphics, background, TARGET_OUTER)
+  -- The dock frame, its fill, and every row come from the resolved
+  -- plan: the drawing never recalculates the fixed two-row constants.
+  local dockBox = assert(content.dock, "the compact target plan carries its dock")
+  local rows = assert(content.targetRows, "the compact target plan carries its rows")
+  fillBox(resources.graphics, background, dockBox)
   local acting = BattleViewRoster.actingName(view)
-  if acting ~= nil then
-    drawLabel(text, fitText(text, acting, TARGET_ROW_WIDTH), TARGET_ROW_X + 8, TARGET_FIRST_Y - 18)
+  if acting ~= nil and #rows > 0 then
+    drawLabel(text, fitText(text, acting, TARGET_ROW_WIDTH), TARGET_ROW_X + 8, rows[1].y - 18)
   end
-  for _, row in ipairs(content.targetRows) do
+  for _, row in ipairs(rows) do
     local label = "BACK"
     local labelX = row.x + 8
     if row.id ~= "cancel" then
@@ -1407,6 +1488,9 @@ local function drawTargetDock(resources, view, content)
       label = label .. marker
       if type(row.level) == "number" then
         label = label .. " Lv" .. tostring(row.level)
+      end
+      if type(row.tag) == "string" and row.tag ~= "" then
+        label = label .. " [" .. row.tag .. "]"
       end
       if type(row.iconKey) == "string" then
         local icon = assets:drawable("battle:icon:" .. row.iconKey .. ":frame:" .. tostring(row.iconFrameIndex or 1))
@@ -2639,7 +2723,7 @@ function BattleCompactInterface.render(resources, view, plan)
       end
       subDock = {
         draw = drawTargetSubDock,
-        rect = { x = 0, y = 120, width = 256, height = 72 },
+        rect = copyRect(content.dock),
       }
     elseif
       mode == "shift"

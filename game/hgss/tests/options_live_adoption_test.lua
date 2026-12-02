@@ -630,25 +630,26 @@ function T.tests.legacy_save_without_new_options_opens_with_defaults()
   -- ones instead of crashing, and must not mutate the live record until
   -- Confirm.
   local liveOptions = { textSpeed = "mid", textFrame = 0, battleStyle = "shift" }
-  local volume = { current = 80 }
+  local settings = {
+    schema = "portemon-device-preferences-v1",
+    volumePercent = 80,
+    touchMode = "tap",
+    shortcuts = "auto",
+    vibration = false,
+    gamepadLayout = "auto",
+  }
   local port = {
-    read = function()
-      return volume.current
+    current = function()
+      return settings
     end,
-    preview = function(value)
-      volume.previewed = value
-    end,
-    commit = function(value)
-      volume.current = value
-    end,
-    restore = function()
-      volume.previewed = volume.current
-    end,
+    previewVolume = function(_) end,
+    commit = function(_) end,
+    restore = function() end,
   }
   local runtime = {
     playerData = { profile = {}, options = liveOptions },
     playerDataContext = { charmap = CHARMAP, frameIndexes = FRAME_INDEXES },
-    audioPreferences = port,
+    devicePreferences = port,
     uiManifest = { options = {} },
   }
   local coordinator = Coordinator.new(runtime)
@@ -689,11 +690,18 @@ function T.tests.failed_factory_open_releases_owned_port_and_permits_a_fresh_ope
   local runtime = {
     playerData = { profile = {}, options = liveOptions },
     playerDataContext = { charmap = CHARMAP, frameIndexes = FRAME_INDEXES },
-    audioPreferences = {
-      read = function()
-        return 80
+    devicePreferences = {
+      current = function()
+        return {
+          schema = "portemon-device-preferences-v1",
+          volumePercent = 80,
+          touchMode = "tap",
+          shortcuts = "auto",
+          vibration = false,
+          gamepadLayout = "auto",
+        }
       end,
-      preview = function(_) end,
+      previewVolume = function(_) end,
       commit = function(_) end,
       restore = function() end,
     },

@@ -10,10 +10,36 @@ local T = {
     capabilities = { "rom_dump" },
     derivedAssets = {
       "field-runtime",
+      "audio-catalog:global",
+      "audio-bank:702",
+      "audio-bank:709",
       "map:60",
       "map:61",
       "map:63",
       "map:64",
+      "map-data:60",
+      "map-data:61",
+      "map-data:63",
+      "map-data:64",
+      "map-data:51",
+      "map-data:33",
+      "map-data:34",
+      "map-data:31",
+      "map-data:47",
+      "map-data:48",
+      "field-cell:0-535",
+      "field-cell:0-537",
+      "field-cell:0-538",
+      "field-cell:0-539",
+      "field-cell:0-582",
+      "field-cell:0-584",
+      "field-cell:0-585",
+      "field-cell:0-586",
+      "field-cell:0-629",
+      "field-cell:0-630",
+      "field-cell:0-631",
+      "field-cell:0-632",
+      "field-cell:0-633",
       "map-data:67",
       "map-data:68",
       "map:67",
@@ -56,19 +82,6 @@ local function driveStep(game, direction, label)
     end
   end
   error("no committable step " .. direction .. " for " .. label, 0)
-end
-
--- Presses `direction` until a transition starts (bounded): single presses
--- can fall between fixed ticks, and the first press may only turn.
-local function driveTransitionStart(game, direction, label)
-  game:face(direction)
-  for _ = 1, 20 do
-    game:move(direction)
-    if game.runtime.transition.phase ~= "idle" then
-      return
-    end
-  end
-  error("no transition started for " .. label, 0)
 end
 
 -- Source facts for the two transitions; identical across ready versions.
@@ -145,19 +158,30 @@ function T.tests.door_entry_lands_on_the_warp_tile_with_the_follower_hidden_unti
     end, 120)
     freezeAutonomousActors(game)
     game:moveTo(TOWN_DOOR_APPROACH)
-    game:move("north")
     local transition = game.runtime.transition
-    local neededRetry = transition.phase == "idle"
-    if neededRetry then
-      -- A single press can fall between fixed ticks; retry until the edge registers.
-      driveTransitionStart(game, "north", "the lab door entry")
-    end
+    local player = game:snapshot().player
+    Assert.deepEqual(
+      { player.fieldX, player.fieldZ },
+      { TOWN_DOOR_APPROACH.fieldX, TOWN_DOOR_APPROACH.fieldZ },
+      "the composed request starts on the intended door stand"
+    )
+    Assert.isTrue(
+      game.runtime.session:requestNavigation({
+        kind = "tile",
+        fieldX = TOWN_DOOR_APPROACH.fieldX,
+        fieldZ = TOWN_DOOR_APPROACH.fieldZ - 1,
+        surfaceId = player.surfaceId,
+        worldY = player.worldY,
+      }),
+      "the selected directional door becomes a production navigation request"
+    )
+    game:advanceUntil("tap navigation starts the lab door transition", function()
+      return transition.phase ~= "idle"
+    end, 120)
     Assert.equal(transition.phase, "fade_out", "the production door input must start a transition")
     Assert.isTrue(hasEffect(game, "SEQ_SE_DP_DOOR_OPEN"), "door audio follows the selected source animation")
     Assert.notNil(transition.sourceDoor, "the production transition must resolve the source door")
-    if not neededRetry then
-      Assert.isNil(transition.resolution, "destination preparation waits for source door ingress")
-    end
+    Assert.isNil(transition.resolution, "destination preparation waits for source door ingress")
     game:advanceUntil("source door ingress completes", function()
       return transition.resolution ~= nil
     end, 120)

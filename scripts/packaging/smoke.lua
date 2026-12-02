@@ -65,6 +65,20 @@ local function verifyWorkers()
 
   local CompilerPool = require("romdump.src.build.CompilerPool")
   pool = CompilerPool.new({ mode = "interactive" })
+  pool:selectGeneration({ versionId = "heartgold", generationId = "archive-smoke" }, 1)
+  pool:request({
+    versionId = "heartgold",
+    generationId = "archive-smoke",
+    epoch = 1,
+    kind = "map",
+    key = "60",
+    jobKey = "map:60",
+    priority = 10,
+    sizeClass = "normal",
+    dependencies = {},
+    payload = { mapId = 60 },
+  })
+  pool:update()
   assert(#pool.workers > 0, "compiler workers did not start")
   assert(pool:shutdown(), "compiler workers did not retire")
   pool = nil

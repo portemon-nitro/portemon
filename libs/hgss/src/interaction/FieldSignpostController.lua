@@ -116,6 +116,7 @@ function FieldSignpostController.new(opts)
     _previousOffset = HIDDEN_OFFSET,
     _offset = HIDDEN_OFFSET,
     _active = false,
+    _modalGeneration = 0,
     _presentation = nil,
     _presentationDirty = true,
     _sourceAppearance = nil,
@@ -172,6 +173,7 @@ end
 ---@field printDone boolean
 ---@field revealedGlyphs integer
 ---@field totalGlyphs integer
+---@field modalGeneration integer identity of the currently opened signpost
 
 -- Marks the retained presentation record stale. Every owner mutation
 -- (commands, appearance/style routing, prints, fixed-tick updates, resets)
@@ -195,6 +197,7 @@ function FieldSignpostController:status()
   local appearance = self._sourceAppearance
   self._presentation = {
     active = self._active,
+    modalGeneration = self._modalGeneration,
     command = self._command,
     previousLogicalYOffset = self._previousOffset,
     logicalYOffset = self._offset,
@@ -287,6 +290,7 @@ function FieldSignpostController:updateFixed(input)
   local command = self._command
   if command == "show" then
     self._active = true
+    self._modalGeneration = self._modalGeneration + 1
     self._offset = HIDDEN_OFFSET
     -- The surface was inactive, so the captured history may hold the rest
     -- 0 across the discontinuity. Rebase the presentation pair to hidden

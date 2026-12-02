@@ -85,6 +85,10 @@ MAIN_MENU_ICON_FILES = (
     "assets/ui/mainmenu/LICENSE.phosphor.txt",
 )
 MAIN_MENU_ICON_SOURCE = "assets/ui/mainmenu/sign-out.svg"
+INPUT_GLYPH_FILES = (
+    "assets/ui/input/tilemap_white_packed.png",
+    "assets/ui/input/LICENSE.kenney.txt",
+)
 OBSOLETE_LAUNCHER_FILES = tuple(
     f"assets/ui/launcher/icons/{name}.png"
     for name in ("add-game", "back", "check", "close", "play", "warning")
@@ -154,6 +158,12 @@ def make_fixture(root: Path) -> None:
     write_file(root, BOOT_LOGO_FILE, fixture_png(451, 115))
     for relative in MAIN_MENU_ICON_FILES:
         write_file(root, relative, fixture_png(20, 20) if relative.endswith(".png") else b"MIT fixture notice\n")
+    for relative in INPUT_GLYPH_FILES:
+        write_file(
+            root,
+            relative,
+            fixture_png(544, 384) if relative.endswith(".png") else b"CC0 fixture notice\n",
+        )
     write_file(root, MAIN_MENU_ICON_SOURCE, b"source-only fixture\n")
     for relative in AUDIO_FILES:
         write_file(root, relative, b"TEST FIXTURE; synthetic bytes; not release provenance\n")
@@ -491,6 +501,7 @@ def smoke_payload(payload: Path, listing: Path | None = None) -> None:
             *AUDIO_FILES,
             BOOT_LOGO_FILE,
             *MAIN_MENU_ICON_FILES,
+            *INPUT_GLYPH_FILES,
         }
         missing = sorted(required.difference(names))
         if missing:
@@ -866,7 +877,14 @@ class PackagingContractTest(unittest.TestCase):
                 self.assertIn("conf.lua", names)
                 self.assertNotIn("app/main.lua", names)
                 self.assertNotIn("app/conf.lua", names)
-                for relative in SOURCE_FILES[2:] + FONT_FILES + AUDIO_FILES + (BOOT_LOGO_FILE,) + MAIN_MENU_ICON_FILES:
+                for relative in (
+                    SOURCE_FILES[2:]
+                    + FONT_FILES
+                    + AUDIO_FILES
+                    + (BOOT_LOGO_FILE,)
+                    + MAIN_MENU_ICON_FILES
+                    + INPUT_GLYPH_FILES
+                ):
                     self.assertIn(relative, names)
                 self.assertNotIn(MAIN_MENU_ICON_SOURCE, names, "source artwork is not a runtime member")
                 self.assertEqual(

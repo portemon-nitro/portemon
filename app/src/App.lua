@@ -7,7 +7,7 @@ local RomArchive = require("romdump.src.source.RomArchive")
 local RomIconRecovery = require("romdump.src.source.RomIconRecovery")
 local DerivedCacheState = require("romdump.src.DerivedCacheState")
 local CacheService = require("app.src.CacheService")
-local AudioPreferences = require("app.src.AudioPreferences")
+local DevicePreferences = require("app.src.DevicePreferences")
 local HgssGame = require("game.hgss.src.HgssGame")
 local MainMenuComposition = require("app.src.mainmenu.MainMenuComposition")
 local SaveEditorState = require("app.src.saveeditor.SaveEditorState")
@@ -19,6 +19,8 @@ local GameSelectState = require("app.src.launcher.GameSelectState")
 local LauncherAudio = require("app.src.launcher.LauncherAudio")
 local LauncherRenderer = require("app.src.launcher.LauncherRenderer")
 local TouchGamepad = require("app.src.input.TouchGamepad")
+local HapticFeedback = require("app.src.input.HapticFeedback")
+local InputProfile = require("app.src.input.InputProfile")
 local NativeRomPicker = require("app.src.launcher.NativeRomPicker")
 local GameSaveStore = require("libs.hgss.src.save.GameSaveStore")
 local Errors = require("libs.errors.src.Errors")
@@ -66,6 +68,7 @@ local BOOT_MAX_DURATION = 5
 ---@field launcherRenderer LauncherRenderer?|nil process-owned launcher painter
 ---@field _touchGamepad TouchGamepad?|nil Android-only borrowed virtual input source
 ---@field _safeRect { x: number, y: number, width: number, height: number }? latest published native safe rectangle
+---@field _lastTouchReconcile { settings: table<string, unknown>?, touchMode: string?, game: table<string, unknown>?, attached: table<string, unknown>? }? last reconciled attachment inputs
 ---@field _touchGamepadSuspended boolean host is temporarily nonpresentable
 ---@field _suspendedTouchIds table<unknown, boolean> touch lifetimes first seen while nonpresentable
 ---@field launcherAudio LauncherAudio?|nil process-owned launcher cue owner
@@ -76,13 +79,20 @@ local BOOT_MAX_DURATION = 5
 ---@field startupAudioSession StartupAudioSession?|nil optional selected-version title/menu audio owner
 ---@field startupAudioError string?|nil non-gating audio diagnostic
 ---@field _assetRuntime AppAssetRuntime?|nil one selected-epoch CPU runtime shared by every composition
----@field audioPreferences table<string, function>?|nil process-owned app-wide volume port, retained across saves and versions
+---@field devicePreferences table<string, function>?|nil process-owned installation-wide device port, retained across saves and versions
+---@field inputProfile InputProfile process-owned physical gamepad normalization and active-input record
 ---@field _swallowedPointers table<string, boolean> pointer releases owned by startup during a transfer
 ---@field _bootSwallowedInputs table<string, boolean> held initiating boot inputs consumed before a route
 ---@field drawableWidth number?
 ---@field drawableHeight number?
 ---@field pixelRatio number?
 local App = {}
+
+-- The host input record exists alongside the module so physical ingress
+-- and the synthetic pad observe one record from the first event on; the
+-- committed device layout port arrives in App.load and only steers the
+-- effective letter mapping from then on.
+App.inputProfile = InputProfile.new({})
 
 ---@class AppOptions
 ---@field test boolean?
@@ -881,7 +891,13 @@ function App._launchGameWithProvisioner(versionId, entry)
     assetRuntime = runtime,
     startupPairIndex = selectedPairIndex(),
     entry = entry,
-    audioPreferences = App.audioPreferences,
+    devicePreferences = App.devicePreferences,
+    inputProfile = {
+      current = function()
+        return App.inputProfile:current()
+      end,
+    },
+    hapticFeedback = App._hapticFeedbackFn(),
     onExit = function(result)
       if result and result.kind == "main_menu" then
         App._restoreMenuWithProvisioner(versionId)
@@ -901,8 +917,88 @@ function App._launchGameWithProvisioner(versionId, entry)
     error(gameOrError, 0)
   end
   App.setState(assert(gameOrError))
+  App._padGame = App.state
   if App._touchGamepad ~= nil then
     App._touchGamepad:setTarget(assert(gameOrError))
+    App._padGameAttached = App.state
+  else
+    App._padGameAttached = nil
+  end
+end
+
+-- Resolves only the controller named by the semantic source. Unknown
+-- provenance never falls back to another connected controller.
+---@param source string
+---@return love.Joystick? controller that originated the action, nil when unknown or disconnected
+function App._resolveHapticJoystick(source)
+  local idText = type(source) == "string" and source:match("^gamepad:(%d+):") or nil
+  if idText == nil or love.joystick == nil or type(love.joystick.getJoysticks) ~= "function" then
+    return nil
+  end
+  local ok, sticks = pcall(love.joystick.getJoysticks)
+  if not ok or type(sticks) ~= "table" then
+    return nil
+  end
+  local id = tonumber(idText)
+  for _, stick in ipairs(sticks) do
+    local okId, stickId = pcall(function()
+      return stick:getID()
+    end)
+    if okId and stickId == id then
+      local okConnected, connected = pcall(function()
+        return stick:isConnected()
+      end)
+      return okConnected and connected == true and stick or nil
+    end
+  end
+  return nil
+end
+
+-- Cancels any retained host rumble without touching gameplay state.
+function App._cancelHaptics()
+  local adapter = App.hapticFeedback
+  if adapter ~= nil then
+    pcall(function()
+      adapter:cancel()
+    end)
+  end
+end
+
+-- Borrows the narrow host haptic callable for game composition: the game
+-- layers name only a kind and an originating source, never love or
+-- joystick handles. Nil-safe for compositions booted without the
+-- application shell, which stay silent through the optional seams.
+---@return fun(kind: string, source: string?)?
+function App._hapticFeedbackFn()
+  if App.hapticFeedback == nil then
+    return nil
+  end
+  return function(kind, source)
+    local adapter = App.hapticFeedback
+    if adapter ~= nil then
+      adapter:emit(kind, source)
+    end
+  end
+end
+
+-- Adopts the committed vibration choice after the current event or tick:
+-- disabling stops any active rumble where the backend allows and never
+-- replays an old pulse. Enabling needs no action; the next accepted or
+-- rejected activation pulses through the normal seams.
+function App._reconcileHaptics()
+  local adapter = App.hapticFeedback
+  if adapter == nil then
+    return
+  end
+  local port = App.devicePreferences
+  if type(port) ~= "table" or type(port.current) ~= "function" then
+    return
+  end
+  local ok, settings = pcall(port.current)
+  if ok and type(settings) == "table" and settings.vibration ~= true then
+    pcall(function()
+      adapter:cancel()
+    end)
   end
 end
 
@@ -916,12 +1012,16 @@ function App._ensureLauncherResources()
   if App._touchGamepad == nil and love.system.getOS() == "Android" then
     local renderer = assert(App.launcherRenderer, "Android controls require the launcher renderer")
     ---@cast renderer TouchGamepadRenderer
-    App._touchGamepad = TouchGamepad.new(renderer)
+    App._touchGamepad = TouchGamepad.new(renderer, {
+      inputProfile = App.inputProfile,
+    })
     App._suspendedTouchIds = {}
     App._syncDrawableSize()
   elseif App._touchGamepad ~= nil and love.system.getOS() ~= "Android" then
     App._touchGamepad:setTarget(nil)
     App._touchGamepad = nil
+    App._padGame = nil
+    App._padGameAttached = nil
     App._suspendedTouchIds = {}
   end
 end
@@ -930,6 +1030,8 @@ function App._releaseLauncherResources()
   if App._touchGamepad ~= nil then
     App._touchGamepad:setTarget(nil)
     App._touchGamepad = nil
+    App._padGame = nil
+    App._padGameAttached = nil
     App._safeRect = nil
     App._touchGamepadSuspended = false
     App._suspendedTouchIds = {}
@@ -1602,7 +1704,35 @@ function App.load(opts)
       host.setVolume(gain)
     end
   end
-  App.audioPreferences = AudioPreferences.new({ storage = SaveFs.global(), setGain = setGain })
+  App.devicePreferences = DevicePreferences.new({ storage = SaveFs.global(), setGain = setGain })
+  App.inputProfile:setDevicePreferences(App.devicePreferences)
+  if love.joystick ~= nil and type(love.joystick.getJoysticks) == "function" then
+    for _, joystick in ipairs(love.joystick.getJoysticks()) do
+      App.inputProfile:onAdded(joystick)
+    end
+  end
+  -- One app-owned host haptic adapter for the process: the committed
+  -- device record gates every pulse, the host input record names the
+  -- active family, and the game layers borrow only the narrow callable
+  -- below, never love or joystick handles.
+  App.hapticFeedback = HapticFeedback.new({
+    devicePreferences = App.devicePreferences,
+    platform = (love.system ~= nil and type(love.system.getOS) == "function") and love.system.getOS() or "desktop",
+    systemVibrate = function(seconds)
+      assert(
+        love.system ~= nil and type(love.system.vibrate) == "function",
+        "system vibration is unavailable on this backend"
+      )
+      love.system.vibrate(seconds)
+      return true
+    end,
+    joystickFor = function(source)
+      return App._resolveHapticJoystick(source)
+    end,
+    monotonic = (love.timer ~= nil and type(love.timer.getTime) == "function") and function()
+      return love.timer.getTime()
+    end or os.clock,
+  })
   App._ensureLauncherResources()
   App._syncDrawableSize()
   App._displayContext = App._launcherDisplayContext()
@@ -1625,6 +1755,13 @@ function App.setState(nextState)
   local previous = App.state
   if previous ~= nextState and App._touchGamepad ~= nil then
     App._touchGamepad:setTarget(nil)
+  end
+  if previous ~= nextState then
+    App._padGame = nil
+    App._padGameAttached = nil
+  end
+  if previous ~= nextState then
+    App.inputProfile:clear()
   end
   App.state = nextState
   if previous and previous.dispose then
@@ -2026,6 +2163,7 @@ end
 
 function App.update(dt)
   App._syncDrawableSize()
+  App._reconcileHaptics()
   if App._touchGamepadSuspended then
     return
   end
@@ -2257,9 +2395,88 @@ end
 function App._syncDrawableSize()
   local width, height, ratio, safe = sampleNativeFacts()
   App._publishDrawableSize(width, height, ratio, safe)
+  App._reconcileTouchMode()
+end
+
+-- Whether one pad topology names a supported single touch display: exactly
+-- one touch-capable surface. A missing or multi-surface topology is never a
+-- supported pad host.
+---@param topology table<string, unknown>?
+---@return boolean
+local function touchTopologyIsSingleTouch(topology)
+  if type(topology) ~= "table" or type(topology.surfaces) ~= "table" then
+    return false
+  end
+  return #topology.surfaces == 1 and topology.surfaces[1].touch == true
+end
+
+-- Adopts the committed touch preference before the next host input, update,
+-- or draw: attaching enables the pad with its reservations, detaching
+-- cancels held sources, suppresses their tails, and republishes zero
+-- reservations. Only this reconciliation changes the attachment, and only
+-- on change, so a bare geometry sync never flips the preference. Pure
+-- reconciles compare only the cheap committed snapshot identity, touch
+-- value, and game/attachment identities and return without reading the pad
+-- topology; the single topology read below runs only when one of those
+-- moved, and the republication runs only when the attachment actually
+-- flipped. Geometry-driven reservation moves already publish (with their
+-- cancel) through the existing size path.
+function App._reconcileTouchMode()
+  local pad = App._touchGamepad
+  if pad == nil then
+    return
+  end
+  -- Without the committed preference port the launch-time attachment
+  -- stands: only a real committed record can move the adapter.
+  local port = App.devicePreferences
+  if type(port) ~= "table" or type(port.current) ~= "function" then
+    return
+  end
+  -- The committed snapshot keeps a stable identity until the next commit,
+  -- so identity comparison is the cheap steady-state gate: no pad topology
+  -- allocation on an unchanged event, update, or draw.
+  local settings = port.current()
+  local touchMode = type(settings) == "table" and settings.touchMode or nil
+  local game = nil
+  if App._padGame ~= nil and App._padGame == App.state then
+    game = App.state
+  end
+  local last = App._lastTouchReconcile
+  if
+    last ~= nil
+    and last.settings == settings
+    and last.touchMode == touchMode
+    and last.game == game
+    and last.attached == App._padGameAttached
+  then
+    return
+  end
+  local topology = pad:topology()
+  local singleTouch = touchTopologyIsSingleTouch(topology)
+  local runningGame = nil
+  if touchMode == "pad" and singleTouch and game ~= nil then
+    runningGame = game
+  end
+  if App._padGameAttached ~= runningGame then
+    App._padGameAttached = runningGame
+    pad:setTarget(runningGame)
+    -- Reservations changed without the drawable changing: republish through
+    -- the existing size path so the game reflows its usable bounds and the
+    -- field forgets captures owned by the old reservation set.
+    App._forceDisplayPublication = true
+    local width, height, ratio, safe = sampleNativeFacts()
+    App._publishDrawableSize(width, height, ratio, safe)
+  end
+  App._lastTouchReconcile = {
+    settings = settings,
+    touchMode = touchMode,
+    game = game,
+    attached = App._padGameAttached,
+  }
 end
 
 function App.draw()
+  App._reconcileTouchMode()
   if App._touchGamepadSuspended then
     App._syncDrawableSize()
   end
@@ -2324,6 +2541,9 @@ function App.keypressed(key, scancode, isrepeat)
   if App._touchGamepadSuspended then
     return
   end
+  if not isrepeat then
+    App.inputProfile:observeKeyboard(key, isrepeat)
+  end
   local identity = "key:" .. key
   if App._bootSwallowedInputs[identity] then
     return
@@ -2369,8 +2589,12 @@ function App.gamepadpressed(joystick, button)
   if App._interruptOpening(identity) then
     return
   end
+  local translated = App.inputProfile:normalizePressed(joystick, button)
+  if translated == nil then
+    return
+  end
   if App.state and App.state.gamepadpressed then
-    App.state:gamepadpressed(joystick, button)
+    App.state:gamepadpressed(joystick, translated, button)
     if App._touchGamepad ~= nil then
       App._touchGamepad:sync()
     end
@@ -2383,8 +2607,12 @@ function App.gamepadreleased(joystick, button)
     releaseBootInput(identity)
     return
   end
+  local translated = App.inputProfile:normalizeReleased(joystick, button)
+  if translated == nil then
+    return
+  end
   if App.state and App.state.gamepadreleased then
-    App.state:gamepadreleased(joystick, button)
+    App.state:gamepadreleased(joystick, translated, button)
     if App._touchGamepad ~= nil then
       App._touchGamepad:sync()
     end
@@ -2392,12 +2620,35 @@ function App.gamepadreleased(joystick, button)
 end
 
 function App.gamepadaxis(joystick, axis, value)
+  App.inputProfile:observeAxis(joystick, axis, value)
   if App.state and App.state.gamepadaxis then
     App.state:gamepadaxis(joystick, axis, value)
     if App._touchGamepad ~= nil then
       App._touchGamepad:sync()
     end
   end
+end
+
+function App.joystickadded(joystick)
+  App.inputProfile:onAdded(joystick)
+end
+
+function App.joystickremoved(joystick)
+  local retired = App.inputProfile:onRemoved(joystick)
+  local state = App.state
+  if state ~= nil then
+    for _, button in ipairs(retired.buttons) do
+      if type(state.gamepadreleased) == "function" then
+        state:gamepadreleased(joystick, button.token, button.raw)
+      end
+    end
+    -- Retire FieldInput's actual paired stick source atomically; its
+    -- gameplay hysteresis is independent of the profile's observed axes.
+    if type(state.retireGamepadStick) == "function" then
+      state:retireGamepadStick(joystick)
+    end
+  end
+  App._cancelHaptics()
 end
 
 function App.mousepressed(x, y, button, istouch, presses)
@@ -2408,6 +2659,7 @@ function App.mousepressed(x, y, button, istouch, presses)
   if App._touchGamepadSuspended then
     return
   end
+  App.inputProfile:observePointer()
   local pointerId = "mouse:" .. tostring(button)
   if App._bootSwallowedInputs[pointerId] then
     return
@@ -2500,6 +2752,7 @@ function App.touchpressed(id, x, y, dx, dy, pressure)
   if App._touchGamepad ~= nil and App._touchGamepad:touchpressed(id, x, y) then
     return
   end
+  App.inputProfile:observePointer()
   if pointerInSafe(x, y) and App._interruptOpening(pointerId) then
     return
   end
@@ -2585,6 +2838,8 @@ function App.focus(focused)
     if App._touchGamepad ~= nil then
       App._touchGamepad:cancel()
     end
+    App._cancelHaptics()
+    App.inputProfile:clear()
     App._swallowedPointers = {}
     App._bootSwallowedInputs = {}
     App._realTouches = {}
@@ -2661,6 +2916,8 @@ function App.quit()
     service:shutdown()
   end
   App._releaseLauncherResources()
+  App._cancelHaptics()
+  App.hapticFeedback = nil
   App._safeRect = nil
   App._displayContext = nil
   App._importAttempt = nil

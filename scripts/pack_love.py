@@ -34,6 +34,10 @@ MAIN_MENU_ICON_FILES = (
     "assets/ui/mainmenu/sign-out-left.png",
     "assets/ui/mainmenu/LICENSE.phosphor.txt",
 )
+INPUT_GLYPH_FILES = (
+    "assets/ui/input/tilemap_white_packed.png",
+    "assets/ui/input/LICENSE.kenney.txt",
+)
 BOOT_LOGO_FILE = "assets/logo.png"
 REQUIRED_FILES = (
     "app/main.lua",
@@ -46,6 +50,7 @@ REQUIRED_FILES = (
     *AUDIO_FILES,
     BOOT_LOGO_FILE,
     *MAIN_MENU_ICON_FILES,
+    *INPUT_GLYPH_FILES,
 )
 SEMVER_IDENTIFIER = r"[0-9A-Za-z-]+"
 SEMVER_NUMBER = r"(?:0|[1-9][0-9]*)"

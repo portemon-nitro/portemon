@@ -222,4 +222,25 @@ function T.altitude_recenter_translates_player_camera_terrain_and_effect_in_one_
   coverage:release()
 end
 
+-- The camera hands out one reused array per calculation, not a snapshot:
+-- presented-frame picking must copy view/projection/viewport before the
+-- next calculation overwrites them, and never retain the live arrays.
+function T.view_arrays_are_reused_live_views_that_picking_must_copy()
+  local camera = FieldCamera.new(cameraProfile(), { initialTarget = { x = 0, y = 0, z = 0 } })
+  local before = camera:view(1)
+  local snapshot = {}
+  for index = 1, 16 do
+    snapshot[index] = before[index]
+  end
+  camera:updateFixed({ x = 6, y = 0, z = 6 })
+  local after = camera:view(1)
+  Assert.isTrue(after == before, "view reuses one camera-owned array across calculations")
+  local changed = false
+  for index = 1, 16 do
+    changed = changed or after[index] ~= snapshot[index]
+  end
+  Assert.isTrue(changed, "the next calculation overwrites the reused view array")
+  Assert.isTrue(camera:projection() == camera:projection(), "projection is a persistent camera-owned cache")
+end
+
 return { metadata = { capabilities = {} }, tests = T }

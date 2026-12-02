@@ -22,6 +22,7 @@
 ---@field menuSources table<string, boolean>
 ---@field menuDown boolean
 ---@field menuPressed boolean
+---@field menuPressedFeedbackSource string?
 ---@field registeredSources table<integer, table<string, boolean>>
 ---@field registeredSlotPressed integer?
 ---@field pressedDirection string?
@@ -146,6 +147,7 @@ function FieldInput.new(options)
     menuSources = {},
     menuDown = false,
     menuPressed = false,
+    menuPressedFeedbackSource = nil,
     registeredSources = { [1] = {}, [2] = {} },
     uiDirections = {},
     uiNextOrder = 0,
@@ -301,7 +303,8 @@ end
 -- menu-close semantics while the Start Menu owns the tick.
 
 ---@param source string
-function FieldInput:pressMenu(source)
+---@param feedbackSource string? optional accepted-edge feedback
+function FieldInput:pressMenu(source, feedbackSource)
   requireSource(source)
   if self.menuSources[source] then
     return
@@ -311,6 +314,7 @@ function FieldInput:pressMenu(source)
   self.menuDown = true
   if not wasDown then
     self.menuPressed = true
+    self.menuPressedFeedbackSource = feedbackSource
   end
 end
 
@@ -442,6 +446,16 @@ function FieldInput:setStickAxis(source, axis, value)
   self.stickAxes[source] = axes
   axes[axis] = value
   self:setStick(source, axes.x, axes.y)
+end
+
+-- Retires the whole paired hardware stick without passing through an
+-- intermediate axis vector that could synthesize a fresh direction edge.
+---@param source string
+function FieldInput:retireStick(source)
+  requireSource(source)
+  self.stickAxes[source] = nil
+  self.stickDirections[source] = nil
+  self:releaseDirection(source)
 end
 
 ---@param pointerId string
@@ -685,6 +699,7 @@ function FieldInput:beginUi(tick)
   self.uiConfirmPressed = nil
   self.uiCancelPressed = nil
   self.menuPressed = nil
+  self.menuPressedFeedbackSource = nil
   self.uiPointerEvents = {}
   self.uiPointers = {}
   self.lastUiSample = nil
@@ -854,6 +869,7 @@ function FieldInput:snapshot()
   end
   if self.menuPressed then
     snapshot.menuPressed = true
+    snapshot.menuPressedFeedbackSource = self.menuPressedFeedbackSource
   end
   if self.registeredSlotPressed then
     snapshot.registeredSlotPressed = self.registeredSlotPressed
@@ -862,6 +878,7 @@ function FieldInput:snapshot()
   self.actionPressed = nil
   self.cancelPressed = nil
   self.menuPressed = nil
+  self.menuPressedFeedbackSource = nil
   self.registeredSlotPressed = nil
   return snapshot
 end
@@ -873,6 +890,7 @@ function FieldInput:clearEdges()
   self.actionPressed = nil
   self.cancelPressed = nil
   self.menuPressed = nil
+  self.menuPressedFeedbackSource = nil
   self.registeredSlotPressed = nil
 end
 
@@ -912,6 +930,7 @@ end
 ---@field cancelPressed boolean?
 ---@field menuDown boolean
 ---@field menuPressed boolean?
+---@field menuPressedFeedbackSource string?
 ---@field registeredSlotPressed integer?
 
 return FieldInput

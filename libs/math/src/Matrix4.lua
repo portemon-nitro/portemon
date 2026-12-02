@@ -12,6 +12,7 @@
 ---@class Matrix4
 ---@field newBuffer fun(): Matrix4.Buffer
 ---@field identityInto fun(out: Matrix4.Buffer): Matrix4.Buffer
+---@field identityInto fun(out: Matrix4.Buffer): Matrix4.Buffer
 ---@field copyInto fun(out: Matrix4.Buffer, src: Matrix4.Buffer): Matrix4.Buffer
 ---@field multiplyInto fun(out: Matrix4.Buffer, a: Matrix4.Buffer, b: Matrix4.Buffer): Matrix4.Buffer
 ---@field translateInto fun(out: Matrix4.Buffer, tx: number, ty: number, tz: number): Matrix4.Buffer
@@ -39,6 +40,8 @@
 ---@field lookAt fun(eye: number[], center: number[], up: number[]): Matrix4.Values
 ---@field linear fun(m: Matrix4.Values): Matrix4.Values
 ---@field toArray fun(m: Matrix4.Values): Matrix4.Values
+---@field transformVector4 fun(m: Matrix4.Values, x: number, y: number, z: number, w: number): number, number, number, number
+---@field inverse fun(m: Matrix4.Values): Matrix4.Values?
 
 local Matrix4 = {}
 
@@ -492,6 +495,86 @@ function Matrix4.toArray(m)
     a[i] = m[i]
   end
   return a
+end
+
+-- Full homogeneous transform (implicit w included): returns all four
+-- components without dividing, so a perspective clip w survives for the
+-- caller's explicit division. Column-major, like multiply.
+---@param m Matrix4.Values
+---@param x number
+---@param y number
+---@param z number
+---@param w number
+---@return number, number, number, number
+function Matrix4.transformVector4(m, x, y, z, w)
+  return m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+    m[2] * x + m[6] * y + m[10] * z + m[14] * w,
+    m[3] * x + m[7] * y + m[11] * z + m[15] * w,
+    m[4] * x + m[8] * y + m[12] * z + m[16] * w
+end
+
+-- Checked 4x4 inverse for frame unprojection: Gauss-Jordan elimination with
+-- partial pivoting over a row-major working copy of the column-major input.
+-- Returns nil (never a silent identity) when any entry is non-finite or the
+-- matrix is singular. Value in, value out: no stored state.
+---@param m Matrix4.Values
+---@return Matrix4.Values?
+function Matrix4.inverse(m)
+  for i = 1, 16 do
+    local entry = m[i]
+    if type(entry) ~= "number" or entry ~= entry or entry == math.huge or entry == -math.huge then
+      return nil
+    end
+  end
+  -- Row-major working copies: augmented [m | I].
+  local a = {} ---@type number[]
+  for row = 0, 3 do
+    for col = 0, 3 do
+      a[row * 8 + col + 1] = m[col * 4 + row + 1]
+    end
+    for col = 0, 3 do
+      a[row * 8 + 4 + col + 1] = (row == col) and 1 or 0
+    end
+  end
+  for col = 0, 3 do
+    local pivot = col
+    local pivotAbs = math.abs(a[col * 8 + col + 1])
+    for row = col + 1, 3 do
+      local candidate = math.abs(a[row * 8 + col + 1])
+      if candidate > pivotAbs then
+        pivot, pivotAbs = row, candidate
+      end
+    end
+    if pivotAbs < 1e-12 then
+      return nil
+    end
+    if pivot ~= col then
+      for k = 0, 7 do
+        a[col * 8 + k + 1], a[pivot * 8 + k + 1] = a[pivot * 8 + k + 1], a[col * 8 + k + 1]
+      end
+    end
+    local divisor = a[col * 8 + col + 1]
+    for k = 0, 7 do
+      a[col * 8 + k + 1] = a[col * 8 + k + 1] / divisor
+    end
+    for row = 0, 3 do
+      if row ~= col then
+        local factor = a[row * 8 + col + 1]
+        if factor ~= 0 then
+          for k = 0, 7 do
+            a[row * 8 + k + 1] = a[row * 8 + k + 1] - factor * a[col * 8 + k + 1]
+          end
+        end
+      end
+    end
+  end
+  local inverted = {} ---@type Matrix4.Values
+  for row = 0, 3 do
+    for col = 0, 3 do
+      inverted[col * 4 + row + 1] = a[row * 8 + 4 + col + 1]
+    end
+  end
+  return inverted
 end
 
 return Matrix4

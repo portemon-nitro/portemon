@@ -1110,6 +1110,17 @@ function T.tests.startup_audio_has_one_app_owner_through_title_menu_game_return_
     App._launchGameWithProvisioner("heartgold", { kind = "new_game" })
     Assert.equal(session.disposals, 1, "entering the game releases the startup session exactly once")
     assert(gameOptions, "the production game handoff is composed")
+    local profile = App.inputProfile
+    Assert.equal(
+      gameOptions.inputProfile.current().family,
+      profile:current().family,
+      "the game port reads the live profile snapshot through its narrow convention"
+    )
+    profile:observePointer()
+    Assert.isTrue(
+      gameOptions.inputProfile.current().family == "pointer",
+      "the read-only game port reflects later host observations"
+    )
     gameOptions.onExit({ kind = "main_menu" })
     Assert.equal(#active.audioSessions, 2, "returning to the menu creates an effects-capable session")
     Assert.deepEqual(active.audioSessions[2].events, {}, "returning from gameplay does not replay title music or cry")

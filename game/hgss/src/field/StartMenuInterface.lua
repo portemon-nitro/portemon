@@ -96,7 +96,7 @@ end
 ---@param view table<string, unknown>
 ---@return ApplicationPlan
 function StartMenuInterface.framed(context, view)
-  local geometry = ApplicationLayout.framed(context, NATIVE, {})
+  local geometry = ApplicationLayout.framed(context, NATIVE)
   if geometry == nil then
     return context.nativeLikeInterface(context, view)
   end

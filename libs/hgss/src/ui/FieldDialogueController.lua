@@ -17,6 +17,7 @@ local TextSpeedPolicy = require("libs.hgss.src.ui.TextSpeedPolicy")
 ---@field _onPrinterCallback (fun(token: MessageToken))?
 ---@field _state "CLOSED"|"OPENING"|"REVEALING"|"WAITING_BOUNDARY"|"WAITING_CLOSE"|"SCROLLING"|"CLOSING"
 ---@field _request FieldDialogueController.Request?
+---@field _requestGeneration integer monotonically increasing request lifetime identity
 ---@field _handle FieldDialogueController.Handle?
 ---@field _pages DialogueLayout.Page[]?
 ---@field _pageGlyphs integer[]?
@@ -174,6 +175,7 @@ function FieldDialogueController.new(opts)
     _onPrinterCallback = opts.onPrinterCallback,
     _state = "CLOSED",
     _request = nil,
+    _requestGeneration = 0,
     _handle = nil,
     _pages = nil,
     _pageGlyphs = nil,
@@ -322,6 +324,7 @@ function FieldDialogueController:status()
     state = self._state,
     modal = self:isModal(),
     requestId = self._request and self._request.id or nil,
+    requestGeneration = self._request and self._requestGeneration or nil,
     bankId = self._request and self._request.message and self._request.message.bankId or nil,
     messageId = self._request and self._request.message and self._request.message.messageId or nil,
     frameIndex = self._request and self._request.frameIndex or nil,
@@ -485,6 +488,7 @@ function FieldDialogueController:open(request)
     "dialogue request frameIndex must be a non-negative integer"
   )
   local ok, layout = pcall(self._layout, request.message)
+  self._requestGeneration = self._requestGeneration + 1
   self._request = request
   self._handle = handle
   self._pageIndex = 1
@@ -936,6 +940,7 @@ end
 ---@field state "CLOSED"|"OPENING"|"REVEALING"|"WAITING_BOUNDARY"|"WAITING_CLOSE"|"SCROLLING"|"CLOSING"
 ---@field modal boolean
 ---@field requestId string?
+---@field requestGeneration integer?
 ---@field bankId integer?
 ---@field messageId integer?
 ---@field frameIndex integer?

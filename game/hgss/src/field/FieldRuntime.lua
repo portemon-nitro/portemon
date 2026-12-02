@@ -546,7 +546,8 @@ end
 ---@field scriptHosts table<string, unknown>? deterministic host boundaries for script effects
 ---@field dayNight (fun(): string)? deterministic day/night source for the field-music policy
 ---@field audioOutput table<string, unknown>? { audio: table<string, unknown>, sound: table<string, unknown> } audio-output host namespaces for the LÖVE sink (defaults to love.audio + love.sound)
----@field audioPreferences table<string, function>? borrowed app-wide volume port (never serialized)
+---@field devicePreferences table<string, function>? borrowed installation-wide device port (never serialized)
+---@field inputProfile table<string, function>? borrowed host input record (never serialized)
 ---@field derivedAssets table<string, function>? semantic derived-asset host
 ---@field cacheFs table<string, unknown> selected epoch's installed generated view
 ---@field assetRuntime { cacheFs: table<string, unknown>, decoded: table<string, unknown>, preparationQueue: table<string, unknown> } borrowed selected CPU runtime
@@ -681,7 +682,8 @@ end
 ---@field presentationOverrides table<string, table<string, unknown>>? product-root per-case function overrides by application
 ---@field dayNight fun(): string?
 ---@field audioOutput table<string, unknown>?
----@field audioPreferences table<string, function>? borrowed app-wide volume port for the Options factory
+---@field devicePreferences table<string, function>? borrowed installation-wide device port for the Options factory
+---@field inputProfile table<string, function>? borrowed host input record for the field presentation
 ---@field optionsPresentationFactory (fun(): FieldPresentationResources.OptionsPresentationPort)? field-lifetime per-open options presentation factory, installed by the presented state and absent in headless runtimes
 ---@field derivedAssets table<string, function>?
 ---@field audio FieldAudioController? production-composed audio service (absent when only a recording script adapter is injected, without an audio-output host)
@@ -2716,7 +2718,8 @@ function FieldRuntime.new(game, options)
     scriptHosts = options.scriptHosts,
     dayNight = options.dayNight,
     audioOutput = options.audioOutput,
-    audioPreferences = options.audioPreferences,
+    devicePreferences = options.devicePreferences,
+    inputProfile = options.inputProfile,
     derivedAssets = options.derivedAssets,
     cacheFs = options.cacheFs,
     saveStore = options.saveStore,

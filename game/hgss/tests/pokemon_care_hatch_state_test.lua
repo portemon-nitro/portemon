@@ -112,12 +112,33 @@ function T.tests.the_egg_shakes_four_times_before_the_fanfare()
   Assert.equal(shakes, 4, "the egg shakes exactly four times before it cracks")
   Assert.notNil(burstPosition, "the egg bursts")
   Assert.notNil(fanfarePosition, "the scene plays the hatch fanfare")
-  Assert.isTrue(
-    assert(burstPosition) < assert(fanfarePosition),
-    "the fanfare follows the burst in source order"
-  )
+  Assert.isTrue(assert(burstPosition) < assert(fanfarePosition), "the fanfare follows the burst in source order")
   Assert.equal(audio.cries, 1, "the reveal plays the hatched record's cry once")
   Assert.isTrue(state:snapshot().question, "the nickname question is on screen once it printed")
+end
+
+function T.tests.pointer_answer_uses_the_existing_nickname_phase_transition()
+  local yes = scene("egg")
+  advanceUntil(yes, function(phase)
+    return phase == PHASES.CHOOSE_NICKNAME
+  end)
+  yes:handlePointer("yes")
+  Assert.equal(yes:phase(), PHASES.FADE_OUT, "touch Yes begins the existing fade-out phase")
+  advanceUntil(yes, function(phase)
+    return phase == PHASES.DONE
+  end)
+  Assert.isTrue(yes:result().wantToName, "touch Yes requests the naming application")
+
+  local no = scene("egg")
+  advanceUntil(no, function(phase)
+    return phase == PHASES.CHOOSE_NICKNAME
+  end)
+  no:handlePointer("no")
+  Assert.equal(no:phase(), PHASES.FADE_OUT, "touch No begins the existing fade-out phase")
+  advanceUntil(no, function(phase)
+    return phase == PHASES.DONE
+  end)
+  Assert.isFalse(no:result().wantToName, "touch No declines the naming application")
 end
 
 function T.tests.the_scene_requests_the_source_particles()
@@ -132,7 +153,9 @@ function T.tests.the_scene_requests_the_source_particles()
   local requested = {}
   for _ = 1, 2000 do
     state:updateFixed(nil)
-    for _, emitterId in ipairs(state:snapshot().particles --[[@as integer[] ]]) do
+    for _, emitterId in
+      ipairs(state:snapshot().particles --[[@as integer[] ]])
+    do
       requested[#requested + 1] = emitterId
     end
     if state:phase() == PHASES.CHOOSE_NICKNAME then
@@ -155,7 +178,9 @@ function T.tests.the_manaphy_scene_runs_its_own_frames_and_emitters()
   local requested = {}
   for _ = 1, 2000 do
     state:updateFixed(nil)
-    for _, emitterId in ipairs(state:snapshot().particles --[[@as integer[] ]]) do
+    for _, emitterId in
+      ipairs(state:snapshot().particles --[[@as integer[] ]])
+    do
       requested[#requested + 1] = emitterId
     end
     if state:phase() == PHASES.CHOOSE_NICKNAME then

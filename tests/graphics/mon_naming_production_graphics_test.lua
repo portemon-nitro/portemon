@@ -96,7 +96,9 @@ local function moveTo(state, target)
     for _, edge in ipairs(boundary.route) do
       moveOne(state, edge.direction)
     end
-    moveOne(state, boundary.direction)
+    if boundary.kind == "boundary" then
+      moveOne(state, assert(boundary.direction))
+    end
   end
   error("production movement did not reach " .. target.fieldX .. ":" .. target.fieldZ, 0)
 end

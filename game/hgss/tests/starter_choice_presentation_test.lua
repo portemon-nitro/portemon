@@ -612,6 +612,9 @@ function T.draw_borrows_the_configured_backend_without_changing_its_raster_polic
     draw = function(_, frame)
       captured = frame
     end,
+    presentedSpriteFacts = function()
+      return {}
+    end,
     release = function()
       releaseCalls = releaseCalls + 1
     end,
@@ -1131,6 +1134,9 @@ function T.starter_frames_draw_through_the_borrowed_field_window_primitive()
       stats = {},
       worldRasterScale = 7,
       draw = function() end,
+      presentedSpriteFacts = function()
+        return {}
+      end,
       release = function() end,
       play = function()
         return { player = { completed = false, updateFixed = function() end } }

@@ -767,11 +767,9 @@ end
 -- up to a bounded number of attempts (a target that stays unreachable after
 -- that many replans is a real routing failure, not a slow one):
 -- - A target beyond the resident physical-coverage region cannot be planned
---   in one pass (`FieldMovement.route` returns a `boundary` instead): only a
---   real committed step, followed by the engine's own
---   `FieldNavigationBoundary:afterCommittedMove` recenter, resolves the next
---   region, so this drives up to the edge and takes that one crossing step
---   for real before replanning the remainder.
+--   in one pass. The planner returns either a useful partial route or a
+--   boundary continuation; each drives only real committed steps before the
+--   helper replans against the newly resident coverage.
 -- - A planned edge can land somewhere other than the plan expected if a
 --   live actor the plan assumed stationary has since moved onto it; the
 --   route was correct when it was drawn, so this just re-asks for a fresh
@@ -789,6 +787,7 @@ function Game:moveTo(target, stopMapId)
   end
   for _ = 1, 20 do
     local route, boundary = FieldMovement.route(self, target)
+    local before = self:snapshot()
     if route then
       local blocked = false
       for _, step in ipairs(route) do
@@ -817,7 +816,7 @@ function Game:moveTo(target, stopMapId)
           return snapshot
         end
       end
-      if not blocked then
+      if not blocked and boundary.kind == "boundary" then
         -- The crossing step's destination is only resolved by the real
         -- recenter it triggers, so it cannot be asserted against an
         -- expected coordinate the way a within-region step can.
@@ -825,6 +824,13 @@ function Game:moveTo(target, stopMapId)
         if stopMapId ~= nil and snapshot.mapId == stopMapId then
           return snapshot
         end
+      end
+      if not blocked and boundary.kind == "partial" then
+        local after = self:snapshot()
+        assert(
+          after.mapId ~= before.mapId or after.player.fieldX ~= before.player.fieldX or after.player.fieldZ ~= before.player.fieldZ,
+          "no production movement progress toward " .. targetLabel
+        )
       end
     end
   end

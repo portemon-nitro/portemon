@@ -102,7 +102,9 @@ local function baseManifest()
         width = 48,
         height = 32,
       },
+      ["hgss.input_glyphs"] = FieldUiFixture.badgeAsset(),
     },
+    inputGlyphs = FieldUiFixture.badgeSection(),
     dialogueFrames = {
       count = 20,
       frameTiles = frameTiles,

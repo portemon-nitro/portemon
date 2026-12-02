@@ -432,6 +432,22 @@ local function fixture(opts)
     end
     prompt[member + 1] = screenDataWH(48, 32, entries)
   end
+  -- The synthetic bag archive behind the badge producer: the tab sprite
+  -- char (member 51, 302 4bpp tiles so the A/B badge tiles decode) and its
+  -- palette (member 47, nine 16-color banks so bank 8 resolves). Members
+  -- are zero-based; the Lua table holds member id + 1.
+  local bag = {}
+  for i = 1, 52 do
+    bag[i] = string.rep("\0", 4)
+  end
+  do
+    local colors = {}
+    for i = 1, 144 do
+      colors[i] = (i * 211) % 0x7FFF
+    end
+    bag[48] = paletteData(colors)
+  end
+  bag[52] = charData(302, 7)
   -- The synthetic options archive: the curated member selection the
   -- producer compiles (palettes 0/1 with the MAIN base palette 2 and the
   -- SUB base palette 3, chars 4/5/6 with the MAIN base char 7 and the SUB
@@ -630,6 +646,8 @@ local function fixture(opts)
       members = namein
     elseif alias == "touch_subwindow" then
       members = prompt
+    elseif alias == "bag_ui" then
+      members = bag
     elseif alias == "NARC_a_0_7_2" then
       members = options
     elseif alias == "NARC_data_resdat" then
@@ -675,6 +693,13 @@ local function fixture(opts)
       symbol = "NARC_a_9_9_9",
       alias = "touch_subwindow",
     },
+    bag_ui = {
+      fileId = 19,
+      narcId = 15,
+      path = "a/0/1/5",
+      symbol = "NARC_a_0_1_5",
+      alias = "bag_ui",
+    },
     NARC_a_0_7_2 = {
       fileId = 16,
       narcId = 72,
@@ -719,6 +744,9 @@ local function fixture(opts)
       end
       if fileId == 15 then
         return narcFile("touch_subwindow")
+      end
+      if fileId == 19 then
+        return narcFile("bag_ui")
       end
       if fileId == 16 then
         return narcFile("NARC_a_0_7_2")

@@ -519,6 +519,23 @@ local function fixture(opts)
     prompt[member + 1] = screenDataWH(48, 32, entries)
   end
 
+  -- The synthetic bag archive behind the badge producer: the tab sprite
+  -- char (member 51, 302 4bpp tiles so the A/B badge tiles decode) and its
+  -- palette (member 47, nine 16-color banks so bank 8 resolves). Members
+  -- are zero-based; the Lua table holds member id + 1.
+  local bag = {}
+  for i = 1, 52 do
+    bag[i] = string.rep("\0", 4)
+  end
+  do
+    local colors = {}
+    for i = 1, 144 do
+      colors[i] = (i * 211) % 0x7FFF
+    end
+    bag[48] = paletteData(colors)
+  end
+  bag[52] = charData(302, 7)
+
   -- The synthetic options archive: the curated member selection the
   -- producer compiles (palettes 0/1 with the MAIN base palette 2 and the
   -- SUB base palette 3, chars 4/5/6 with the MAIN base char 7 and the SUB
@@ -726,6 +743,8 @@ local function fixture(opts)
       members = namein
     elseif alias == "touch_subwindow" then
       members = prompt
+    elseif alias == "bag_ui" then
+      members = bag
     elseif alias == "NARC_a_0_7_2" then
       members = options
     elseif alias == "NARC_data_resdat" then
@@ -771,6 +790,13 @@ local function fixture(opts)
       symbol = "NARC_a_9_9_9",
       alias = "touch_subwindow",
     },
+    bag_ui = {
+      fileId = 19,
+      narcId = 15,
+      path = "a/0/1/5",
+      symbol = "NARC_a_0_1_5",
+      alias = "bag_ui",
+    },
     NARC_a_0_7_2 = {
       fileId = 16,
       narcId = 72,
@@ -815,6 +841,9 @@ local function fixture(opts)
       end
       if fileId == 15 then
         return narcFile("touch_subwindow")
+      end
+      if fileId == 19 then
+        return narcFile("bag_ui")
       end
       if fileId == 16 then
         return narcFile("NARC_a_0_7_2")
@@ -2681,6 +2710,49 @@ function T.prompt_rows_render_through_their_own_palette_banks()
     { expectedNo.r, expectedNo.g, expectedNo.b },
     "the NO row renders through the second palette bank"
   )
+end
+
+-- The badge atlas rides the same field-UI build: one semantic section with
+-- the mandatory face, symbol, and keyboard rects, staged beside the other
+-- family assets through the existing writer path.
+function T.compiled_field_ui_publishes_the_semantic_badge_section()
+  local romFs, sha1, hashLua = fixture()
+  local bundle = assert(compileWithTestConfig(romFs, sha1, hashLua))
+  local section = bundle.manifest.inputGlyphs
+  Assert.notNil(section, "the compiled field UI must publish the semantic badge section")
+  Assert.isTrue(type(section.glyphs) == "table", "the badge section must carry its glyph table")
+  for _, key in ipairs({
+    "a",
+    "b",
+    "x",
+    "y",
+    "psCross",
+    "psCircle",
+    "psSquare",
+    "psTriangle",
+    "keyTab",
+    "keyEscape",
+    "keyReturn",
+  }) do
+    local rect = section.glyphs[key]
+    Assert.isTrue(type(rect) == "table", "the badge section must carry " .. key)
+    Assert.equal(rect.width >= 1 and rect.width % 1, 0, "badge " .. key .. " keeps an integral width")
+    Assert.equal(rect.height >= 1 and rect.height % 1, 0, "badge " .. key .. " keeps an integral height")
+  end
+  for _, key in ipairs({ "a", "b", "x", "y", "psCross", "psCircle", "psSquare", "psTriangle" }) do
+    Assert.equal(section.glyphs[key].width, 16, "face badge " .. key .. " keeps native width")
+    Assert.equal(section.glyphs[key].height, 16, "face badge " .. key .. " keeps native height")
+  end
+  local assetId = section.asset
+  Assert.isTrue(type(assetId) == "string" and assetId ~= "", "the badge section must name its staged asset")
+  local entry = bundle.manifest.assets[assetId]
+  if entry == nil then
+    local cache = require("libs.assets.src.field.FieldUiAssetCache")
+    Assert.notNil(cache.ASSET.INPUT_GLYPHS, "the badge asset id is a protocol constant")
+    entry = bundle.manifest.assets[cache.ASSET.INPUT_GLYPHS]
+  end
+  Assert.notNil(entry, "the badge asset is staged through the shared asset index")
+  Assert.notNil(bundle.assets[assert(entry).image], "the badge asset bytes resolve")
 end
 
 return { tests = T }

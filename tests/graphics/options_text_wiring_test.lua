@@ -70,7 +70,19 @@ end
 local function sampleView()
   local Interface = require("game.hgss.src.options.OptionsInterface")
   local rows = {}
-  for _, id in ipairs({ "textSpeed", "battleScene", "battleStyle", "soundMode", "volume", "battleSpeed", "textFrame" }) do
+  for _, id in ipairs({
+    "textSpeed",
+    "battleScene",
+    "battleStyle",
+    "battleSpeed",
+    "soundMode",
+    "textFrame",
+    "touchMode",
+    "shortcuts",
+    "vibration",
+    "gamepadLayout",
+    "volume",
+  }) do
     local choiceLabels = nil
     if Interface.rowKind(id) == "choice" then
       choiceLabels = {}
@@ -259,23 +271,29 @@ local function headlessSourceView(overrides)
     end
   end
   local port = {
-    read = function()
-      return 80
+    current = function()
+      return {
+        schema = "portemon-device-preferences-v1",
+        volumePercent = 80,
+        touchMode = "tap",
+        shortcuts = "auto",
+        vibration = false,
+        gamepadLayout = "auto",
+      }
     end,
-    preview = function(_) end,
+    previewVolume = function(_) end,
     commit = function(_) end,
     restore = function() end,
   }
   local state = ScreenState.new({
     playerOptions = playerOptions,
-    volume = 80,
     preparePlayerOptions = function()
       return {
         apply = function() end,
         rollback = function() end,
       }
     end,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(_) end,
     effect = function(_) end,
     semantic = FieldUiFixture.optionsSourceSemantic(),
@@ -376,30 +394,32 @@ function T.tests.labels_paint_a_single_source_palette_pass(scope)
   for _, line in ipairs(drawnLines) do
     counts[line] = (counts[line] or 0) + 1
   end
-  -- The top of the list reveals the six ordinary rows; the footer is
+  -- The top of the list reveals the player rows; the footer is
   -- always pinned. Each visible label paints exactly one palette pass.
+  -- The device group and volume stay clipped below the top.
   for _, label in ipairs({
     "TEXTSPEED",
     "BATTLESCENE",
     "BATTLESTYLE",
     "SOUNDMODE",
-    "VOLUME",
+    "TEXTFRAME",
     "BATTLESPEED",
     "CONFIRM",
     "QUIT",
   }) do
     Assert.equal(counts[label], 1, "label paints exactly one palette pass: " .. label)
   end
-  -- Scrolling to the bottom reveals the closing frame row; it paints once
-  -- there and never at the top.
+  Assert.isTrue(counts["VOLUME"] == nil, "the volume label paints nothing at the top")
+  -- Scrolling to the bottom reveals the device group and volume; each
+  -- paints once there and never at the top.
   local bottomed = sampleView()
-  bottomed.scrollOffset = 72
+  bottomed.scrollOffset = 168
   drawNative(scope, renderer, bottomed)
   local bottomCounts = {}
   for _, line in ipairs(drawnLines) do
     bottomCounts[line] = (bottomCounts[line] or 0) + 1
   end
-  for _, label in ipairs({ "TEXTFRAME" }) do
+  for _, label in ipairs({ "VOLUME" }) do
     Assert.equal(bottomCounts[label], 1, "scrolled label paints exactly one palette pass: " .. label)
     Assert.isTrue(counts[label] == nil, "scrolled label paints nothing at the top: " .. label)
   end
@@ -627,10 +647,17 @@ function T.tests.unsupported_substitutions_fail_explicitly_without_printing_mark
   corrupted.labels.confirm = { text = semantic.labels.confirm.text, tokens = confirmTokens }
   local ScreenState = require("game.hgss.src.options.OptionsScreenState")
   local port = {
-    read = function()
-      return 80
+    current = function()
+      return {
+        schema = "portemon-device-preferences-v1",
+        volumePercent = 80,
+        touchMode = "tap",
+        shortcuts = "auto",
+        vibration = false,
+        gamepadLayout = "auto",
+      }
     end,
-    preview = function(_) end,
+    previewVolume = function(_) end,
     commit = function(_) end,
     restore = function() end,
   }
@@ -643,11 +670,10 @@ function T.tests.unsupported_substitutions_fail_explicitly_without_printing_mark
       textFrame = 0,
       battleSpeed = 1,
     },
-    volume = 80,
     preparePlayerOptions = function()
       return { apply = function() end, rollback = function() end }
     end,
-    audioPreferences = port,
+    devicePreferences = port,
     applyChannelMode = function(_) end,
     effect = function(_) end,
     semantic = corrupted,
@@ -950,6 +976,7 @@ function T.tests.slider_values_measure_in_font_advances_and_overflow_fails_loudl
   end
   local renderer = assert(resources._optionsRenderer, "open presentation retains its renderer")
   local view = headlessSourceView()
+  view.scrollOffset = 168
   for _, row in ipairs(view.rows) do
     if row.id == "volume" then
       row.valueLabel = "88888888%"

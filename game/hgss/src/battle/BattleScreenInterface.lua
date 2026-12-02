@@ -225,7 +225,7 @@ local function mapDialogue(event, view)
     return { type = "pointer_cancel", pointerId = event.pointerId }
   end
   if eventType == "confirm" or eventType == "cancel" then
-    return { type = eventType }
+    return { type = eventType, source = event.source }
   end
   if eventType == "navigate" then
     return { type = "navigate", direction = event.direction, pointerId = event.pointerId }

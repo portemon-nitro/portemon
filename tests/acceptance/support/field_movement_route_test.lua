@@ -119,4 +119,44 @@ function T.route_only_enters_a_warp_tile_as_the_final_target()
   Assert.equal(last.fieldZ, 0)
 end
 
+-- Tap navigation runs under fixed per-search budgets, so the shared search
+-- core must honor an explicit expansion budget instead of searching until
+-- the map is exhausted. The helper keeps its exact-route contract for
+-- sufficient budgets and reports no route when the budget runs out.
+function T.route_honors_an_explicit_expansion_budget()
+  local map = flatMap()
+  local game = gameAt(map, 4, 0, function()
+    return nil
+  end)
+  local target = { fieldX = 14, fieldZ = 0 }
+  local generous = assert(
+    FieldMovement.route(game, target, { maxExpanded = 512 }),
+    "a sufficient explicit budget must still find the exact route"
+  )
+  Assert.equal(generous[#generous].fieldX, 14)
+  Assert.equal(generous[#generous].fieldZ, 0)
+  Assert.isNil(
+    FieldMovement.route(game, target, { maxExpanded = 2 }),
+    "an exhausted expansion budget must report no route instead of searching past it"
+  )
+end
+
+-- Bounded search must stay reproducible: the same map and target always
+-- yield the same edge sequence, independent of table iteration order.
+function T.route_search_is_deterministic_across_repeated_plans()
+  local map = flatMap({ ["5:0"] = true, ["5:1"] = true })
+  local game = gameAt(map, 4, 0, function()
+    return nil
+  end)
+  local target = { fieldX = 6, fieldZ = 0 }
+  local first = assert(FieldMovement.route(game, target), "a detour route must exist")
+  local second = assert(FieldMovement.route(game, target), "the repeated search must also succeed")
+  Assert.equal(#second, #first, "repeated searches must plan the same edge count")
+  for index, step in ipairs(first) do
+    Assert.equal(second[index].direction, step.direction, "repeated step " .. index .. " direction")
+    Assert.equal(second[index].fieldX, step.fieldX, "repeated step " .. index .. " fieldX")
+    Assert.equal(second[index].fieldZ, step.fieldZ, "repeated step " .. index .. " fieldZ")
+  end
+end
+
 return { tests = T }

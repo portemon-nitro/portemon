@@ -59,6 +59,7 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _animationRngSeed integer? shared visual-stream seed behind occurrence playback, nil without a launch capture
 ---@field _animationRngSeeded boolean true once the launch seed entered player playback
 ---@field _splRandomState table<string, integer>? borrowed boot stream record shared by one boot
+---@field _hapticFeedback fun(kind: string, source: string?)? borrowed host haptic effect callable, presentation-only
 ---@field _nativeHandles table<table<string, unknown>, table<string, unknown>> native occurrence tracks by player handle or pending token
 ---@field _nativeVoices table<string, table<string, unknown>> staged player voices by name behind launch-owned stops
 ---@field _nativeVoiceArmed table<string, boolean> per-play fast-rate arming behind sound-task completion
@@ -436,6 +437,7 @@ end
 ---@field musicBanks integer[]? chosen track bank identities behind the demand
 ---@field animationRngState table<string, unknown>? detached launch visual-stream capture behind the shared seed
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
+---@field hapticFeedback fun(kind: string, source: string?)? optional host haptic effect callable, presentation-only
 ---@field overrides table<string, unknown>? per-instance scene/frame/case inputs
 
 -- The battle screen owns one animation player and its per-launch
@@ -1122,6 +1124,12 @@ function BattleScreenState.new(opts)
     opts.splRandomState == nil or type(opts.splRandomState) == "table",
     "the battle screen borrows the boot stream record"
   )
+  if opts.hapticFeedback ~= nil then
+    assert(
+      type(opts.hapticFeedback) == "function",
+      "the battle screen takes its host haptic effect as an optional callable"
+    )
+  end
   local manifest = opts.manifest --[[@as table<string, unknown>]]
   local battleSpeed = opts.battleSpeed
   if battleSpeed == nil then
@@ -1206,6 +1214,10 @@ function BattleScreenState.new(opts)
     _keyboardFocus = false,
     _armed = nil,
     _buttonFeedback = nil,
+    -- Optional host haptic effect borrowed from the application shell:
+    -- presentation-only, never battle state. Nil keeps every path
+    -- silent for fixture construction without a host port.
+    _hapticFeedback = opts.hapticFeedback,
     _child = nil,
     _request = nil,
     _options = nil,
@@ -6577,9 +6589,34 @@ function BattleScreenState:_targetVariant(id)
   return nil
 end
 
+-- Emits one optional host pulse for an explicit user-initiated target
+-- outcome: an accepted confirmation or a successful Back accepts, a
+-- refused activation rejects. Automatic selections seal elsewhere and
+-- never pass through this seam; nothing here alters the sealed choice.
+---@param kind string effect kind under emission
+---@param armed table<string, unknown>? pressed control behind the release
+---@param source string? semantic physical source under emission
+function BattleScreenState:_emitTargetHaptic(kind, armed, source)
+  local feedback = self._hapticFeedback
+  if type(feedback) ~= "function" then
+    return
+  end
+  local origin = source
+  if type(armed) == "table" and type(armed.pointerId) == "string" then
+    local pointerId = armed.pointerId --[[@as string]]
+    if pointerId:sub(1, 6) == "touch:" then
+      origin = "touch"
+    elseif pointerId:sub(1, 6) == "mouse:" then
+      origin = "pointer"
+    end
+  end
+  pcall(feedback, kind, origin)
+end
+
 ---@param id string target control identity under activation
 ---@param armed table<string, unknown>? pressed control behind the release
-function BattleScreenState:_activateTarget(id, armed)
+---@param source string? semantic physical source under activation
+function BattleScreenState:_activateTarget(id, armed, source)
   local _ = armed
   if id == "cancel" then
     self._targetCandidates = nil
@@ -6600,12 +6637,14 @@ function BattleScreenState:_activateTarget(id, armed)
     end
     self._notice = nil
     self:cancelPointerCapture()
+    self:_emitTargetHaptic("accept", armed, source)
     return
   end
   local candidate = self:_targetVariant(id)
   if candidate == nil or candidate.enabled ~= true then
     local reason = (candidate ~= nil and type(candidate.reason) == "string") and candidate.reason or nil
     self:_refuse(reason)
+    self:_emitTargetHaptic("reject", armed, source)
     return
   end
   self._targetCandidates = nil
@@ -6620,6 +6659,7 @@ function BattleScreenState:_activateTarget(id, armed)
   self._targetRangeKey = nil
   self._pendingMoveId = nil
   self:_seal(copyValue(candidate.choice) --[[@as table<string, unknown>]])
+  self:_emitTargetHaptic("accept", armed, source)
 end
 
 ---@param control table<string, unknown> sealed control under dispatch
@@ -7092,11 +7132,11 @@ function BattleScreenState:_consume(event)
     return
   end
   if eventType == "confirm" then
-    self:_confirm()
+    self:_confirm(event.source --[[@as string?]])
     return
   end
   if eventType == "cancel" then
-    self:_cancel()
+    self:_cancel(event.source --[[@as string?]])
     return
   end
   if eventType == "navigate" then
@@ -7105,7 +7145,7 @@ function BattleScreenState:_consume(event)
   end
 end
 
-function BattleScreenState:_confirm()
+function BattleScreenState:_confirm(source)
   if self._timeline:levelUpStats() ~= nil or self._timeline:messageActive() then
     self._timeline:ack()
   elseif self._mode == "command" and type(self._selection) == "string" then
@@ -7126,9 +7166,9 @@ function BattleScreenState:_confirm()
   elseif self._mode == "target" and type(self._selection) == "string" then
     local selection = self._selection --[[@as string]]
     if selection == "cancel" then
-      self:_activateTarget("cancel")
+      self:_activateTarget("cancel", nil, source)
     else
-      self:_activateTarget(selection)
+      self:_activateTarget(selection, nil, source)
     end
   elseif self._mode == "shift" and type(self._selection) == "string" then
     self:_activateShift(self._selection --[[@as string]])
@@ -7294,7 +7334,7 @@ function BattleScreenState:_submitMove(entry)
   self:cancelPointerCapture()
 end
 
-function BattleScreenState:_cancel()
+function BattleScreenState:_cancel(source)
   if self._mode == "shift" then
     -- Cancelling the Shift prompt answers stay without a second
     -- offer, matching the source replacement subscript.
@@ -7306,7 +7346,7 @@ function BattleScreenState:_cancel()
     self:_playCancelFeedback()
     self:_activateUseNext("no")
   elseif self._mode == "target" then
-    self:_activateTarget("cancel")
+    self:_activateTarget("cancel", nil, source)
   elseif self._mode == "moves" then
     self._mode = "command"
     self:_restoreCommandSelection()

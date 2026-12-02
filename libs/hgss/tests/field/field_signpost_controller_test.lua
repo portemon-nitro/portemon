@@ -172,6 +172,7 @@ function T.status_exposes_the_presentation_snapshot()
   local status = c:status()
   Assert.deepEqual(status, {
     active = true,
+    modalGeneration = 1,
     command = "wipe_in",
     previousLogicalYOffset = -48,
     logicalYOffset = -32,

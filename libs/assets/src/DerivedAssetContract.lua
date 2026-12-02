@@ -562,9 +562,13 @@ DerivedAssetContract.fieldEmotes = {
 -- fieldUi schema 31: the start menu section carries the two registered-item
 -- tabs (tab visuals in the shared icon atlas plus tab and item-icon anchors)
 -- as a required record, so a stale cache without them must fail readiness.
+-- fieldUi schema 32: the manifest carries the required independent badge
+-- section (the native A/B badges, fallback X/Y and PlayStation symbols,
+-- and the bound keyboard keys as one PNG atlas with semantic rects), so a
+-- stale cache without it must fail readiness.
 DerivedAssetContract.fieldUi = {
   cacheFormat = "field-ui-cache-v1",
-  schema = "g4-field-ui-v31",
+  schema = "g4-field-ui-v32",
 }
 
 -- The field-entry family carries the nine map-name banner skins and the
