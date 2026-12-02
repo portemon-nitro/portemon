@@ -2237,6 +2237,16 @@ function App.update(dt)
   then
     App._finishBootIntro(false)
   end
+  if App._bootIntro ~= nil and App._bootIntro.elapsed + 1e-9 >= BOOT_MIN_DURATION then
+    -- No automatic boot (no ROMs, no save, or an unready candidate) needs
+    -- no source wait: retire the overlay at the minimum dwell and reach
+    -- the game selection. An active boot-source/title handoff keeps its
+    -- own admission or the hard-cap path below.
+    if not App._bootPending and App.state == nil then
+      App._finishBootIntro(false)
+      App._showGameSelection(App._bootCandidate and App._bootCandidate.versionId or nil)
+    end
+  end
   if App._bootIntro ~= nil and App._bootIntro.elapsed + 1e-9 >= BOOT_MAX_DURATION then
     App._finishBootIntro(false)
     if App.state == nil then

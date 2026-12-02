@@ -482,15 +482,20 @@ local function compactAndWideFillWithTheLegend(scope, context)
       local canvasDraws = drawsOf(draws, scene.canvas)
       Assert.isTrue(#canvasDraws >= 1, "cinematic stages render the legendary")
       local legendRect = rectOf(canvasDraws[1], canvasWidth, canvasHeight)
-      -- Fade-anchored 3D: the visible scene centers in the right
-      -- sub-region beginning at the fade (its left edge hides under
-      -- the opaque logo), covering the right edge.
+      -- Cinematic 3D accounts for the left background: the legendary
+      -- centers in the unobstructed region right of fadeEnd (its left
+      -- edge hides under the opaque logo at fadeStart), covering the
+      -- right edge. The draw stays clamped so the stage stays covered.
       local region = assert(composition.stage3D, "cinematic composition has a 3D stage")
+      local visibleCenter = bounds.x + bounds.width * (composition.fadeEnd + 1) / 2
+      local low = region.x + region.width - legendRect.width / 2
+      local high = region.x + legendRect.width / 2
+      local expected = math.min(high, math.max(low, visibleCenter))
       Assert.near(
         legendRect.x + legendRect.width / 2,
-        region.x + region.width / 2,
+        expected,
         2,
-        "legendary centers in the visible 3D region right of the logo"
+        "legendary centers clear of the left background"
       )
       Assert.isTrue(
         legendRect.x + legendRect.width >= bounds.x + bounds.width - 1,
@@ -686,18 +691,24 @@ local function titleCanvasStaysBoundedOnLargeHosts(scope, context)
     local canvasDraws = drawsOf(draws, scene.canvas)
     Assert.isTrue(#canvasDraws >= 1, "large hosts still render the legendary")
     local legendRect = rectOf(canvasDraws[1], canvasWidth, canvasHeight)
-    -- Fade-anchored 3D covers its right sub-region and the stage right
-    -- edge; the left stays 2D/backdrop by design.
+    -- Cinematic 3D centers clear of the left background (right of
+    -- fadeEnd) while covering the stage right edge.
     local region = composition.stage3D or bounds
+    local fadeEnd = composition.fadeEnd or 0
+    local visibleCenter = bounds.x + bounds.width * (fadeEnd + 1) / 2
+    local low = region.x + region.width - legendRect.width / 2
+    local high = region.x + legendRect.width / 2
+    local expected = composition.stage3D ~= nil and math.min(high, math.max(low, visibleCenter))
+      or (region.x + region.width / 2)
     Assert.isTrue(
       legendRect.x + legendRect.width >= bounds.x + bounds.width - 1,
       "the bounded target covers the stage right edge"
     )
     Assert.near(
       legendRect.x + legendRect.width / 2,
-      region.x + region.width / 2,
+      expected,
       2,
-      "the bounded target centers in the visible 3D region"
+      "the bounded target centers clear of the left background"
     )
     scene:dispose()
   end
@@ -1208,19 +1219,28 @@ local function assertCenteredLegendPlacement(scene, scope, width, height, label)
     label .. " host never stretches the legendary"
   )
   -- Cinematic single-screen anchors the 3D at the fade: the legendary
-  -- centers in the right sub-region so it clears the left logo;
-  -- tall/dual (no 3D sub-region) keep it centered on the stage.
+  -- centers clear of the left logo in the unobstructed region right of
+  -- fadeEnd; tall/dual (no 3D sub-region) keep it centered on the stage.
   local region = composition.stage3D or stage
+  local bounds = composition.bounds or stage
+  local fadeEnd = composition.fadeEnd or 0
+  local expectedCenter = region.x + region.width / 2
+  if composition.stage3D ~= nil then
+    local visibleCenter = bounds.x + bounds.width * (fadeEnd + 1) / 2
+    local low = region.x + region.width - rect.width / 2
+    local high = region.x + rect.width / 2
+    expectedCenter = math.min(high, math.max(low, visibleCenter))
+  end
   Assert.near(
     rect.x + rect.width / 2,
-    region.x + region.width / 2,
+    expectedCenter,
     2,
-    label .. " host centers the legendary in its 3D region"
+    label .. " host centers the legendary clear of the left background"
   )
   if composition.stage3D ~= nil then
-    -- Cover centers the canvas in the 3D sub-region with symmetric
-    -- overflow cropped, so the draw may start left of the fade while
-    -- its center stays anchored in the visible region.
+    -- Cover into the fade-anchored stage with the center pushed toward
+    -- the unobstructed region, so the draw may start left of the fade
+    -- while its center stays clear of the logo.
     Assert.isTrue(rect.x <= region.x + 1, label .. " host begins the 3D scene at or left of the fade")
   else
     Assert.near(rect.x + rect.width / 2, stage.x + stage.width / 2, 1, label .. " host keeps the legendary centered")

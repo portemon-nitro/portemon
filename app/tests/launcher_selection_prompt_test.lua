@@ -8,7 +8,7 @@ local LauncherRenderer = require("app.src.launcher.LauncherRenderer")
 
 local T = {}
 
-local EXPECTED_PROMPT = "Press any button or tap to continue"
+local EXPECTED_PROMPT = "Press any button or tap for game select"
 
 ---@param charWidth integer measured advance per character under test driving
 ---@return table fake prompt face with selection-prompt metrics
@@ -98,7 +98,7 @@ function T.prompt_names_buttons_and_tap()
   local text = drawnText(prints)
   Assert.isTrue(
     text:find(EXPECTED_PROMPT, 1, true) ~= nil,
-    "the prompt reads exactly `Press any button or tap to continue`, got `" .. text .. "`"
+    "the prompt reads exactly `Press any button or tap for game select`, got `" .. text .. "`"
   )
 end
 

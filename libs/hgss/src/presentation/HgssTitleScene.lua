@@ -844,6 +844,47 @@ local function drawStageCanvas(self, stage)
   return { x = x, y = y, width = drawnWidth, height = drawnHeight }
 end
 
+-- Cinematic 3D placement: cover the fade-anchored stage while centering
+-- the legendary in the unobstructed region right of the background.
+-- Centering in the fade-anchored stage alone leaves the legendary too
+-- close to (or under) the left 2D artwork; the visible center sits
+-- between fadeEnd and the right edge. The draw stays clamped so it still
+-- covers the whole stage, with overflow cropped against the stage clip.
+local function drawCinematicCanvas(self, composition, stage)
+  local graphics = self.graphics
+  local canvasWidth = assert(self.canvasWidth, "title canvas dimensions are missing")
+  local canvasHeight = assert(self.canvasHeight, "title canvas dimensions are missing")
+  local bounds = assert(composition.bounds, "cinematic composition has drawable bounds")
+  local fadeEnd = assert(composition.fadeEnd, "cinematic composition has its fade end")
+  local scaleX, scaleY = stage.width / canvasWidth, stage.height / canvasHeight
+  local scale = math.max(scaleX, scaleY)
+  local drawnWidth, drawnHeight = canvasWidth * scale, canvasHeight * scale
+  local y, sx, sy = stage.y, scale, scale
+  local x
+  if drawnWidth - stage.width < 1 and drawnHeight - stage.height < 1 then
+    x, y, sx, sy = stage.x, stage.y, scaleX, scaleY
+    drawnWidth, drawnHeight = stage.width, stage.height
+  else
+    local visibleCenter = bounds.x + bounds.width * (fadeEnd + 1) / 2
+    x = visibleCenter - drawnWidth / 2
+    -- Keep the stage fully covered: clamp the shifted draw inside the
+    -- cover interval so no backdrop seam opens on either edge.
+    if drawnWidth >= stage.width then
+      x = math.min(stage.x, math.max(stage.x + stage.width - drawnWidth, x))
+    else
+      x = stage.x + (stage.width - drawnWidth) / 2
+    end
+    if drawnHeight >= stage.height then
+      y = math.min(stage.y, math.max(stage.y + stage.height - drawnHeight, y))
+    end
+  end
+  LogicalSurface.clip(graphics, stage, function()
+    graphics.setColor(1, 1, 1, 1)
+    graphics.draw(self.canvas, x, y, 0, sx, sy)
+  end)
+  return { x = x, y = y, width = drawnWidth, height = drawnHeight }
+end
+
 local function drawOverlaySurface(self, clip, image, x, y, scale)
   local graphics = self.graphics
   local shade, alpha = overlayTone(self)
@@ -995,8 +1036,8 @@ local function cinematicComposition(safe, configuration)
   -- The 3D scene begins at the fade instead of running fullscreen
   -- behind the logo: its left edge hides under the opaque 2D art at
   -- fadeStart and the blend reveals it through the transition. Cover
-  -- into the right sub-region centers the legendary in the visible
-  -- 3D area, pushing it right of the logo.
+  -- into the right sub-region centers the legendary in the unobstructed
+  -- area right of fadeEnd, clear of the left logo.
   local stage3D = {
     x = safe.x + safe.width * fadeStart,
     y = safe.y,
@@ -1036,7 +1077,7 @@ function HgssTitleScene:_drawCinematicSingle(composition)
     graphics.setColor(backdrop[1], backdrop[2], backdrop[3], 1)
     graphics.rectangle("fill", bounds.x, bounds.y, bounds.width, bounds.height)
   end)
-  drawStageCanvas(self, assert(composition.stage3D, "cinematic composition has a 3D stage"))
+  drawCinematicCanvas(self, composition, assert(composition.stage3D, "cinematic composition has a 3D stage"))
   local shader = ensureBlendShader(self)
   local pixelRatio = self.pixelRatio or 1
   -- Unlike overlayTone, the cinematic blend skips the sourced reveal

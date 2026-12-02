@@ -1117,7 +1117,7 @@ function T.boot_paints_before_discovery_and_overlaps_real_opening_preparation()
             and math.abs(logo.y + logo.height * logo.scaleY / 2 - (safe.y + safe.height / 2)) <= 1,
           "the logo is centered in the usable logical bounds"
         )
-        Assert.isTrue(first:find("Press any button or tap to continue", 1, true) ~= nil)
+        Assert.isTrue(first:find("Press any button or tap for game select", 1, true) ~= nil)
         Assert.notNil(App._bootIntro)
         Assert.isTrue(App._bootIntro.painted)
         App.update(1 / 60)
@@ -1168,7 +1168,7 @@ function T.boot_paints_before_discovery_and_overlaps_real_opening_preparation()
     for _ = 1, 120 do
       App.update(1 / 60)
     end
-    Assert.notNil(App._bootIntro, "no-candidate boot does not use the superseded short dwell")
+    Assert.notNil(App._bootIntro, "no-candidate boot honors the minimum dwell")
     local elapsedAtFocusLoss = intro.elapsed
     App.focus(false)
     for _ = 1, 600 do
@@ -1177,13 +1177,13 @@ function T.boot_paints_before_discovery_and_overlaps_real_opening_preparation()
     Assert.equal(intro.elapsed, elapsedAtFocusLoss, "background frames do not advance the jingle")
     Assert.notNil(App._bootIntro, "background time is not foreground time")
     App.focus(true)
-    for _ = 1, 178 do
+    for _ = 1, 58 do
       App.update(1 / 60)
     end
-    Assert.notNil(App._bootIntro)
+    Assert.notNil(App._bootIntro, "no-ROM boot still honors the minimum dwell")
     App.update(1 / 60)
     App.update(1 / 60)
-    Assert.isNil(App._bootIntro)
+    Assert.isNil(App._bootIntro, "no-ROM boot retires at the minimum dwell instead of the hard cap")
     Assert.equal(#App.state:view().games, 2)
   end)
 
@@ -1238,10 +1238,10 @@ function T.boot_host_clear_is_owned_by_the_overlay_lifetime()
       "load installs the boot clear after the overlay exists"
     )
     App.draw()
-    for _ = 1, 299 do
+    for _ = 1, 179 do
       App.update(1 / 60)
     end
-    Assert.notNil(App._bootIntro, "the five-second dwell still runs unchanged")
+    Assert.notNil(App._bootIntro, "the no-ROM dwell still honors the minimum")
     Assert.deepEqual(host.backgroundColors[#host.backgroundColors], { 1, 1, 1, 1 })
     App.update(1 / 60)
     Assert.isNil(App._bootIntro, "the overlay ends after the same dwell")
