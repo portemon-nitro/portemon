@@ -523,6 +523,129 @@ function T.standing_input_warp_is_an_entry_goal_at_its_own_coordinate()
   Assert.equal(entry.direction, "east", "standing transitions do not assume a one-tile landing")
 end
 
+function T.stalled_entry_route_steps_onto_its_target_through_live_admission()
+  -- A tapped standing warp reached from afar still completes when the
+  -- live player resolves the warp tile differently than the planning
+  -- probe: the walk ends at the entrance stand, the live step onto the
+  -- target follows, and the live-admitted terminal fires -- instead of
+  -- replanning to death and failing quietly in front of the stairs.
+  local map = fakeMap(nil, { { x = 8, z = 8 } })
+  local player = playerAt(5, 8, "east")
+  local query = queryFor(map, player, {
+    isIntendedEntry = function(standX, standZ, facing, targetX, targetZ)
+      return standX == 8 and standZ == 8 and facing == "west" and targetX == 8 and targetZ == 8
+    end,
+    isLiveIntendedEntry = function(direction, targetX, targetZ)
+      return player.fieldX == 8 and player.fieldZ == 8 and direction == "west" and targetX == 8 and targetZ == 8
+    end,
+    resolveDirection = function(direction)
+      local delta = direction == "east" and { 1, 0 }
+        or direction == "west" and { -1, 0 }
+        or direction == "south" and { 0, 1 }
+        or { 0, -1 }
+      local fieldX, fieldZ = player.fieldX + delta[1], player.fieldZ + delta[2]
+      if map.collision:isBlockedLocal(fieldX, fieldZ) then
+        return nil
+      end
+      if fieldX == 8 and fieldZ == 8 then
+        -- The live player resolves the warp tile on its own surface while
+        -- the probe planned another: ordinary admission would reject this
+        -- final approach and replan until the budgets run out.
+        return { kind = "step", fieldX = 8, fieldZ = 8, surfaceId = 99 }
+      end
+      return { kind = "step", fieldX = fieldX, fieldZ = fieldZ, surfaceId = player.surfaceId }
+    end,
+  })
+  local navigation = FieldNavigation.new()
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 8, surfaceId = 0 }))
+  local directions = {}
+  local calls = 0
+  while navigation:isActive() and calls < 20 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    calls = calls + 1
+    Assert.notNil(intent.direction, "a stalled entry completes through ordinary edges only")
+    directions[#directions + 1] = intent.direction .. "@" .. player.fieldX .. "," .. player.fieldZ
+    if player.fieldX == 8 and player.fieldZ == 8 then
+      -- The live-admitted terminal claims the tick; the request retires
+      -- without a commit observation.
+      navigation:cancel()
+    else
+      driveEdge(navigation, query, intent)
+    end
+  end
+  Assert.deepEqual(directions, { "east@5,8", "east@6,8", "east@7,8", "west@8,8" })
+  Assert.deepEqual({ player.fieldX, player.fieldZ }, { 8, 8 })
+  Assert.isFalse(navigation:takeFailure(), "a completed entry never reports a failure")
+end
+
+function T.entry_final_step_survives_live_surface_divergence()
+  -- The probe plans the warp tile on one surface while the live player
+  -- resolves another: the diverged final approach still steps on through
+  -- live admission instead of replanning itself to death at the stand.
+  local map = fakeMap(nil, { { x = 8, z = 8 } })
+  local player = playerAt(7, 8, "east")
+  local query = queryFor(map, player, {
+    isIntendedEntry = function(standX, standZ, facing, targetX, targetZ)
+      return standX == 8 and standZ == 8 and facing == "west" and targetX == 8 and targetZ == 8
+    end,
+    isLiveIntendedEntry = function(direction, targetX, targetZ)
+      return player.fieldX == 8 and player.fieldZ == 8 and direction == "west" and targetX == 8 and targetZ == 8
+    end,
+    resolveDirection = function(direction)
+      if direction == "east" and player.fieldX == 7 and player.fieldZ == 8 then
+        return { kind = "step", fieldX = 8, fieldZ = 8, surfaceId = 99 }
+      end
+      return nil
+    end,
+  })
+  local navigation = FieldNavigation.new({ maxSearches = 1 })
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 8, fieldZ = 8, surfaceId = 0 }))
+  local first = navigation:nextIntent(query)
+  Assert.notNil(first, "the diverged final approach still emits without a replan")
+  Assert.equal(first.direction, "east")
+  -- The commit lands on the live surface, dropping the stale plan; the
+  -- next tick completes through the live-admitted terminal.
+  player.fieldX, player.fieldZ = 8, 8
+  player.facing = "east"
+  navigation:observeCommit({ fieldX = 8, fieldZ = 8, surfaceId = 99 })
+  local terminal = navigation:nextIntent(query)
+  Assert.notNil(terminal, "the arrival stand still fires its live terminal")
+  Assert.equal(terminal.direction, "west")
+  navigation:cancel()
+  Assert.isFalse(navigation:takeFailure(), "a completed entry never reports a failure")
+end
+
+function T.stalled_entry_with_a_stale_live_trigger_emits_nothing()
+  -- Live verification stays mandatory: a suppressed or stale trigger never
+  -- completes the entry, even when the walk already reached its stand.
+  local map = fakeMap(nil, { { x = 5, z = 0 } })
+  local player = playerAt(5, 1, "east")
+  local query = queryFor(map, player, {
+    isIntendedEntry = function(standX, standZ, facing, targetX, targetZ)
+      return standX == 5 and standZ == 1 and facing == "north" and targetX == 5 and targetZ == 0
+    end,
+    isLiveIntendedEntry = function()
+      return false
+    end,
+  })
+  local navigation = FieldNavigation.new({ maxSearches = 1 })
+  Assert.isTrue(navigation:request({ kind = "tile", fieldX = 5, fieldZ = 0 }))
+  local emitted = 0
+  for _ = 1, 8 do
+    local intent = navigation:nextIntent(query)
+    if intent == nil then
+      break
+    end
+    emitted = emitted + 1
+  end
+  Assert.equal(emitted, 0, "a stale live trigger never completes the entry")
+  Assert.isFalse(navigation:isActive())
+  Assert.isTrue(navigation:takeFailure())
+end
+
 function T.seamless_handoff_rebases_the_stable_target()
   local map = fakeMap()
   local player = playerAt(4, 0, "east")

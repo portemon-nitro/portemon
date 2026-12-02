@@ -712,6 +712,79 @@ function FieldNavigation:_finalIntent(query)
   return nil
 end
 
+-- Live-verified completion for a tapped warp tile (entry goal only). When
+-- the player stands on an enumerated approach whose facing the live input
+-- path admits for the tapped target, emit that terminal direction; when an
+-- approach IS the target cell itself (a standing warp tapped directly) and
+-- the player is adjacent, emit the ordinary live step onto it so the next
+-- tick completes above. Only the production predicates decide: a stale or
+-- suppressed trigger emits nothing and the normal bounded flow resumes.
+-- Never consumes search budgets; a terminal edge counts like any other
+-- route tail. Every emission is preceded by a plan (or follows a commit),
+-- so a refused or mismatched edge always costs a bounded replan first.
+---@param query FieldNavigationQuery live session query context
+---@return FieldNavigationIntent?
+function FieldNavigation:_liveEntryCompletion(query)
+  local goal = self.goal
+  if goal == nil or goal.kind ~= "entry" then
+    return nil
+  end
+  local player = query.player
+  if type(query.isLiveIntendedEntry) == "function" then
+    for _, approach in ipairs(goal.approaches or {}) do
+      if player.fieldX == approach.fieldX and player.fieldZ == approach.fieldZ then
+        if self.terminalEmitted and self.terminal ~= nil and self.terminal.direction == approach.facing then
+          return nil
+        end
+        if query.isLiveIntendedEntry(approach.facing, goal.targetX, goal.targetZ) == true then
+          if self.budgets.edges >= self.limits.maxEdges then
+            self:_fail()
+            return nil
+          end
+          self.terminal = { direction = approach.facing }
+          self.terminalEmitted = true
+          self.budgets.edges = self.budgets.edges + 1
+          return { direction = approach.facing }
+        end
+      end
+    end
+  end
+  local resolveDirection = query.resolveDirection
+  if type(resolveDirection) ~= "function" then
+    return nil
+  end
+  local targetOnApproach = false
+  for _, approach in ipairs(goal.approaches or {}) do
+    if approach.fieldX == goal.targetX and approach.fieldZ == goal.targetZ then
+      targetOnApproach = true
+      break
+    end
+  end
+  if not targetOnApproach then
+    return nil
+  end
+  if math.abs(player.fieldX - goal.targetX) + math.abs(player.fieldZ - goal.targetZ) ~= 1 then
+    return nil
+  end
+  if self.budgets.edges >= self.limits.maxEdges then
+    self:_fail()
+    return nil
+  end
+  for _, direction in ipairs({ "north", "south", "east", "west" }) do
+    local resolved = resolveDirection(direction)
+    if
+      resolved ~= nil
+      and resolved.kind == "step"
+      and resolved.fieldX == goal.targetX
+      and resolved.fieldZ == goal.targetZ
+    then
+      self.pending = { fieldX = resolved.fieldX, fieldZ = resolved.fieldZ, surfaceId = resolved.surfaceId }
+      return { direction = direction }
+    end
+  end
+  return nil
+end
+
 -- The single ordinary intent for an admitted idle tick, or nil while
 -- waiting, finished, or cancelled. Returned intents are one-edge values
 -- ({ direction }, { turn }, or { action }); the controller holds no
@@ -754,6 +827,16 @@ function FieldNavigation:nextIntent(query)
         return nil
       end
     end
+  end
+  -- A tapped warp tile still completes when the walk portion stalls at
+  -- its stand: the planner cannot always step onto the warp tile itself
+  -- (probe/live surface or coverage divergence on that tile), but the
+  -- production input path from the stand is authoritative. Runs before
+  -- ordinary admission so a stalled entry never replans itself to death;
+  -- plain walks and interactions never take this path.
+  local entryIntent = self:_liveEntryCompletion(query)
+  if entryIntent ~= nil then
+    return entryIntent
   end
   local steps = assert(self.steps, "a planned request carries its steps")
   if self.cursor > #steps then
