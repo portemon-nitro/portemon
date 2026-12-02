@@ -4306,13 +4306,24 @@ function FieldState:_dialogueOwnsTap(forTouch)
     return false
   end
   -- An explicit choice keeps its own hit regions: tapping outside the
-  -- choice rows never synthesizes an Action edge while it is open.
+  -- choice rows never synthesizes an Action edge while it is open. This
+  -- covers both the live opcode-63 choice and the contextual two-choice
+  -- prompt, which owns the same pointer lane through the shared host.
   local yesNoHost = runtime.yesNoHost
   if yesNoHost ~= nil and type(yesNoHost.presentation) == "function" then
     local okChoice, presentation = pcall(function()
       return yesNoHost:presentation()
     end)
     if okChoice and presentation ~= nil then
+      return false
+    end
+  end
+  local contextChoice = runtime.contextChoiceProvider
+  if contextChoice ~= nil and type(contextChoice.isActive) == "function" then
+    local okContext, contextActive = pcall(function()
+      return contextChoice:isActive()
+    end)
+    if okContext and contextActive then
       return false
     end
   end

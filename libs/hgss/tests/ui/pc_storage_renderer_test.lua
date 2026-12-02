@@ -920,10 +920,12 @@ function T.staged_wallpaper_replacement_keeps_the_previous_group_drawable_until_
     installedBefore,
     "the commit returns only the leases the replacement no longer needs"
   )
+  local retiredMark = #graphics.draws
   local retired, _ = pcall(function()
     renderer:drawPane(current, {}, "lower", placement())
   end)
-  Assert.isFalse(retired, "the retired group no longer draws after the commit")
+  Assert.isTrue(retired, "the retired group skips instead of crashing after the commit")
+  Assert.isFalse(drawsImageSince(retiredMark, oldImage), "the retired wallpaper no longer paints after the commit")
   renderer:dispose()
 end
 
@@ -1284,10 +1286,7 @@ function T.box_arrows_hide_behind_trays_editors_and_prompts()
       return { 1, 1, 1, 1 }
     end,
   }
-  Assert.isTrue(
-    arrowDrawn(withdrawing, promptResources),
-    "the withdraw prompt leaves the box arrows up"
-  )
+  Assert.isTrue(arrowDrawn(withdrawing, promptResources), "the withdraw prompt leaves the box arrows up")
   renderer:release()
 end
 
@@ -1870,7 +1869,11 @@ function T.held_mon_draws_over_prompts_without_an_outline()
     wallpaperUnlocks = {},
     boxSlots = emptySlots(),
     party = {},
-    carry = { kind = "mon", mon = { iconKey = "held", heldItem = "NONE", markings = 0 }, source = { kind = "box", box = 1, slot = 0 } },
+    carry = {
+      kind = "mon",
+      mon = { iconKey = "held", heldItem = "NONE", markings = 0 },
+      source = { kind = "box", box = 1, slot = 0 },
+    },
     message = { id = 11, window = "W37", yesNo = false },
     cursor = { x = 48, y = 36, pose = "carry" },
   }
@@ -1955,17 +1958,24 @@ function T.icon_translucency_follows_the_source_cases()
   Assert.equal(panel.plain, 0.375, "the open party panel dims the box at the 6/16 blend")
   Assert.equal(panel.member, 1, "the party icons stay opaque")
   local carrying = alphas(base({
-    carry = { kind = "mon", mon = { iconKey = "held", heldItem = "NONE", markings = 0 }, source = { kind = "box", box = 1, slot = 0 } },
+    carry = {
+      kind = "mon",
+      mon = { iconKey = "held", heldItem = "NONE", markings = 0 },
+      source = { kind = "box", box = 1, slot = 0 },
+    },
   }))
   Assert.equal(carrying.plain, 1, "holding a mon dims nothing")
   local items = alphas(base({ mode = 3 }))
   Assert.equal(items.plain, 0.375, "Item mode dims mons without an item")
   Assert.equal(items.holder, 1, "Item mode keeps item holders opaque")
-  local releasing = alphas(base({
-    focus = { domain = "box", slot = 1 },
-    releaseSubject = { kind = "box", box = 0, slot = 1 },
-    message = { id = 1, window = "W37", yesNo = true, yesNoChoice = "no" },
-  }), { applicationFrameIndex = 1, windowRenderer = { drawWindow = function() end } })
+  local releasing = alphas(
+    base({
+      focus = { domain = "box", slot = 1 },
+      releaseSubject = { kind = "box", box = 0, slot = 1 },
+      message = { id = 1, window = "W37", yesNo = true, yesNoChoice = "no" },
+    }),
+    { applicationFrameIndex = 1, windowRenderer = { drawWindow = function() end } }
+  )
   Assert.equal(releasing.plain, 0.375, "the release dims the subject's side")
   Assert.equal(releasing.holder, 1, "the release subject stays opaque")
   renderer:release()

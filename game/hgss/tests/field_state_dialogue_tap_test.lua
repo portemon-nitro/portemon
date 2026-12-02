@@ -211,6 +211,21 @@ function T.open_choice_keeps_priority_over_anywhere_tap()
   Assert.equal(#actionEdges(calls), 0, "an open choice never answers an anywhere tap")
 end
 
+-- A contextual two-choice prompt keeps the same priority as the live
+-- choice: an anywhere tap while it is open never synthesizes the confirm
+-- edge that would answer "yes" for a tap on "no".
+function T.open_contextual_choice_keeps_priority_over_anywhere_tap()
+  local state, calls, runtime = dialogueState()
+  runtime.contextChoiceProvider = {
+    isActive = function()
+      return true
+    end,
+  }
+  state:mousepressed(200, 150, 1)
+  state:mousereleased(200, 150, 1)
+  Assert.equal(#actionEdges(calls), 0, "an open contextual choice never answers an anywhere tap")
+end
+
 -- A battle owner keeps priority: pointer gestures never become dialogue
 -- Action edges while the battle envelope owns input.
 function T.battle_owner_keeps_priority_over_dialogue_tap()
