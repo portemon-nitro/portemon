@@ -2838,6 +2838,14 @@ function FieldState:draw()
   if not legendCinematic then
     self:_drawScriptScreenFadeIfNeeded()
   end
+  -- The script-owned party selection draws over the faded field: the source
+  -- opens it after fading the overworld to black, so it paints after the
+  -- screen fade like the starter choice. An idle host or the plan-less
+  -- empty shell draws nothing and fails nothing.
+  local partySelection = self.runtime.partySelection
+  if partySelection ~= nil and partySelection:isActive() then
+    resources:drawScriptParty(partySelection)
+  end
   -- The script-owned companion child draws through the shared companion
   -- pipeline above the field's own covers: an accepted incoming call or a
   -- scripted phone call presents its caller and message windows over the

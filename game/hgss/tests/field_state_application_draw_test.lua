@@ -244,6 +244,7 @@ local function drawableState(options)
     fieldShortcuts = function()
       return options.shortcuts or { registeredItems = {} }
     end,
+    partySelection = options.partySelection,
   }
   local state = setmetatable({
     development = options.development == true,
@@ -309,6 +310,13 @@ local function drawableState(options)
         error("no presenter is registered for application " .. tostring(applicationId))
       end,
       drawMart = function() end,
+      drawScriptParty = function(_, host)
+        local status = host:status()
+        if status == nil or status.presentation == nil then
+          return
+        end
+        sink[#sink + 1] = { "script-party", status }
+      end,
       closedHudPlan = function(_, bounds, _, _, slideOffset)
         return { usable = bounds, slideOffset = slideOffset, placement = {}, menu = nil, slots = {}, shoes = nil }
       end,
@@ -924,6 +932,50 @@ function T.money_box_draws_its_source_frame_beside_dialogue_until_it_closes()
   local swapped = drawAndClear()
   Assert.isFalse(drawsSourceMoneyFrame(swapped, 1, 2), "a swapped field paints no stale money window")
   Assert.isNil(sinkText(swapped):find("MONEY", 1, true), "a swapped field paints no stale money label")
+end
+
+-- The script-owned party selection draws over the faded field: the source
+-- opens it after fading the overworld to black, so an active host paints
+-- its presentation even while the world stays covered. An idle host draws
+-- nothing.
+function T.script_party_selection_draws_over_the_faded_field()
+  local activeStatus = { presentation = { panes = {}, content = {} } }
+  local activeHost = {
+    isActive = function()
+      return true
+    end,
+    status = function()
+      return activeStatus
+    end,
+  }
+  local state, sink = drawableState({
+    hostStatus = { phase = "closed" },
+    partySelection = activeHost,
+  })
+  drawSpying(state, sink)
+  local found = false
+  for _, call in ipairs(sink) do
+    if call[1] == "script-party" then
+      found = true
+      Assert.equal(call[2], activeStatus, "the party presenter receives the live host status")
+    end
+  end
+  Assert.isTrue(found, "an active script party selection draws through the field")
+  local idleState, idleSink = drawableState({
+    hostStatus = { phase = "closed" },
+    partySelection = {
+      isActive = function()
+        return false
+      end,
+      status = function()
+        error("an idle party selection publishes no status", 0)
+      end,
+    },
+  })
+  drawSpying(idleState, idleSink)
+  for _, call in ipairs(idleSink) do
+    Assert.isTrue(call[1] ~= "script-party", "an idle script party draws nothing")
+  end
 end
 
 return { tests = T }
