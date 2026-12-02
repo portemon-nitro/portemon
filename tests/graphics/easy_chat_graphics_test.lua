@@ -389,6 +389,9 @@ local function openScreen(scope, versionId, topologyName, request)
     releases = function()
       return releases
     end,
+    demandCalls = function()
+      return demandCalls
+    end,
     poolCounts = function()
       local outstanding = 0
       for _ in pairs(poolTokens) do
@@ -1210,12 +1213,13 @@ function T.browser_transfer_draws_the_sub_cursor_at_its_anchor(scope, context)
   end
 end
 
--- The same preparation owner opens, settles, closes, and reopens: the
--- second open settles warm with no new demand block, every token settles
--- exactly once with no outstanding or live leases, and closing mid-demand
--- never commits late. The staged pool consumes its tickets on acquire so
--- one duplicated release and one omitted release cannot cancel out in the
--- count.
+-- The same preparation owner opens, settles, closes, and reopens: the staged
+-- leaf coverage proves per-open token/borrow ownership (tickets consumed on
+-- acquire, no outstanding or live leases after each close). This fake models
+-- only the staged pool protocol, not the real queue, decoded cache admission,
+-- or resident warm reuse; the warm check below is a leaf budget check (the
+-- satisfied semantic demand settles without another demand block), not proof
+-- of resident reuse or of a real-pool pending cancellation.
 function T.warm_reopen_settles_without_new_demand_and_never_leaks(scope, context)
   for _, versionId in ipairs(readyVersionIds(context)) do
     local rig = openScreen(scope, versionId, "dual", {
@@ -1243,7 +1247,10 @@ function T.warm_reopen_settles_without_new_demand_and_never_leaks(scope, context
     Assert.equal(closed.live, 0, versionId .. " the cold close leaves no live borrow")
     -- Reopen through the same owner over the same staged bytes: the
     -- semantic demand is already satisfied, so the warm open settles
-    -- without another demand block and releases balanced.
+    -- without another demand block and releases balanced. The warm open
+    -- must settle within two ticks: a multi-update warm delay would prove
+    -- the demand was not actually warm.
+    local demandBeforeWarm = rig.demandCalls()
     local realLease = rig.owner:acquire()
     local lease = {}
     function lease:prepare()
@@ -1263,13 +1270,17 @@ function T.warm_reopen_settles_without_new_demand_and_never_leaks(scope, context
       alwaysConfirm = false,
       inputMode = "buttons",
     })
+    local warmTicks = 0
     for _ = 1, READY_BUDGET do
+      warmTicks = warmTicks + 1
       warm:updateFixed({})
       if not warm:status().preparing then
         break
       end
     end
     Assert.isFalse(warm:status().preparing, versionId .. " the warm reopen settles")
+    Assert.isTrue(warmTicks <= 2, versionId .. " the warm reopen settles without another demand block")
+    Assert.equal(rig.demandCalls(), demandBeforeWarm + 1, versionId .. " the warm open polls demand exactly once")
     Assert.notNil(warm:status().assets, versionId .. " the warm reopen commits its bundle")
     warm:dispose()
     local counts = rig.poolCounts()

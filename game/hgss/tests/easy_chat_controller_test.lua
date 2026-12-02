@@ -1901,6 +1901,100 @@ end
 -- Coalesced host edges in one update stay valid: a touch down+up tap
 -- with no key held opens the browser and selects touch, and a fresh key
 -- edge with no pointer held reclaims button mode even after the key
+-- A coalesced slider move+up applies the queued move before its release:
+-- splitting the same gesture across two updates must not change the result.
+-- This is the ordered-admission regression: admission never clears the
+-- slider capture ahead of the dispatched move.
+function T.tests.coalesced_slider_move_up_applies_the_queued_move()
+  local function dragTemplate(eventsBatches)
+    local controller = openEditor(realCatalog(), {
+      mode = 2,
+      message = { bank = 0, number = 1, words = { 42, 7 } },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "touch",
+    }, nil)
+    for _ = 1, 10 do
+      send(controller, {})
+    end
+    local thumbX = thumbXFor(view(controller).template)
+    send(controller, { { type = "touch", phase = "down", x = thumbX, y = 64, pane = "controls" } })
+    for _, batch in ipairs(eventsBatches(thumbX)) do
+      send(controller, batch)
+    end
+    return view(controller).template
+  end
+  local split = dragTemplate(function(thumbX)
+    return {
+      { { type = "touch", phase = "move", x = thumbX + 20, y = 64, pane = "controls" } },
+      { { type = "touch", phase = "up", x = thumbX + 20, y = 64, pane = "controls" } },
+    }
+  end)
+  local coalesced = dragTemplate(function(thumbX)
+    return {
+      {
+        { type = "touch", phase = "move", x = thumbX + 20, y = 64, pane = "controls" },
+        { type = "touch", phase = "up", x = thumbX + 20, y = 64, pane = "controls" },
+      },
+    }
+  end)
+  Assert.equal(coalesced.bank, split.bank, "the coalesced move reaches the same bank as the split drag")
+  Assert.equal(coalesced.number, split.number, "the coalesced move reaches the same template as the split drag")
+  Assert.isTrue(
+    coalesced.bank ~= 0 or coalesced.number ~= 1,
+    "the coalesced move actually drags the template"
+  )
+  local sameUpdate = dragTemplate(function(thumbX)
+    return {
+      {
+        { type = "touch", phase = "down", x = thumbX, y = 64, pane = "controls" },
+        { type = "touch", phase = "move", x = thumbX + 20, y = 64, pane = "controls" },
+        { type = "touch", phase = "up", x = thumbX + 20, y = 64, pane = "controls" },
+      },
+    }
+  end)
+  Assert.equal(sameUpdate.bank, split.bank, "a same-update down/move/up drags to the same bank")
+  Assert.equal(sameUpdate.number, split.number, "a same-update down/move/up drags to the same template")
+end
+
+-- A rejected direction never replays through the shared sample: with an
+-- admitted slider grab, a queued direction plus its release flips the
+-- final mode to buttons, but the dropped edge must not move the template.
+function T.tests.rejected_direction_never_replays_through_the_shared_sample()
+  local buttonsHeld = false
+  local pressedDirection = nil
+  local controller = openEditor(realCatalog(), {
+    mode = 2,
+    message = { bank = 0, number = 1, words = { 42, 7 } },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "touch",
+  }, function()
+    return { active = true, buttonsHeld = buttonsHeld, pressedDirection = pressedDirection }
+  end)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  local thumbX = thumbXFor(view(controller).template)
+  send(controller, { { type = "touch", phase = "down", x = thumbX, y = 64, pane = "controls" } })
+  local before = view(controller).template
+  buttonsHeld = true
+  pressedDirection = "left"
+  send(controller, {
+    { type = "navigate", direction = "left" },
+    { type = "touch", phase = "up", x = thumbX + 20, y = 64, pane = "controls" },
+  })
+  local after = view(controller).template
+  Assert.equal(after.bank, before.bank, "the rejected direction keeps the bank")
+  Assert.equal(after.number, before.number, "the rejected direction keeps the template")
+  pressedDirection = nil
+  buttonsHeld = false
+  send(controller, { { type = "touch", phase = "move", x = thumbX + 40, y = 64, pane = "controls" } })
+  local settled = view(controller).template
+  Assert.equal(settled.bank, before.bank, "the released capture never drags afterwards")
+  Assert.equal(settled.number, before.number, "the released capture never drags afterwards")
+end
+
 -- released before the navigation sample.
 function T.tests.coalesced_host_edges_admit_their_valid_tap_and_key()
   local buttonsHeld = false
@@ -1942,6 +2036,45 @@ function T.tests.coalesced_host_edges_admit_their_valid_tap_and_key()
     "a fresh key edge with no pointer held acts instead of dropping"
   )
   Assert.equal(view(touchController).inputMode, "buttons", "the fresh key reclaims button mode")
+end
+
+-- An accepted confirmation keeps its composition through the exit fade: the
+-- first exit frame retains the confirmation instruction with the dimmed
+-- category and the cleared main buttons, while the completed choice widget
+-- retires. Declining still restores the ordinary composition.
+function T.tests.accepted_confirmation_preserves_its_composition_through_exit()
+  local controller = openEditor(realCatalog(), {
+    mode = 0,
+    words = { 42, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = true,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  focusConfirm(controller)
+  send(controller, { { type = "confirm" } })
+  Assert.equal(view(controller).level, "prompt", "confirming a complete draft opens its choice")
+  send(controller, { { type = "confirm" } })
+  local exited = nil
+  for _ = 1, 15 do
+    send(controller, {})
+    exited = view(controller)
+    if exited.level == "exit" then
+      break
+    end
+  end
+  exited = view(controller)
+  Assert.equal(exited.level, "exit", "accepting the choice enters the exit fade")
+  Assert.isTrue(exited.exiting, "the exit frame marks its fade")
+  Assert.notNil(exited.prompt, "the exit frame retains its confirmation kind")
+  Assert.equal(exited.prompt.kind, "answer", "the exit frame keeps the answer instruction")
+  Assert.equal(exited.prompt.status.active, false, "the completed choice widget retires")
+  local panels = exited.panels
+  Assert.isTrue(panels.category.visible, "the exit frame keeps the dimmed category plane")
+  Assert.equal(panels.category.brightness, -10, "the exit frame keeps the dimmed category level")
+  Assert.equal(panels.chrome.messageWindow, "full", "the exit frame keeps the confirmation window")
 end
 
 return T

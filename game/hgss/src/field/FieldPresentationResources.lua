@@ -2515,9 +2515,8 @@ function FieldPresentationResources:dispose()
     self.pokedexResources:release()
     self.pokedexResources = nil
   end
-  local easyChatFailure = nil
   if self.easyChatResources then
-    easyChatFailure = self.easyChatResources:release()
+    self.easyChatResources:release()
     self.easyChatResources = nil
   end
   if self.pokemonCareResources then
@@ -2622,7 +2621,6 @@ function FieldPresentationResources:dispose()
     self.renderer:release()
     self.renderer = nil
   end
-  return easyChatFailure
 end
 
 -- Advances the field-owned idle application warmup under the shared one

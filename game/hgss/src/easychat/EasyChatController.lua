@@ -34,6 +34,7 @@ local EasyChatLayout = require("libs.hgss.src.ui.EasyChatLayout")
 ---@field _command table<string, unknown>? single in-flight source view command
 ---@field _prompt table<string, unknown>? active prompt controller
 ---@field _promptKind string? active prompt kind
+---@field _exitPromptKind string? confirmed prompt kind retained through the exit fade
 ---@field _terminal table<string, unknown>? latched terminal payload
 ---@field _terminalAt integer? tick that latched the terminal payload
 ---@field _exitTicks integer settled exit ticks
@@ -252,6 +253,7 @@ function EasyChatController.new(opts)
     _command = nil,
     _prompt = nil,
     _promptKind = nil,
+    _exitPromptKind = nil,
     _terminal = nil,
     _terminalAt = nil,
     _exitTicks = 0,
@@ -546,8 +548,10 @@ function EasyChatController:_applyPrompt(verdict)
       self._terminal = accepted
       self._terminalAt = self._ticks
       self._level = "exit"
+      self._exitPromptKind = kind
     else
       self._level = "composition"
+      self._exitPromptKind = nil
       self:_resetSprites(COMPOSITION_ROLES)
     end
     return
@@ -560,8 +564,10 @@ function EasyChatController:_applyPrompt(verdict)
     self._terminal = cancelled
     self._terminalAt = self._ticks
     self._level = "exit"
+    self._exitPromptKind = kind
   else
     self._level = "composition"
+    self._exitPromptKind = nil
     self:_resetSprites(COMPOSITION_ROLES)
   end
 end
@@ -1593,6 +1599,18 @@ end
 ---@param self EasyChatController
 ---@return table<string, unknown> panels projection
 function EasyChatController:_stablePanels()
+  if self._level == "exit" and self._exitPromptKind ~= nil then
+    -- Accepted completion keeps the confirmation composition through the
+    -- exit fade: the dimmed category, the confirmation instruction, and
+    -- the source-cleared main buttons persist with the choice widget
+    -- retired (its inactive status draws no prompt). Only a decline
+    -- restores the ordinary home chrome via the composition level above.
+    local menuFocus = self:_menuFocus()
+    local sentence = self:_sentenceFor(0, -192, "none", menuFocus == "edit", true, self._mode == 2)
+    local category = self:_categoryFor(true, categoryBaseX(self._tab), -10, 16, false)
+    local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
+    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true, true) }
+  end
   if self._level == "composition" or self._level == "notice" or self._level == "prompt" then
     -- Composition, the incomplete notice, and a live choice share one
     -- background: an incomplete notice performs only PrintMessage, so
@@ -2242,19 +2260,21 @@ function EasyChatController:_gatedEvents(events, observation)
   -- preserved. Genuinely held opposition still wins: button mode drops a
   -- new touch while a key stays held, touch mode drops fresh keys while an
   -- admitted pointer stays held. Pointer-cancel always passes.
+  -- Admission is pure w.r.t. slider capture: it only owns the admitted
+  -- pointer flag and the input mode. Slider capture releases in dispatch
+  -- order once the admitted move/up executes; discarded tails clear
+  -- after dispatch so a later release never skips an earlier move.
   if observation == nil then
-    local held = false
+    local held = self._touchHeld
     for _, event in ipairs(events) do
       if type(event) == "table" and event.type == "touch" then
         if event.phase == "down" then
           held = true
         elseif event.phase == "up" or event.phase == "cancel" then
           held = false
-          self._sliderHeld = false
         end
       elseif type(event) == "table" and event.type == "pointer_cancel" then
         held = false
-        self._sliderHeld = false
       end
     end
     self._touchHeld = held
@@ -2270,13 +2290,13 @@ function EasyChatController:_gatedEvents(events, observation)
     mode = "buttons"
   end
   local kept = {}
+  local droppedKey = false
   for _, event in ipairs(events) do
     if type(event) ~= "table" then
       kept[#kept + 1] = event
     elseif event.type == "pointer_cancel" then
       kept[#kept + 1] = event
       admitted = false
-      self._sliderHeld = false
     elseif event.type == "touch" then
       if event.phase == "down" then
         if mode == "buttons" then
@@ -2304,19 +2324,20 @@ function EasyChatController:_gatedEvents(events, observation)
         end
         if event.phase == "up" or event.phase == "cancel" then
           admitted = false
-          self._sliderHeld = false
         elseif event.phase == "move" then
-          -- A move without admission carries no capture; keep the slider
-          -- released so a dropped down never drags.
-          if not admitted then
-            self._sliderHeld = false
-          end
+          -- A move without admission carries no capture; dispatch
+          -- ignores it through the slider-held gate, so no admission
+          -- side effect runs ahead of the ordered move.
         end
       end
     elseif isKeyEdge(event) then
       if mode == "touch" then
         if admitted then
-          -- An admitted pointer stays held: touch owns the frame.
+          -- An admitted pointer stays held: touch owns the frame. Mark
+          -- the drop so the shared pressed-direction sample below
+          -- cannot replay the rejected edge once a later release flips
+          -- the final mode to buttons.
+          droppedKey = true
         else
           kept[#kept + 1] = event
           mode = "buttons"
@@ -2340,53 +2361,33 @@ function EasyChatController:_gatedEvents(events, observation)
   if mode == "touch" then
     return kept, nil
   end
+  if droppedKey then
+    -- A rejected direction edge has no second route: suppress the shared
+    -- pressed/held sample for this frame so the later release cannot
+    -- replay it. A still-held key repeats from the next sample.
+    return kept, nil
+  end
   return kept, observation
 end
 
+-- Releases slider capture for physically released pointers after the
+-- ordered dispatch ran, so a coalesced move executes before its batch
+-- release. Any up/cancel/pointer-cancel always releases, even when
+-- admission dropped it or an early return skipped its dispatch.
 ---@param self EasyChatController
----@param buttonsHeld boolean
-function EasyChatController:_arbitrateModality(buttonsHeld)
-  -- Retained for the held-only stay: with no fresh edges the admitted
-  -- pointer decides, then the held key facts. The ordered _gatedEvents
-  -- walk above owns every frame with edges; this covers idle held
-  -- reconciliation without duplicating edge policy.
-  if self._inputMode == "touch" then
-    if self._touchHeld then
-      return
-    end
-    if buttonsHeld then
-      self._inputMode = "buttons"
-    end
-    return
-  end
-  if buttonsHeld then
-    return
-  end
-  if self._touchHeld then
-    self._inputMode = "touch"
-  end
-end
-
----@param self EasyChatController
----@param events table[]
----@param buttonsHeld boolean
-function EasyChatController:_trackTouchHeld(events, buttonsHeld)
-  -- Edge-free reconciliation only: frames carrying semantic edges are
-  -- admitted in order by _gatedEvents, which owns both the admitted
-  -- pointer and the mode flip. Here an idle frame (no touch, no key
-  -- edges) still reconciles genuinely held devices so a held key
-  -- reclaims button mode and a held admitted pointer keeps touch.
-  local hasEdge = false
+---@param events table[] the original unfiltered batch
+function EasyChatController:_releaseSliderTail(events)
   for _, event in ipairs(events) do
-    if type(event) == "table" and (event.type == "touch" or event.type == "pointer_cancel" or isKeyEdge(event)) then
-      hasEdge = true
-      break
+    if type(event) == "table" then
+      if event.type == "pointer_cancel" then
+        self:cancelPointerCapture()
+        return
+      end
+      if event.type == "touch" and (event.phase == "up" or event.phase == "cancel") then
+        self._sliderHeld = false
+      end
     end
   end
-  if hasEdge then
-    return
-  end
-  self:_arbitrateModality(buttonsHeld)
 end
 
 ---@param events table[]
@@ -2405,30 +2406,21 @@ function EasyChatController:updateFixed(events)
       observation = sample
     end
   end
-  local buttonsHeld = observation ~= nil and observation.buttonsHeld == true
-  -- The source reconciles the active input device on every tick,
-  -- including prompt, notice, and busy command frames, from the held
-  -- touch and held key facts.
-  self:_trackTouchHeld(events, buttonsHeld)
-  -- The arbitrated mode owns the frame: only the active device acts.
-  -- Release bookkeeping above already ran on the unfiltered batch.
+  -- The single admission walk owns both the admitted pointer and the
+  -- mode flip, including idle held reconciliation; slider capture
+  -- releases only after the ordered dispatch below.
   local gated, gatedObservation = self:_gatedEvents(events, observation)
   if self._command ~= nil then
     -- A busy frame drops normal input edges without replay while the
-    -- clock still advances once: release/cancel capture cleanup runs
-    -- first so no held pointer leaks across the command.
-    for _, event in ipairs(events) do
-      if type(event) == "table" and type(event.type) == "string" then
-        if event.type == "pointer_cancel" then
-          self:cancelPointerCapture()
-        end
-      end
-    end
+    -- clock still advances once. Physical releases still clear capture
+    -- after the clock so no held pointer leaks across the command.
+    self:_releaseSliderTail(events)
     self:_advanceCommand()
     return
   end
   if self._level == "prompt" then
     self:_stepPrompt(gated)
+    self:_releaseSliderTail(events)
     return
   end
   if self._level == "notice" then
@@ -2446,10 +2438,12 @@ function EasyChatController:updateFixed(events)
         end
       end
     end
+    self:_releaseSliderTail(events)
     return
   end
   if self._level == "composition" then
     self:_stepComposition(gated, gatedObservation)
+    self:_releaseSliderTail(events)
   elseif self._level == "categories" or self._level == "abc" then
     if self._tab == "abc" and self._level ~= "abc" then
       self._level = "abc"
@@ -2457,8 +2451,10 @@ function EasyChatController:updateFixed(events)
       self._level = "categories"
     end
     self:_stepBrowser(gated, gatedObservation)
+    self:_releaseSliderTail(events)
   elseif self._level == "list" then
     self:_stepList(gated, gatedObservation)
+    self:_releaseSliderTail(events)
   end
 end
 
@@ -2531,6 +2527,17 @@ function EasyChatController:view()
     view.prompt = { kind = "incomplete", selected = "yes" }
   elseif self._level == "exit" then
     view.exiting = true
+    -- Retire only the completed choice widget: an inactive prompt keeps
+    -- the confirmation tokens and the cleared-button gates while drawing
+    -- no prompt surface, matching the source Yes/No reset before the
+    -- brightness fade.
+    if self._exitPromptKind ~= nil then
+      view.prompt = {
+        kind = self._exitPromptKind,
+        selected = "yes",
+        status = { active = false, selected = "yes" },
+      }
+    end
   end
   return view
 end

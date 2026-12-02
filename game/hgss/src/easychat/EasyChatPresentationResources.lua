@@ -288,10 +288,17 @@ local function prepareLease(owner, lease)
     -- The prompt owns its independent borrows now: settle the temporary
     -- readiness-only interests immediately so no pending token outlives
     -- its consumer and the ordinary close cancels nothing it never used.
+    -- A thrown cancellation is a preparation failure: retain the failed
+    -- ticket for the remaining cleanup instead of committing an
+    -- inconsistent state. A false return only means the pool already
+    -- dropped the ticket, so bookkeeping still clears.
     for path in pairs(promptOnly) do
       local token = lease._tokens[path]
       if token ~= nil then
-        pcall(pool.cancel, pool, token)
+        local okCancel, cancelled = pcall(pool.cancel, pool, token)
+        if not okCancel then
+          return failCleanup(owner, lease, "easy chat prompt cancel failed: " .. tostring(cancelled))
+        end
         lease._tokens[path] = nil
         for index = #lease._pendingTokens, 1, -1 do
           if lease._pendingTokens[index] == token then

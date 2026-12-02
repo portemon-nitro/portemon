@@ -457,6 +457,50 @@ function T.tests.ordinary_close_surfaces_release_failure_after_returning_everyth
   owner:release()
 end
 
+-- Closing while editor images stay pending cancels every outstanding token
+-- and never commits late: the released lease reports failure instead of a
+-- ready bundle, and a later poll cannot resurrect it.
+function T.tests.close_while_images_pending_cancels_and_never_commits_late()
+  local pool = scriptedPool({ pendingOnce = { ["test/easy-chat-first.g4im"] = true } })
+  local demand = scriptedDemand({ true })
+  local owner = openOwner(pool, demand, twoImageManifest())
+  local lease = owner:acquire()
+  Assert.equal(lease:prepare().kind, "pending", "the editor image stays pending")
+  local failure = lease:release()
+  Assert.isNil(failure, "cancelling pending interests surfaces no failure")
+  Assert.equal(lease:prepare().kind, "failed", "the released lease never commits late")
+  for path, count in pairs(pool._acquireCounts()) do
+    Assert.isTrue(false, "no image acquires after a pending close: " .. path)
+  end
+  local counts = pool._counts()
+  Assert.isTrue(counts.cancels >= 1, "the pending close cancels its outstanding tokens")
+  Assert.equal(counts.releases, 0, "the pending close releases no borrow it never held")
+  owner:release()
+end
+
+-- A thrown prompt-interest cancellation is a preparation failure: the commit
+-- retains the failed ticket for the remaining cleanup instead of publishing
+-- an inconsistent bundle.
+function T.tests.prompt_cancel_fault_reports_preparation_failure()
+  local pool = scriptedPool()
+  local demand = scriptedDemand({ true })
+  local owner = openOwner(pool, demand, twoImageManifest())
+  local lease = owner:acquire()
+  local realCancel = pool.cancel
+  pool.cancel = function(self, token)
+    error("injected prompt cancel failure", 0)
+  end
+  local outcome = lease:prepare()
+  pool.cancel = realCancel
+  Assert.equal(outcome.kind, "failed", "the failed cancellation never commits")
+  Assert.isTrue(
+    tostring(outcome.error):find("easy chat prompt cancel failed", 1, true) ~= nil,
+    "the failure names its cause: " .. tostring(outcome.error)
+  )
+  lease:release()
+  owner:release()
+end
+
 -- A renderer construction failure appends its cleanup failure to the
 -- primary cause instead of replacing it: the allocation cause stays
 -- first and the release fault follows.
