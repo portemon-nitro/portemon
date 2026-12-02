@@ -2208,6 +2208,60 @@ function T.closing_panels_slide_out_before_hiding()
   Assert.equal(partyX, 8, "the party panel slides out before hiding")
 end
 
+function T.closing_party_panel_keeps_drawing_party_icons()
+  local renderer, graphics, _ = rendererFixture()
+  renderer._text = recordingText(graphics)
+  local iconDraws = {}
+  local iconImage = { setFilter = function() end }
+  local plainDraw = graphics.draw
+  graphics.draw = function(image, quad, x, ...)
+    if type(quad) == "table" and quad.icon then
+      iconDraws[#iconDraws + 1] = { x = x, y = select(1, ...) }
+      return
+    end
+    return plainDraw(image, quad, x, ...)
+  end
+  local icons = {
+    dimensions = function()
+      return { width = 32, height = 32 }
+    end,
+    image = function()
+      return iconImage
+    end,
+    handleFor = function()
+      return { image = iconImage, kind = "rgba8" }
+    end,
+    quadFor = function()
+      return { icon = true }
+    end,
+  }
+  local function moveView(tray)
+    return {
+      mode = 2,
+      activeBox = 0,
+      tray = tray,
+      wallpaperId = 0,
+      wallpaperUnlocks = {},
+      boxSlots = { { iconKey = "k", heldItem = "NONE", markings = 0 } },
+      party = { { iconKey = "k", heldItem = "NONE", markings = 0 } },
+    }
+  end
+  local open = moveView("left")
+  admit(renderer, open)
+  renderer:stepAnimation(open)
+  -- Backing out of the Move screen closes the tray while the slide is still
+  -- in transit: the published side is already gone but the panel must keep
+  -- painting its icons at the last shown side.
+  local shut = moveView("closed")
+  admit(renderer, shut)
+  local rendered, failure = pcall(function()
+    renderer:drawPane(shut, { icons = icons }, "lower", placement(), renderer:stepAnimation(shut))
+  end)
+  Assert.isTrue(rendered, "the closing party panel keeps drawing its icons: " .. tostring(failure))
+  Assert.equal(#iconDraws, 2, "box and party icons draw while the party panel slides out")
+  renderer:release()
+end
+
 function T.closing_move_panel_slides_out_before_hiding()
   local renderer, graphics, manifest = rendererFixture()
   renderer._text = recordingText(graphics)

@@ -1549,8 +1549,10 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
     end
     local panelDx = 0
     local showParty = not lowered and (trayOpen or (stepped ~= nil and panels.partyX ~= rest.partyX))
+    -- A closing panel keeps painting while its slide is still in transit, so
+    -- the icons ride the last shown side after the published side is gone.
+    local side = traySide or frame.panelSide or "left"
     if showParty then
-      local side = traySide or frame.panelSide or "left"
       local origin = PcStorageGeometry.PARTY_TRAY_ORIGINS[side]
       -- Move/Item modes load the panel art that carries the SWITCH/EXIT plate.
       local partyTray = view.mode >= 2 and assert(storage.ui.partyTrayMove, "Storage compiles the Move party panel")
@@ -1572,7 +1574,7 @@ function PcStorageRenderer:drawPane(view, resources, paneId, placement, animated
         and PcStorageAnimation.iconAt(frame, "party", slot - 1) == nil
         and not releasedSlot(view, "party", slot - 1)
       then
-        drawPartyMon(self, resources, mon, slot - 1, traySide, false, view, panelDx)
+        drawPartyMon(self, resources, mon, slot - 1, side, false, view, panelDx)
       end
     end
     drawEditor(self, view, panels)
