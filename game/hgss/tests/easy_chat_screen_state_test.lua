@@ -529,31 +529,35 @@ function T.tests.failed_prepare_carries_cleanup_detail_in_its_diagnostic()
   screen:dispose()
 end
 
--- The actual host close surfaces its screen disposal failure to the owning
--- task instead of latching a clean close, while keeping the terminal
--- publication for one post-close read.
-function T.tests.host_close_surfaces_its_screen_disposal_failure()
+-- The host surfaces cleanup failures to the owning task instead of
+-- latching a clean close: close returns the disposal failure while
+-- keeping the terminal for one post-close read, and a failed step
+-- reports both the primary update failure and the close detail.
+function T.tests.host_surfaces_cleanup_failures_to_the_owning_task()
   local Host = requireFeature(
     "game.hgss.src.easychat.EasyChatScriptHost",
     "the word editor has no script-owned host yet: close failures cannot surface"
   )
+  local terminal = { mode = 0, words = { 1, 2 }, cancelled = false, changed = true }
   local host = Host.new({ runtime = {} })
   local handle = { id = 7 }
-  local terminal = { mode = 0, words = { 1, 2 }, cancelled = false, changed = true }
-  local screen = {
-    updateFixed = function() end,
-    status = function()
-      return {}
-    end,
-    takeResult = function()
-      return terminal
-    end,
-    dispose = function()
-      return "injected screen disposal failure"
-    end,
-    cancelPointerCapture = function() end,
+  host._active = {
+    handle = handle,
+    screen = {
+      updateFixed = function() end,
+      status = function()
+        return {}
+      end,
+      takeResult = function()
+        return terminal
+      end,
+      dispose = function()
+        return "injected screen disposal failure"
+      end,
+      cancelPointerCapture = function() end,
+    },
+    result = terminal,
   }
-  host._active = { handle = handle, screen = screen, result = terminal }
   local failure = host:close(handle)
   Assert.notNil(failure, "the host close surfaces its cleanup failure")
   Assert.isTrue(
@@ -563,34 +567,26 @@ function T.tests.host_close_surfaces_its_screen_disposal_failure()
   Assert.isFalse(host:isActive(), "the failed close still detaches the child")
   Assert.equal(host:result(handle), terminal, "the terminal survives the failed close for one read")
   Assert.isNil(host:close(handle), "repeated close after failure never reports twice")
-end
-
--- A failed step reports both the primary update failure and the close
--- failure instead of dropping either diagnostic.
-function T.tests.host_step_combines_update_and_close_failures()
-  local Host = requireFeature(
-    "game.hgss.src.easychat.EasyChatScriptHost",
-    "the word editor has no script-owned host yet: step failures cannot combine"
-  )
-  local host = Host.new({ runtime = {} })
-  local handle = { id = 9 }
-  local screen = {
-    updateFixed = function()
-      error("injected update failure", 0)
-    end,
-    status = function()
-      return {}
-    end,
-    takeResult = function()
-      return nil
-    end,
-    dispose = function()
-      return "injected close failure"
-    end,
-    cancelPointerCapture = function() end,
+  local stepHandle = { id = 9 }
+  host._active = {
+    handle = stepHandle,
+    screen = {
+      updateFixed = function()
+        error("injected update failure", 0)
+      end,
+      status = function()
+        return {}
+      end,
+      takeResult = function()
+        return nil
+      end,
+      dispose = function()
+        return "injected close failure"
+      end,
+      cancelPointerCapture = function() end,
+    },
   }
-  host._active = { handle = handle, screen = screen }
-  local ok, err = pcall(host.step, host, handle, {})
+  local ok, err = pcall(host.step, host, stepHandle, {})
   Assert.isFalse(ok, "the failed step propagates instead of swallowing")
   Assert.isTrue(
     tostring(err):find("injected update failure", 1, true) ~= nil,

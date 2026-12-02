@@ -563,11 +563,11 @@ function T.tests.declining_quit_returns_to_quit_focus()
   Assert.equal(view(controller).prompt.kind, "quit", "A from Quit does not open the browser")
 end
 
-function T.tests.pair_shoulders_never_change_slots()
-  -- Retail WordMenuHandleKeys has no L/R action: shoulders never toggle
-  -- the pair slot in composition. Only Left/Right navigate the pair.
-  local catalog = realCatalog()
-  local controller = openEditor(catalog, {
+function T.tests.shoulders_never_change_selection()
+  -- Retail has no shoulder selection action: shoulders never toggle the
+  -- pair slot in composition nor cycle sentence templates. Only the
+  -- arrow directions navigate; shoulders stay reserved for list pages.
+  local pair = openEditor(realCatalog(), {
     mode = 1,
     words = { 42, 7 },
     promptId = 0,
@@ -575,38 +575,31 @@ function T.tests.pair_shoulders_never_change_slots()
     inputMode = "buttons",
   }, nil)
   for _ = 1, 10 do
-    send(controller, {})
+    send(pair, {})
   end
-  local before = view(controller).slot
-  send(controller, { { type = "button", button = "l" } })
-  send(controller, { { type = "button", button = "r" } })
-  Assert.equal(view(controller).slot, before, "shoulders leave the pair slot untouched")
-  Assert.equal(view(controller).level, "composition", "shoulders never leave composition")
-end
-
-function T.tests.tap_release_then_buttons_reports_button_modality()
-  -- A normal tap, release, then controller navigation reports buttons:
-  -- the stale touch mode must not leak into the terminal result.
-  local buttonsHeld = false
-  local controller = openEditor(realCatalog(), {
-    mode = 0,
-    words = { 42, NULL_WORD },
+  local slotBefore = view(pair).slot
+  send(pair, { { type = "button", button = "l" } })
+  send(pair, { { type = "button", button = "r" } })
+  Assert.equal(view(pair).slot, slotBefore, "shoulders leave the pair slot untouched")
+  Assert.equal(view(pair).level, "composition", "shoulders never leave composition")
+  local sentence = openEditor(realCatalog(), {
+    mode = 2,
+    message = { bank = 0, number = 0, words = { NULL_WORD, NULL_WORD } },
     promptId = 0,
     alwaysConfirm = false,
-    inputMode = "touch",
-  }, function()
-    return { active = true, buttonsHeld = buttonsHeld }
-  end)
+    inputMode = "buttons",
+  }, nil)
   for _ = 1, 10 do
-    send(controller, {})
+    send(sentence, {})
   end
-  send(controller, { { type = "touch", phase = "down", x = 10, y = 10, pane = "controls" } })
-  Assert.equal(view(controller).inputMode, "touch", "touch down selects touch")
-  send(controller, { { type = "touch", phase = "up", x = 10, y = 10, pane = "controls" } })
-  Assert.equal(view(controller).inputMode, "touch", "release alone keeps touch until a key is held")
-  buttonsHeld = true
-  send(controller, { { type = "navigate", direction = "down" } })
-  Assert.equal(view(controller).inputMode, "buttons", "a held key reclaims buttons after release")
+  send(sentence, { { type = "button", button = "l" } })
+  local kept = view(sentence).template
+  Assert.equal(kept.bank, 0, "the left shoulder keeps the template bank")
+  Assert.equal(kept.number, 0, "the left shoulder keeps the template number")
+  send(sentence, { { type = "button", button = "r" } })
+  local keptRight = view(sentence).template
+  Assert.equal(keptRight.bank, 0, "the right shoulder keeps the template bank")
+  Assert.equal(keptRight.number, 0, "the right shoulder keeps the template number")
 end
 
 function T.tests.notice_preserves_the_dimmed_composition_background()
@@ -682,9 +675,11 @@ function T.tests.touch_and_held_buttons_arbitrate_the_returned_modality()
   end
   send(controller, { { type = "touch", phase = "down", x = 10, y = 10, pane = "controls" } })
   Assert.equal(view(controller).inputMode, "touch", "an unheld touch selects touch mode")
-  buttonsHeld = true
   send(controller, { { type = "touch", phase = "up", x = 10, y = 10, pane = "controls" } })
-  Assert.equal(view(controller).inputMode, "buttons", "a held button reclaims button mode on release")
+  Assert.equal(view(controller).inputMode, "touch", "release alone keeps touch until a key is held")
+  buttonsHeld = true
+  send(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(view(controller).inputMode, "buttons", "a held key reclaims buttons after release")
 end
 
 function T.tests.word_list_covers_odd_rows_quit_and_back_navigation()
@@ -1099,30 +1094,6 @@ function T.tests.tab_switch_from_the_word_list_uses_the_list_exit_command()
   waitLevel(controller, "abc", 40)
   Assert.equal(view(controller).browser.tab, "abc", "the destination tab lands")
   Assert.equal(view(controller).browser.group, 0, "the destination selection resets")
-end
-
--- Shoulder buttons never cycle sentence templates: template navigation
--- answers directions and the slider only.
-function T.tests.shoulders_never_cycle_sentence_templates()
-  local catalog = realCatalog()
-  local controller = openEditor(catalog, {
-    mode = 2,
-    message = { bank = 0, number = 0, words = { NULL_WORD, NULL_WORD } },
-    promptId = 0,
-    alwaysConfirm = false,
-    inputMode = "buttons",
-  }, nil)
-  for _ = 1, 10 do
-    send(controller, {})
-  end
-  send(controller, { { type = "button", button = "l" } })
-  local kept = view(controller).template
-  Assert.equal(kept.bank, 0, "the left shoulder keeps the template bank")
-  Assert.equal(kept.number, 0, "the left shoulder keeps the template number")
-  send(controller, { { type = "button", button = "r" } })
-  local keptRight = view(controller).template
-  Assert.equal(keptRight.bank, 0, "the right shoulder keeps the template bank")
-  Assert.equal(keptRight.number, 0, "the right shoulder keeps the template number")
 end
 
 -- The answer confirmation forwards the complete choice status: the prompt
@@ -1583,44 +1554,6 @@ function T.tests.held_touch_blocks_button_quit()
   Assert.equal(view(controller).inputMode, "buttons", "the held key reclaims button mode")
 end
 
--- The settled browser preserves the selected pair deactivated: slot 2
--- stays selected with the sentence cursor visible but inactive through
--- categories and its word list, and the MAIN cursor returns active to
--- the same slot after closing.
-function T.tests.settled_browser_preserves_the_deactivated_selected_pair()
-  local controller = openEditor(realCatalog(), {
-    mode = 1,
-    words = { NULL_WORD, 7 },
-    promptId = 0,
-    alwaysConfirm = false,
-    inputMode = "buttons",
-  })
-  for _ = 1, 10 do
-    send(controller, {})
-  end
-  send(controller, { { type = "navigate", direction = "right" } })
-  Assert.equal(view(controller).slot, 2, "the pair slot selects its second field")
-  send(controller, { { type = "confirm" } })
-  waitLevel(controller, "categories", 30)
-  Assert.equal(view(controller).slot, 2, "opening the browser keeps the selected slot")
-  local browser = assert(view(controller).panels, "the browser projects its panels").sentence
-  Assert.isTrue(browser.cursorVisible, "the settled browser keeps the selected pair visible")
-  Assert.isFalse(browser.cursorActive, "the settled browser deactivates the selected pair")
-  send(controller, { { type = "confirm" } })
-  waitLevel(controller, "list", 30)
-  local listed = assert(view(controller).panels, "the list projects its panels").sentence
-  Assert.isTrue(listed.cursorVisible, "the settled list keeps the selected pair visible")
-  Assert.isFalse(listed.cursorActive, "the settled list deactivates the selected pair")
-  send(controller, { { type = "cancel" } })
-  waitLevel(controller, "categories", 60)
-  send(controller, { { type = "cancel" } })
-  waitLevel(controller, "composition", 60)
-  Assert.equal(view(controller).slot, 2, "closing the browser returns to the selected slot")
-  local home = assert(view(controller).panels, "composition projects its panels").sentence
-  Assert.isTrue(home.cursorVisible, "the MAIN cursor returns visible")
-  Assert.isTrue(home.cursorActive, "the MAIN cursor returns active")
-end
-
 -- The production controller facts drive the production SUB cursor draw:
 -- settling the browser onto slot 2 paints the deactivated SUB cursor at
 -- the transferred information-pane anchor, while composition keeps it
@@ -1805,6 +1738,7 @@ function T.tests.settled_browser_draws_the_transferred_sub_cursor()
     local settled = view(controller)
     local sentence = assert(settled.panels, "the browser projects its panels").sentence
     Assert.isTrue(sentence.cursorVisible, "the settled browser keeps the selected pair visible")
+    Assert.isFalse(sentence.cursorActive, "the settled browser deactivates the selected pair")
     local anchor = assert(
       settled.sentenceLayout.slots ~= nil and settled.sentenceLayout.slots[2] ~= nil
         and settled.sentenceLayout.slots[2].cursor,

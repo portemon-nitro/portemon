@@ -525,11 +525,11 @@ function T.tests.construction_failure_appends_cleanup_failure_to_primary_cause()
   owner:release()
 end
 
--- The prompt owns its borrow at commit: temporary readiness-only interests
--- settle immediately instead of lingering until close, and a shared path
--- reuses the already-acquired editor borrow instead of re-polling a
--- consumed token.
-function T.tests.prompt_interests_settle_at_commit_and_shared_paths_reuse_the_editor_borrow()
+-- Prompt interests settle exactly once: a prompt-only readiness interest
+-- cancels at commit and never again at close, while a path shared with
+-- the editor closure reuses the already-acquired borrow instead of
+-- re-polling a consumed token.
+function T.tests.prompt_and_shared_paths_settle_exactly_once()
   local pool = scriptedPool()
   local demand = scriptedDemand({ true })
   local owner = openOwner(pool, demand, twoImageManifest())
@@ -537,39 +537,51 @@ function T.tests.prompt_interests_settle_at_commit_and_shared_paths_reuse_the_ed
   Assert.equal(lease:prepare().kind, "ready", "the demand commits")
   Assert.equal(pool._counts().cancels, 1, "the temporary prompt interest cancels at commit")
   local before = pool._counts().cancels
-  local failure = lease:release()
-  Assert.isNil(failure, "a clean close surfaces no failure")
+  Assert.isNil(lease:release(), "a clean close surfaces no failure")
   Assert.equal(pool._counts().cancels, before, "the ordinary close cancels nothing it never used")
   owner:release()
-end
-
--- A path shared between the editor closure and the prompt button atlas
--- reuses the already-acquired editor borrow: the prompt readiness proof
--- never re-polls a token the editor acquire already consumed.
-function T.tests.shared_editor_and_prompt_paths_reuse_the_acquired_borrow()
-  local pool = scriptedPool()
-  local demand = scriptedDemand({ true })
+  local sharedPool = scriptedPool()
+  local sharedDemand = scriptedDemand({ true })
   local manifest = twoImageManifest()
   local sharedUi = promptUiManifest()
   sharedUi.assets["test-prompt-atlas"].image = "test/easy-chat-first.g4im"
-  local owner = EasyChatPresentationResources.new({
+  local sharedOwner = EasyChatPresentationResources.new({
     cacheFs = scriptedCacheFs(manifest),
     graphics = love.graphics,
-    imagePool = pool,
-    derivedAssets = demand,
+    imagePool = sharedPool,
+    derivedAssets = sharedDemand,
     uiManifest = sharedUi,
     text0 = {},
     text1 = {},
     text4 = {},
     window = {},
   })
-  local lease = owner:acquire()
-  local outcome = lease:prepare()
+  local sharedLease = sharedOwner:acquire()
+  local outcome = sharedLease:prepare()
   Assert.equal(outcome.kind, "ready", "the shared path commits without re-polling its consumed token")
   local images = assert(outcome.assets ~= nil and outcome.assets.images, "the bundle carries its image set")
   Assert.notNil(images["test/easy-chat-first.g4im"], "the shared editor image stays committed")
-  Assert.equal(pool._counts().cancels, 0, "a shared path needs no temporary interest to cancel")
-  Assert.isNil(lease:release(), "a shared close surfaces no failure")
+  Assert.equal(sharedPool._counts().cancels, 0, "a shared path needs no temporary interest to cancel")
+  Assert.isNil(sharedLease:release(), "a shared close surfaces no failure")
+  sharedOwner:release()
+end
+
+-- Reopening through the same owner settles balanced: a second
+-- acquire/prepare/release cycle enrolls no leftover state and every
+-- token settles exactly once per cycle.
+function T.tests.reopen_releases_balanced_across_two_cycles()
+  local pool = scriptedPool()
+  local demand = scriptedDemand({ true })
+  local owner = openOwner(pool, demand, twoImageManifest())
+  for cycle = 1, 2 do
+    local lease = owner:acquire()
+    Assert.equal(lease:prepare().kind, "ready", "cycle " .. cycle .. " commits")
+    Assert.isNil(lease:release(), "cycle " .. cycle .. " surfaces no failure")
+  end
+  -- Per cycle: two editor borrows plus the prompt renderer borrow release,
+  -- and the temporary prompt-only interest cancels at commit.
+  local counts = pool._counts()
+  Assert.equal(counts.releases + counts.cancels, 8, "both cycles settle every token exactly once")
   owner:release()
 end
 
