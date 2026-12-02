@@ -803,6 +803,14 @@ T.tests["field-move cache readiness includes every scripted and water-effect cli
   )
   Assert.isTrue(ready, tostring(err))
 
+  local omittedNoTrackClip = validScriptMoveEffects()
+  table.remove(omittedNoTrackClip.models[4].animations, 3)
+  ready = FieldEffectAssetCache.isReady(
+    cache(validModel(), present, nil, nil, nil, { scriptMoveEffects = omittedNoTrackClip }),
+    EXPECTED_MARKER
+  )
+  Assert.isTrue(ready, "a source animation without tracks may be omitted when the compiled duration is preserved")
+
   definition.models[4] = nil
   ready = FieldEffectAssetCache.isReady(
     cache(validModel(), present, nil, nil, nil, { scriptMoveEffects = definition }),

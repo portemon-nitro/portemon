@@ -6,6 +6,7 @@
 -- is the single fact a changed-section announcement is allowed to key on.
 
 local Assert = require("tests.support.Assert")
+local FieldRuntimeFixture = require("tests.support.FieldRuntimeFixture")
 local FieldWorldSwapCoordinator = require("game.hgss.src.field.FieldWorldSwapCoordinator")
 local FieldZoneController = require("libs.hgss.src.world.FieldZoneController")
 
@@ -75,6 +76,7 @@ local function commitRuntime()
   -- Roamer transition publication is the runtime's own owner; this suite only
   -- exercises the banner and counter commit surface.
   function runtime:publishRoamerTransition() end
+  FieldRuntimeFixture.withSwapPresentationNoops(runtime)
   return runtime
 end
 

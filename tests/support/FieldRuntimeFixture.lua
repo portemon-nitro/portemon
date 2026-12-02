@@ -29,6 +29,26 @@ function FieldRuntimeFixture.withApricornDateOwner(runtime)
     }
   -- Reflections observe the objects a field double does not model.
   runtime.fieldReflections = runtime.fieldReflections or { updateField = function() end }
+  -- Actor residency resolves through the runtime's own session map; merge
+  -- per field so doubles that already own an actors table (for disposal or
+  -- residency guards) still answer the production lookup.
+  runtime.actors = runtime.actors or {}
+  runtime.actors.activeMap = runtime.actors.activeMap or function()
+    return runtime.session.currentMap
+  end
+  return runtime
+end
+
+-- World-swap and warp doubles exercise the ownership transaction without
+-- weather or flash presentation: the effective-weather application and the
+-- flash-darkness capture/retire hooks are presentation side effects with
+-- their own suites, so these doubles answer them as no-ops.
+---@param runtime table FieldRuntime double under construction
+---@return table runtime
+function FieldRuntimeFixture.withSwapPresentationNoops(runtime)
+  function runtime:_applyEffectiveWeather() end
+  function runtime:_retireFlashDarkness() end
+  function runtime:_captureFlashDarknessCameraOffset() end
   return runtime
 end
 

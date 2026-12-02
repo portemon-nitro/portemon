@@ -26,6 +26,7 @@ function M.load(cacheFs)
     "very_tall_grass",
     "trainer_reveal",
     "surf_attachment",
+    "flash_darkness",
     "script_move_effects",
     "violet_gym_car",
     "azalea_gym_spinarak",

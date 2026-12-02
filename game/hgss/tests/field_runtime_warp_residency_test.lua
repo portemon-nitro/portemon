@@ -26,6 +26,7 @@ local function map(mapId, sceneType)
     fieldData = { events = { objects = {} } },
     cameraType = 0,
     coordinateOrigin = { x = 0, z = 0 },
+    renderEnvironment = { baseWeatherId = 0 },
   }
 end
 
@@ -103,6 +104,7 @@ local function runtimeView(logicalMap, physicalCoverage)
     fieldData = logicalMap.fieldData,
     cameraType = logicalMap.cameraType,
     coordinateOrigin = logicalMap.coordinateOrigin,
+    renderEnvironment = logicalMap.renderEnvironment,
     coverage = physicalCoverage,
     logicalMap = logicalMap,
   }
@@ -147,6 +149,11 @@ local function fixture(options)
   -- transaction fails here.
   local actors = setmetatable({}, {
     __index = function(_, key)
+      if key == "activeMap" then
+        return function()
+          return nil
+        end
+      end
       error("logical residency must not reach FieldActorManager." .. tostring(key), 0)
     end,
   })
@@ -220,6 +227,7 @@ local function fixture(options)
       end,
     },
   }, FieldRuntime)
+  FieldRuntimeFixture.withSwapPresentationNoops(runtime)
   runtime.battleCoordinator = FieldBattleCoordinator.new(runtime)
   runtime = FieldRuntimeFixture.withApricornDateOwner(runtime)
   runtime.worldSwapCoordinator = FieldWorldSwapCoordinator.new(runtime)

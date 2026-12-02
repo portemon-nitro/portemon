@@ -1001,6 +1001,9 @@ local function menuWorldPorts()
       isScriptedMoving = function()
         return false
       end,
+      avatarMode = function()
+        return "walking"
+      end,
       queueAvatarTransition = function() end,
       applyAvatarTransitions = function() end,
     },

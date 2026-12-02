@@ -109,6 +109,7 @@ local function fakeRuntime(overrides)
   -- Production boot always owns live game stats, and the committed-step
   -- player doubles here walk rather than ride.
   runtime.gameStats = runtime.gameStats or GameStats.new({ species = { CHIKORITA = true } })
+  runtime.actors.dispose = runtime.actors.dispose or function() end
   local player = runtime.player
   if player ~= nil and player.takeBikedSteps == nil then
     function player.takeBikedSteps()

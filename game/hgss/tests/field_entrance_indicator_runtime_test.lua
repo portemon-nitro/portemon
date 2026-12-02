@@ -16,6 +16,8 @@ local KINDS = {
   "very_tall_grass",
   "trainer_reveal",
   "surf_attachment",
+  "flash_darkness",
+  "script_move_effects",
   "pokemon_center_heal",
   "violet_gym_car",
   "azalea_gym_spinarak",
@@ -72,6 +74,11 @@ local function cacheWithIndexSchema(schema)
   for _, kind in ipairs(KINDS) do
     index.effects[kind] = { definition = kind, path = FieldEffectAssetCache.definitionPath(kind) }
   end
+  index.effects.script_move_effects = {
+    kind = "script_move_effects",
+    definition = "script_move_effects",
+    path = FieldEffectAssetCache.definitionPath("script_move_effects"),
+  }
   index.effects.pokemon_center_heal = {
     kind = "healing",
     definition = "pokemon_center_heal",
@@ -111,6 +118,12 @@ local function cacheWithIndexSchema(schema)
             yawDegrees = { north = 180, south = 0, west = 270, east = 90 },
           },
         }
+      end
+      if kind == "script_move_effects" then
+        return { models = {} }
+      end
+      if kind == "flash_darkness" then
+        return { model = staticModel("field-effect:flash-darkness") }
       end
       if kind == "warp_entrance" then
         return { model = staticModel("field-effect:warp-entrance"), lifetime = 1 }

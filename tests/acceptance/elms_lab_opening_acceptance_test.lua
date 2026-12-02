@@ -15,7 +15,7 @@ local ScriptIdentity = require("libs.assets.src.ScriptIdentity")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map:61" },
+    derivedAssets = { "field-runtime", "map:61", "message-bank:542", "message-bank:543" },
     tags = { "field", "opening", "elm" },
   },
   tests = {},

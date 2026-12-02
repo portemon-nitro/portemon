@@ -2345,6 +2345,7 @@ function FieldSession:updateFixed(inputSnapshot)
   local menuOtherwiseEligible = not inputSuppressedThisTick
     and self.transition.phase == FieldTransition.PHASES.idle
     and self:isRoamingFree()
+    and not self.player:isForcedMoving()
   if menuEdge and menuOtherwiseEligible and self.player.motion ~= "idle" then
     self._pendingMenuRequest = { feedbackSource = inputSnapshot.menuPressedFeedbackSource }
   elseif inputSnapshot.pressedDirection ~= nil or not menuOtherwiseEligible then

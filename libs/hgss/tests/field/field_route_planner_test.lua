@@ -258,6 +258,54 @@ function T.malformed_goals_fail_fast()
   Assert.isFalse(tileInteractionWithoutApproaches, "a tile interaction without approaches fails fast")
 end
 
+function T.logical_zone_crossing_can_require_a_detour_away_from_the_target()
+  local map = fakeMap()
+  map.collision.containsLocal = function(_, x, z)
+    return x >= -16 and x < 32 and z >= -16 and z < 32
+  end
+  map.collision.isBlockedLocal = function(_, x, z)
+    return (x == -2 and z >= 0) or (x == -1 and z < -1) or (x == 0 and z == -1)
+  end
+  map.terrain = TerrainSurface.new({ plates = { {
+    id = 0,
+    minX = -16,
+    minZ = -16,
+    maxX = 32,
+    maxZ = 32,
+    normal = { x = 0, y = 1, z = 0 },
+    distance = 0,
+    slopeClass = "flat",
+  } } })
+  map.coverage = {
+    containsGlobal = function(_, x, z)
+      return x >= -16 and x < 32 and z >= -16 and z < 32
+    end,
+    mapHeaderAt = function(_, x, z)
+      if (x == -1 and z == -1) or (x <= -2 and z >= 0) then
+        return 33
+      end
+      return 60
+    end,
+  }
+  local result = FieldRoutePlanner.plan(contextFor(map, 3, 4), tileGoal(-10, 7, 0), {})
+  Assert.equal(result.status, "boundary", "the route first crosses into the target map")
+  Assert.equal(result.terminal.direction, "north")
+  local delta = { north = { x = 0, z = -1 }, south = { x = 0, z = 1 }, west = { x = -1, z = 0 }, east = { x = 1, z = 0 } }
+  local direction = assert(result.terminal.direction)
+  Assert.equal(
+    map.coverage:mapHeaderAt(result.finalState.fieldX + delta[direction].x, result.finalState.fieldZ + delta[direction].z),
+    33,
+    "the selected crossing enters the target map"
+  )
+  Assert.isTrue(
+    math.abs(result.finalState.fieldX + delta[direction].x + 10)
+        + math.abs(result.finalState.fieldZ + delta[direction].z - 7)
+      > math.abs(result.finalState.fieldX + 10) + math.abs(result.finalState.fieldZ - 7),
+    "the selected seam itself increases Manhattan distance"
+  )
+  Assert.isTrue(#result.steps > 0, "the route includes the required detour before its seam")
+end
+
 function T.parent_links_reconstruct_without_copying_routes_per_neighbor()
   -- A branching open field forces many equal-cost candidates through the
   -- heap; the exact route must still be optimal and deterministic.

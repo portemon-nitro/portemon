@@ -730,6 +730,7 @@ T["session script phase"] = function()
   }
   local runtimeMap = {
     mapId = 57,
+    fieldData = { events = {} },
     -- Mirrors the simulation-only aggregate: no presentation runtimes, so the
     -- map clock entry is a safe no-op.
     updateAnimated = function() end,

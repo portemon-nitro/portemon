@@ -17,6 +17,7 @@ local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local FieldFontCache = require("libs.assets.src.field.FieldFontCache")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local GameVersion = require("romdump.src.source.GameVersion")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
@@ -600,7 +601,7 @@ local function fprRuntime(versionId)
       effects = { surf_attachment = { presentation = {}, model = {} } },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = { effects = { flash_darkness = { model = { batches = {}, materials = {} } } } },
+    fieldEffectAssets = FieldStatePresentationFixture.runtimeEffectAssets(),
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },

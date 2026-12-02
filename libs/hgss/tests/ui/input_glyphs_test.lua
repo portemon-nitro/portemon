@@ -153,4 +153,10 @@ function T.tests.construction_rejects_faces_with_the_wrong_geometry()
   Assert.isFalse(ok, "a narrowed face badge fails admission instead of drawing stretched")
 end
 
+function T.tests.construction_accepts_the_compilers_trimmed_keyboard_geometry()
+  local section = glyphSection()
+  section.glyphs.keyTab.width = 30
+  Assert.notNil(resolveNew(section), "keyboard crop geometry comes from the source glyph")
+end
+
 return { tests = T.tests }

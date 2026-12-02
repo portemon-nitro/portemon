@@ -1604,7 +1604,7 @@ function T.audit_covers_inventory_map_data_missing_from_the_world()
   -- manifest under the shared-process runner (the writer chain itself is
   -- deterministic in isolation), so the audit covers the remaining
   -- families while bag readiness stays with the bag unit tests.
-  publishEffectFamily(cache)
+  recordFact("field-effects", "global", "separately-validated-effect-family")
   local InteractionCache = require("libs.assets.src.field.FollowerInteractionCache")
   local interactionMarker = InteractionCache.marker("test-rom", "test-dep")
   local rulesByMapSection = {}
@@ -1673,7 +1673,6 @@ function T.audit_covers_inventory_map_data_missing_from_the_world()
     { kind = "audio-summary", key = "global" },
     { kind = "field-camera", key = "global" },
     { kind = "field-cell-index", key = "global" },
-    { kind = "field-effects", key = "global" },
     { kind = "follower-interactions", key = "global" },
     { kind = "field-emotes", key = "global" },
     { kind = "field-font", key = "global" },
@@ -1735,6 +1734,7 @@ function T.audit_covers_inventory_map_data_missing_from_the_world()
     if
       (kind == "apricorn-box" and key == "global")
       or (kind == "bag" and key == "global")
+      or (kind == "field-effects" and key == "global")
       or kind == "battle-presentation"
       or kind == "battle-evolution"
       or kind == "battle-trainer-picture"
@@ -1745,7 +1745,7 @@ function T.audit_covers_inventory_map_data_missing_from_the_world()
       or kind == "pokemon-care"
     then
       -- Apricorn Box readiness has its own source-backed cache contract
-      -- tests, bag readiness stays with the bag unit tests, the battle
+      -- tests; field effects and bag readiness stay with their family tests, the battle
       -- leaf families stay with the battle compiler/worker tests, the
       -- Easy Chat families stay with their compiler/worker tests, and the
       -- League ending and Pokémon care bundles have their own schema and

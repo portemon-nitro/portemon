@@ -9,6 +9,7 @@ local Assert = require("tests.support.Assert")
 local CacheFs = require("libs.storage.src.CacheFs")
 local FakeCache = require("tests.support.FakeCache")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local InactiveMonNaming = require("tests.support.InactiveMonNaming")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
@@ -530,7 +531,7 @@ local function fieldComposition(starter, queue, backend, images)
     update = function() end,
     dispose = function() end,
   }
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = runtime,
     actorPresentation = {
       sync = function() end,
@@ -541,9 +542,8 @@ local function fieldComposition(starter, queue, backend, images)
     },
     _entryFade = nil,
     _entryAccumulator = 0,
-    _shortcutTabPresses = {},
     development = false,
-  }, FieldState)
+  }, FieldState))
   return state, inputCalls, zoomCalls
 end
 
@@ -580,7 +580,7 @@ local function fieldCompositionWithRealInput(starter, queue, backend, input, ima
     update = function() end,
     dispose = function() end,
   }
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = runtime,
     actorPresentation = {
       sync = function() end,
@@ -591,9 +591,8 @@ local function fieldCompositionWithRealInput(starter, queue, backend, input, ima
     },
     _entryFade = nil,
     _entryAccumulator = 0,
-    _shortcutTabPresses = {},
     development = false,
-  }, FieldState)
+  }, FieldState))
   return state, zoomCalls
 end
 

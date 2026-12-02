@@ -34,6 +34,7 @@ FieldUiFixture.WAYFINDING_PATH = "assets/generated/field/ui/wayfinding-tiles.g4i
 
 FieldUiFixture.START_MENU_BACKGROUND_PATH = "assets/generated/field/ui/start-menu.g4im"
 FieldUiFixture.TRAINER_CARD_PATH = "assets/generated/field/ui/trainer-card.g4im"
+FieldUiFixture.INPUT_GLYPHS_PATH = "assets/generated/field/ui/input-glyphs.g4im"
 
 ---@param cache CacheFs
 ---@param fontId integer
@@ -705,6 +706,7 @@ function FieldUiFixture.cacheWithFontAndFrames()
   cache:write(FieldUiFixture.PROMPT_YES_SELECTED_PATH, FieldUiFixture.promptButtonBytes("yes_selected"))
   cache:write(FieldUiFixture.PROMPT_NO_NORMAL_PATH, FieldUiFixture.promptButtonBytes("no_normal"))
   cache:write(FieldUiFixture.PROMPT_NO_SELECTED_PATH, FieldUiFixture.promptButtonBytes("no_selected"))
+  cache:write(FieldUiFixture.INPUT_GLYPHS_PATH, FieldUiFixture.badgeBytes())
   FieldUiFixture.writeNamingSemanticsImages(cache)
   return cache
 end
@@ -1295,7 +1297,11 @@ end
 -- keyboard rects over one 128x64 atlas. Fixture manifests that predate the
 -- badge contract extend with this instead of drifting behind it.
 function FieldUiFixture.badgeAsset()
-  return { image = "assets/generated/field/ui/input-glyphs.g4im", width = 128, height = 64 }
+  return { image = FieldUiFixture.INPUT_GLYPHS_PATH, width = 128, height = 64 }
+end
+
+function FieldUiFixture.badgeBytes()
+  return RasterEncoder.encode(128, 64, string.rep(string.char(255, 255, 255, 255), 128 * 64))
 end
 
 function FieldUiFixture.badgeSection()

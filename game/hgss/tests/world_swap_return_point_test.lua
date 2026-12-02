@@ -4,6 +4,7 @@
 -- unrelated swaps never touch the durable travel record.
 
 local Assert = require("tests.support.Assert")
+local FieldRuntimeFixture = require("tests.support.FieldRuntimeFixture")
 local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
 local FieldTravelState = require("libs.hgss.src.field.FieldTravelState")
 local FieldWorldSwapCoordinator = require("game.hgss.src.field.FieldWorldSwapCoordinator")
@@ -76,6 +77,7 @@ local function runtimeDouble(sourceMap, travel, facing)
   -- Roamer transition publication is the runtime's own owner; this suite only
   -- exercises the durable special-spawn record.
   function runtime:publishRoamerTransition() end
+  FieldRuntimeFixture.withSwapPresentationNoops(runtime)
   return runtime
 end
 

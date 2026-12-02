@@ -14,6 +14,7 @@ local FakeCache = require("tests.support.FakeCache")
 local FieldActorCache = require("libs.assets.src.field.FieldActorCache")
 local SharedImagePoolFake = require("tests.support.SharedImagePoolFake")
 local FieldState = require("game.hgss.src.field.FieldState")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local FieldActorPresentation = require("game.hgss.src.field.FieldActorPresentation")
 local FieldSession = require("libs.hgss.src.field.FieldSession")
 local FieldInput = require("libs.hgss.src.field.FieldInput")
@@ -314,14 +315,14 @@ local function presentationState(assets, actorIds)
   local actorPresentation = FieldActorPresentation.new(runtime --[[@as FieldActorPresentationRuntime]], {
     assets = assets --[[@as FieldActorPresentationAssets]],
   })
-  return setmetatable({
+  return FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = runtime,
     actorPresentation = actorPresentation,
     worldParts = {},
     worldActorItems = {},
     spriteItems = {},
     presentationResources = presentationResourcesStub(),
-  }, FieldState),
+  }, FieldState)),
     actors,
     runtime
 end
@@ -437,7 +438,7 @@ local function stateWith(runtime)
       return { visible = false }
     end,
   }
-  return setmetatable({
+  return FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = runtime,
     _pollPresentationTopology = false,
     -- The HUD only runs while the developer overlay is visible, which
@@ -452,7 +453,7 @@ local function stateWith(runtime)
       end,
     }),
     actorPresentation = actorPresentationStub(),
-  }, FieldState)
+  }, FieldState))
 end
 
 local function drawOrderState(starterActive)
@@ -470,7 +471,7 @@ local function drawOrderState(starterActive)
       end,
     }
   end
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       runtimeMap = { sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} } },
       session = {
@@ -548,7 +549,7 @@ local function drawOrderState(starterActive)
       renderer = { draw = function() end },
       drawMart = function() end,
     },
-  }, FieldState)
+  }, FieldState))
   state._worldParts = function()
     return {}
   end
@@ -626,7 +627,7 @@ function T.draw_passes_the_render_environment_and_queries_the_menu_host()
   }
   local presentations = 0
   local received
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     battleEnvelope = {
       ownsInput = function()
         return false
@@ -747,7 +748,7 @@ function T.draw_passes_the_render_environment_and_queries_the_menu_host()
     spriteItems = {},
     actorPresentation = actorPresentationStub(),
     _actorDesiredReady = true,
-  }, FieldState)
+  }, FieldState))
   state:draw()
   Assert.equal(received.environment, renderEnvironment, "the renderer receives the runtime map's render environment")
   Assert.equal(received.camera, state.runtime.camera, "the draw path forwards the runtime camera")
@@ -787,7 +788,7 @@ function T.transition_capture_reads_fresh_field_planes_without_drawing_the_field
   }
   local environment = { lighting = { records = {} } }
   local alpha = 0.25
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       runtimeMap = { renderEnvironment = environment },
       camera = camera,
@@ -809,7 +810,7 @@ function T.transition_capture_reads_fresh_field_planes_without_drawing_the_field
     _worldParts = function()
       return fieldParts
     end,
-  }, FieldState)
+  }, FieldState))
 
   local first = state:_captureTransitionLayers()
   alpha = 0.75
@@ -845,7 +846,7 @@ function T.physical_coverage_draws_without_a_realized_scene()
     fog = { enabled = false },
   }
   local received
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       pcApplicationHost = idlePcApplicationHost(),
       runtimeMap = {
@@ -949,7 +950,7 @@ function T.physical_coverage_draws_without_a_realized_scene()
     spriteItems = {},
     actorPresentation = actorPresentationStub(),
     _actorDesiredReady = true,
-  }, FieldState)
+  }, FieldState))
   state:draw()
   Assert.notNil(received, "the draw reaches the renderer with coverage geometry")
   Assert.equal(
@@ -996,7 +997,7 @@ function T.draw_sends_static_actor_models_to_world_and_billboards_to_presentatio
     dimensionReads = dimensionReads + 1
     return 640, 480
   end
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       pcApplicationHost = idlePcApplicationHost(),
       runtimeMap = { sceneRuntime = sceneRuntime },
@@ -1100,7 +1101,7 @@ function T.draw_sends_static_actor_models_to_world_and_billboards_to_presentatio
     spriteItems = {},
     actorPresentation = actorPresentationStub(),
     _actorDesiredReady = true,
-  }, FieldState)
+  }, FieldState))
   state._actorDraws = function()
     return { staticModel, sprite }
   end
@@ -1140,7 +1141,7 @@ function T.draw_sends_billboard_emote_items_to_presentation_not_world_queue()
   }
   local emoteItem = { kind = "emote", billboardProjection = true }
   local received
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       pcApplicationHost = idlePcApplicationHost(),
       runtimeMap = { sceneRuntime = sceneRuntime },
@@ -1248,7 +1249,7 @@ function T.draw_sends_billboard_emote_items_to_presentation_not_world_queue()
     spriteItems = {},
     actorPresentation = actorPresentationStub(),
     _actorDesiredReady = true,
-  }, FieldState)
+  }, FieldState))
   state._actorDraws = function()
     return {}
   end
@@ -1268,7 +1269,7 @@ function T.field_move_emote_is_composed_at_the_live_subject_world_position()
     kind = "exclamation",
     tick = 12,
   }
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     actorPresentation = {
       records = function()
         return { playerRecord, followerRecord }
@@ -1289,7 +1290,7 @@ function T.field_move_emote_is_composed_at_the_live_subject_world_position()
       },
     },
     _emoteRecordScratch = {},
-  }, FieldState)
+  }, FieldState))
   local records = state:_emoteRecords()
   Assert.equal(#records, 3, "the cue mark joins the current actor records")
   Assert.equal(records[3].actorId, "field:partner:field_move_mark")
@@ -1312,7 +1313,7 @@ end
 -- without one has no zombie mode: drawing it is a programming error, not a
 -- silently skipped menu query.
 function T.draw_without_a_menu_host_is_a_programming_error()
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       runtimeMap = {
         mapId = 61,
@@ -1400,7 +1401,7 @@ function T.draw_without_a_menu_host_is_a_programming_error()
     spriteItems = {},
     presentationResources = presentationResourcesStub({ draw = function() end }),
     actorPresentation = actorPresentationStub(),
-  }, FieldState)
+  }, FieldState))
   Assert.throws(function()
     state:draw()
   end)
@@ -1572,7 +1573,7 @@ function T.draw_rejects_a_sprite_without_presentation_residency()
   }, {
     assets = assets --[[@as FieldActorPresentationAssets]],
   })
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       fieldReflections = FieldReflections.new(),
       playerVisual = {
@@ -1587,7 +1588,7 @@ function T.draw_rejects_a_sprite_without_presentation_residency()
       },
     },
     actorPresentation = actorPresentation,
-  }, FieldState)
+  }, FieldState))
   Assert.throws(function()
     state:_actorDraws(0)
   end)
@@ -1644,7 +1645,7 @@ end
 
 function T.destination_world_is_not_drawn_before_entry_presentation_is_ready()
   local draws = 0
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       runtimeMap = { sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} } },
       fishingHost = { updateFixed = function() end, notice = function() end },
@@ -1745,7 +1746,7 @@ function T.destination_world_is_not_drawn_before_entry_presentation_is_ready()
     worldActorItems = {},
     spriteItems = {},
     actorPresentation = actorPresentationStub(),
-  }, FieldState)
+  }, FieldState))
 
   state:draw()
   Assert.equal(draws, 0, "destination world presentation waits for load completion")
@@ -2061,7 +2062,7 @@ local function gatedEntryState(renderer, options)
   local presentation = FieldActorPresentation.new(runtime --[[@as FieldActorPresentationRuntime]], {
     assets = assets --[[@as FieldActorPresentationAssets]],
   })
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = runtime,
     _pollPresentationTopology = false,
     presentationResources = presentationResourcesStub(renderer),
@@ -2069,7 +2070,7 @@ local function gatedEntryState(renderer, options)
     worldActorItems = {},
     spriteItems = {},
     actorPresentation = presentation,
-  }, FieldState)
+  }, FieldState))
   return {
     state = state,
     session = session,
@@ -2366,7 +2367,7 @@ function T.destination_frames_draw_and_acknowledge_only_after_successful_present
       yesNoHost = idleChoiceHost(),
       resizePresentation = function() end,
     }
-    local state = setmetatable({
+    local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
       runtime = runtime,
       _pollPresentationTopology = false,
       presentationResources = presentationResourcesStub(renderer),
@@ -2375,7 +2376,7 @@ function T.destination_frames_draw_and_acknowledge_only_after_successful_present
       spriteItems = {},
       actorPresentation = actorPresentationStub(),
       _actorDesiredReady = true,
-    }, FieldState)
+    }, FieldState))
     return state, session
   end
 
@@ -2810,7 +2811,7 @@ function T.surf_draw_items_adapt_active_state_and_bypass_inactive_surf()
       return out
     end,
   }
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       playerAvatar = {
         presentationState = function()
@@ -2837,7 +2838,7 @@ function T.surf_draw_items_adapt_active_state_and_bypass_inactive_surf()
     },
     _surfPresentation = { playerOffset = {}, surf = {} },
     _surfAnchor = { x = 0, y = 0, z = 0 },
-  }, FieldState)
+  }, FieldState))
 
   local first = state:_surfDrawItems(0.25)
   Assert.equal(#first, 1)

@@ -8,6 +8,7 @@ local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local GameVersion = require("romdump.src.source.GameVersion")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
@@ -195,7 +196,17 @@ local function buildDoubles(sink, calls)
     },
     ["libs.hgss.src.presentation.GpuAssetPool"] = {
       new = function(_)
-        return releasable(calls, "pool")
+        local pool = releasable(calls, "pool")
+        function pool:build(prepare)
+          return prepare()
+        end
+        function pool:meshFor()
+          return { mesh = {}, center = { x = 0, y = 0, z = 0 } }
+        end
+        function pool:sharedImage()
+          return {}
+        end
+        return pool
       end,
     },
     ["libs.hgss.src.presentation.FieldRenderer"] = {
@@ -279,7 +290,7 @@ end
 local function compositionRuntime()
   local runtime = {
     cacheFs = {},
-    uiManifest = {},
+    uiManifest = FieldUiFixture.manifest(),
     playerData = { options = { textFrame = 0 } },
     windowStyles = {},
     fieldEntranceIndicatorAsset = {
@@ -292,7 +303,7 @@ local function compositionRuntime()
       },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = { effects = { flash_darkness = { model = { batches = {}, materials = {} } } } },
+    fieldEffectAssets = FieldStatePresentationFixture.runtimeEffectAssets(),
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },

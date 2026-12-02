@@ -8,6 +8,7 @@ local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local FieldPixelScale = require("libs.hgss.src.presentation.FieldPixelScale")
 local FieldPresentation = require("data.manifests.field_presentation")
 local FieldState = require("game.hgss.src.field.FieldState")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local FieldYesNoHost = require("libs.hgss.src.ui.FieldYesNoHost")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
@@ -130,7 +131,7 @@ local function drawState(topologyProvider, pollTopology)
     end,
   }
   local rendererObservations = {}
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = runtime,
     -- The depicted scene's actor visuals are ready, so draws present the
     -- world instead of holding it behind the cover.
@@ -160,7 +161,7 @@ local function drawState(topologyProvider, pollTopology)
     worldParts = {},
     worldActorItems = {},
     spriteItems = {},
-  }, FieldState)
+  }, FieldState))
   state._worldParts = function()
     return state.worldParts
   end
@@ -475,7 +476,7 @@ local function fieldStateWithCapturedUi(worldViewport, cameraZoom, viewportWidth
     mapSymbol = "MAP_FAKE",
     sceneRuntime = { mapDraws = {}, staticBuildingDraws = {}, animatedBuildingDraws = {} },
   }
-  local state = setmetatable({
+  local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       viewport = viewport,
       fieldPixelScale = scale,
@@ -589,7 +590,7 @@ local function fieldStateWithCapturedUi(worldViewport, cameraZoom, viewportWidth
       viewportWidth,
       viewportHeight
     ),
-  }, FieldState)
+  }, FieldState))
   state._worldParts = function()
     return {}
   end
@@ -903,7 +904,7 @@ function T.dialogue_layout_resolves_once_per_topology_scale_invalidation()
         viewport.worldViewport = { x = 0, y = 0, width = width, height = height }
       end,
     }
-    local state = setmetatable({
+    local state = FieldStatePresentationFixture.withPressTracking(setmetatable({
       runtime = runtime,
       -- The depicted scene's actor visuals are ready, so every frame
       -- renders the world instead of holding it behind the cover.
@@ -946,7 +947,7 @@ function T.dialogue_layout_resolves_once_per_topology_scale_invalidation()
       worldParts = {},
       worldActorItems = {},
       spriteItems = {},
-    }, FieldState)
+    }, FieldState))
     local function referencePlacement()
       local bounds = viewport.worldViewport
       local fitted = originalFit(bounds, 256, 48, scale:resolvedScale())

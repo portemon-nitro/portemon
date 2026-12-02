@@ -71,6 +71,7 @@ local function stubRuntime()
       end,
     },
     fieldTerrainEffectController = {},
+    fieldEffectAssets = { effects = { script_move_effects = { models = {} } } },
     scriptHosts = nil,
     screenFade = require("libs.hgss.src.transition.FieldScriptScreenFade").new(),
     auxiliaryFieldUi = {},

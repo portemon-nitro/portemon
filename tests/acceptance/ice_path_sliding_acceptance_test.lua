@@ -16,7 +16,14 @@ local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map-data:120", "map:120", "audio-bank:730", "audio-bank:750" },
+    derivedAssets = {
+      "field-runtime",
+      "map-data:120",
+      "map:120",
+      "audio-bank:728",
+      "audio-bank:730",
+      "audio-bank:750",
+    },
     tags = { "field", "audio", "acceptance" },
   },
   tests = {},
@@ -124,6 +131,10 @@ function T.tests.ice_slides_the_player_to_the_wall_and_back_off_onto_the_floor()
     for _ = 1, 8 do
       Assert.equal(game:step().player.fieldX, ICE_STOP_X, "the rock stops the slide on the ice")
     end
+    Assert.isTrue(
+      menuPhase(game) ~= FieldApplicationHost.PHASES.menu,
+      "a Start Menu press during forced sliding is discarded after the rock stop"
+    )
     Assert.equal(#played, walked, "the slide and its stop play no step or wall sounds")
 
     -- Stopped on the ice, ordinary input turns, then steps east onto the

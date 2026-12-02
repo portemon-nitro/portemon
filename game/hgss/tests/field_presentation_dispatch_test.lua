@@ -13,6 +13,7 @@ local FakeCache = require("tests.support.FakeCache")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
 local FieldPresentationResources = require("game.hgss.src.field.FieldPresentationResources")
+local FieldUiFixture = require("tests.support.FieldUiFixture")
 local HgssBagService = require("libs.hgss.src.items.HgssBagService")
 local HgssMonService = require("libs.hgss.src.mons.HgssMonService")
 local ItemFixture = require("libs.items.tests.item_fixture")
@@ -420,9 +421,14 @@ end
 -- reads. Follower-transition composition stays disabled by leaving its
 -- definition and controller nil, the same as a definition-less composition.
 local function compositionRuntime()
+  local badgeSection = FieldUiFixture.badgeSection()
   local runtime = {
     cacheFs = {},
     uiManifest = {
+      assets = {
+        [badgeSection.asset] = FieldUiFixture.badgeAsset(),
+      },
+      inputGlyphs = badgeSection,
       namingScreen = {
         pokemonSubject = {
           frames = {

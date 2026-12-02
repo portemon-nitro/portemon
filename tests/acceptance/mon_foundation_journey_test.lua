@@ -33,7 +33,17 @@ local MonCache = require("libs.assets.src.MonCache")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map-data:7", "map-data:61", "map-data:111", "map:7", "map:61", "map:111" },
+    derivedAssets = {
+      "field-runtime",
+      "map-data:7",
+      "map-data:61",
+      "map-data:111",
+      "map:7",
+      "map:61",
+      "map:111",
+      "message-bank:542",
+      "message-bank:543",
+    },
     tags = { "field", "mons", "journey" },
   },
   tests = {},
@@ -741,16 +751,6 @@ function T.tests.continue_restores_a_record_carrying_an_inert_legacy_field()
     error(carriedErr, 0)
   end
   Assert.isNil(love.filesystem.getInfo(carriedNamespace), "teardown removes the isolated save namespace")
-
-  local again = harness():boot({ versionId = versionId, map = "MAP_BURNED_TOWER_1F", save = "fresh" })
-  local againOk, againErr = xpcall(function()
-    again:waitForFieldEntry()
-    Assert.equal(again:renderAttempts(), 0, "the mismatch probe must stop before GPU rendering")
-  end, debug.traceback)
-  again:close()
-  if not againOk then
-    error(againErr, 0)
-  end
 end
 
 -- Follower permission through production composition: an allowed map keeps

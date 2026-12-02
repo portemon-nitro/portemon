@@ -125,17 +125,22 @@ local function validScriptMoveEffects(definition)
     "rock_climb_attachment",
     "fly_with_follower",
   }
+  -- The compiler omits source clips without tracks and verifies the surviving
+  -- clips preserve the source completion duration.
   local animationCounts = { 3, 4, 2, 3, 2, 2, 1, 0, 2 }
   local descriptorKeys = {}
   for index, move in ipairs(keys) do
     local descriptor = definition.models[index]
     local expectedKey = "field-effect:script-move:" .. move
+    local animationCount = descriptor and type(descriptor.animations) == "table" and #descriptor.animations or nil
+    local expectedAnimationCount = animationCounts[index]
     if
       type(descriptor) ~= "table"
       or descriptor.key ~= expectedKey
       or descriptor.kind ~= "nitro-dynamic"
       or type(descriptor.animations) ~= "table"
-      or #descriptor.animations ~= animationCounts[index]
+      or expectedAnimationCount == 0 and animationCount ~= 0
+      or expectedAnimationCount > 0 and (animationCount == 0 or animationCount > expectedAnimationCount)
     then
       return false
     end
