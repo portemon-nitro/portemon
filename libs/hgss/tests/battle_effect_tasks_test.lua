@@ -2289,10 +2289,11 @@ function T.zigzag_slash_drives_the_native_six_leg_assault()
   local defender = { combatant = 3, activation = 3 }
   local task = assert(BattleEffectTasks.create(ZIGZAG_SLASH_KIND, zigzagArgs(), occurrenceContext(), services))
   Assert.equal(task:status(), "pending", "zigzag assaults open pending")
-  -- The solo-enemy battler picture center the legs depart from (mirrors
-  -- the defender slot in BattleEffectTasks). The native leg table below
-  -- rides it as offsets, so a settled-geometry move touches one line.
-  local anchor = { x = 192, y = 50 }
+  -- The solo-enemy battler screen anchor the legs depart from (mirrors
+  -- the defender slot in BattleSlotCenters, y=48 per
+  -- gBattleAnimBattlerScreenPositions). The native leg table below
+  -- rides it as offsets, so an anchor move touches one line.
+  local anchor = { x = 192, y = 48 }
   local legs = {
     [4] = { 0, -12 },
     [5] = { 0, -12 },
