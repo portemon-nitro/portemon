@@ -1658,8 +1658,27 @@ function App._interruptOpening(identity)
   return true
 end
 
+-- Ordinary desktop boot requests the maximized state directly.
+-- Mobile platforms manage their own window state, and headless/test backend
+-- may omit the call, so anything unexpected is ignored.
+local function maximizeWindowOnDesktop()
+  local window = love ~= nil and love.window or nil
+  if window == nil or type(window.maximize) ~= "function" then
+    return
+  end
+  local system = love ~= nil and love.system or nil
+  if system ~= nil and type(system.getOS) == "function" then
+    local ok, osName = pcall(system.getOS)
+    if ok and (osName == "Android" or osName == "iOS") then
+      return
+    end
+  end
+  pcall(window.maximize)
+end
+
 function App.load(opts)
   App.opts = opts or {}
+  maximizeWindowOnDesktop()
   App._cleanupAbandonedImports()
   App.drawableWidth, App.drawableHeight = nil, nil
   App.pixelRatio = nil
