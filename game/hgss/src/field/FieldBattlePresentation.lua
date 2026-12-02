@@ -39,6 +39,7 @@ local TransitionFamilyFactory = require("libs.hgss.src.transition.TransitionFami
 ---@field _monIconProvider table<string, unknown>? field-owned icon page provider borrowed for battle command icons
 ---@field _battleMenus table<string, unknown> borrowed field-owned bag and party presentation services
 ---@field _summary table<string, unknown>? field-owned Summary application dependencies
+---@field _namingProvider table<string, unknown>? borrowed field naming services behind the capture nickname screen
 ---@field _imageFailures table<string, string> terminal upload failures by key, latched for the envelope lifetime
 ---@field _pendingSceneImage { path: string, token: integer }? pre-enrolled scene image ticket behind the pending build
 ---@field _pendingUploads table<string, { token: integer, sampler: table<string, string> }[]> live pool tickets by staged image path, each carrying its effective sampler
@@ -135,6 +136,7 @@ FieldBattlePresentation.MAX_CATCH_UP = 6
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
 ---@field hapticFeedback fun(kind: string, source: string?)? optional host haptic effect callable, presentation-only
 ---@field overrides table<string, unknown>? per-instance scene, frame, and case inputs
+---@field namingProvider table<string, unknown>? borrowed field naming services behind the capture nickname screen
 
 ---@class FieldBattlePresentation.PooledHandle
 ---@field lease table<string, unknown> shared-owner borrow returned at release or disposal
@@ -1184,6 +1186,7 @@ function FieldBattlePresentation.new(opts)
     _leases = {},
     _portraitSources = {},
     _warmParticles = {},
+    _namingProvider = opts.namingProvider,
   }, FieldBattlePresentation)
   -- Pool interface validation stays at composition: graphical resolution
   -- requires the pool at first use (acquirePooled asserts it), so pending
@@ -5091,6 +5094,7 @@ function FieldBattlePresentation:_buildPort(descriptor)
     monIconProvider = self._monIconProvider,
     battleMenus = self._battleMenus,
     summary = self._summary,
+    namingProvider = self._namingProvider,
     splRandomState = self._splRandomState,
     hapticFeedback = self._hapticFeedback,
     overrides = { sceneKey = sceneKey },

@@ -3237,13 +3237,15 @@ local function openNamingChild(intent, services)
     _identity = identity,
     _application = BattleChildApplications.RECEIPTS.naming,
     _controller = controller,
-    _cancellable = intent.cancellable == true,
     _concluded = false,
     _disposed = false,
   }
   -- Routes one semantic edge batch to the native naming controller. Text
-  -- and keyboard-cell edges travel beside navigation, confirmation, and
-  -- cancellation; pointer press topology stays with the barrier.
+  -- and keyboard-cell edges travel beside navigation and confirmation.
+  -- Retail maps B to BACK (delete a glyph): there is no naming-screen
+  -- cancel that exits without a submit, so cancel forwards to the
+  -- controller like every other edge; an empty submit seals noInput
+  -- (keep the default name). Pointer press topology stays with the barrier.
   ---@param events table<integer, table<string, unknown>> semantic input batch under routing
   function child:input(events)
     if self._disposed or self._concluded then
@@ -3265,11 +3267,7 @@ local function openNamingChild(intent, services)
         or event.type == "name_control"
         or event.type == "pointer_cancel"
       then
-        if event.type == "cancel" and self._cancellable then
-          self._concluded = "cancelled"
-        else
-          self._controller:applyEvent(event)
-        end
+        self._controller:applyEvent(event)
       end
     end
   end
@@ -3305,16 +3303,6 @@ local function openNamingChild(intent, services)
   end
   ---@return table<string, unknown>? bound result, exactly once
   function child:takeResult()
-    if self._concluded == "cancelled" then
-      self._concluded = true
-      return {
-        kind = "cancelled",
-        requestId = self._identity.requestId,
-        epoch = self._identity.epoch,
-        controller = self._identity.controller,
-        launchId = self._identity.launchId,
-      }
-    end
     if self._concluded then
       return nil
     end

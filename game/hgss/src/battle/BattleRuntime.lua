@@ -3352,13 +3352,18 @@ end
 -- Applies one answered nickname at its receipt location through the
 -- revision-checked mon preparation: party catches rewrite the party slot,
 -- box catches rewrite the box slot. Never re-runs the battle commit.
--- A stale owner or a malformed nickname raises; the caller preserves the
--- committed mon and outcome instead of rolling back.
+-- An empty nickname seals the source noInput path: the committed mon keeps
+-- its default species name with no write, no error, and no extra message.
+-- A stale owner or a malformed non-empty nickname raises; the caller
+-- preserves the committed mon and outcome instead of rolling back.
 ---@param completion table<string, unknown> open completion carrying its receipt placement
 ---@param nickname unknown answered nickname text under application
 function BattleRuntime:_applyNickname(completion, nickname)
-  if type(nickname) ~= "string" or nickname == "" then
+  if type(nickname) ~= "string" then
     error("capture renames carry their nickname text", 0)
+  end
+  if nickname == "" then
+    return
   end
   local party = assert(self._party, "capture renames stage through their owner")
   local placement = assert(completion.placement, "completions carry their receipt placement")

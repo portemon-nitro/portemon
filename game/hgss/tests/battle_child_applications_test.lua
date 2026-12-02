@@ -639,16 +639,24 @@ function T.naming_child_seals_entered_text_exactly_once()
   child:dispose()
 end
 
-function T.naming_cancel_reports_once_without_sealing_text()
+function T.naming_cancel_deletes_instead_of_exiting_like_retail()
   local child, openErr = BattleChildApplications.open(namingIntent(), {})
   Assert.notNil(child, "capture naming composes: " .. tostring(openErr))
   assert(child ~= nil, "the naming child composes")
+  -- Retail maps B to BACK (delete a glyph): there is no naming-screen
+  -- cancel that exits without a submit. An empty submit seals noInput
+  -- (keep the default name) instead of exiting early.
+  child:input({ { type = "text", text = "AB" } })
+  Assert.equal(child:namingText(), "AB", "setup: the entry stages")
   child:input({ { type = "cancel" } })
-  local result = child:takeResult()
-  Assert.notNil(result, "a permitted cancel stages its navigation result")
-  assert(result ~= nil, "the cancel result seals")
-  Assert.equal(result.kind, "cancelled", "naming cancel reports a navigation cancellation")
-  Assert.isNil(child:takeResult(), "the cancellation reports exactly once")
+  Assert.equal(child:namingText(), "A", "B deletes the last glyph instead of exiting")
+  Assert.isNil(child:takeResult(), "a delete seals nothing")
+  child:input({ { type = "cancel" } })
+  Assert.equal(child:namingText(), "", "B deletes to empty")
+  Assert.isNil(child:takeResult(), "deleting to empty seals nothing")
+  child:input({ { type = "cancel" } })
+  Assert.equal(child:namingText(), "", "B on empty stays empty")
+  Assert.isNil(child:takeResult(), "no cancel exit ever seals")
   child:dispose()
 end
 

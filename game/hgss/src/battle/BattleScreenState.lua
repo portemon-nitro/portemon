@@ -53,6 +53,7 @@ local Rgb555 = require("libs.codec.src.Rgb555")
 ---@field _monIconProvider table<string, unknown>? borrowed field icon page provider behind the command icon
 ---@field _battleMenus table<string, unknown>? borrowed native battle menu renderers and manifests
 ---@field _summary table<string, unknown>? field-owned SummaryScreenState dependencies for evolution learning
+---@field _namingProvider table<string, unknown>? borrowed field naming services behind the capture nickname screen
 ---@field _assets BattlePresentationAssets per-launch preparation leases
 ---@field _timeline BattleTimeline ordered visible-cue player
 ---@field _player table<string, unknown> battle-private native animation interpreter over the live scene
@@ -430,6 +431,7 @@ end
 ---@field monIconProvider table<string, unknown>? borrowed field icon page provider for presented battle composition
 ---@field battleMenus table<string, unknown>? borrowed field-owned native menu renderers and manifests
 ---@field summary table<string, unknown>? borrowed field Summary application dependencies for evolution learning
+---@field namingProvider table<string, unknown>? borrowed field naming services behind the capture nickname screen
 ---@field textSpeed string? narration pace for this launch, defaulting to the middle pace
 ---@field battleSpeed integer? frozen launch presentation speed factor, defaulting to single rate
 ---@field battleScene boolean? scene choice for this launch, defaulting to On for previous callers
@@ -1172,6 +1174,7 @@ function BattleScreenState.new(opts)
     _bagCursor = opts.bagCursor,
     _battleMenus = opts.battleMenus,
     _summary = opts.summary,
+    _namingProvider = opts.namingProvider,
     _assets = BattlePresentationAssets.new({
       assets = opts.assets,
       launchId = opts.launchId,
@@ -3277,6 +3280,7 @@ function BattleScreenState:_snapshot(borrowStatic)
     childIntent = self._child ~= nil and copyValue(self._child) or nil,
     childView = childView,
     completionQuestion = completionQuestion,
+    namingScreen = self:_namingSnapshot(),
   }
 end
 
@@ -3903,37 +3907,74 @@ end
 -- Resolves the native naming subject for the caught mon: a numeric
 -- species passes through, a species key resolves through the borrowed mon
 -- catalog, and anything else declines with the default name instead of
--- inventing a subject.
+-- inventing a subject. The full caught record carries gender and icon
+-- facts for the shared renderer (like MonNicknameTask); a bare numeric
+-- test subject keeps its minimal controller identity when the record
+-- cannot derive them.
 ---@return table<string, unknown>? native naming subject, nil while unresolvable
 function BattleScreenState:_completionNamingSubject()
   local completion = assert(self._completion, "naming resolves the open completion")
   local subject = completion.subject --[[@as table<string, unknown>]]
+  local form = type(subject.form) == "number" and subject.form or nil
+  local speciesId = nil
   if type(subject.species) == "number" then
-    local naming = { kind = "pokemon", species = subject.species }
-    if type(subject.form) == "number" then
-      naming.form = subject.form
-    end
-    return naming
-  end
-  if type(subject.species) == "string" and self._monCatalog ~= nil then
+    speciesId = subject.species
+  elseif type(subject.species) == "string" and self._monCatalog ~= nil then
     local catalog = assert(self._monCatalog, "naming resolves through the borrowed mon catalog")
-    local ok, facts = pcall(function()
-      return catalog:species(subject.species --[[@as string]])
-    end)
-    if ok and type(facts) == "table" and type(facts.nativeId) == "number" then
-      local naming = { kind = "pokemon", species = facts.nativeId }
-      if type(subject.form) == "number" then
-        naming.form = subject.form
+    local speciesOf = catalog.species --[[@as fun(self: table<string, unknown>, key: string): table<string, unknown>?]]
+    if type(speciesOf) == "function" then
+      local ok, facts = pcall(speciesOf, catalog, subject.species --[[@as string]])
+      if ok and type(facts) == "table" and type(facts.nativeId) == "number" then
+        speciesId = facts.nativeId
       end
-      return naming
     end
   end
-  return nil
+  if type(speciesId) ~= "number" then
+    return nil
+  end
+  local naming = { kind = "pokemon", species = speciesId }
+  if form ~= nil then
+    naming.form = form
+  end
+  -- The shared renderer draws the mon icon and gender marker: resolve
+  -- them from the committed record exactly like the field nickname task.
+  -- A bare test subject without a record keeps its minimal identity.
+  if self._monCatalog ~= nil and type(subject.species) == "string" then
+    local catalog = assert(self._monCatalog, "naming resolves the icon through the borrowed mon catalog")
+    local speciesOf = catalog.species --[[@as fun(self: table<string, unknown>, key: string): table<string, unknown>?]]
+    if type(speciesOf) == "function" then
+      local okSpecies, speciesFacts = pcall(speciesOf, catalog, subject.species --[[@as string]])
+      if okSpecies and type(speciesFacts) == "table" then
+        local okGender, gender = pcall(function()
+          local Personality = require("libs.mons.src.gen4.Personality")
+          return Personality.gender(speciesFacts.genderRatio, subject.personality)
+        end)
+        if okGender and (gender == "male" or gender == "female" or gender == "genderless") then
+          naming.gender = gender
+        end
+        local iconOf = catalog.iconSelection --[[@as fun(self: table<string, unknown>, mon: table<string, unknown>): string?]]
+        if type(iconOf) == "function" then
+          local okIcon, iconKey = pcall(iconOf, catalog, subject --[[@as table<string, unknown>]])
+          if okIcon and type(iconKey) == "string" and iconKey ~= "" then
+            naming.iconKey = iconKey
+          end
+        end
+      end
+    end
+  end
+  if naming.gender == nil then
+    naming.gender = "genderless"
+  end
+  return naming
 end
 
 -- Opens the native naming controller for the open completion with its
 -- actual caught subject. An unresolvable subject declines with the
--- default name so the committed catch survives.
+-- default name so the committed catch survives. The shared field naming
+-- chrome prepares for the resolved subject (mon icon + gender marker) so
+-- the battle draws the real naming screen instead of an invented prompt;
+-- without a provider (headless tests) the controller still composes and
+-- the text lane works, only the chrome stays absent.
 function BattleScreenState:_openCompletionNaming()
   local completion = assert(self._completion, "naming opens for the open completion")
   local namingSubject = self:_completionNamingSubject()
@@ -3941,7 +3982,44 @@ function BattleScreenState:_openCompletionNaming()
     self:_answerCompletionQuestion(true)
     return
   end
+  if self._namingProvider ~= nil then
+    local prepare = self._namingProvider.prepare --[[@as fun(subject: table<string, unknown>): boolean, string?]]
+    if type(prepare) == "function" then
+      local ok, ready, failure = pcall(prepare, namingSubject)
+      if not ok or ready ~= true then
+        self._mode = "failed"
+        self._error = "capture naming chrome failed for launch "
+          .. self._launchId
+          .. ": "
+          .. tostring((not ok and ready or failure) or "unready")
+        return
+      end
+    end
+  end
   local terminal = self._terminalRequest or { requestId = 0, epoch = 0, controller = "player" }
+  -- Retail has no naming-screen cancel: B deletes a glyph and only OK
+  -- seals (empty or typed). The child is never cancellable.
+  -- The generated font charmap and the battle voice travel when the host
+  -- carries them; otherwise the child keeps its ASCII fallback and silence.
+  local services = {}
+  local charmap = nil
+  if type(self._text) == "table" then
+    local fontDef = self._text.fontDef --[[@as table<string, unknown>?]]
+    if type(fontDef) == "table" and type(fontDef.charmap) == "table" then
+      charmap = fontDef.charmap
+    end
+  end
+  if charmap ~= nil then
+    services.charmap = charmap
+  end
+  local audio = self._audio --[[@as table<string, unknown>?]]
+  if type(audio) == "table" and type(audio.play) == "function" then
+    local function playNamingEffect(sequence)
+      local ok, _ = pcall(audio.play, sequence)
+      local _ = ok
+    end
+    services.effect = playNamingEffect
+  end
   local child, childErr = BattleChildApplications.open({
     kind = "naming",
     purpose = "nickname",
@@ -3949,9 +4027,9 @@ function BattleScreenState:_openCompletionNaming()
     requestId = terminal.requestId,
     epoch = terminal.epoch,
     controller = terminal.controller,
-    cancellable = true,
+    cancellable = false,
     subject = namingSubject,
-  }, {})
+  }, services)
   if child == nil then
     self._mode = "failed"
     self._error = "capture naming failed for launch " .. self._launchId .. ": " .. tostring(childErr)
@@ -4161,15 +4239,31 @@ function BattleScreenState:_drainCompletion()
   if result == nil then
     return
   end
-  if result.kind == "cancelled" then
-    self:_sealCompletion({
-      launchId = completion.launchId,
-      completionId = completion.completionId,
-      kind = "declined",
-    })
-    return
-  end
+  -- Retail has no naming-screen cancel: B deletes a glyph and only an
+  -- OK submit (empty or typed) seals. An empty submit seals noInput
+  -- (keep the default name) exactly like the source.
   if result.kind == "choice" and type(result.choice) == "table" and type(result.choice.text) == "string" then
+    -- The source shows the PC transfer inside the naming screen via its
+    -- battle message (battleMsgId + pcStorage); the shared renderer has
+    -- no battle-message lane, so a named box catch announces the same
+    -- transfer after the seal instead of leaving the destination unsaid.
+    -- Party catches announce nothing on either path.
+    local placement = completion.placement --[[@as table<string, unknown>?]]
+    if type(placement) == "table" and placement.destination == "box" then
+      local subject = copyValue(completion.subject) --[[@as table<string, unknown>]]
+      if result.choice.text ~= "" then
+        subject.nickname = result.choice.text
+      end
+      local transferText = self:_pcTransferText({
+        subject = subject,
+        placement = placement,
+        metBill = completion.metBill,
+      } --[[@as table<string, unknown>]])
+      if transferText ~= nil then
+        self._timeline:announce(transferText, false, 30)
+        self._mode = "outcome"
+      end
+    end
     self:_sealCompletion({
       launchId = completion.launchId,
       completionId = completion.completionId,
@@ -4352,6 +4446,10 @@ function BattleScreenState:_completionChildView(current)
   if child == nil then
     return current
   end
+  -- The real naming screen projects its full drawable record (grid,
+  -- controls, subject, presentation clocks); the legacy minimal rows
+  -- stay for headless consumers, but painters prefer the native snapshot
+  -- behind view.namingScreen instead of inventing rows.
   local text = ""
   local namingText = child.namingText
   if type(namingText) == "function" then
@@ -4372,13 +4470,64 @@ function BattleScreenState:_completionChildView(current)
     kind = "naming",
     purpose = "nickname",
     interactive = true,
-    cancellable = true,
+    cancellable = false,
     rows = {},
     focusId = nil,
     text = text,
     native = native,
     application = "naming",
   } --[[@as table<string, unknown>]]
+end
+
+-- Projects the native naming snapshot + canonical layout for painters:
+-- the full controller snapshot (grid, controls, subject, clocks) with
+-- the canonical 256x192 child layout. Nil while no naming child owns the
+-- open completion, so headless and pre-chrome paths keep their minimal
+-- text view instead of failing.
+---@return table<string, unknown>? naming paint facts, nil outside the naming lane
+function BattleScreenState:_namingSnapshot()
+  local completion = self._completion
+  if completion == nil or completion.stage ~= "naming" or self._completionResult ~= nil then
+    return nil
+  end
+  if not self._outcomeDone then
+    return nil
+  end
+  local child = self._completionChild
+  if child == nil then
+    return nil
+  end
+  local draw = child.draw
+  if type(draw) ~= "function" then
+    return nil
+  end
+  local ok, snapshot = pcall(draw, child, nil)
+  if not ok or type(snapshot) ~= "table" then
+    return nil
+  end
+  local NamingScreenLayout = require("libs.hgss.src.ui.NamingScreenLayout")
+  local layoutOk, layout = pcall(NamingScreenLayout.compute, { x = 0, y = 0, width = 256, height = 192 })
+  if not layoutOk or type(layout) ~= "table" then
+    return nil
+  end
+  return { snapshot = snapshot, layout = layout }
+end
+
+---@return table<string, unknown>? borrowed naming renderer, nil without a provider (headless tests)
+function BattleScreenState:_namingRenderer()
+  local provider = self._namingProvider --[[@as table<string, unknown>?]]
+  if type(provider) ~= "table" then
+    return nil
+  end
+  local render = provider.renderer --[[@as fun(): table<string, unknown>?]]
+  if type(render) ~= "function" then
+    return nil
+  end
+  local ok, renderer = pcall(render)
+  if not ok or type(renderer) ~= "table" then
+    return nil
+  end
+  return renderer
 end
 
 ---@return table<string, fun(...)> seven closure operations sharing one idempotent release guard
@@ -9619,6 +9768,7 @@ function BattleScreenState:draw(resources)
     doublesHud = type(self._manifest.hud) == "table" and self._manifest.hud.doubles or nil,
     frameKey = self._assets:frameKey(),
     sceneImageKey = self._assets:sceneImage(),
+    namingRenderer = self:_namingRenderer(),
   }
   -- The render runs under a bounded guard with the pushed scope owned
   -- here: the boundary selects the neutral image state (white tint, default

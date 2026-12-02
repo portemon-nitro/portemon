@@ -5440,6 +5440,28 @@ function BattleRenderer.drawPane(resources, view, paneId, content, placement, co
   assert(type(resources) == "table", "pane drawing borrows its resources")
   assert(type(view) == "table", "pane drawing reads its snapshot")
   local child = view.mode == "child" and view.childView or nil
+  -- The capture nickname lane draws the real naming screen in the
+  -- interaction pane (the lower-screen keyboard with its entry and mon
+  -- subject) while the detail pane keeps the centered specimen over the
+  -- restored background. Headless and pre-chrome paths keep their legacy
+  -- minimal view when the renderer or snapshot is absent.
+  local naming = view.namingScreen --[[@as table<string, unknown>?]]
+  local namingRenderer = resources.namingRenderer --[[@as table<string, unknown>?]]
+  if
+    type(naming) == "table"
+    and type(naming.snapshot) == "table"
+    and type(naming.layout) == "table"
+    and type(namingRenderer) == "table"
+    and type(namingRenderer.draw) == "function"
+  then
+    if paneId == "interaction" then
+      local ok, err = pcall(namingRenderer.draw, namingRenderer, naming.snapshot, naming.layout)
+      if not ok then
+        error("capture naming draw failed: " .. tostring(err), 0)
+      end
+      return
+    end
+  end
   if type(child) == "table" and child.kind == "evolution" and type(child.presentation) == "table" then
     if paneId == "detail" or paneId == "interaction" then
       local palettes = view.textPalettes --[[@as table<string, table<string, unknown>>?]]

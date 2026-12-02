@@ -31,12 +31,15 @@ local function isNamingLane(view)
 end
 
 -- Maps one naming-lane pointer to the native controller edges through
--- the canonical naming layout, mirroring the field naming interface:
--- activation stays on downs, cancellation stays mute, and taps outside
--- every cell map to nothing instead of acknowledging battle dialogue.
+-- the published canonical naming layout when the snapshot carries one,
+-- falling back to the freshly computed canonical layout on
+-- headless/pre-chrome paths: activation stays on downs, cancellation
+-- stays mute, and taps outside every cell map to nothing instead of
+-- acknowledging battle dialogue.
+---@param view table<string, unknown> internal semantic snapshot carrying the naming snapshot
 ---@param event table<string, unknown> session-inverted logical input under mapping
 ---@return table<string, unknown>? semantic naming input, nil when naming ignores it
-local function mapNamingPointer(event)
+local function mapNamingPointer(view, event)
   local eventType = event.type
   if eventType == "pointer_cancel" then
     return { type = "pointer_cancel", pointerId = event.pointerId }
@@ -48,16 +51,22 @@ local function mapNamingPointer(event)
   if type(x) ~= "number" or type(y) ~= "number" then
     return nil
   end
-  local layout =
-    NamingScreenLayout.compute({ x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT })
+  local naming = type(view) == "table" and view.namingScreen or nil
+  local layout = type(naming) == "table" and naming.layout or nil
+  if type(layout) ~= "table" then
+    layout =
+      NamingScreenLayout.compute({ x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT })
+  end
   for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
-    if NamingScreenLayout.contains(layout.controls[id], x, y) then
+    local control = layout.controls ~= nil and layout.controls[id] or nil
+    if control ~= nil and NamingScreenLayout.contains(control, x, y) then
       return { type = "name_control", id = id }
     end
   end
   for row = 1, 6 do
     for column = 1, 13 do
-      if NamingScreenLayout.contains(layout.cells[row][column], x, y) then
+      local cell = layout.cells ~= nil and layout.cells[row] ~= nil and layout.cells[row][column] or nil
+      if cell ~= nil and NamingScreenLayout.contains(cell, x, y) then
         return { type = "name_cell", row = row, column = column }
       end
     end
@@ -443,16 +452,32 @@ local function mapBattleInput(event, view, plan)
       -- edges below. Dialogue taps would only acknowledge settled text.
       return mapPointer(event, view, regions)
     end
+    -- The open naming lane owns its semantic edges ahead of the battle
+    -- handlers: text, keyboard cells/controls, and the shared keys
+    -- travel to the native controller instead of the dialogue tap.
     if isNamingLane(view) then
-      local naming = mapNamingPointer(event)
+      local naming = mapNamingPointer(view, event)
       if naming ~= nil then
         return naming
       end
-      if event.type == "confirm" or event.type == "cancel" then
-        return { type = event.type }
-      end
-      if event.type == "navigate" then
-        return { type = "navigate", direction = event.direction, pointerId = event.pointerId }
+      if
+        event.type == "confirm"
+        or event.type == "cancel"
+        or event.type == "navigate"
+        or event.type == "text"
+        or event.type == "name_cell"
+        or event.type == "name_control"
+        or event.type == "pointer_cancel"
+      then
+        return {
+          type = event.type,
+          text = event.text,
+          row = event.row,
+          column = event.column,
+          id = event.id,
+          direction = event.direction,
+          pointerId = event.pointerId,
+        }
       end
       return nil
     end

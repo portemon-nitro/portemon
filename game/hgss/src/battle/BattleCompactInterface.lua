@@ -1063,34 +1063,65 @@ function BattleCompactInterface.mapInput(event, view, plan)
   if eventType == "pointer_cancel" then
     return { type = kinds.pointer_cancel, pointerId = event.pointerId }
   end
+  -- The open naming lane owns its semantic edges ahead of the battle
+  -- handlers: text, keyboard cells/controls, and the shared keys travel
+  -- to the native controller instead of the dialogue tap. Pointer taps
+  -- resolve through the published canonical naming layout, falling back
+  -- to the freshly computed canonical layout on headless/pre-chrome
+  -- paths where the snapshot carries no layout.
+  local childView = view.childView --[[@as table<string, unknown>?]]
   if
     view.mode == "outcome"
-    and type(view.childView) == "table"
-    and view.childView.kind == "naming"
+    and type(childView) == "table"
+    and childView.kind == "naming"
     and view.completionQuestion ~= true
   then
-    if eventType ~= "pointer_down" or event.outside == true then
-      return nil
-    end
-    local x, y = event.x, event.y
-    if type(x) ~= "number" or type(y) ~= "number" then
-      return nil
-    end
-    local layout =
-      NamingScreenLayout.compute({ x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT })
-    for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
-      if NamingScreenLayout.contains(layout.controls[id], x, y) then
-        return { type = "name_control", id = id }
+    if eventType == "pointer_down" and event.outside ~= true then
+      local naming = view.namingScreen --[[@as table<string, unknown>?]]
+      local layout = type(naming) == "table" and naming.layout or nil
+      if type(layout) ~= "table" then
+        layout =
+          NamingScreenLayout.compute({ x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT })
       end
-    end
-    for row = 1, 6 do
-      for column = 1, 13 do
-        if NamingScreenLayout.contains(layout.cells[row][column], x, y) then
-          return { type = "name_cell", row = row, column = column }
+      if type(layout) == "table" then
+        local x, y = event.x, event.y
+        if type(x) == "number" and type(y) == "number" then
+          for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
+            local control = layout.controls ~= nil and layout.controls[id] or nil
+            if control ~= nil and NamingScreenLayout.contains(control, x, y) then
+              return { type = "name_control", id = id }
+            end
+          end
+          for row = 1, 6 do
+            for column = 1, 13 do
+              local cell = layout.cells ~= nil and layout.cells[row] ~= nil and layout.cells[row][column] or nil
+              if cell ~= nil and NamingScreenLayout.contains(cell, x, y) then
+                return { type = "name_cell", row = row, column = column }
+              end
+            end
+          end
         end
+        return nil
       end
     end
-    return nil
+    if
+      eventType == "confirm"
+      or eventType == "cancel"
+      or eventType == "navigate"
+      or eventType == "text"
+      or eventType == "name_cell"
+      or eventType == "name_control"
+    then
+      return {
+        type = eventType,
+        text = event.text,
+        row = event.row,
+        column = event.column,
+        id = event.id,
+        direction = event.direction,
+        pointerId = event.pointerId,
+      }
+    end
   end
   if regions == nil then
     return nil
@@ -2661,19 +2692,38 @@ function BattleCompactInterface.render(resources, view, plan)
   local placement = assert(pane.placement, "the compact pane carries its placement")
   local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
   LogicalSurface.draw(graphics, placement, function()
+    -- The capture nickname lane takes the compact pane fullscreen with
+    -- the real naming screen when the snapshot and renderer travel;
+    -- headless and pre-chrome paths keep the legacy naming dock instead
+    -- of falling through to narration.
+    local naming = view.namingScreen --[[@as table<string, unknown>?]]
+    local namingRenderer = resources.namingRenderer --[[@as table<string, unknown>?]]
     if
       view.mode == "outcome"
       and type(view.childView) == "table"
       and view.childView.kind == "naming"
       and view.completionQuestion ~= true
     then
-      local function drawNamingDock()
-        BattleRenderer.drawNamingLane(resources, view.childView --[[@as table<string, unknown>]])
+      if
+        type(naming) == "table"
+        and type(naming.snapshot) == "table"
+        and type(naming.layout) == "table"
+        and type(namingRenderer) == "table"
+        and type(namingRenderer.draw) == "function"
+      then
+        local ok, err = pcall(namingRenderer.draw, namingRenderer, naming.snapshot, naming.layout)
+        if not ok then
+          error("capture naming draw failed: " .. tostring(err), 0)
+        end
+      else
+        local function drawNamingDock()
+          BattleRenderer.drawNamingLane(resources, view.childView --[[@as table<string, unknown>]])
+        end
+        BattleRenderer.drawCompactDock(resources, view, {
+          draw = drawNamingDock,
+          rect = { x = 0, y = 0, width = 256, height = 192 },
+        })
       end
-      BattleRenderer.drawCompactDock(resources, view, {
-        draw = drawNamingDock,
-        rect = { x = 0, y = 0, width = 256, height = 192 },
-      })
       return
     end
     if view.mode == "child" and type(content.child) == "table" and type(view.childView) == "table" then

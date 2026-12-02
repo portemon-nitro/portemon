@@ -349,6 +349,20 @@ function FieldState.new(game, options)
       fieldCamera = currentFieldCamera,
       captureFieldLayers = captureFieldLayers,
       measureDisplay = battleDisplay,
+      namingProvider = (function()
+        local providerResources =
+          assert(self.presentationResources, "the presented battle envelope borrows its field presentation resources")
+        local function prepareNamingSubject(subject)
+          return providerResources:prepareMonNamingSubject(subject)
+        end
+        local function resolveNamingRenderer()
+          return providerResources:monNamingRenderer()
+        end
+        return {
+          prepare = prepareNamingSubject,
+          renderer = resolveNamingRenderer,
+        }
+      end)(),
     })
     if type(runtime.bindBattlePresentation) == "function" then
       self._battlePresentationBinding = runtime:bindBattlePresentation(self.battleEnvelope:factory())

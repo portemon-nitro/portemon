@@ -677,6 +677,73 @@ function T.caught_mon_keeps_typed_nickname_through_save_and_reload()
   rig.screen:dispose()
 end
 
+-- Retail seals an empty naming submit as noInput: the committed catch
+-- keeps its default species name with no error and no extra message,
+-- exactly like declining at the Yes/No question for a party catch.
+-- (src/battle/battle_command.c STATE_GET_POKEMON_WAIT_FOR_NAMING_SCREEN
+-- checks noInput; src/naming_screen.c NamingScreen_SetDefaultName sets
+-- noInput for an empty pokemon entry.)
+function T.empty_naming_submit_keeps_default_name_without_error()
+  local rig = openCaptureRig({
+    launchId = "launch-empty-nickname",
+    party = { "CHIKORITA", "TOTODILE", "EEVEE", "CHIKORITA", "TOTODILE" },
+    bag = makeBallBag(),
+  })
+  local opening = driveToDecision(rig, 600)
+  local request = assert(opening.request, "the capture battle asks its opening decision")
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local options = rig.battle:decisionOptions(request.requestId)
+  local fragment = nil
+  for _, actor in ipairs(options.actors) do
+    for _, choice in ipairs(actor.choices or {}) do
+      if
+        choice.enabled == true
+        and type(choice.choice) == "table"
+        and type(choice.choice.payload) == "table"
+        and choice.choice.payload.item == "MASTER_BALL"
+      then
+        fragment = choice.choice
+      end
+    end
+  end
+  Assert.notNil(fragment, "the opening decision offers the stocked ball")
+  local thrown, throwErr = rig.battle:submit(SessionFixture.replyFor(request, {
+    fragment --[[@as table<string, unknown>]],
+  }))
+  Assert.isTrue(thrown, "the thrown ball is accepted: " .. tostring(throwErr))
+  driveToCommitted(rig, 1200)
+  driveToNicknameQuestion(rig, 1200)
+  rig.screen:input({ { type = "confirm" } })
+  rig.pump(3)
+  local naming = rig.screen:status().completion
+  Assert.notNil(naming, "answering yes keeps the completion open")
+  assert(naming ~= nil, "the naming stage reports itself")
+  Assert.equal(naming.stage, "naming", "answering yes opens the native naming lane")
+  -- OK with no typed text: the source noInput path keeps the default.
+  rig.screen:input({ { type = "name_control", id = "ok" } })
+  for _ = 1, 600 do
+    rig.pump(1)
+    ackNarration(rig)
+    if rig.battle:status().phase == "complete" then
+      break
+    end
+  end
+  Assert.equal(rig.battle:status().phase, "complete", "the empty submit still returns to the field")
+  Assert.isNil(rig.battle:status().completionError, "the empty submit raises no rename error")
+  Assert.isNil(rig.screen:status().completion, "the empty submit consumes its completion")
+  local stored = rig.party:partyMon(5)
+  Assert.equal(stored.species, "EEVEE", "the appended mon keeps its caught species")
+  Assert.isNil(stored.nickname, "the empty submit stages no explicit nickname")
+  local Mon = require("libs.mons.src.Mon")
+  Assert.equal(
+    Mon.displayName(stored, CatalogFixture.makeCatalog()),
+    "EEVEE",
+    "the empty submit keeps the default species name"
+  )
+  rig.battle:dispose()
+  rig.screen:dispose()
+end
+
 function T.declined_full_party_catch_shows_the_saved_pc_transfer_message()
   local rig = openCaptureRig({
     launchId = "launch-declined-pc-transfer",
@@ -719,6 +786,69 @@ function T.declined_full_party_catch_shows_the_saved_pc_transfer_message()
   end
   Assert.equal(rig.battle:status().phase, "complete", "the transfer wait auto-advances before field return")
   Assert.isTrue(rig.screen:_portLeave({}), "the source transfer line releases the battle without acknowledgment")
+  rig.battle:dispose()
+  rig.screen:dispose()
+end
+
+-- A named full-party catch announces the same saved PC transfer line the
+-- source shows inside its naming screen: the shared renderer has no
+-- battle-message lane, so the sealed name carries the destination box
+-- after the seal instead of leaving it unsaid.
+function T.named_full_party_catch_announces_the_saved_pc_transfer()
+  local rig = openCaptureRig({
+    launchId = "launch-named-pc-transfer",
+    party = { "CHIKORITA", "TOTODILE", "EEVEE", "CHIKORITA", "TOTODILE", "EEVEE" },
+    bag = makeBallBag(),
+    metBill = false,
+  })
+  local opening = driveToDecision(rig, 600)
+  local request = assert(opening.request, "the transfer battle opens its item decision")
+  local SessionFixture = require("libs.battle.tests.session_fixture")
+  local options = assert(rig.battle:decisionOptions(request.requestId), "the item decision carries choices")
+  local ball = nil
+  for _, actor in ipairs(options.actors) do
+    for _, choice in ipairs(actor.choices or {}) do
+      local payload = type(choice.choice) == "table" and choice.choice.payload or nil
+      if choice.enabled == true and type(payload) == "table" and payload.item == "MASTER_BALL" then
+        ball = choice.choice
+      end
+    end
+  end
+  Assert.notNil(ball, "the named transfer test can catch with its stocked ball")
+  local ballChoice = assert(ball, "the stocked ball choice exists")
+  local caught, catchErr = rig.battle:submit(SessionFixture.replyFor(request, { ballChoice }))
+  Assert.isTrue(caught, "the capture is accepted: " .. tostring(catchErr))
+  driveToCommitted(rig, 1200)
+  driveToNicknameQuestion(rig, 1200)
+  rig.screen:input({ { type = "confirm" } })
+  rig.pump(3)
+  Assert.equal(rig.screen:status().completion.stage, "naming", "answering yes opens the naming lane")
+  rig.screen:input({ { type = "text", text = "AB" } })
+  rig.pump(1)
+  rig.screen:input({ { type = "name_control", id = "ok" } })
+  rig.pump(120)
+  local message = rig.screen:view().message
+  Assert.isTrue(
+    message:find("PC", 1, true) ~= nil,
+    "the named box catch announces the PC transfer after its seal"
+  )
+  Assert.isTrue(
+    message:find(rig.party:boxMetadata(0).name, 1, true) ~= nil,
+    "the named transfer names the destination box"
+  )
+  for _ = 1, 600 do
+    if rig.battle:status().phase == "complete" then
+      break
+    end
+    rig.pump(1)
+    ackNarration(rig)
+  end
+  Assert.equal(rig.battle:status().phase, "complete", "the named transfer returns to the field")
+  local stored = rig.party:boxMon(
+    rig.battle:status().outcomeReceipt.placements[1].box,
+    rig.battle:status().outcomeReceipt.placements[1].slot
+  )
+  Assert.equal(stored.nickname, "AB", "the boxed mon keeps its typed nickname")
   rig.battle:dispose()
   rig.screen:dispose()
 end
