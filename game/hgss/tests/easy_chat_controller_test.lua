@@ -121,6 +121,22 @@ local function realCatalog()
   return EasyChatCatalog.new(syntheticData())
 end
 
+-- A pager-sized catalog: fourteen enabled words behind the first group
+-- so page and scroll behavior is observable instead of a no-op. Word
+-- records mirror the synthetic always-eligible shape above.
+---@param count integer
+---@return table catalog
+local function largeCatalog(count)
+  local data = syntheticData()
+  data.groups[1].wordIds = {}
+  for index = 1, count do
+    local id = 1000 + index
+    data.words[#data.words + 1] = wordRecord(id)
+    data.groups[1].wordIds[#data.groups[1].wordIds + 1] = id
+  end
+  return EasyChatCatalog.new(data)
+end
+
 ---@param controller table
 ---@param events table
 local function send(controller, events)
@@ -131,48 +147,6 @@ end
 ---@return table view
 local function view(controller)
   return controller:view()
-end
-
--- Moves focus to CONFIRM from any composition focus without wrapping.
----@param controller table
-local function focusConfirm(controller)
-  for _ = 1, 5 do
-    send(controller, { { type = "navigate", direction = "down" } })
-  end
-  send(controller, { { type = "navigate", direction = "up" } })
-end
-
--- Opens the browser and chooses the first word of the first group.
----@param controller table
-local function chooseFirstWord(controller)
-  send(controller, { { type = "confirm" } })
-  for _ = 1, 10 do
-    send(controller, {})
-  end
-  Assert.equal(view(controller).level, "categories", "confirming a field opens the categories")
-  send(controller, { { type = "confirm" } })
-  for _ = 1, 20 do
-    send(controller, {})
-  end
-  Assert.equal(view(controller).level, "list", "confirming a nonempty group opens its word list")
-  send(controller, { { type = "confirm" } })
-  for _ = 1, 20 do
-    send(controller, {})
-  end
-  Assert.equal(view(controller).level, "composition", "a word choice returns to composition")
-end
-
----@param controller table
----@return table result after the exit fade
-local function takeResult(controller)
-  for _ = 1, 60 do
-    local result = controller:takeResult()
-    if result ~= nil then
-      return result
-    end
-    send(controller, {})
-  end
-  error("the editor never publishes its terminal result after exit", 0)
 end
 
 -- Polls until the editor reaches the wanted level instead of assuming a
@@ -188,6 +162,42 @@ local function waitLevel(controller, want, budget)
     send(controller, {})
   end
   error("the editor never reaches " .. want .. " (" .. tostring(view(controller).level) .. ")", 0)
+end
+
+-- Moves focus to CONFIRM from any composition focus without wrapping.
+---@param controller table
+local function focusConfirm(controller)
+  for _ = 1, 5 do
+    send(controller, { { type = "navigate", direction = "down" } })
+  end
+  send(controller, { { type = "navigate", direction = "up" } })
+end
+
+-- Opens the browser and chooses the first word of the first group.
+---@param controller table
+local function chooseFirstWord(controller)
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "categories")
+  Assert.equal(view(controller).level, "categories", "confirming a field opens the categories")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "list")
+  Assert.equal(view(controller).level, "list", "confirming a nonempty group opens its word list")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "composition", 60)
+  Assert.equal(view(controller).level, "composition", "a word choice returns to composition")
+end
+
+---@param controller table
+---@return table result after the exit fade
+local function takeResult(controller)
+  for _ = 1, 60 do
+    local result = controller:takeResult()
+    if result ~= nil then
+      return result
+    end
+    send(controller, {})
+  end
+  error("the editor never publishes its terminal result after exit", 0)
 end
 
 ---@param controller table
@@ -533,17 +543,10 @@ function T.tests.word_list_covers_odd_rows_quit_and_back_navigation()
     send(controller, {})
   end
   send(controller, { { type = "confirm" } })
-  for _ = 1, 10 do
-    send(controller, {})
-  end
+  waitLevel(controller, "categories")
   send(controller, { { type = "navigate", direction = "right" } })
-  for _ = 1, 4 do
-    send(controller, {})
-  end
   send(controller, { { type = "confirm" } })
-  for _ = 1, 20 do
-    send(controller, {})
-  end
+  waitLevel(controller, "list")
   Assert.equal(view(controller).level, "list", "the second group offers a three-word list")
   local list = view(controller).list
   Assert.equal(list.topRow, 0, "a short list never scrolls")
@@ -555,9 +558,7 @@ function T.tests.word_list_covers_odd_rows_quit_and_back_navigation()
   send(controller, { { type = "navigate", direction = "up" } })
   Assert.isFalse(view(controller).list.quit, "up from QUIT restores the prior row")
   send(controller, { { type = "cancel" } })
-  for _ = 1, 20 do
-    send(controller, {})
-  end
+  waitLevel(controller, "categories")
   Assert.equal(view(controller).level, "categories", "leaving the list returns to its categories")
 end
 
@@ -574,9 +575,7 @@ function T.tests.category_back_and_tab_rules_follow_the_source_neighbors()
     send(controller, {})
   end
   send(controller, { { type = "confirm" } })
-  for _ = 1, 10 do
-    send(controller, {})
-  end
+  waitLevel(controller, "categories")
   -- Group 9 (last row) then down enters BACK.
   for _ = 1, 3 do
     send(controller, { { type = "navigate", direction = "down" } })
@@ -589,9 +588,7 @@ function T.tests.category_back_and_tab_rules_follow_the_source_neighbors()
   Assert.isTrue(view(controller).browser.group ~= 0xFE, "up from BACK returns to the grid")
   -- The shoulder select swaps the browser tab and resets the selection.
   send(controller, { { type = "button", button = "select" } })
-  for _ = 1, 20 do
-    send(controller, {})
-  end
+  waitLevel(controller, "abc")
   local browser = view(controller).browser
   Assert.equal(browser.tab, "abc", "select swaps the browser tab")
   Assert.equal(browser.group, 0, "select resets the selection to zero")
@@ -610,18 +607,13 @@ function T.tests.transitions_gate_input_until_their_fixed_tick_counts_elapse()
     send(controller, {})
   end
   send(controller, { { type = "confirm" } })
+  Assert.equal(view(controller).level, "transition", "opening the categories runs a command")
   send(controller, { { type = "confirm" } })
-  for _ = 1, 3 do
-    send(controller, {})
-  end
-  Assert.equal(view(controller).level, "composition", "the gated confirm never opens anything early")
-  for _ = 1, 10 do
-    send(controller, {})
-  end
+  Assert.equal(view(controller).level, "transition", "the gated confirm never queues behind the command")
+  waitLevel(controller, "categories")
+  Assert.equal(view(controller).level, "categories", "the dropped confirm never replays after completion")
   send(controller, { { type = "confirm" } })
-  for _ = 1, 20 do
-    send(controller, {})
-  end
+  waitLevel(controller, "list")
   Assert.equal(view(controller).level, "list", "the retried confirm opens the list after the transition")
 end
 
@@ -659,7 +651,7 @@ function T.tests.touch_only_journey_selects_a_word_and_confirms()
   tap(controller, 48, 64)
   waitLevel(controller, "list")
   tap(controller, 68, 56)
-  waitLevel(controller, "composition")
+  waitLevel(controller, "composition", 60)
   Assert.equal(view(controller).inputMode, "touch", "the pointer journey stays in touch modality")
   tap(controller, 224, 120)
   Assert.equal(view(controller).level, "prompt", "tapping CONFIRM asks its answer")
@@ -684,7 +676,7 @@ function T.tests.touch_switches_tabs_and_selects_an_abc_cell()
   tap(controller, 24, 68)
   waitLevel(controller, "list", 30)
   tap(controller, 68, 56)
-  waitLevel(controller, "composition", 30)
+  waitLevel(controller, "composition", 60)
 end
 
 -- The composition view projects one shared sentence layout and a detached
@@ -874,6 +866,144 @@ function T.tests.incomplete_drafts_take_a_choiceless_notice()
   end
   Assert.equal(view(controller).level, "composition", "dismissing the notice returns to composition")
   Assert.isNil(controller:takeResult(), "the dismissed notice publishes nothing")
+end
+
+-- Switching list tabs never traps Back, paging preserves the cursor,
+-- and the browser tab survives a close/reopen round trip: from the
+-- first group list, Select moves to ABC, Backing out of the switched
+-- categories must reach composition, and reopening keeps the ABC tab
+-- with the cursor reset to the first entry. A fourteen-word group also
+-- proves paging keeps the row and column instead of resetting them.
+function T.tests.switching_tabs_from_a_word_list_keeps_back_valid_and_pages_preserve_the_cursor()
+  local catalog = largeCatalog(14)
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "categories")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "list")
+  -- Two downs reach row 2, then the shoulder pages down one screen:
+  -- the row and column survive the page, only the top row advances.
+  send(controller, { { type = "navigate", direction = "down" } })
+  send(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(view(controller).list.row, 2, "two downs reach the third visible row")
+  send(controller, { { type = "button", button = "r" } })
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  local paged = view(controller).list
+  Assert.equal(paged.topRow, 2, "paging advances to the last page")
+  Assert.equal(paged.row, 2, "paging preserves the cursor row")
+  Assert.equal(paged.col, 0, "paging preserves the cursor column")
+  -- Select switches the tab from inside the word list; Backing out of
+  -- the switched categories must reach composition, never stall on a
+  -- stale list.
+  send(controller, { { type = "button", button = "select" } })
+  waitLevel(controller, "categories")
+  Assert.equal(view(controller).browser.tab, "abc", "selecting from the list switches to ABC")
+  send(controller, { { type = "cancel" } })
+  waitLevel(controller, "composition", 60)
+  Assert.equal(view(controller).level, "composition", "backing out of switched categories reaches composition")
+  -- Reopening preserves the ABC tab with the cursor reset to first.
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "abc")
+  local reopened = view(controller).browser
+  Assert.equal(reopened.tab, "abc", "reopening preserves the selected tab")
+  Assert.equal(reopened.group, 0, "reopening resets the cursor to the first entry")
+end
+
+-- Browser commands project their source phases and gate input until the
+-- command completes: opening the categories exposes an in-flight
+-- command with the source brightness and sentence transfer, normal
+-- input is dropped while the command runs, and scrolling a word list
+-- exposes its in-flight row offset before committing the new top row.
+function T.tests.browser_commands_project_source_phases_and_gate_input_until_completion()
+  local catalog = largeCatalog(14)
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "confirm" } })
+  Assert.equal(view(controller).level, "transition", "opening the categories runs a transition command")
+  local command = assert(view(controller).command, "the in-flight command is observable")
+  Assert.notNil(command.kind, "the in-flight command names its source command")
+  local panels = assert(view(controller).panels, "the in-flight command projects its panel facts")
+  Assert.equal(panels.category.brightness, -10, "the category command starts at the source dim")
+  Assert.equal(panels.category.cursorVisible, false, "the category cursor hides until the command completes")
+  Assert.equal(panels.sentence.mainOffsetY, 0, "the sentence transfer starts unscrolled")
+  -- A confirm edge mid-command is dropped, never queued for the stable
+  -- categories.
+  send(controller, { { type = "confirm" } })
+  Assert.equal(view(controller).level, "transition", "normal input is gated while the command runs")
+  local brightness = {}
+  local sentence = {}
+  local level = nil
+  for _ = 1, 60 do
+    local status = view(controller)
+    level = status.level
+    if status.panels ~= nil and status.panels.category ~= nil then
+      brightness[#brightness + 1] = status.panels.category.brightness
+    end
+    if status.panels ~= nil and status.panels.sentence ~= nil then
+      sentence[#sentence + 1] = status.panels.sentence.mainOffsetY
+    end
+    if level == "categories" then
+      break
+    end
+    send(controller, {})
+  end
+  Assert.equal(level, "categories", "the category command completes to its stable categories")
+  Assert.equal(brightness[1], -10, "the traced brightness starts at the source dim")
+  Assert.equal(brightness[#brightness], 0, "the traced brightness settles at full")
+  local advances = 0
+  for index = 2, #brightness do
+    Assert.isTrue(brightness[index] >= brightness[index - 1], "the traced brightness never steps back")
+    if brightness[index] ~= brightness[index - 1] then
+      advances = advances + 1
+    end
+  end
+  Assert.equal(advances, 16, "the traced brightness advances over sixteen source updates")
+  Assert.equal(sentence[1], 0, "the traced sentence transfer starts unscrolled")
+  Assert.equal(sentence[#sentence], 48, "the traced sentence transfer ends fully open")
+  Assert.isNil(view(controller).command, "no command fact survives the stable categories")
+  Assert.isTrue(view(controller).panels.category.cursorVisible, "the category cursor shows once stable")
+  -- The dropped mid-command confirm opened nothing: categories are
+  -- still stable with no list.
+  Assert.equal(view(controller).level, "categories", "the gated confirm never replays after completion")
+  -- Scrolling exposes its own in-flight command with the signed row
+  -- offset before the top row commits.
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "list")
+  for _ = 1, 4 do
+    send(controller, { { type = "navigate", direction = "down" } })
+  end
+  Assert.equal(view(controller).list.row, 4, "four downs reach the last visible row")
+  send(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(view(controller).level, "transition", "scrolling a row runs its own command")
+  local scrollPanels = assert(view(controller).panels, "the scroll projects its panel facts")
+  Assert.isTrue(
+    (scrollPanels.list.scrollOffsetY or 0) > 0 and (scrollPanels.list.scrollOffsetY or 0) < 24,
+    "the scroll exposes its in-flight row offset"
+  )
+  waitLevel(controller, "list")
+  local scrolled = view(controller).list
+  Assert.equal(scrolled.topRow, 1, "the scroll commits one row")
+  Assert.equal(scrolled.row, 4, "the scroll preserves the cursor row")
+  Assert.isNil(view(controller).command, "no scroll fact survives the stable list")
 end
 
 -- Sentence-mode template arrows answer touch on either pane, and the

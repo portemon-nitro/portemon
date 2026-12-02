@@ -849,6 +849,14 @@ local function chooseWord(game, host, slot, wordId, menu)
   Drive.send(game, { { type = "confirm" } })
   waitBrowser(game, host, "list")
   gotoListIndex(game, host, index, count)
+  -- Steering can leave a row scroll in flight; the gated choice would
+  -- drop, so settle to the stable list first.
+  for _ = 1, 12 do
+    if hostStatus(game, host).view.level == "list" then
+      break
+    end
+    game:step()
+  end
   Drive.send(game, { { type = "confirm" } })
   local status = waitComposition(game, host)
   Assert.equal(status.view.words[slot], wordId, "the browser choice lands the required word identity in its field")
@@ -1461,7 +1469,11 @@ function T.tests.local_center_paths_stay_usable_around_an_egg()
     local player = game:snapshot().player
     Assert.isTrue(sawHopArc, "FollowMonHopIntoBall presents the lead's visible hop arc")
     Assert.isTrue(sawHopShrink, "the follower shrinks through the native quarter-scale recall window")
-    Assert.deepEqual(hopScales, { 1 / 2, 1 / 3, 1 / 4 }, "the follower uses the three non-identity source shrink scales")
+    Assert.deepEqual(
+      hopScales,
+      { 1 / 2, 1 / 3, 1 / 4 },
+      "the follower uses the three non-identity source shrink scales"
+    )
     Assert.isTrue(sawFollowerBall, "the follower recall presents its transient Poké Ball")
     Assert.isTrue(
       sawHiddenFollowerWithVisibleBall,
@@ -1498,8 +1510,7 @@ function T.tests.local_center_paths_stay_usable_around_an_egg()
     -- the remaining local conversations.
     game:moveTo({ fieldX = 7, fieldZ = 13 })
     game:advanceUntil("the follower release ball finishes", function()
-      return game.runtime.actors:isVisible(partnerId)
-        and #game.runtime.followingMonTransition:status().instances == 0
+      return game.runtime.actors:isVisible(partnerId) and #game.runtime.followingMonTransition:status().instances == 0
     end, 120)
 
     -- Every remaining local conversation completes through its retail
@@ -1521,7 +1532,12 @@ function T.tests.local_center_paths_stay_usable_around_an_egg()
       Assert.equal(
         #game:recordsForScript(scriptId),
         before + 1,
-        "the retail local script runs once: " .. scriptId .. "; before=" .. before .. ", after=" .. #game:recordsForScript(scriptId)
+        "the retail local script runs once: "
+          .. scriptId
+          .. "; before="
+          .. before
+          .. ", after="
+          .. #game:recordsForScript(scriptId)
       )
       assertNoFaults(game, "the local conversation " .. scriptId)
     end

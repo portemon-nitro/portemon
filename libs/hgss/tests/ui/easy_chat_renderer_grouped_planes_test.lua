@@ -1,0 +1,646 @@
+-- Grouped plane compositing: the category and list planes each composite
+-- as one unit through the single owned scratch surface, so mutating a
+-- projected coefficient changes the committed draws, a missing required
+-- handle fails loudly, the surface allocates once and releases once, and
+-- a plane failure restores the caller graphics state. Synthetic manifest
+-- and recording doubles; no ROM data, no love, no GPU.
+
+local Assert = require("tests.support.Assert")
+local FakeGraphics = require("tests.support.FakeGraphics")
+local EasyChatRenderer = require("libs.hgss.src.ui.EasyChatRenderer")
+
+local T = {
+  metadata = {
+    tags = { "easychat" },
+  },
+  tests = {},
+}
+
+local BLINK_ROLES = {
+  "wordSlotCursorActive",
+  "mainButtonCursorActive",
+  "categoryCursorActive",
+  "initialCursorActive",
+  "listWordCursorActive",
+  "sentenceCursorActive",
+  "backCursor",
+}
+
+local STATIC_ROLES = {
+  "wordSlotCursorInactive",
+  "sliderThumb",
+  "templateArrowLeft",
+  "templateArrowRight",
+  "sliderBar",
+  "listArrowUp",
+  "listArrowDown",
+}
+
+---@param records table draw record sink
+---@param key string tally slot for this owner
+---@return table recording text double
+local function recordingText(records, key)
+  return {
+    drawLineWithPalette = function(_, tokens, x, y, _)
+      if type(tokens) == "table" and #tokens > 0 then
+        records[#records + 1] = { key = key, tokens = tokens, x = x, y = y }
+      end
+    end,
+    lineWidth = function()
+      return 10
+    end,
+  }
+end
+
+---@return table v2 manifest double with the roles the planes draw
+local function manifestDouble()
+  local layers = {}
+  for _, role in ipairs({
+    "controlsBackdrop",
+    "categoryPlane",
+    "controlsSentence",
+    "informationPage",
+    "informationSentence",
+  }) do
+    layers[role] = { image = "assets/generated/easy-chat/test-" .. role .. ".g4im", width = 256, height = 192 }
+  end
+  local patches = {}
+  for _, role in ipairs({
+    "mainButtons",
+    "mainButtonsClear",
+    "listButton",
+    "listButtonClear",
+    "groupSelected",
+    "groupNormal",
+    "abcSelected",
+    "abcNormal",
+  }) do
+    patches[role] =
+      { image = "assets/generated/easy-chat/test-" .. role .. ".g4im", width = 8, height = 8, x = 0, y = 0 }
+  end
+  local sequences = {}
+  local function frameFor(role)
+    return {
+      image = "assets/generated/easy-chat/test-" .. role .. ".g4im",
+      width = 8,
+      height = 8,
+      offsetX = 0,
+      offsetY = 0,
+      duration = 4,
+    }
+  end
+  for _, role in ipairs(BLINK_ROLES) do
+    sequences[role] = { playMode = "forward_loop", loopStartFrameIdx = 0, frames = { frameFor(role) } }
+  end
+  for _, role in ipairs(STATIC_ROLES) do
+    sequences[role] = { playMode = "forward", frames = { frameFor(role) } }
+  end
+  sequences.mainButtonCursorInactive = sequences.wordSlotCursorInactive
+  sequences.sentenceCursorInactive = sequences.wordSlotCursorInactive
+  local function rgb()
+    return { r = 255, g = 255, b = 255 }
+  end
+  local function triple()
+    return { foreground = rgb(), shadow = rgb(), background = { r = 0, g = 0, b = 0, a = 1 } }
+  end
+  local colors = {
+    controlsBackdrop = rgb(),
+    informationBackdrop = rgb(),
+    sentenceFill = rgb(),
+    slotFill = rgb(),
+    literal = triple(),
+    word = triple(),
+    instruction = triple(),
+    buttons = triple(),
+    categoryEnabled = triple(),
+    categoryDisabled = triple(),
+    listWord = triple(),
+    tab = triple(),
+  }
+  local variants = {}
+  for _ = 1, 6 do
+    variants[#variants + 1] = { layers = layers, patches = patches, colors = colors }
+  end
+  return { schema = "hgss-easy-chat-ui-v2", variants = variants, sequences = sequences }
+end
+
+---@param manifest table staged manifest double
+---@param graphics table FakeGraphics namespace owning the scratch surface
+---@return table<string, table> handle per referenced image path
+local function handlesFor(manifest, graphics)
+  local images = {}
+  local function collect(node)
+    if type(node) ~= "table" then
+      return
+    end
+    if type(node.image) == "string" then
+      if images[node.image] == nil then
+        images[node.image] = { image = graphics.newImage() }
+      end
+      return
+    end
+    for key, value in pairs(node) do
+      if key ~= "image" then
+        collect(value)
+      end
+    end
+  end
+  collect(manifest)
+  return images
+end
+
+---@return table native placement covering one display
+local function placement()
+  local rect = { x = 0, y = 0, width = 256, height = 192 }
+  return { frame = rect, origin = { x = 0, y = 0 }, clipRect = rect, scale = 1 }
+end
+
+---@param sentence table<string, unknown> sentence facts
+---@param category table<string, unknown> category facts
+---@param list table<string, unknown> list facts
+---@param chrome table<string, unknown> chrome facts
+---@return table panels projection
+local function panels(sentence, category, list, chrome)
+  return { sentence = sentence, category = category, list = list, chrome = chrome }
+end
+
+---@return table hidden-plane facts
+local function hiddenCategory()
+  return {
+    visible = false,
+    offsetX = -4,
+    offsetY = 16,
+    brightness = 0,
+    alpha = 16,
+    cursorVisible = false,
+    tab = "groups",
+    selection = 0,
+  }
+end
+
+---@return table hidden-plane facts
+local function hiddenList()
+  return {
+    visible = false,
+    alpha = 16,
+    topRow = 0,
+    scrollOffsetY = 0,
+    firstRow = 0,
+    lastRow = 0,
+    cursorVisible = false,
+    arrowsVisible = { up = false, down = false },
+    row = 0,
+    col = 0,
+    onCancel = false,
+    tab = "groups",
+    selection = 0,
+  }
+end
+
+---@param overrides table<string, unknown>? per-field overrides
+---@return table category facts settled on the groups tab
+local function groupsCategory(overrides)
+  local facts = {
+    visible = true,
+    offsetX = -4,
+    offsetY = 16,
+    brightness = 0,
+    alpha = 16,
+    cursorVisible = false,
+    tab = "groups",
+    selection = 0,
+  }
+  if type(overrides) == "table" then
+    for name, value in pairs(overrides) do
+      facts[name] = value
+    end
+  end
+  return facts
+end
+
+---@param overrides table<string, unknown>? per-field overrides
+---@return table list facts settled on the first page
+local function firstPageList(overrides)
+  local facts = {
+    visible = true,
+    alpha = 16,
+    topRow = 0,
+    scrollOffsetY = 0,
+    firstRow = 0,
+    lastRow = 4,
+    cursorVisible = false,
+    arrowsVisible = { up = false, down = true },
+    row = 0,
+    col = 0,
+    onCancel = false,
+    tab = "groups",
+    selection = 0,
+  }
+  if type(overrides) == "table" then
+    for name, value in pairs(overrides) do
+      facts[name] = value
+    end
+  end
+  return facts
+end
+
+---@param overrides table<string, unknown>? per-field overrides
+---@return table sentence facts settled in composition
+local function homeSentence(overrides)
+  local facts = {
+    mainOffsetY = 0,
+    subOffsetY = -192,
+    windowMask = "none",
+    words = {},
+    cursorVisible = false,
+    cursorActive = true,
+    sliderVisible = false,
+  }
+  if type(overrides) == "table" then
+    for name, value in pairs(overrides) do
+      facts[name] = value
+    end
+  end
+  return facts
+end
+
+---@return table composition chrome facts
+local function compositionChrome()
+  return { tab = "groups", mainButtons = true, listButton = false, messageWindow = "full" }
+end
+
+---@return table menu double with twelve labeled groups
+local function menuDouble()
+  local groups = {}
+  for index = 1, 12 do
+    groups[index] = { labelTokens = { { kind = "glyph", code = index } }, wordIds = { 7 } }
+  end
+  return { groups = groups, initials = {}, grid = {} }
+end
+
+---@param records table text record sink
+---@param catalog table catalog double
+---@param viewPanels table panels projection
+---@return table status with the composition chrome
+local function statusFor(records, catalog, viewPanels)
+  return {
+    view = {
+      mode = 0,
+      menuFocus = "edit",
+      time = 0,
+      spriteTicks = {},
+      sentenceLayout = {
+        window = { x = 24, y = 8, width = 216, height = 32 },
+        runs = {},
+        slots = {},
+      },
+      slot = 1,
+      words = {},
+      panels = viewPanels,
+    },
+    catalog = catalog,
+    assets = {
+      menu = menuDouble(),
+      interface = {
+        tabs = {},
+        buttons = { { { kind = "glyph", code = 1 } }, { { kind = "glyph", code = 2 } } },
+        ordinary = { { kind = "glyph", code = 3 } },
+      },
+    },
+    brightness = 0,
+  }
+end
+
+---@param manifest table staged manifest double
+---@param graphics table FakeGraphics namespace owning the scratch surface
+---@param records table text record sink
+---@return table renderer drawing through the recording text owners
+local function rendererFor(manifest, graphics, records)
+  return EasyChatRenderer.new({
+    manifest = manifest,
+    images = handlesFor(manifest, graphics),
+    graphics = graphics,
+    text0 = recordingText(records, "text0"),
+    text1 = recordingText(records, "text1"),
+    text4 = recordingText(records, "text4"),
+    window = {
+      drawWindow = function() end,
+    },
+  })
+end
+
+---@param draws table FakeGraphics draw records
+---@return table composite draws targeting the scratch surface
+local function compositeDraws(draws)
+  local matching = {}
+  for _, draw in ipairs(draws) do
+    local image = draw.image
+    if type(image) == "table" and image.width == 256 and image.height == 192 then
+      matching[#matching + 1] = draw
+    end
+  end
+  return matching
+end
+
+---@param renderer table
+---@param graphics table draw namespace
+---@param status table
+local function drawPair(renderer, graphics, status)
+  renderer:drawPair(graphics, status, { panes = {
+    { id = "information", placement = placement() },
+    { id = "controls", placement = placement() },
+  } })
+end
+
+function T.tests.category_alpha_projects_to_the_composited_plane()
+  local manifest = manifestDouble()
+  for _, alpha in ipairs({ 16, 8 }) do
+    local graphics = FakeGraphics.new()
+    local records = {}
+    local renderer = rendererFor(manifest, graphics, records)
+    local status = statusFor(
+      records,
+      {},
+      panels(homeSentence(), groupsCategory({ alpha = alpha }), hiddenList(), compositionChrome())
+    )
+    -- The composition chrome draws the full instruction through the
+    -- sentence owner; the category plane carries no words here.
+    status.assets.interface.ordinary = { { kind = "glyph", code = 3 } }
+    drawPair(renderer, graphics, status)
+    local composited = compositeDraws(graphics.draws)
+    Assert.equal(#composited, 1, "the visible category plane composites exactly once")
+    Assert.equal(composited[1].color[4], alpha / 16, "the plane alpha reaches the composite draw")
+    renderer:dispose()
+  end
+end
+
+function T.tests.category_brightness_dims_the_composited_plane()
+  local manifest = manifestDouble()
+  local graphics = FakeGraphics.new()
+  local records = {}
+  local renderer = rendererFor(manifest, graphics, records)
+  local status = statusFor(
+    records,
+    {},
+    panels(homeSentence(), groupsCategory({ brightness = -8 }), hiddenList(), compositionChrome())
+  )
+  drawPair(renderer, graphics, status)
+  local composited = compositeDraws(graphics.draws)
+  Assert.equal(#composited, 1, "the visible category plane composites exactly once")
+  Assert.equal(composited[1].color[1], 0.5, "the signed brightness dims the composite red channel")
+  Assert.equal(composited[1].color[2], 0.5, "the signed brightness dims the composite green channel")
+  Assert.equal(composited[1].color[3], 0.5, "the signed brightness dims the composite blue channel")
+  Assert.equal(composited[1].color[4], 1, "the brightness leaves the composite alpha alone")
+  renderer:dispose()
+end
+
+function T.tests.category_offset_moves_the_sampled_plane()
+  local manifest = manifestDouble()
+  local seen = {}
+  for _, offsetX in ipairs({ -4, 100 }) do
+    local graphics = FakeGraphics.new()
+    local records = {}
+    local renderer = rendererFor(manifest, graphics, records)
+    local status = statusFor(
+      records,
+      {},
+      panels(homeSentence(), groupsCategory({ offsetX = offsetX }), hiddenList(), compositionChrome())
+    )
+    drawPair(renderer, graphics, status)
+    local xs = {}
+    for _, record in ipairs(records) do
+      if record.key == "text0" then
+        xs[#xs + 1] = record.x
+      end
+    end
+    Assert.isTrue(#xs > 0, "the category plane draws its labels")
+    seen[#seen + 1] = xs
+    renderer:dispose()
+  end
+  Assert.equal(#seen[1], #seen[2], "the offset moves labels without adding any")
+  for index, x in ipairs(seen[1]) do
+    Assert.equal(seen[2][index] - x, 104, "every label rides the sampling offset")
+  end
+end
+
+function T.tests.list_alpha_and_scroll_offset_project_to_the_list_plane()
+  local manifest = manifestDouble()
+  local alphas = {}
+  local heights = {}
+  for _, facts in ipairs({
+    firstPageList({ alpha = 16, scrollOffsetY = 0 }),
+    firstPageList({ alpha = 4, scrollOffsetY = 12 }),
+  }) do
+    local graphics = FakeGraphics.new()
+    local records = {}
+    local renderer = rendererFor(manifest, graphics, records)
+    local catalog = {
+      wordTokens = function()
+        return { { kind = "glyph", code = 1 } }
+      end,
+    }
+    local status = statusFor(records, catalog, panels(homeSentence(), hiddenCategory(), facts, compositionChrome()))
+    drawPair(renderer, graphics, status)
+    local composited = compositeDraws(graphics.draws)
+    Assert.equal(#composited, 1, "the visible list plane composites exactly once")
+    alphas[#alphas + 1] = composited[1].color[4]
+    local ys = {}
+    for _, record in ipairs(records) do
+      if record.key == "text0" then
+        ys[#ys + 1] = record.y
+      end
+    end
+    Assert.isTrue(#ys > 0, "the list plane draws its rows")
+    heights[#heights + 1] = ys
+    renderer:dispose()
+  end
+  Assert.equal(alphas[1], 1, "the settled list composites opaque")
+  Assert.equal(alphas[2], 0.25, "the faded list composites its projected alpha")
+  Assert.equal(#heights[1], #heights[2], "the scroll keeps every visible row")
+  for index, y in ipairs(heights[1]) do
+    Assert.equal(heights[2][index] - y, 12, "every row rides the scroll offset")
+  end
+end
+
+function T.tests.sentence_window_mask_clips_the_top_strip()
+  local manifest = manifestDouble()
+  local intersections = {}
+  for _, mask in ipairs({ "none", "browse" }) do
+    local graphics = FakeGraphics.new()
+    local records = {}
+    local renderer = rendererFor(manifest, graphics, records)
+    local status = statusFor(
+      records,
+      {},
+      panels(homeSentence({ mainOffsetY = 24, windowMask = mask }), hiddenCategory(), hiddenList(), compositionChrome())
+    )
+    drawPair(renderer, graphics, status)
+    local clipped = false
+    for _, entry in ipairs(graphics.scissorIntersections) do
+      local requested = entry.requested
+      if requested[1] == 0 and requested[2] == 48 and requested[3] == 256 and requested[4] == 144 then
+        clipped = true
+      end
+    end
+    intersections[#intersections + 1] = clipped
+    renderer:dispose()
+  end
+  Assert.isFalse(intersections[1], "the home mask draws the strip unclipped")
+  Assert.isTrue(intersections[2], "the browse mask clips the strip below the top strip")
+end
+
+function T.tests.sentence_words_select_the_displayed_pair()
+  local manifest = manifestDouble()
+  local seen = {}
+  for _, wordId in ipairs({ 7, 9 }) do
+    local graphics = FakeGraphics.new()
+    local records = {}
+    local renderer = rendererFor(manifest, graphics, records)
+    local requested = {}
+    local catalog = {
+      wordTokens = function(_, id)
+        requested[#requested + 1] = id
+        return { { kind = "glyph", code = id } }
+      end,
+    }
+    local status = statusFor(
+      records,
+      catalog,
+      panels(
+        homeSentence({ words = { wordId }, cursorVisible = true }),
+        hiddenCategory(),
+        hiddenList(),
+        compositionChrome()
+      )
+    )
+    status.view.sentenceLayout.slots = {
+      { rect = { x = 32, y = 8, width = 64, height = 16 }, cursor = { x = 32, y = 8 } },
+    }
+    status.view.menuFocus = "edit"
+    drawPair(renderer, graphics, status)
+    Assert.equal(#requested, 2, "both panes draw the displayed pair")
+    seen[#seen + 1] = requested
+    renderer:dispose()
+  end
+  for _, id in ipairs(seen[1]) do
+    Assert.equal(id, 7, "the first run displays the first word pair")
+  end
+  for _, id in ipairs(seen[2]) do
+    Assert.equal(id, 9, "the second run displays the second word pair")
+  end
+end
+
+function T.tests.missing_plane_handle_fails_its_named_role()
+  local manifest = manifestDouble()
+  local graphics = FakeGraphics.new()
+  local records = {}
+  local images = handlesFor(manifest, graphics)
+  images["assets/generated/easy-chat/test-categoryPlane.g4im"] = nil
+  local renderer = EasyChatRenderer.new({
+    manifest = manifest,
+    images = images,
+    graphics = graphics,
+    text0 = recordingText(records, "text0"),
+    text1 = recordingText(records, "text1"),
+    text4 = recordingText(records, "text4"),
+    window = {
+      drawWindow = function() end,
+    },
+  })
+  local status = statusFor(records, {}, panels(homeSentence(), groupsCategory(), hiddenList(), compositionChrome()))
+  local err = Assert.throws(function()
+    drawPair(renderer, graphics, status)
+  end, "a missing category plane handle fails")
+  Assert.isTrue(
+    tostring(err):find("categoryPlane", 1, true) ~= nil,
+    "the failure names the missing categoryPlane role: " .. tostring(err)
+  )
+  renderer:dispose()
+end
+
+function T.tests.scratch_surface_allocates_once_and_releases_once()
+  local manifest = manifestDouble()
+  local graphics = FakeGraphics.new()
+  local records = {}
+  local renderer = rendererFor(manifest, graphics, records)
+  Assert.equal(#graphics.canvases, 1, "construction allocates the single scratch surface")
+  local status = statusFor(records, {}, panels(homeSentence(), groupsCategory(), hiddenList(), compositionChrome()))
+  drawPair(renderer, graphics, status)
+  drawPair(renderer, graphics, status)
+  drawPair(renderer, graphics, status)
+  Assert.equal(#graphics.canvases, 1, "steady draws allocate no surface")
+  renderer:dispose()
+  Assert.equal(graphics.canvases[1].releaseCount, 1, "dispose releases the surface exactly once")
+  renderer:release()
+  Assert.equal(graphics.canvases[1].releaseCount, 1, "repeated release never releases twice")
+  local err = Assert.throws(function()
+    drawPair(renderer, graphics, status)
+  end, "drawing after release fails")
+  Assert.isTrue(
+    tostring(err):find("after release", 1, true) ~= nil,
+    "the failure names the release violation: " .. tostring(err)
+  )
+end
+
+function T.tests.renderer_construction_failure_allocates_nothing()
+  local manifest = manifestDouble()
+  local graphics = FakeGraphics.new({ failOnCanvasCall = 1 })
+  local err = Assert.throws(function()
+    EasyChatRenderer.new({
+      manifest = manifest,
+      images = {},
+      graphics = graphics,
+      text0 = recordingText({}, "text0"),
+      text1 = recordingText({}, "text1"),
+      text4 = recordingText({}, "text4"),
+      window = {
+        drawWindow = function() end,
+      },
+    })
+  end, "a scratch allocation failure fails construction")
+  Assert.isTrue(
+    tostring(err):find("injected newCanvas failure", 1, true) ~= nil,
+    "the original allocation cause propagates: " .. tostring(err)
+  )
+  Assert.equal(#graphics.canvases, 0, "the failed construction owns no surface")
+end
+
+function T.tests.plane_failure_restores_caller_graphics_state()
+  local graphics = FakeGraphics.new({
+    color = { 0.1, 0.2, 0.3, 0.4 },
+    blendMode = "add",
+    blendAlpha = "premultiplied",
+    shader = { sentinel = true },
+    scissor = { 1, 2, 3, 4 },
+    failOnDrawCall = 1,
+  })
+  local manifest = manifestDouble()
+  local renderer = rendererFor(manifest, graphics, {})
+  local variant = manifest.variants[1]
+  local backdrop = assert(variant.layers, "the test double carries its layer planes").controlsBackdrop
+  local ok = pcall(function()
+    renderer:_compositePlane(graphics, 16, 0, function()
+      renderer:_drawImage(graphics, "controlsBackdrop", assert(backdrop).image, 0, 0)
+    end)
+  end)
+  Assert.isFalse(ok, "the plane failure propagates")
+  Assert.isNil(graphics.getCanvas(), "the caller canvas returns")
+  local r, g, b, a = graphics.getColor()
+  Assert.equal(r, 0.1, "the caller red returns")
+  Assert.equal(g, 0.2, "the caller green returns")
+  Assert.equal(b, 0.3, "the caller blue returns")
+  Assert.equal(a, 0.4, "the caller alpha returns")
+  local blend, blendAlpha = graphics.getBlendMode()
+  Assert.equal(blend, "add", "the caller blend mode returns")
+  Assert.equal(blendAlpha, "premultiplied", "the caller blend alpha returns")
+  Assert.isTrue(graphics.getShader().sentinel == true, "the caller shader returns")
+  local sx, sy, sw, sh = graphics.getScissor()
+  Assert.equal(sx, 1, "the caller scissor x returns")
+  Assert.equal(sy, 2, "the caller scissor y returns")
+  Assert.equal(sw, 3, "the caller scissor width returns")
+  Assert.equal(sh, 4, "the caller scissor height returns")
+  Assert.equal(graphics.pushDepth(), 0, "the composite scope pops on failure")
+  renderer:dispose()
+end
+
+return T

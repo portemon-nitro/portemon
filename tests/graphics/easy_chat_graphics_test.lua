@@ -626,7 +626,7 @@ end
 ---@param rig table open editor rig
 local function openFirstList(rig)
   rig.screen:updateFixed({ { type = "confirm" } })
-  waitLevel(rig, "categories", 20)
+  waitLevel(rig, "categories", 30)
   for _ = 1, 12 do
     rig.screen:updateFixed({ { type = "confirm" } })
     for _ = 1, 30 do
@@ -849,6 +849,187 @@ function T.prompt_hides_its_main_buttons_and_restores_them_on_decline(scope, con
     Assert.isTrue((counts.text4 or 0) > 0, versionId .. " declining restores the button labels")
     rig.screen:dispose()
     Assert.equal(rig.releases(), 1, versionId .. " the prompt screen releases its lease exactly once")
+    rig.closeBundles()
+  end
+end
+
+-- Counts pixels that differ between two frames inside one host
+-- rectangle of a drawn frame.
+---@param a string first frame pixel bytes
+---@param b string second frame pixel bytes
+---@param width integer canvas width
+---@param x0 integer
+---@param y0 integer
+---@param w integer
+---@param h integer
+---@return integer differing pixels
+local function regionDiff(a, b, width, x0, y0, w, h)
+  local stride = width * 4
+  local count = 0
+  for y = y0, y0 + h - 1 do
+    for x = x0, x0 + w - 1 do
+      local base = y * stride + x * 4 + 1
+      local same = true
+      for k = 0, 3 do
+        if a:byte(base + k) ~= b:byte(base + k) then
+          same = false
+          break
+        end
+      end
+      if not same then
+        count = count + 1
+      end
+    end
+  end
+  return count
+end
+
+-- Browser commands keep their outgoing content visible through every
+-- intermediate frame and gate their arrows by scrollability: opening a
+-- word list still draws the outgoing category labels mid-transition,
+-- choosing a word still draws the outgoing list words mid-transition,
+-- and the settled list draws no up arrow at the first page and a down
+-- arrow only when more pages exist. All of it flows through the real
+-- ready renderer, never a swapped flat background.
+function T.browser_commands_keep_outgoing_content_visible_and_gate_arrows_by_scrollability(scope, context)
+  local Renderer = require("libs.hgss.src.ui.EasyChatRenderer")
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual", {
+      mode = 0,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "buttons",
+    })
+    waitReady(rig)
+    settleEntry(rig)
+    local assets = assert(rig.screen:status().assets, versionId .. " commits its bundle before drawing")
+    local text0 = assert(assets.text0, versionId .. " commits its word text owner")
+    local counts = {}
+    recordDraws(text0, counts, "text0")
+    -- Reach the settled categories, then open the first nonempty group
+    -- and draw mid-transition: the outgoing category labels stay drawn.
+    rig.screen:updateFixed({ { type = "confirm" } })
+    waitLevel(rig, "categories", 30)
+    local opened = false
+    for _ = 1, 12 do
+      counts.text0 = nil
+      rig.screen:updateFixed({ { type = "confirm" } })
+      local frame = draw(scope, rig)
+      Assert.isTrue(frame ~= nil, versionId .. " the mid-transition frame draws")
+      if editorLevel(rig) == "transition" then
+        opened = true
+        Assert.isTrue(
+          (counts.text0 or 0) > 0,
+          versionId .. " opening a word list keeps its outgoing category content visible"
+        )
+        break
+      end
+      if editorLevel(rig) ~= "categories" then
+        break
+      end
+      rig.screen:updateFixed({ { type = "navigate", direction = "down" } })
+    end
+    Assert.isTrue(opened, versionId .. " the browser reaches a word list transition")
+    waitLevel(rig, "list", 30)
+    -- The settled list gates its scroll arrows: no up arrow rests on
+    -- the first page, and the down arrow shows only with more pages.
+    local renderer = assert(rig.screen:status().assets.renderer, versionId .. " commits its renderer port")
+    local roles = {}
+    local originalSequence = Renderer._drawSequenceFrame
+    renderer._drawSequenceFrame = function(self, graphics, role, tick, x, y)
+      roles[#roles + 1] = { role = role, x = x, y = y }
+      return originalSequence(self, graphics, role, tick, x, y)
+    end
+    draw(scope, rig)
+    renderer._drawSequenceFrame = originalSequence
+    local seenUp, seenDown = false, false
+    for _, entry in ipairs(roles) do
+      if entry.role == "listArrowUp" then
+        seenUp = true
+      elseif entry.role == "listArrowDown" then
+        seenDown = true
+      end
+    end
+    local status = rig.screen:status()
+    local browser = assert(status.view.browser, versionId .. " the settled list names its browser")
+    local offered = #(assert(status.assets.menu, versionId .. " commits its menu").groups)[browser.group + 1].wordIds
+    Assert.isFalse(seenUp, versionId .. " the first list page draws no up arrow")
+    Assert.equal(seenDown, offered > 10, versionId .. " the down arrow follows page availability")
+    -- Choosing a word still draws the outgoing list words
+    -- mid-transition, then returns to composition.
+    counts.text0 = nil
+    rig.screen:updateFixed({ { type = "confirm" } })
+    Assert.equal(editorLevel(rig), "transition", versionId .. " choosing a word runs its close command")
+    draw(scope, rig)
+    Assert.isTrue((counts.text0 or 0) > 0, versionId .. " choosing a word keeps its outgoing list content visible")
+    waitLevel(rig, "composition", 60)
+    rig.screen:dispose()
+    Assert.equal(rig.releases(), 1, versionId .. " the browser screen releases its lease exactly once")
+    rig.closeBundles()
+  end
+end
+
+-- The category plane fades as a unit through its projected alpha: the
+-- mid-transition top strip differs from the settled categories strip by
+-- far more than any cursor blink could move, the strip stays lit (never
+-- a black intermediate), repeated draws without an update are identical,
+-- and the settled list replaces the faded plane. The top strip holds
+-- only tabs and the fading plane while the command hides every cursor,
+-- so the strip diff is blink-free: a cursor sprite covers at most
+-- 16x16 pixels, and the thresholds below exceed that by an order.
+function T.category_plane_fade_composites_as_a_unit(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual", {
+      mode = 0,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "buttons",
+    })
+    waitReady(rig)
+    settleEntry(rig)
+    rig.screen:updateFixed({ { type = "confirm" } })
+    waitLevel(rig, "categories", 30)
+    local settled = draw(scope, rig)
+    local opened = false
+    for _ = 1, 12 do
+      rig.screen:updateFixed({ { type = "confirm" } })
+      if editorLevel(rig) == "transition" then
+        opened = true
+        break
+      end
+      rig.screen:updateFixed({ { type = "navigate", direction = "down" } })
+    end
+    Assert.isTrue(opened, versionId .. " the browser reaches a word list transition")
+    for _ = 1, 6 do
+      rig.screen:updateFixed({})
+    end
+    local midFade = draw(scope, rig)
+    local topDiff = regionDiff(settled:getString(), midFade:getString(), rig.width, 0, 192, 256, 48)
+    Assert.isTrue(
+      topDiff >= 1000,
+      versionId .. " the fading plane moves the top strip (" .. topDiff .. " pixels)"
+    )
+    Assert.isTrue(
+      regionPixels(midFade, rig.width, 0, 192, 256, 48) >= 1000,
+      versionId .. " the mid-transition strip stays lit"
+    )
+    local repeated = draw(scope, rig)
+    Assert.equal(
+      repeated:getString(),
+      midFade:getString(),
+      versionId .. " repeated draws without an update are identical"
+    )
+    waitLevel(rig, "list", 30)
+    local listed = draw(scope, rig)
+    local listDiff = regionDiff(midFade:getString(), listed:getString(), rig.width, 0, 192, 256, 192)
+    Assert.isTrue(
+      listDiff >= 10000,
+      versionId .. " the settled list replaces the faded plane (" .. listDiff .. " pixels)"
+    )
+    rig.screen:dispose()
+    Assert.equal(rig.releases(), 1, versionId .. " the fade screen releases its lease exactly once")
     rig.closeBundles()
   end
 end

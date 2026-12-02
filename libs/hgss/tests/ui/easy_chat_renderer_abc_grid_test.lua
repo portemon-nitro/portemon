@@ -123,6 +123,31 @@ local function manifestDouble()
   return { schema = "hgss-easy-chat-ui-v2", variants = variants, sequences = sequences }
 end
 
+---@param manifest table staged manifest double
+---@param graphics table FakeGraphics namespace owning the scratch surface
+---@return table<string, table> handle per referenced image path
+local function handlesFor(manifest, graphics)
+  local images = {}
+  local function collect(node)
+    if type(node) ~= "table" then
+      return
+    end
+    if type(node.image) == "string" then
+      if images[node.image] == nil then
+        images[node.image] = { image = graphics.newImage() }
+      end
+      return
+    end
+    for key, value in pairs(node) do
+      if key ~= "image" then
+        collect(value)
+      end
+    end
+  end
+  collect(manifest)
+  return images
+end
+
 local function windowDouble()
   return {
     drawWindow = function() end,
@@ -137,9 +162,12 @@ end
 function T.tests.abc_initials_draw_once_each_on_distinct_grid_rows()
   local positions = {}
   local text0 = textOwner(positions)
+  local graphics = FakeGraphics.new()
+  local manifest = manifestDouble()
   local renderer = EasyChatRenderer.new({
-    manifest = manifestDouble(),
-    images = {},
+    manifest = manifest,
+    images = handlesFor(manifest, graphics),
+    graphics = graphics,
     text0 = text0,
     text1 = textOwner({}),
     text4 = textOwner({}),
@@ -150,9 +178,54 @@ function T.tests.abc_initials_draw_once_each_on_distinct_grid_rows()
     initials[index] = { labelTokens = { { kind = "glyph", code = 1 } } }
     grid[index] = { x = ((index - 1) % 9) * 8, y = math.floor((index - 1) / 9) * 24 }
   end
-  local graphics = FakeGraphics.new()
   local status = {
-    view = { level = "abc", mode = 0, time = 0, browser = { group = 0, tab = "abc" } },
+    view = {
+      mode = 0,
+      time = 0,
+      sentenceLayout = {
+        window = { x = 24, y = 8, width = 216, height = 32 },
+        runs = {},
+        slots = {},
+      },
+      words = {},
+      panels = {
+        sentence = {
+          mainOffsetY = 48,
+          subOffsetY = -144,
+          windowMask = "browse",
+          words = { 0xFFFF, 0xFFFF },
+          cursorVisible = false,
+          cursorActive = true,
+          sliderVisible = false,
+        },
+        category = {
+          visible = true,
+          offsetX = 252,
+          offsetY = 16,
+          brightness = 0,
+          alpha = 16,
+          cursorVisible = true,
+          tab = "abc",
+          selection = 0,
+        },
+        list = {
+          visible = false,
+          alpha = 16,
+          topRow = 0,
+          scrollOffsetY = 0,
+          firstRow = 0,
+          lastRow = 0,
+          cursorVisible = false,
+          arrowsVisible = { up = false, down = false },
+          row = 0,
+          col = 0,
+          onCancel = false,
+          tab = "abc",
+          selection = 0,
+        },
+        chrome = { tab = "abc", mainButtons = false, listButton = true, messageWindow = "narrow" },
+      },
+    },
     catalog = {},
     assets = { menu = { groups = {}, initials = initials, grid = grid }, interface = { tabs = {} } },
     brightness = 0,

@@ -236,6 +236,128 @@ function T.tests.answer_prompt_exposes_complete_choice_rows_and_declining_restor
   end)
 end
 
+-- Switching list tabs from inside a word list never traps Back: the
+-- script-owned greeting editor opens its slot browser, reaches a word
+-- list, Select-switches to the other tab, and Backing out still returns
+-- to composition; reopening preserves the switched tab, and a word
+-- chosen after the round trip still accepts end to end.
+function T.tests.switching_tabs_from_a_word_list_keeps_back_valid_through_the_script_owner()
+  Fixture.withGame(Fixture.TOWN, function(game)
+    Drive.requireScriptModules()
+    local runtime = game.runtime
+    local binding, releases = Drive.bindHeadlessEditor(runtime)
+    local unbind =
+      assert(runtime.unbindEasyChatPreparation, "the field runtime releases the word editor preparation binding")
+
+    local host, handle = openGreetingEditor(game)
+    Drive.waitEditorReady(game, host)
+    local function viewLevel()
+      return assert(host:status(), "the script-owned editor keeps its status").view.level
+    end
+    local function waitLevel(want, label, budget)
+      for _ = 1, budget or 240 do
+        if viewLevel() == want then
+          return assert(host:status(), "the script-owned editor keeps its status")
+        end
+        game:step()
+      end
+      error("the script-owned editor never " .. label .. " (level=" .. tostring(viewLevel()) .. ")", 0)
+    end
+    -- Open the slot browser over the greeting sentence.
+    Drive.send(game, { { type = "confirm" } })
+    waitLevel("categories", "opens its browser", 240)
+    -- Scan groups until a word list opens; empty groups reject in
+    -- place, so the scan steps past them.
+    local status = nil
+    for _ = 1, 12 do
+      status = assert(host:status(), "the script-owned editor keeps its status")
+      if status.view.level == "list" then
+        break
+      end
+      Assert.isTrue(
+        status.view.level == "categories" or status.view.level == "abc",
+        "the browser stays in its category lists, not " .. tostring(status.view.level)
+      )
+      Drive.send(game, { { type = "confirm" } })
+      for _ = 1, 60 do
+        game:step()
+      end
+      local opened = assert(host:status(), "the script-owned editor keeps its status")
+      if opened.view.level == "list" then
+        status = opened
+        break
+      end
+      if opened.view.level == "composition" then
+        Drive.send(game, { { type = "confirm" } })
+        waitLevel("categories", "reopens its browser", 240)
+      else
+        Drive.send(game, { { type = "navigate", direction = "down" } })
+      end
+      status = nil
+    end
+    Assert.notNil(status, "the browser reaches a word list")
+    Assert.equal(viewLevel(), "list", "the browser reaches a word list")
+    -- Select switches the tab from inside the word list.
+    Drive.send(game, { { type = "button", button = "select" } })
+    status = waitLevel("categories", "switches its tab", 240)
+    Assert.equal(status.view.browser.tab, "abc", "selecting from the list switches to ABC")
+    -- Backing out of the switched categories must reach composition,
+    -- never stall on the stale list.
+    Drive.send(game, { { type = "cancel" } })
+    local back = nil
+    for _ = 1, 240 do
+      game:step()
+      if viewLevel() == "composition" then
+        back = true
+        break
+      end
+    end
+    Assert.isTrue(back == true, "switching tabs from a word list never traps Back: cancel still returns to composition")
+    -- Reopening preserves the switched tab with the cursor reset.
+    Drive.send(game, { { type = "confirm" } })
+    status = waitLevel("abc", "reopens its browser", 240)
+    Assert.equal(status.view.browser.tab, "abc", "reopening preserves the selected tab")
+    Assert.equal(status.view.browser.group, 0, "reopening resets the cursor to the first entry")
+    -- A word chosen after the round trip still accepts end to end.
+    for _ = 1, 27 do
+      status = assert(host:status(), "the script-owned editor keeps its status")
+      if status.view.level == "list" then
+        break
+      end
+      Drive.send(game, { { type = "confirm" } })
+      for _ = 1, 60 do
+        game:step()
+      end
+      if viewLevel() == "composition" then
+        Drive.send(game, { { type = "confirm" } })
+        waitLevel("abc", "reopens its browser", 240)
+      else
+        Drive.send(game, { { type = "navigate", direction = "down" } })
+      end
+    end
+    Assert.equal(viewLevel(), "list", "the reopened browser reaches a word list")
+    Drive.send(game, { { type = "confirm" } })
+    waitLevel("composition", "returns to composition after a word choice", 240)
+    Assert.isNil(host:result(handle), "a word choice publishes nothing")
+    Drive.focusConfirm(game)
+    Drive.send(game, { { type = "confirm" } })
+    Drive.acceptAnswerPrompt(game, host)
+    local result = Drive.takeResult(game, host, handle)
+    Assert.isFalse(result.cancelled, "confirming YES accepts the greeting")
+    Assert.isTrue(result.message.words[1] ~= 0xFFFF, "the chosen word reaches the accepted greeting")
+    game:advanceUntil("the greeting script releases the field", function(snapshot)
+      if snapshot.dialogue.modal then
+        game:pressAction()
+        return false
+      end
+      return snapshot.foregroundScript == nil and not snapshot.fieldLocked and not snapshot.dialogue.modal
+    end, 480)
+    unbind(runtime, binding)
+    Assert.equal(releases(), 1, "the per-open lease releases exactly once")
+    Assert.equal(game:renderAttempts(), 0, "the tab-switch journey stops before GPU rendering")
+  end)
+end
+
 -- A renderer-less ready bundle faults instead of manufacturing a blank
 -- presentation: the injected seam port is the only committable renderer,
 -- a legacy bundle without one propagates its attributed cause to the

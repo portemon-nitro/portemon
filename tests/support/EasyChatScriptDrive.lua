@@ -84,6 +84,11 @@ function Drive.send(game, events)
       game.runtime:pressAction("acceptance")
       game:step()
       game.runtime:releaseAction("acceptance")
+    elseif event.type == "button" then
+      local input = assert(game.runtime.input, "the field runtime exposes its UI input owner")
+      input:pressUiButton(event.button, "acceptance")
+      game:step()
+      input:releaseUiButton(event.button, "acceptance")
     elseif event.type == "cancel" then
       game.runtime:pressCancel("acceptance")
       game:step()

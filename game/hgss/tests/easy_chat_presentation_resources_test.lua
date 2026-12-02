@@ -7,6 +7,7 @@
 -- production. No GPU drawing happens here.
 
 local Assert = require("tests.support.Assert")
+local FakeGraphics = require("tests.support.FakeGraphics")
 local EasyChatCache = require("libs.assets.src.EasyChatCache")
 local EasyChatPresentationResources = require("game.hgss.src.easychat.EasyChatPresentationResources")
 
@@ -173,11 +174,12 @@ end
 ---@param pool table scripted pool
 ---@param demand table scripted demand
 ---@param manifest table staged manifest
+---@param graphics table? graphics namespace owning the renderer scratch surface
 ---@return table owner
-local function openOwner(pool, demand, manifest)
+local function openOwner(pool, demand, manifest, graphics)
   return EasyChatPresentationResources.new({
     cacheFs = scriptedCacheFs(manifest),
-    graphics = love.graphics,
+    graphics = graphics or love.graphics,
     imagePool = pool,
     derivedAssets = demand,
     uiManifest = {},
@@ -272,6 +274,33 @@ function T.tests.release_during_preparation_cancels_once_and_never_commits()
   Assert.equal(lease:prepare().kind, "failed", "a released lease never commits late")
   lease:release()
   Assert.equal(pool._counts().releases, 0, "repeated release after pending never releases twice")
+  owner:release()
+end
+
+-- A renderer construction failure reports its cause and returns every
+-- acquired image exactly once: the scratch surface failure rolls the
+-- whole preparation back, nothing commits, and the failed token
+-- cancels with the acquired image released.
+function T.tests.renderer_construction_failure_reports_cause_and_returns_everything()
+  local pool = scriptedPool()
+  local demand = scriptedDemand({ true })
+  local graphics = FakeGraphics.new({ failOnCanvasCall = 1 })
+  local owner = openOwner(pool, demand, twoImageManifest(), graphics)
+  local lease = owner:acquire()
+  local outcome = lease:prepare()
+  Assert.equal(outcome.kind, "failed", "the failed construction never commits")
+  Assert.isTrue(
+    tostring(outcome.error):find("easy chat renderer failed", 1, true) ~= nil,
+    "the renderer cause propagates: " .. tostring(outcome.error)
+  )
+  Assert.isTrue(
+    tostring(outcome.error):find("injected newCanvas failure", 1, true) ~= nil,
+    "the original allocation cause propagates: " .. tostring(outcome.error)
+  )
+  Assert.equal(#graphics.canvases, 0, "the failed construction owns no surface")
+  local counts = pool._counts()
+  Assert.equal(counts.releases, 2, "every acquired image releases exactly once")
+  lease:release()
   owner:release()
 end
 

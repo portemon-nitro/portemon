@@ -196,6 +196,7 @@ local function prepareLease(owner, lease)
   local okRenderer, renderer = pcall(EasyChatRenderer.new, {
     manifest = manifest,
     images = images,
+    graphics = owner._graphics,
     text0 = owner._text0,
     text1 = owner._text1,
     text4 = owner._text4,

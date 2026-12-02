@@ -3,9 +3,12 @@
 -- collaborators. The lease owns every image; the renderer resolves role
 -- handles per draw, selects sprite frames from the per-role sprite ticks
 -- through the decoded playback modes, and never mutates controller
--- state, the catalog, or the manifest. Steady draws allocate nothing:
--- planes and sprites draw whole through the shared sampler without
--- per-draw quads. Pure drawing: no love acquisition, no input, no saves.
+-- state, the catalog, or the manifest. The category and list planes each
+-- composite as one unit through the single owned native scratch surface
+-- below, so a plane coefficient multiplies the whole plane once instead
+-- of tinting overlapping primitives independently. Steady draws allocate
+-- nothing: the scratch surface is constructed once and reused. Pure
+-- drawing: no input, no saves.
 
 local ImageSampling = require("libs.nds.src.love.ImageSampling")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
@@ -18,7 +21,11 @@ local LogicalSurface = require("libs.ui.src.LogicalSurface")
 ---@field _text4 table<string, unknown> borrowed Font4 renderer
 ---@field _window table<string, unknown> borrowed window renderer
 ---@field _prompt table<string, unknown>? borrowed compact prompt renderer
+---@field _scratch love.Canvas owned 256x192 plane compositing surface
 ---@field _released boolean
+-- One reusable native scratch surface, allocated at construction and
+-- released exactly once: the category and list planes render into it in
+-- turn, never per frame, with no second surface and no shared framework.
 local EasyChatRenderer = {}
 EasyChatRenderer.__index = EasyChatRenderer
 
@@ -31,10 +38,14 @@ local SENTENCE_WINDOW = { x = 24, y = 8, width = 216, height = 32 }
 -- browser transfer, so the information pane never duplicates the
 -- controls sentence.
 local SUB_SCROLL = { x = 0, y = -192 }
--- Category plane source offset and hardware brightness factor (master
--- brightness -10 over 16).
-local CATEGORY_OFFSET = { x = -4, y = 16 }
-local CATEGORY_DIM = 6 / 16
+-- Grouped plane compositing geometry: the scratch surface matches the
+-- native display, the staged category tile repeats every 256 pixels
+-- across the 512-wide source wrap window, and the source category map
+-- sits a constant 16 pixels above the plane origin.
+local SCRATCH_WIDTH = 256
+local SCRATCH_HEIGHT = 192
+local CATEGORY_TILE_PERIOD = 256
+local CATEGORY_IMAGE_Y = -16
 -- Compact prompt rows (source yes_no_prompt.c compact geometry) live in
 -- the shared prompt renderer; the editor only forwards its status.
 -- Composition control anchors.
@@ -126,6 +137,7 @@ end
 ---@field text4 table<string, unknown> borrowed Font4 renderer
 ---@field window table<string, unknown> borrowed window renderer
 ---@field prompt table<string, unknown>? borrowed compact prompt renderer
+---@field graphics table<string, unknown>? host graphics namespace owning the scratch surface
 
 ---@param opts EasyChatRenderer.Options
 ---@return EasyChatRenderer
@@ -136,14 +148,32 @@ function EasyChatRenderer.new(opts)
   assert(type(opts.text1) == "table", "the editor renderer borrows its Font1 renderer")
   assert(type(opts.text4) == "table", "the editor renderer borrows its Font4 renderer")
   assert(type(opts.window) == "table", "the editor renderer borrows its window renderer")
+  local manifest = checkManifest(opts.manifest)
+  -- The scratch surface is ready before the lease publishes the renderer,
+  -- so a construction failure rolls the whole preparation back: nothing
+  -- is allocated after the surface except the plain record below.
+  local graphics = opts.graphics or (love and love.graphics)
+  assert(
+    type(graphics) == "table" and type(graphics.newCanvas) == "function",
+    "the editor renderer borrows its graphics owner"
+  )
+  local scratch = graphics.newCanvas(SCRATCH_WIDTH, SCRATCH_HEIGHT, { format = "rgba8", dpiscale = 1, msaa = 0 })
+  local ok, failure = pcall(function()
+    scratch:setFilter("nearest", "nearest")
+  end)
+  if not ok then
+    scratch:release()
+    error(failure, 0)
+  end
   return setmetatable({
-    _manifest = checkManifest(opts.manifest),
+    _manifest = manifest,
     _images = opts.images,
     _text0 = opts.text0,
     _text1 = opts.text1,
     _text4 = opts.text4,
     _window = opts.window,
     _prompt = opts.prompt,
+    _scratch = scratch,
     _released = false,
   }, EasyChatRenderer)
 end
@@ -168,26 +198,25 @@ function EasyChatRenderer:_variant(view)
 end
 
 -- Draws one committed image through the shared exact sampler for pool
--- handles, or directly for realized RGBA images. Missing images are the
--- lease's failure, never a draw-time fallback: doubles that carry no
--- images draw no planes.
+-- handles, or directly for realized RGBA images. A missing path or
+-- handle is a preparation failure, never a draw-time fallback: every
+-- role drawn here was validated at ready publication.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
----@param path string?
+---@param role string semantic role naming the missing image
+---@param path string manifest image path
 ---@param x number
 ---@param y number
-function EasyChatRenderer:_drawImage(graphics, path, x, y)
-  if type(path) ~= "string" then
-    return
-  end
+function EasyChatRenderer:_drawImage(graphics, role, path, x, y)
+  assert(type(path) == "string" and path ~= "", "editor drawing requires its " .. role .. " image")
   local resolved = self._images[path]
-  if resolved == nil then
-    return
-  end
+  assert(resolved ~= nil, "editor drawing requires its " .. role .. " handle")
   if type(resolved) == "table" and resolved.image ~= nil then
     ImageSampling.draw(graphics, resolved, nil, x, y)
   elseif type(resolved.getWidth) == "function" then
     graphics.draw(resolved, x, y)
+  else
+    error("editor drawing requires a drawable " .. role .. " handle", 0)
   end
 end
 
@@ -203,7 +232,7 @@ function EasyChatRenderer:_drawPlane(graphics, variant, role, x, y)
   local layers = assert(variant.layers, "the editor variant carries its layer planes")
   local layer = assert(layers[role], "the editor variant carries its " .. role .. " plane")
   LogicalSurface.clip(graphics, { x = 0, y = 0, width = 256, height = 192 }, function()
-    self:_drawImage(graphics, layer.image, x, y)
+    self:_drawImage(graphics, role, layer.image, x, y)
   end)
 end
 
@@ -215,7 +244,7 @@ end
 function EasyChatRenderer:_drawPatch(graphics, variant, role)
   local patches = assert(variant.patches, "the editor variant carries its source patches")
   local patch = assert(patches[role], "the editor variant carries its " .. role .. " patch")
-  self:_drawImage(graphics, patch.image, patch.x, patch.y)
+  self:_drawImage(graphics, role, patch.image, patch.x, patch.y)
 end
 
 -- Selects one sprite frame from its role elapsed ticks through the
@@ -267,16 +296,10 @@ end
 ---@param y number
 function EasyChatRenderer:_drawSequenceFrame(graphics, role, ticks, x, y)
   local sequences = assert(self._manifest.sequences, "the editor manifest carries its sequences")
-  local sequence = sequences[role]
-  if sequence == nil then
-    return
-  end
+  local sequence = assert(sequences[role], "the editor manifest carries its " .. role .. " sequence")
   local frames = assert(sequence.frames, "sequence " .. role .. " carries frames")
-  local frame = frames[selectFrame(sequence, ticks)]
-  if frame == nil then
-    return
-  end
-  self:_drawImage(graphics, frame.image, x + (frame.offsetX or 0), y + (frame.offsetY or 0))
+  local frame = assert(frames[selectFrame(sequence, ticks)], "sequence " .. role .. " resolves its frame")
+  self:_drawImage(graphics, role, frame.image, x + (frame.offsetX or 0), y + (frame.offsetY or 0))
 end
 
 ---@param color table<string, number> byte RGB
@@ -356,7 +379,9 @@ end
 
 -- Draws the sentence strip (window, literal runs, reserved fields, and
 -- occupied words) at one native origin: word identities never reshape
--- the shared layout, null fields keep their reserved fill.
+-- the shared layout, null fields keep their reserved fill. An explicit
+-- word pair overrides the live draft while a close command keeps the
+-- outgoing displayed words on screen until its redraw phase.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
 ---@param view table<string, unknown>
@@ -364,11 +389,9 @@ end
 ---@param colors table<string, unknown>
 ---@param ox number native origin x
 ---@param oy number native origin y
-function EasyChatRenderer:_drawSentenceStrip(graphics, view, catalog, colors, ox, oy)
-  local layout = view.sentenceLayout
-  if layout == nil then
-    return
-  end
+---@param wordsOverride table<string, unknown>? detached displayed word pair
+function EasyChatRenderer:_drawSentenceStrip(graphics, view, catalog, colors, ox, oy, wordsOverride)
+  local layout = assert(view.sentenceLayout, "editor drawing requires its sentence layout")
   local text = self._text1
   local window = layout.window or SENTENCE_WINDOW
   LogicalSurface.clip(
@@ -383,7 +406,7 @@ function EasyChatRenderer:_drawSentenceStrip(graphics, view, catalog, colors, ox
       for _, run in ipairs(layout.runs or {}) do
         drawTriple(text, run.tokens, ox + window.x + (run.x or 0), oy + window.y + (run.y or 0), colors.literal)
       end
-      local words = view.words
+      local words = wordsOverride or view.words
       for index, slot in ipairs(layout.slots or {}) do
         local rect = assert(slot.rect, "sentence slots carry their rect")
         self:_fillRect(
@@ -402,11 +425,17 @@ end
 
 -- Draws the slot cursors for the focused field: the active sequence
 -- blinks through its source frames, sibling fields keep the steady
--- inactive cursor.
+-- inactive cursor. Cursors ride their sentence plane offset while the
+-- browser transfer is in flight.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
 ---@param view table<string, unknown>
-function EasyChatRenderer:_drawSlotCursors(graphics, view)
+---@param oy number native sentence plane offset
+---@param visible boolean source cursor visibility
+function EasyChatRenderer:_drawSlotCursors(graphics, view, oy, visible)
+  if not visible then
+    return
+  end
   local layout = view.sentenceLayout
   if layout == nil then
     return
@@ -415,7 +444,7 @@ function EasyChatRenderer:_drawSlotCursors(graphics, view)
   if #slots == 0 then
     if view.menuFocus == "edit" then
       local cursor = layout.emptyCursor or { x = 128, y = 24 }
-      self:_drawBlinkFrame(graphics, view, "sentenceCursorActive", cursor.x, cursor.y)
+      self:_drawBlinkFrame(graphics, view, "sentenceCursorActive", cursor.x, cursor.y + oy)
     end
     return
   end
@@ -423,9 +452,9 @@ function EasyChatRenderer:_drawSlotCursors(graphics, view)
   for index, entry in ipairs(slots) do
     local cursor = assert(entry.cursor, "sentence slots carry their cursor anchor")
     if index == slot then
-      self:_drawBlinkFrame(graphics, view, "wordSlotCursorActive", cursor.x, cursor.y)
+      self:_drawBlinkFrame(graphics, view, "wordSlotCursorActive", cursor.x, cursor.y + oy)
     else
-      self:_drawSequenceFrame(graphics, "wordSlotCursorInactive", 0, cursor.x, cursor.y)
+      self:_drawSequenceFrame(graphics, "wordSlotCursorInactive", 0, cursor.x, cursor.y + oy)
     end
   end
 end
@@ -472,14 +501,12 @@ end
 
 ---@param self EasyChatRenderer
 ---@param variant table<string, unknown>
----@param interface table<string, unknown>?
+---@param interface table<string, unknown> committed interface text
 function EasyChatRenderer:_drawTabs(variant, interface)
-  if interface == nil or interface.tabs == nil then
-    return
-  end
+  local tabs = assert(interface.tabs, "editor drawing requires its tab labels")
   local colors = assert(variant.colors, "the editor variant carries its palette roles")
   for index, box in ipairs(TAB_BOXES) do
-    self:_drawTabLabel(interface.tabs[index], box, colors.tab)
+    self:_drawTabLabel(tabs[index], box, colors.tab)
   end
 end
 
@@ -502,53 +529,349 @@ function EasyChatRenderer:_drawMessageWindow(status, variant, tokens, narrow)
   drawTriple(self._text1, tokens, box.x + 8, box.y + 4, colors.instruction)
 end
 
+-- Renders one native plane into the cleared transparent scratch target,
+-- then composites the whole plane to the logical pane with the projected
+-- unit coefficient: the source brightness dims every plane pixel and the
+-- source alpha fades the plane as one, never per primitive. The plane
+-- content draws in native space under the scratch clip owned here, so a
+-- content failure leaves exactly two scopes behind: the scratch clip and
+-- the owned transform scope. Plane content must balance any scopes it
+-- pushes itself. The protected cleanup unwinds both, then
+-- the caller canvas, transform, scissor, color, blend, and shader return
+-- exactly, even when the plane content fails to draw.
+---@param self EasyChatRenderer
+---@param graphics love.graphics
+---@param alpha integer source plane coefficient 0..16
+---@param brightness number source signed dim -16..0
+---@param drawPlane fun() native-space plane content
+function EasyChatRenderer:_compositePlane(graphics, alpha, brightness, drawPlane)
+  local scratch = assert(self._scratch, "the editor renderer owns its scratch surface")
+  local callerCanvas = graphics.getCanvas()
+  local callerR, callerG, callerB, callerA = graphics.getColor()
+  local callerBlend, callerBlendAlpha = graphics.getBlendMode()
+  local callerShader = graphics.getShader()
+  local scissorX, scissorY, scissorW, scissorH = graphics.getScissor()
+  local pushed = false
+  local ok, failure = pcall(function()
+    graphics.push()
+    pushed = true
+    graphics.origin()
+    graphics.setScissor()
+    graphics.setShader()
+    graphics.setBlendMode("alpha", "alphamultiply")
+    graphics.setCanvas(scratch)
+    graphics.clear(0, 0, 0, 0)
+    graphics.setColor(1, 1, 1, 1)
+    LogicalSurface.clip(graphics, { x = 0, y = 0, width = SCRATCH_WIDTH, height = SCRATCH_HEIGHT }, function()
+      drawPlane()
+    end)
+    graphics.setCanvas(callerCanvas)
+    graphics.pop()
+    pushed = false
+    graphics.setBlendMode(callerBlend, callerBlendAlpha)
+    local dim = 1 + brightness / 16
+    graphics.setColor(dim, dim, dim, alpha / 16)
+    graphics.draw(scratch, 0, 0)
+  end)
+  if pushed then
+    -- The plane content failed inside the scratch clip above: unwind the
+    -- leaked clip scope and the owned scope. The clip push itself cannot
+    -- fail in practice, so exactly these two scopes are outstanding.
+    pcall(graphics.pop)
+    pcall(graphics.pop)
+  end
+  graphics.setCanvas(callerCanvas)
+  graphics.setColor(callerR, callerG, callerB, callerA)
+  graphics.setBlendMode(callerBlend, callerBlendAlpha)
+  graphics.setShader(callerShader)
+  if scissorX == nil then
+    graphics.setScissor()
+  else
+    graphics.setScissor(scissorX, scissorY, scissorW, scissorH)
+  end
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- Words offered behind one projected browser identity: the frozen
+-- tab and selection name the catalog snapshot, never live state.
+---@param menu table<string, unknown>
+---@param tab string?
+---@param selection integer?
+---@return table<string, unknown> offered word identities
+local function projectedOffered(menu, tab, selection)
+  local index = (selection or 0) + 1
+  if tab == "abc" then
+    local entry = (menu.initials or {})[index]
+    return (entry ~= nil and entry.candidates) or {}
+  end
+  local entry = (menu.groups or {})[index]
+  return (entry ~= nil and entry.wordIds) or {}
+end
+
+-- Draws the authored group labels shifted by the projected category
+-- plane offset: the wide source BG1 holds both tab panels, so the
+-- inactive tab rests one screen away while a mode scroll crosses.
+---@param self EasyChatRenderer
+---@param menu table<string, unknown>
+---@param colors table<string, unknown>
+---@param shiftX number native horizontal plane shift
+function EasyChatRenderer:_drawGroupLabels(menu, colors, shiftX)
+  local groups = menu.groups or {}
+  for index, entry in ipairs(groups) do
+    local column = (index - 1) % 3
+    local row = math.floor((index - 1) / 3)
+    local label = entry.labelTokens or {}
+    local triple = #(entry.wordIds or {}) == 0 and colors.categoryDisabled or colors.categoryEnabled
+    local width = #label > 0 and self._text0:lineWidth(label) or 0
+    drawTriple(self._text0, label, shiftX + 12 + column * 80 + (72 - width) / 2, 56 + row * 24, triple)
+  end
+end
+
+---@param self EasyChatRenderer
+---@param menu table<string, unknown>
+---@param colors table<string, unknown>
+---@param shiftX number native horizontal plane shift
+function EasyChatRenderer:_drawInitialLabels(menu, colors, shiftX)
+  local grid = menu.grid or {}
+  local initials = menu.initials or {}
+  for index, entry in ipairs(initials) do
+    local cell = grid[index]
+    local baseX, baseY = 20 + ((index - 1) % 10) * TAB_LINE_HEIGHT, 64
+    if type(cell) == "table" and type(cell.x) == "number" and type(cell.y) == "number" then
+      baseX, baseY = cell.x + 20, cell.y + 64
+    end
+    local label = entry.labelTokens or {}
+    local width = #label > 0 and self._text0:lineWidth(label) or 0
+    drawTriple(self._text0, label, shiftX + baseX + (16 - width) / 2, baseY, colors.categoryEnabled)
+  end
+end
+
+-- Draws the projected category cursor: the group anchor, the authored
+-- ABC cell anchor, or the Back affordance for the 0xFE selection.
+---@param self EasyChatRenderer
+---@param graphics love.graphics
+---@param view table<string, unknown>
+---@param menu table<string, unknown>
+---@param tab string?
+---@param group integer?
+function EasyChatRenderer:_drawProjectedCategoryCursor(graphics, view, menu, tab, group)
+  if group == nil then
+    return
+  end
+  if group == EasyChatRenderer.BACK then
+    self:_drawBlinkFrame(graphics, view, "backCursor", BACK_BOX.x - 8, BACK_BOX.y + 4)
+    return
+  end
+  if tab == "abc" then
+    local cell = (menu.grid or {})[(group or 0) + 1]
+    if type(cell) == "table" and type(cell.x) == "number" and type(cell.y) == "number" then
+      self:_drawBlinkFrame(graphics, view, "initialCursorActive", cell.x + 26, cell.y + 72)
+    end
+    return
+  end
+  local column = (group or 0) % 3
+  local row = math.floor((group or 0) / 3)
+  self:_drawBlinkFrame(graphics, view, "categoryCursorActive", 48 + column * 80, 64 + row * 24)
+end
+
+-- Draws the projected word list rows for the frozen visible range:
+-- during row scroll the outgoing and entering rows share the viewport
+-- with the signed in-flight offset, never popped behind the cursor.
+---@param self EasyChatRenderer
+---@param catalog table<string, unknown>?
+---@param colors table<string, unknown>
+---@param offered table<string, unknown> offered word identities
+---@param listFacts table<string, unknown> projected list facts
+function EasyChatRenderer:_drawProjectedListRows(catalog, colors, offered, listFacts)
+  local topRow = listFacts.topRow or 0
+  local offsetY = listFacts.scrollOffsetY or 0
+  local firstRow = listFacts.firstRow or topRow
+  local lastRow = listFacts.lastRow or (topRow + 4)
+  local row = firstRow
+  while row <= lastRow do
+    if row >= 0 then
+      for col = 0, 1 do
+        local wordId = offered[row * 2 + col + 1]
+        if wordId ~= nil and catalog ~= nil and catalog.wordTokens ~= nil then
+          drawTriple(
+            self._text0,
+            catalog:wordTokens(wordId),
+            32 + col * 112,
+            48 + (row - topRow) * 24 + offsetY,
+            colors.listWord
+          )
+        end
+      end
+    end
+    row = row + 1
+  end
+end
+
+-- Draws the projected list chrome: cursor or Back affordance with
+-- source anchors, scroll arrows gated by page availability, and the
+-- persistent list button patch.
+---@param self EasyChatRenderer
+---@param graphics love.graphics
+---@param view table<string, unknown>
+---@param listFacts table<string, unknown> projected list facts
+function EasyChatRenderer:_drawProjectedListChrome(graphics, view, listFacts)
+  if listFacts.cursorVisible == true then
+    if listFacts.onCancel then
+      self:_drawBlinkFrame(graphics, view, "backCursor", BACK_BOX.x - 8, BACK_BOX.y + 4)
+    else
+      self:_drawBlinkFrame(
+        graphics,
+        view,
+        "listWordCursorActive",
+        72 + (listFacts.col or 0) * 112,
+        56 + (listFacts.row or 0) * 24
+      )
+    end
+  end
+  local arrows = listFacts.arrowsVisible
+  if type(arrows) == "table" then
+    if arrows.up then
+      self:_drawSequenceFrame(graphics, "listArrowUp", 0, 228, 48)
+    end
+    if arrows.down then
+      self:_drawSequenceFrame(graphics, "listArrowDown", 0, 228, 104)
+    end
+  end
+end
+
+-- Draws the sampled category plane content in native space: the staged
+-- tile repeats across the 512-wide source wrap window at the projected
+-- sampling offset, and both authored tab label sets ride the same plane
+-- with it. The composite caller owns the scratch clip and the unit
+-- coefficient; this helper draws the plane pixels only.
+---@param self EasyChatRenderer
+---@param graphics love.graphics
+---@param variant table<string, unknown>
+---@param menu table<string, unknown> committed menu slice
+---@param colors table<string, unknown>
+---@param offsetX number native sampling offset, fractional mid-transition
+function EasyChatRenderer:_drawCategoryPlane(graphics, variant, menu, colors, offsetX)
+  local layers = assert(variant.layers, "the editor variant carries its layer planes")
+  local plane = assert(layers.categoryPlane, "the editor variant carries its categoryPlane plane")
+  self:_drawImage(graphics, "categoryPlane", plane.image, offsetX + 4, CATEGORY_IMAGE_Y)
+  self:_drawImage(graphics, "categoryPlane", plane.image, offsetX + 4 - CATEGORY_TILE_PERIOD, CATEGORY_IMAGE_Y)
+  self:_drawGroupLabels(menu, colors, offsetX + 4)
+  self:_drawInitialLabels(menu, colors, offsetX - 252)
+end
+
+-- Draws the word list plane content in native space: the frozen visible
+-- rows with the signed in-flight scroll offset. The composite caller owns
+-- the scratch clip and the unit coefficient; this helper draws the rows.
+---@param self EasyChatRenderer
+---@param catalog table<string, unknown>? borrowed word catalog
+---@param menu table<string, unknown> committed menu slice
+---@param colors table<string, unknown>
+---@param listed table<string, unknown> projected list facts
+function EasyChatRenderer:_drawListPlane(catalog, menu, colors, listed)
+  self:_drawProjectedListRows(catalog, colors, projectedOffered(menu, listed.tab, listed.selection), listed)
+end
+
+-- Draws every ready editor surface from the controller panels: the sentence
+-- strip honors its source window mask, the category and list planes composite
+-- as units with their projected coefficients, and the prompt, chrome, and
+-- sentence-mode controls follow the same projection. No level-only branch
+-- selects a flat surface or hides dynamic content.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
 ---@param status table<string, unknown>
 ---@param view table<string, unknown>
 ---@param variant table<string, unknown>
-function EasyChatRenderer:_drawComposition(graphics, status, view, variant)
+---@param panels table<string, unknown> projected panel facts
+function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
   local colors = assert(variant.colors, "the editor variant carries its palette roles")
   local catalog = status.catalog
-  local assets = status.assets or {}
-  local interface = assets.interface
-  local mode = view.mode or 0
-  -- Sentence window and fields on the controls plane.
-  self:_drawSentenceStrip(graphics, view, catalog, colors, 0, 0)
+  local assets = assert(status.assets, "editor drawing requires its committed bundle")
+  local menu = assert(assets.menu, "editor drawing requires its menu slice")
+  local interface = assert(assets.interface, "editor drawing requires its interface text")
+  local sentence = assert(panels.sentence, "editor drawing requires its sentence facts")
+  local category = assert(panels.category, "editor drawing requires its category facts")
+  local listed = assert(panels.list, "editor drawing requires its word list facts")
+  local chrome = assert(panels.chrome, "editor drawing requires its chrome facts")
+  local mainOffsetY = assert(sentence.mainOffsetY, "editor drawing requires its sentence offset")
+  local mask = assert(sentence.windowMask, "editor drawing requires its sentence window mask")
+  assert(mask == "none" or mask == "browse" or mask == "closing", "editor drawing names its sentence window mask")
+  -- Sentence strip rides its plane offset with the displayed (possibly
+  -- outgoing) words and source cursor visibility. Under the browse mask
+  -- the top strip shows the category plane only, so the strip clips to
+  -- the middle and bottom strips there.
+  if mask == "browse" then
+    LogicalSurface.clip(graphics, { x = 0, y = 48, width = 256, height = 144 }, function()
+      self:_drawSentenceStrip(graphics, view, catalog, colors, 0, -mainOffsetY, sentence.words)
+    end)
+  else
+    self:_drawSentenceStrip(graphics, view, catalog, colors, 0, -mainOffsetY, sentence.words)
+  end
+  self:_drawSlotCursors(graphics, view, -mainOffsetY, sentence.cursorVisible == true)
+  -- Category plane sampled at the projected offset with its brightness
+  -- and alpha applied as a unit on the composited plane.
+  if category.visible == true then
+    local offsetX = assert(category.offsetX, "editor drawing requires its category sampling offset")
+    local brightness = assert(category.brightness, "editor drawing requires its category brightness")
+    assert(brightness <= 0 and brightness >= -16, "editor drawing bounds its category brightness")
+    local categoryAlpha = assert(category.alpha, "editor drawing requires its category alpha")
+    assert(categoryAlpha >= 0 and categoryAlpha <= 16, "editor drawing bounds its category alpha")
+    self:_compositePlane(graphics, categoryAlpha, brightness, function()
+      self:_drawCategoryPlane(graphics, variant, menu, colors, offsetX)
+    end)
+    if category.cursorVisible == true then
+      self:_drawProjectedCategoryCursor(graphics, view, menu, category.tab, category.selection)
+    end
+  end
+  -- Word list plane with the frozen visible range and gated chrome,
+  -- composited as a unit with the projected list alpha.
+  if listed.visible == true then
+    local listAlpha = assert(listed.alpha, "editor drawing requires its list alpha")
+    assert(listAlpha >= 0 and listAlpha <= 16, "editor drawing bounds its list alpha")
+    assert(type(listed.scrollOffsetY) == "number", "editor drawing requires its list scroll offset")
+    assert(type(listed.topRow) == "number", "editor drawing requires its list top row")
+    assert(type(listed.firstRow) == "number", "editor drawing requires its list first row")
+    assert(type(listed.lastRow) == "number", "editor drawing requires its list last row")
+    assert(type(listed.row) == "number", "editor drawing requires its list row")
+    assert(type(listed.col) == "number", "editor drawing requires its list column")
+    assert(type(listed.arrowsVisible) == "table", "editor drawing requires its arrow availability")
+    self:_compositePlane(graphics, listAlpha, 0, function()
+      self:_drawListPlane(catalog, menu, colors, listed)
+    end)
+    self:_drawProjectedListChrome(graphics, view, listed)
+  end
+  -- A prompt hides the chrome and deactivates the cursors; the framed
+  -- prompt message replaces the instruction.
   local prompt = view.prompt
   if prompt ~= nil then
-    -- A prompt hides the main buttons and deactivates the composition
-    -- cursors; the framed prompt message replaces the instruction.
-    local prompts = interface ~= nil and interface.prompts or nil
-    local tokens = type(prompts) == "table" and prompts[prompt.kind] or nil
-    self:_drawMessageWindow(status, variant, tokens, false)
+    local prompts = interface.prompts
+    local promptTokens = type(prompts) == "table" and prompts[prompt.kind] or nil
+    self:_drawMessageWindow(status, variant, promptTokens, false)
     if prompt.status ~= nil and prompt.status.active == true and self._prompt ~= nil then
       self._prompt:draw(prompt.status)
     end
     return
   end
-  -- Main button art with its centered labels.
-  self:_drawPatch(graphics, variant, "mainButtons")
-  if interface ~= nil and interface.buttons ~= nil then
-    drawCenteredLine(self._text4, interface.buttons[1], CONFIRM_BOX, colors.buttons)
-    drawCenteredLine(self._text4, interface.buttons[2], CANCEL_BOX, colors.buttons)
-  end
-  -- Tab plates with their labels.
-  local browserTab = (view.browser ~= nil and view.browser.tab) or "groups"
-  self:_drawPatch(graphics, variant, browserTab == "groups" and "groupSelected" or "groupNormal")
-  self:_drawPatch(graphics, variant, browserTab == "abc" and "abcSelected" or "abcNormal")
+  -- Persistent tab patches with their source labels.
+  local chromeTab = assert(chrome.tab, "editor drawing requires its displayed tab")
+  self:_drawPatch(graphics, variant, chromeTab == "groups" and "groupSelected" or "groupNormal")
+  self:_drawPatch(graphics, variant, chromeTab == "abc" and "abcSelected" or "abcNormal")
   self:_drawTabs(variant, interface)
-  -- Ordinary instruction in its framed window.
-  local ordinary = interface ~= nil and interface.ordinary or nil
-  self:_drawMessageWindow(status, variant, ordinary, false)
-  -- Focus cursors and sentence-mode controls.
-  if view.menuFocus == "confirm" then
-    self:_drawBlinkFrame(graphics, view, "mainButtonCursorActive", BUTTON_CURSOR.confirm.x, BUTTON_CURSOR.confirm.y)
-  elseif view.menuFocus == "cancel" then
-    self:_drawBlinkFrame(graphics, view, "mainButtonCursorActive", BUTTON_CURSOR.cancel.x, BUTTON_CURSOR.cancel.y)
-  else
-    self:_drawSlotCursors(graphics, view)
-    if mode == 2 then
+  if chrome.mainButtons == true then
+    -- Main button art with its centered labels.
+    self:_drawPatch(graphics, variant, "mainButtons")
+    local buttons = interface.buttons
+    if buttons ~= nil then
+      drawCenteredLine(self._text4, buttons[1], CONFIRM_BOX, colors.buttons)
+      drawCenteredLine(self._text4, buttons[2], CANCEL_BOX, colors.buttons)
+    end
+    -- Focus cursors and sentence-mode controls.
+    if view.menuFocus == "confirm" then
+      self:_drawBlinkFrame(graphics, view, "mainButtonCursorActive", BUTTON_CURSOR.confirm.x, BUTTON_CURSOR.confirm.y)
+    elseif view.menuFocus == "cancel" then
+      self:_drawBlinkFrame(graphics, view, "mainButtonCursorActive", BUTTON_CURSOR.cancel.x, BUTTON_CURSOR.cancel.y)
+    elseif view.mode == 2 then
       self:_drawSequenceFrame(graphics, "templateArrowLeft", 0, TEMPLATE_ARROW_LEFT.x, TEMPLATE_ARROW_LEFT.y)
       self:_drawSequenceFrame(graphics, "templateArrowRight", 0, TEMPLATE_ARROW_RIGHT.x, TEMPLATE_ARROW_RIGHT.y)
       self:_drawSequenceFrame(graphics, "sliderBar", 0, SLIDER_BAR.x, SLIDER_BAR.y)
@@ -558,116 +881,21 @@ function EasyChatRenderer:_drawComposition(graphics, status, view, variant)
         self:_drawSequenceFrame(graphics, "sliderThumb", 0, thumbX, 64)
       end
     end
-  end
-end
-
--- Draws the settled category/initial browser: authored labels through
--- the palette roles with the category cursor, the BACK affordance, and
--- the narrow instruction window.
----@param self EasyChatRenderer
----@param graphics love.graphics
----@param status table<string, unknown>
----@param view table<string, unknown>
----@param variant table<string, unknown>
----@param initial boolean? abc tab instead of groups
-function EasyChatRenderer:_drawBrowser(graphics, status, view, variant, initial)
-  local colors = assert(variant.colors, "the editor variant carries its palette roles")
-  local assets = status.assets or {}
-  local menu = assets.menu or {}
-  local interface = assets.interface
-  local browser = view.browser or {}
-  local group = browser.group
-  if initial then
-    local grid = menu.grid or {}
-    local initials = menu.initials or {}
-    for index, entry in ipairs(initials) do
-      local cell = grid[index]
-      local baseX, baseY = 20 + ((index - 1) % 10) * TAB_LINE_HEIGHT, 64
-      if type(cell) == "table" and type(cell.x) == "number" and type(cell.y) == "number" then
-        baseX, baseY = cell.x + 20, cell.y + 64
-      end
-      local label = entry.labelTokens or {}
-      local width = #label > 0 and self._text0:lineWidth(label) or 0
-      drawTriple(self._text0, label, baseX + (16 - width) / 2, baseY, colors.categoryEnabled)
-    end
-    if group ~= nil and group ~= EasyChatRenderer.BACK then
-      local cell = grid[(group or 0) + 1]
-      if type(cell) == "table" and type(cell.x) == "number" and type(cell.y) == "number" then
-        self:_drawBlinkFrame(graphics, view, "initialCursorActive", cell.x + 26, cell.y + 72)
-      end
-    end
   else
-    local groups = menu.groups or {}
-    for index, entry in ipairs(groups) do
-      local column = (index - 1) % 3
-      local row = math.floor((index - 1) / 3)
-      local label = entry.labelTokens or {}
-      local triple = #(entry.wordIds or {}) == 0 and colors.categoryDisabled or colors.categoryEnabled
-      local width = #label > 0 and self._text0:lineWidth(label) or 0
-      drawTriple(self._text0, label, 12 + column * 80 + (72 - width) / 2, 56 + row * 24, triple)
-    end
-    if group ~= nil and group ~= EasyChatRenderer.BACK then
-      local column = group % 3
-      local row = math.floor(group / 3)
-      self:_drawBlinkFrame(graphics, view, "categoryCursorActive", 48 + column * 80, 64 + row * 24)
+    local buttons = interface.buttons
+    if buttons ~= nil then
+      self:_drawPatch(graphics, variant, "listButton")
+      drawCenteredLine(self._text4, buttons[3], BACK_BOX, colors.buttons)
     end
   end
-  if group == EasyChatRenderer.BACK then
-    self:_drawBlinkFrame(graphics, view, "backCursor", BACK_BOX.x - 8, BACK_BOX.y + 4)
+  -- Framed instruction: full in composition, narrow across the browser.
+  local messageWindow = assert(chrome.messageWindow, "editor drawing requires its message window")
+  assert(messageWindow == "full" or messageWindow == "narrow", "editor drawing names its message window")
+  local tokens = nil
+  if messageWindow == "full" then
+    tokens = assert(interface.ordinary, "editor drawing requires its ordinary instruction")
   end
-  if interface ~= nil and interface.buttons ~= nil then
-    self:_drawPatch(graphics, variant, "listButton")
-    drawCenteredLine(self._text4, interface.buttons[3], BACK_BOX, colors.buttons)
-  end
-  self:_drawMessageWindow(status, variant, nil, true)
-end
-
----@param self EasyChatRenderer
----@param graphics love.graphics
----@param status table<string, unknown>
----@param view table<string, unknown>
----@param variant table<string, unknown>
-function EasyChatRenderer:_drawList(graphics, status, view, variant)
-  local colors = assert(variant.colors, "the editor variant carries its palette roles")
-  local assets = status.assets or {}
-  local menu = assets.menu or {}
-  local interface = assets.interface
-  local catalog = status.catalog
-  local browser = view.browser or {}
-  local list = view.list or { row = 0, col = 0, topRow = 0, quit = false }
-  local offered = {}
-  if browser.tab == "abc" then
-    local entry = (menu.initials or {})[(browser.group or 0) + 1]
-    offered = (entry ~= nil and entry.candidates) or {}
-  else
-    local entry = (menu.groups or {})[(browser.group or 0) + 1]
-    offered = (entry ~= nil and entry.wordIds) or {}
-  end
-  local flat = {}
-  for _, candidate in ipairs(offered) do
-    flat[#flat + 1] = candidate
-  end
-  local topRow = list.topRow or 0
-  for row = 0, 4 do
-    for col = 0, 1 do
-      local wordId = flat[topRow * 2 + row * 2 + col + 1]
-      if wordId ~= nil and catalog ~= nil and catalog.wordTokens ~= nil then
-        drawTriple(self._text0, catalog:wordTokens(wordId), 32 + col * 112, 48 + row * 24, colors.listWord)
-      end
-    end
-  end
-  if list.quit then
-    self:_drawBlinkFrame(graphics, view, "backCursor", BACK_BOX.x - 8, BACK_BOX.y + 4)
-  else
-    self:_drawBlinkFrame(graphics, view, "listWordCursorActive", 72 + (list.col or 0) * 112, 56 + (list.row or 0) * 24)
-  end
-  self:_drawSequenceFrame(graphics, "listArrowUp", 0, 228, 48)
-  self:_drawSequenceFrame(graphics, "listArrowDown", 0, 228, 104)
-  if interface ~= nil and interface.buttons ~= nil then
-    self:_drawPatch(graphics, variant, "listButton")
-    drawCenteredLine(self._text4, interface.buttons[3], BACK_BOX, colors.buttons)
-  end
-  self:_drawMessageWindow(status, variant, nil, true)
+  self:_drawMessageWindow(status, variant, tokens, messageWindow == "narrow")
 end
 
 ---@param self EasyChatRenderer
@@ -676,30 +904,13 @@ end
 ---@param view table<string, unknown>
 ---@param variant table<string, unknown>
 function EasyChatRenderer:_drawControlsPane(graphics, status, view, variant)
-  -- Persistent lower plane with the dimmed scrolling category map.
+  -- Persistent base planes below the projected content.
   self:_drawPlane(graphics, variant, "controlsBackdrop", 0, 0)
-  graphics.setColor(CATEGORY_DIM, CATEGORY_DIM, CATEGORY_DIM, 1)
-  self:_drawImage(
-    graphics,
-    (assert(variant.layers, "the editor variant carries its layer planes").categoryPlane or {}).image,
-    -CATEGORY_OFFSET.x,
-    -CATEGORY_OFFSET.y
-  )
-  self:_drawImage(graphics, (variant.layers.categoryPlane or {}).image, -CATEGORY_OFFSET.x - 512, -CATEGORY_OFFSET.y)
-  graphics.setColor(1, 1, 1, 1)
-  -- Upper sentence plane with the button patch regions masked in the
-  -- base; the patch records restore the exact tiles.
   self:_drawPlane(graphics, variant, "controlsSentence", 0, 0)
-  local level = view.level
-  if level == "list" then
-    self:_drawList(graphics, status, view, variant)
-  elseif level == "categories" or level == "abc" then
-    self:_drawBrowser(graphics, status, view, variant, level == "abc")
-  elseif level == "transition" then
-    self:_drawMessageWindow(status, variant, nil, true)
-  else
-    self:_drawComposition(graphics, status, view, variant)
-  end
+  -- Every ready draw consumes the controller projection: no level-only
+  -- branch selects a flat surface or hides dynamic content.
+  local panels = assert(view.panels, "editor drawing requires its projected panels")
+  self:_drawPanels(graphics, status, view, variant, panels)
 end
 
 -- Draws one committed editor status across the plan's native panes. The
@@ -728,7 +939,23 @@ function EasyChatRenderer:drawPair(graphics, status, plan)
   if information ~= nil then
     LogicalSurface.draw(graphics, information.placement, function()
       self:_drawPlane(graphics, variant, "informationPage", 0, 0)
-      self:_drawSentenceStrip(graphics, view, catalog, colors, SUB_SCROLL.x, SUB_SCROLL.y)
+      -- The SUB sentence rides the transferred plane offset with the
+      -- displayed (possibly outgoing) words; home is off-screen below.
+      local panels = view.panels
+      local sentence = type(panels) == "table" and panels.sentence or nil
+      if type(sentence) == "table" then
+        self:_drawSentenceStrip(
+          graphics,
+          view,
+          catalog,
+          colors,
+          SUB_SCROLL.x,
+          -(sentence.subOffsetY or -192),
+          sentence.words
+        )
+      else
+        self:_drawSentenceStrip(graphics, view, catalog, colors, SUB_SCROLL.x, SUB_SCROLL.y)
+      end
     end)
   end
   if controls ~= nil then
@@ -751,9 +978,14 @@ function EasyChatRenderer:drawPair(graphics, status, plan)
   end
 end
 
--- Idempotent release of the borrowed presentation references; borrowed
--- images, fonts, window, and prompt owners stay alive.
+-- Idempotent release of the owned scratch surface and the borrowed
+-- presentation references; borrowed images, fonts, window, and prompt
+-- owners stay alive.
 function EasyChatRenderer:release()
+  if self._scratch ~= nil then
+    self._scratch:release()
+    self._scratch = nil
+  end
   self._manifest = { variants = {}, sequences = {} }
   self._images = {}
   self._released = true

@@ -140,11 +140,39 @@ local function manifestDouble()
   return { schema = "hgss-easy-chat-ui-v2", variants = variants, sequences = sequences }
 end
 
+---@param manifest table staged manifest double
+---@param graphics table FakeGraphics namespace owning the scratch surface
+---@return table<string, table> handle per referenced image path
+local function handlesFor(manifest, graphics)
+  local images = {}
+  local function collect(node)
+    if type(node) ~= "table" then
+      return
+    end
+    if type(node.image) == "string" then
+      if images[node.image] == nil then
+        images[node.image] = { image = graphics.newImage() }
+      end
+      return
+    end
+    for key, value in pairs(node) do
+      if key ~= "image" then
+        collect(value)
+      end
+    end
+  end
+  collect(manifest)
+  return images
+end
+
 ---@return table renderer with a sequence-call recorder
 local function rendererWithRecorder(calls)
+  local graphics = FakeGraphics.new()
+  local manifest = manifestDouble()
   local renderer = EasyChatRenderer.new({
-    manifest = manifestDouble(),
-    images = {},
+    manifest = manifest,
+    images = handlesFor(manifest, graphics),
+    graphics = graphics,
     text0 = textDouble(),
     text1 = textDouble(),
     text4 = textDouble(),
@@ -168,6 +196,84 @@ local function spriteTicksAt(elapsed)
     ticks[role] = elapsed
   end
   return ticks
+end
+
+---@return table native placement covering one display
+local function placement()
+  local rect = { x = 0, y = 0, width = 256, height = 192 }
+  return { frame = rect, origin = { x = 0, y = 0 }, clipRect = rect, scale = 1 }
+end
+
+---@return table information and controls panes
+local function panes()
+  return {
+    { id = "information", placement = placement() },
+    { id = "controls", placement = placement() },
+  }
+end
+
+---@param sentence table<string, unknown> sentence facts
+---@param category table<string, unknown> category facts
+---@param list table<string, unknown> list facts
+---@param chrome table<string, unknown> chrome facts
+---@return table panels projection
+local function panels(sentence, category, list, chrome)
+  return { sentence = sentence, category = category, list = list, chrome = chrome }
+end
+
+---@param overrides table<string, unknown>? per-plane overrides
+---@return table panels settled composition projection
+local function compositionPanels(overrides)
+  overrides = overrides or {}
+  local sentence = {
+    mainOffsetY = 0,
+    subOffsetY = -192,
+    windowMask = "none",
+    words = {},
+    cursorVisible = false,
+    cursorActive = true,
+    sliderVisible = false,
+  }
+  local category = {
+    visible = false,
+    offsetX = -4,
+    offsetY = 16,
+    brightness = 0,
+    alpha = 16,
+    cursorVisible = false,
+    tab = "groups",
+    selection = 0,
+  }
+  local list = {
+    visible = false,
+    alpha = 16,
+    topRow = 0,
+    scrollOffsetY = 0,
+    firstRow = 0,
+    lastRow = 0,
+    cursorVisible = false,
+    arrowsVisible = { up = false, down = false },
+    row = 0,
+    col = 0,
+    onCancel = false,
+    tab = "groups",
+    selection = 0,
+  }
+  local chrome = { tab = "groups", mainButtons = true, listButton = false, messageWindow = "full" }
+  for key, facts in pairs({ sentence = sentence, category = category, list = list, chrome = chrome }) do
+    local override = overrides[key]
+    if type(override) == "table" then
+      for name, value in pairs(override) do
+        facts[name] = value
+      end
+    end
+  end
+  return panels(sentence, category, list, chrome)
+end
+
+---@return table empty sentence layout double
+local function emptyLayout()
+  return { window = { x = 24, y = 8, width = 216, height = 32 }, runs = {}, slots = {} }
 end
 
 ---@param calls table
@@ -262,26 +368,49 @@ function T.tests.browser_cursors_draw_only_on_phase()
   local calls = {}
   local renderer = rendererWithRecorder(calls)
   local graphics = FakeGraphics.new()
-  local manifest = manifestDouble()
-  local variant = manifest.variants[1]
   local groups = {}
   for index = 1, 12 do
     groups[index] = { labelTokens = {}, wordIds = { 7 } }
   end
-  local status = { catalog = {}, assets = { menu = { groups = groups, initials = {}, grid = {} } } }
-  local view = { browser = { group = 1 }, time = 0, spriteTicks = spriteTicksAt(5) }
-  renderer:_drawBrowser(graphics, status, view, variant, false)
+  local view = {
+    time = 0,
+    spriteTicks = spriteTicksAt(5),
+    sentenceLayout = emptyLayout(),
+    words = {},
+    panels = compositionPanels({
+      sentence = { mainOffsetY = 48, subOffsetY = -144, windowMask = "browse" },
+      category = {
+        visible = true,
+        offsetX = -4,
+        offsetY = 16,
+        brightness = 0,
+        alpha = 16,
+        cursorVisible = true,
+        tab = "groups",
+        selection = 1,
+      },
+      chrome = { tab = "groups", mainButtons = false, listButton = true, messageWindow = "narrow" },
+    }),
+  }
+  local status = {
+    view = view,
+    catalog = {},
+    assets = { menu = { groups = groups, initials = {}, grid = {} }, interface = { tabs = {} } },
+    brightness = 0,
+  }
+  local plan = { panes = panes() }
+  renderer:drawPair(graphics, status, plan)
   Assert.equal(#callsFor(calls, "categoryCursorActive"), 1, "the on-phase category cursor draws")
   for index = #calls, 1, -1 do
     calls[index] = nil
   end
   view.spriteTicks = spriteTicksAt(16)
   view.time = 0
-  renderer:_drawBrowser(graphics, status, view, variant, false)
+  renderer:drawPair(graphics, status, plan)
   Assert.equal(#callsFor(calls, "categoryCursorActive"), 0, "the off-phase category cursor draws nothing")
-  view.browser = { group = 0xFE }
+  view.panels.category.selection = 0xFE
   view.spriteTicks = spriteTicksAt(5)
-  renderer:_drawBrowser(graphics, status, view, variant, false)
+  renderer:drawPair(graphics, status, plan)
   Assert.equal(#callsFor(calls, "backCursor"), 1, "the on-phase BACK cursor draws")
   renderer:dispose()
 end
@@ -290,21 +419,44 @@ function T.tests.initial_cursor_draws_only_on_phase()
   local calls = {}
   local renderer = rendererWithRecorder(calls)
   local graphics = FakeGraphics.new()
-  local manifest = manifestDouble()
-  local variant = manifest.variants[1]
   local grid = {}
   for index = 1, 27 do
     grid[index] = { x = 0, y = 0 }
   end
-  local status = { catalog = {}, assets = { menu = { groups = {}, initials = {}, grid = grid } } }
-  local view = { browser = { group = 0 }, time = 0, spriteTicks = spriteTicksAt(5) }
-  renderer:_drawBrowser(graphics, status, view, variant, true)
+  local view = {
+    time = 0,
+    spriteTicks = spriteTicksAt(5),
+    sentenceLayout = emptyLayout(),
+    words = {},
+    panels = compositionPanels({
+      sentence = { mainOffsetY = 48, subOffsetY = -144, windowMask = "browse" },
+      category = {
+        visible = true,
+        offsetX = 252,
+        offsetY = 16,
+        brightness = 0,
+        alpha = 16,
+        cursorVisible = true,
+        tab = "abc",
+        selection = 0,
+      },
+      chrome = { tab = "abc", mainButtons = false, listButton = true, messageWindow = "narrow" },
+    }),
+  }
+  local status = {
+    view = view,
+    catalog = {},
+    assets = { menu = { groups = {}, initials = {}, grid = grid }, interface = { tabs = {} } },
+    brightness = 0,
+  }
+  local plan = { panes = panes() }
+  renderer:drawPair(graphics, status, plan)
   Assert.equal(#callsFor(calls, "initialCursorActive"), 1, "the on-phase initial cursor draws")
   for index = #calls, 1, -1 do
     calls[index] = nil
   end
   view.spriteTicks = spriteTicksAt(31)
-  renderer:_drawBrowser(graphics, status, view, variant, true)
+  renderer:drawPair(graphics, status, plan)
   Assert.equal(#callsFor(calls, "initialCursorActive"), 0, "the off-phase initial cursor draws nothing")
   renderer:dispose()
 end
@@ -313,24 +465,44 @@ function T.tests.list_cursor_draws_only_on_phase()
   local calls = {}
   local renderer = rendererWithRecorder(calls)
   local graphics = FakeGraphics.new()
-  local manifest = manifestDouble()
-  local variant = manifest.variants[1]
   local groups = { { labelTokens = {}, wordIds = { 7 } } }
+  local view = {
+    time = 0,
+    spriteTicks = spriteTicksAt(5),
+    sentenceLayout = emptyLayout(),
+    words = {},
+    panels = compositionPanels({
+      sentence = { mainOffsetY = 48, subOffsetY = -144, windowMask = "browse" },
+      list = {
+        visible = true,
+        alpha = 16,
+        topRow = 0,
+        scrollOffsetY = 0,
+        firstRow = 0,
+        lastRow = 0,
+        cursorVisible = true,
+        arrowsVisible = { up = false, down = false },
+        row = 0,
+        col = 0,
+        onCancel = false,
+        tab = "groups",
+        selection = 0,
+      },
+      chrome = { tab = "groups", mainButtons = false, listButton = true, messageWindow = "narrow" },
+    }),
+  }
   local status = {
+    view = view,
     catalog = {
       wordTokens = function()
         return { { kind = "glyph", code = 1 } }
       end,
     },
-    assets = { menu = { groups = groups, initials = {} } },
+    assets = { menu = { groups = groups, initials = {} }, interface = { tabs = {} } },
+    brightness = 0,
   }
-  local view = {
-    browser = { tab = "groups", group = 0 },
-    list = { row = 0, col = 0, topRow = 0, quit = false },
-    time = 0,
-    spriteTicks = spriteTicksAt(5),
-  }
-  renderer:_drawList(graphics, status, view, variant)
+  local plan = { panes = panes() }
+  renderer:drawPair(graphics, status, plan)
   local drawn = callsFor(calls, "listWordCursorActive")
   Assert.equal(#drawn, 1, "the on-phase list cursor draws once")
   Assert.equal(drawn[1].ticks, 5, "the list cursor resolves its own elapsed ticks")
@@ -339,11 +511,11 @@ function T.tests.list_cursor_draws_only_on_phase()
   end
   view.spriteTicks = spriteTicksAt(16)
   view.time = 0
-  renderer:_drawList(graphics, status, view, variant)
+  renderer:drawPair(graphics, status, plan)
   Assert.equal(#callsFor(calls, "listWordCursorActive"), 0, "the off-phase list cursor draws nothing")
-  view.list = { row = 0, col = 0, topRow = 0, quit = true }
+  view.panels.list.onCancel = true
   view.spriteTicks = spriteTicksAt(5)
-  renderer:_drawList(graphics, status, view, variant)
+  renderer:drawPair(graphics, status, plan)
   Assert.equal(#callsFor(calls, "backCursor"), 1, "the on-phase quit cursor draws")
   renderer:dispose()
 end
@@ -352,20 +524,31 @@ function T.tests.main_button_cursor_draws_only_on_phase()
   local calls = {}
   local renderer = rendererWithRecorder(calls)
   local graphics = FakeGraphics.new()
-  local manifest = manifestDouble()
-  local variant = manifest.variants[1]
-  local status = { catalog = {}, assets = {} }
   local view = {
     mode = 0,
     menuFocus = "confirm",
-    browser = { tab = "groups" },
-    sentenceLayout = { slots = {} },
-    slot = 1,
-    words = {},
     time = 20,
     spriteTicks = spriteTicksAt(5),
+    sentenceLayout = emptyLayout(),
+    slot = 1,
+    words = {},
+    panels = compositionPanels(),
   }
-  renderer:_drawComposition(graphics, status, view, variant)
+  local status = {
+    view = view,
+    catalog = {},
+    assets = {
+      menu = { groups = {}, initials = {}, grid = {} },
+      interface = {
+        tabs = {},
+        buttons = { { { kind = "glyph", code = 1 } }, { { kind = "glyph", code = 2 } } },
+        ordinary = { { kind = "glyph", code = 3 } },
+      },
+    },
+    brightness = 0,
+  }
+  local plan = { panes = panes() }
+  renderer:drawPair(graphics, status, plan)
   local drawn = callsFor(calls, "mainButtonCursorActive")
   Assert.equal(#drawn, 1, "the on-phase button cursor draws despite the lifetime clock")
   Assert.equal(drawn[1].ticks, 5, "the button cursor resolves its own elapsed ticks")
@@ -374,7 +557,7 @@ function T.tests.main_button_cursor_draws_only_on_phase()
   end
   view.spriteTicks = spriteTicksAt(16)
   view.time = 0
-  renderer:_drawComposition(graphics, status, view, variant)
+  renderer:drawPair(graphics, status, plan)
   Assert.equal(#callsFor(calls, "mainButtonCursorActive"), 0, "the off-phase button cursor draws nothing")
   renderer:dispose()
 end
@@ -383,21 +566,32 @@ function T.tests.static_sprites_carry_no_clock()
   local calls = {}
   local renderer = rendererWithRecorder(calls)
   local graphics = FakeGraphics.new()
-  local manifest = manifestDouble()
-  local variant = manifest.variants[1]
-  local status = { catalog = {}, assets = {} }
   local view = {
     mode = 2,
     menuFocus = "edit",
-    browser = { tab = "groups" },
-    sentenceLayout = { slots = {} },
+    time = 999,
+    spriteTicks = spriteTicksAt(999),
+    sentenceLayout = emptyLayout(),
     slot = 1,
     words = {},
     template = { bank = 0, number = 1 },
-    time = 999,
-    spriteTicks = spriteTicksAt(999),
+    panels = compositionPanels({ sentence = { cursorVisible = true, sliderVisible = true } }),
   }
-  renderer:_drawComposition(graphics, status, view, variant)
+  local status = {
+    view = view,
+    catalog = {},
+    assets = {
+      menu = { groups = {}, initials = {}, grid = {} },
+      interface = {
+        tabs = {},
+        buttons = { { { kind = "glyph", code = 1 } }, { { kind = "glyph", code = 2 } } },
+        ordinary = { { kind = "glyph", code = 3 } },
+      },
+    },
+    brightness = 0,
+  }
+  local plan = { panes = panes() }
+  renderer:drawPair(graphics, status, plan)
   for _, role in ipairs({ "templateArrowLeft", "templateArrowRight", "sliderBar", "sliderThumb" }) do
     local drawn = callsFor(calls, role)
     Assert.equal(#drawn, 1, "the static " .. role .. " draws every phase")
