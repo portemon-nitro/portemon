@@ -1130,6 +1130,23 @@ function T.two_option_dock_adapts_the_source_answers_to_one_surface()
   end
 end
 
+-- Staged question wording keeps its explicit line breaks through the
+-- compact dock: a source page break between the send-in notice and the
+-- switch question paints on two lines instead of reflowing into one
+-- glued line that overflows the question area.
+function T.two_option_dock_keeps_explicit_question_line_breaks()
+  require(COMPACT_MODULE)
+  local view = snapshot("shift", {
+    message = "SEND IN LINE\nSWITCH LINE",
+    selection = "yes",
+    twoOption = { route = "menu/switch-or-keep", top = "Switch", bottom = "Keep" },
+  })
+  local plan = resolve(singleMeasurement(256, 192, "compact-plan-test:two-option-breaks"), view)
+  local ink = censusOf(planDrawText(plan, view))
+  Assert.equal(ink["SEND IN LINE"], 1, "the dock paints the first staged question line")
+  Assert.equal(ink["SWITCH LINE"], 1, "the dock paints the second staged question line")
+end
+
 -- Multi-actor decisions name the acting battler at each dock's acting
 -- origin so staged choices are never mistaken for the previous entry's;
 -- a single-actor decision names nobody there.

@@ -5303,7 +5303,7 @@ local function demandedCryBanks(envelope, musicBanks)
   local descriptor = envelope._descriptor
   local combatants = {}
   if type(descriptor) == "table" then
-    combatants = { descriptor.leadMon, descriptor.foeMon }
+    combatants = { descriptor.leadMon, descriptor.foeMon, descriptor.foeMon2, descriptor.allyMon }
   end
   for _, mon in ipairs(combatants) do
     local bankId = cryBankForMon(envelope._monCatalog, mon)
@@ -5379,6 +5379,8 @@ function FieldBattlePresentation:_preseedLaunchDemands(descriptor)
   end
   self:_preseedCombatant(descriptor.leadMon)
   self:_preseedCombatant(descriptor.foeMon)
+  self:_preseedCombatant(descriptor.foeMon2)
+  self:_preseedCombatant(descriptor.allyMon)
 end
 
 -- Seeds the exact trainer picture behind a descriptor-carried class:

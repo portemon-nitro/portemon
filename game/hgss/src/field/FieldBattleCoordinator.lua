@@ -884,16 +884,151 @@ function FieldBattleCoordinator:_launchLeadMon()
   return mon
 end
 
--- Reads the wild foe for admission pre-seeding: trainer rosters resolve
--- later through their catalog, so only a carried foe record pre-seeds.
+-- Reads the opening foe for admission pre-seeding: trainer openers
+-- resolve through the trainer opener set below, so only a carried foe
+-- record pre-seeds here.
 ---@param request table<string, unknown> launch request carrying its identity and kind
 ---@return table<string, unknown>? foe mon record, nil when unavailable
 function FieldBattleCoordinator:_launchFoeMon(request)
   local payload = request.payload
-  if type(payload) == "table" and type(payload.mon) == "table" then
+  if type(payload) ~= "table" then
+    return nil
+  end
+  if type(payload.mon) == "table" then
     return payload.mon
   end
+  if request.kind == "trainer" then
+    local openers = self:_launchTrainerOpeners(payload)
+    if type(openers) == "table" then
+      return openers.first
+    end
+  end
   return nil
+end
+
+-- Resolves every foe-side opener for admission pre-seeding without
+-- materializing parties: the first opener, a doubles second foe, and a
+-- partner ally. An explicitly staged party wins untouched (mirroring the
+-- scenario materialization precedence), otherwise each involved
+-- trainer's template lead resolves with its story variant; a lone
+-- double trainer additionally opens its second party member while paired
+-- trainers open one slot each, matching the scenario opener rule.
+-- Template reads never touch the world RNG. Anything unreadable simply
+-- pre-seeds nothing while the required preparation path reports with
+-- its context later. Never raises.
+---@param payload table<string, unknown> trainer launch payload under admission
+---@return { first: table<string, unknown>?, second: table<string, unknown>?, ally: table<string, unknown>? }? foe-side openers, nil for a non-record payload
+function FieldBattleCoordinator:_launchTrainerOpeners(payload)
+  if type(payload) ~= "table" then
+    return nil
+  end
+  -- The trainer entries behind one launch in scenario order, mirroring
+  -- the scenario materialization precedence: an explicit trainers list
+  -- wins, otherwise the single trainer (with its staged party) stages,
+  -- doubling a lone trainer that fields both slots.
+  local entries = nil
+  if type(payload.trainers) == "table" and #payload.trainers > 0 then
+    entries = {}
+    for _, item in ipairs(payload.trainers) do
+      entries[#entries + 1] = item
+    end
+  else
+    local second = payload.trainer2
+    if type(second) == "number" and second ~= 0 and second == payload.trainer then
+      entries = { { id = payload.trainer, party = payload.party, doubleBattle = true } }
+    elseif type(second) == "number" and second ~= 0 then
+      entries = { { id = payload.trainer, party = payload.party }, { id = second } }
+    else
+      entries = { { id = payload.trainer, party = payload.party } }
+    end
+  end
+  local catalog = fieldRuntime(self)._trainerCatalog
+  local HgssTrainerCatalog = require("libs.hgss.src.battle.HgssTrainerCatalog")
+  -- Resolves one entry's party in scenario order plus its template
+  -- (either may be absent): a staged party rides untouched, otherwise
+  -- the template (or its story variant) party resolves.
+  ---@param entry unknown trainer entry under resolution
+  ---@param variant unknown story variant selecting a swapped template party
+  ---@return table<integer, unknown>? scenario-ordered party, nil when unresolvable
+  ---@return table<string, unknown>? catalog template, nil for staged parties
+  local function resolveParty(entry, variant)
+    if type(entry) ~= "table" then
+      return nil, nil
+    end
+    local staged = entry.party
+    if type(staged) == "table" then
+      return staged, nil
+    end
+    if catalog == nil then
+      return nil, nil
+    end
+    local id = entry.id
+    if id == nil then
+      return nil, nil
+    end
+    local okTemplate, template = pcall(HgssTrainerCatalog.trainer, catalog, id)
+    if not okTemplate or type(template) ~= "table" then
+      return nil, nil
+    end
+    local party = template.party
+    if variant ~= nil and type(template.variants) == "table" then
+      local swapped = template.variants[variant]
+      if type(swapped) == "table" and type(swapped.party) == "table" then
+        party = swapped.party
+      end
+    end
+    if type(party) ~= "table" then
+      return nil, template
+    end
+    return party, template
+  end
+  -- Reads one opener record from a resolved party: a staged record
+  -- rides untouched while a template member synthesizes its bank
+  -- identity (form defaulting to the base bank, as staged cries do).
+  ---@param party table<integer, unknown>? resolved scenario-ordered party
+  ---@param template table<string, unknown>? catalog template, nil for staged parties
+  ---@param index integer opening slot under resolution
+  ---@return table<string, unknown>? opener species record, nil when unavailable
+  local function openerRecord(party, template, index)
+    local member = type(party) == "table" and party[index] or nil
+    if type(member) ~= "table" or type(member.species) ~= "string" or member.species == "" then
+      return nil
+    end
+    if template == nil then
+      return member
+    end
+    local form = member.form
+    if type(form) ~= "number" or form % 1 ~= 0 or form < 0 then
+      form = 0
+    end
+    return { species = member.species, form = form }
+  end
+  local firstEntry = entries[1]
+  local firstVariant = (type(firstEntry) == "table" and firstEntry.storyVariant) or payload.storyVariant
+  local firstParty, firstTemplate = resolveParty(firstEntry, firstVariant)
+  local first = openerRecord(firstParty, firstTemplate, 1)
+  -- Doubles shape mirrors the scenario: paired trainers open one slot
+  -- each, while a lone double trainer opens its first two members.
+  local doubles = #entries >= 2
+    or (type(firstEntry) == "table" and firstEntry.doubleBattle == true)
+    or (type(firstTemplate) == "table" and firstTemplate.doubleBattle == true)
+    or payload.format == "double"
+  local second = nil
+  if #entries >= 2 then
+    local peer = entries[2]
+    local peerVariant = (type(peer) == "table" and peer.storyVariant) or payload.storyVariant
+    local peerParty, peerTemplate = resolveParty(peer, peerVariant)
+    second = openerRecord(peerParty, peerTemplate, 1)
+  elseif doubles then
+    second = openerRecord(firstParty, firstTemplate, 2)
+  end
+  local ally = nil
+  local partnerId = payload.partner
+  if type(partnerId) == "number" and partnerId ~= 0 then
+    local partnerParty, partnerTemplate = resolveParty({ id = partnerId }, payload.storyVariant)
+    ally = openerRecord(partnerParty, partnerTemplate, 1)
+  end
+  return { first = first, second = second, ally = ally }
 end
 
 -- Admits one presented launch: captures the launch environment before the
@@ -974,6 +1109,13 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
     launchSpeedFactor == 1 or launchSpeedFactor == 2 or launchSpeedFactor == 4,
     "presented battle launches carry their presentation speed"
   )
+  -- Every foe-side opener resolves once here: the descriptor carries
+  -- the first foe beside the doubles second and the partner ally, so
+  -- admission pre-seeds each send-out bank at required urgency.
+  local trainerOpeners = nil
+  if request.kind == "trainer" and type(request.payload) == "table" then
+    trainerOpeners = self:_launchTrainerOpeners(request.payload)
+  end
   local descriptor = {
     launchId = launchId,
     kind = request.kind,
@@ -988,6 +1130,8 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
     trainerClass = self:_battleTrainerClass(request),
     leadMon = self:_launchLeadMon(),
     foeMon = self:_launchFoeMon(request),
+    foeMon2 = trainerOpeners ~= nil and trainerOpeners.second or nil,
+    allyMon = trainerOpeners ~= nil and trainerOpeners.ally or nil,
     host = {
       status = presentedStatus,
       advance = presentedAdvance,
@@ -1020,9 +1164,10 @@ function FieldBattleCoordinator:launchPresentedBattle(launchId, request, method)
   end
   -- The bench re-enrolls its near portrait, cry, and effect demands on
   -- the next update even when the party revision has not changed since
-  -- map entry; the lead and foe stage at required urgency through the
-  -- admitted descriptor. Field policy suspends later, on the same tick
-  -- the battle music voices with the transition effect.
+  -- map entry; the lead and every foe-side opener stage at required
+  -- urgency through the admitted descriptor. Field policy suspends
+  -- later, on the same tick the battle music voices with the transition
+  -- effect.
   local runtime = fieldRuntime(self)
   if type(runtime.refreshPartyWarmup) == "function" then
     runtime:refreshPartyWarmup()

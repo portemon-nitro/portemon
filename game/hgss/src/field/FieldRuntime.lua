@@ -5814,6 +5814,10 @@ function FieldRuntime:wildLaunchDetails(encounter)
     "prepared encounters carry their level in 1..100"
   )
   return {
+    -- The prepared record rides along so admission pre-seeding resolves
+    -- the foe cry bank before the send-out cry voices it; the scenario
+    -- still consumes the pending encounter itself, never this copy.
+    mon = mon,
     species = mon.species,
     level = level,
     attemptId = encounter.id,

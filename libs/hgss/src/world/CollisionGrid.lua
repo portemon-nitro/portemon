@@ -83,9 +83,13 @@ function CollisionGrid:localToGlobal(localX, localZ)
 end
 
 -- Cell coordinates are finite integers: a fractional coordinate would
--- otherwise read the shifted neighbouring cell.
+-- otherwise read the shifted neighbouring cell. A disposed grid owns no
+-- bytes, so it contains nothing: composed regions skip disposed cells
+-- during map transitions instead of crashing the reflection query.
 function CollisionGrid:containsLocal(localX, localZ)
-  self:_assertLive()
+  if self._disposed then
+    return false
+  end
   return finiteInteger(localX)
     and finiteInteger(localZ)
     and localX >= 0

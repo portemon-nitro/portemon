@@ -982,6 +982,49 @@ function T.registration_announcement_substitutes_the_capture_name()
   Assert.equal(pool:stats().outstandingLeases, 0, "the announcement returns every image interest")
 end
 
+-- The source announcement ends with a wait-for-acknowledgement page
+-- control (soulsilver bank 197 entry 871 trails its prompt break): the
+-- prepared card text drops that control instead of painting it, since
+-- the battle font has no glyph for it and would render a placeholder.
+function T.registration_announcement_drops_the_source_trailing_wait_control()
+  local Owner = requirePresent("registration announcement wait control")
+  local pool = SharedImagePoolFake.new()
+  local provider = stubMessageProvider({
+    [197] = { [871] = "{STRVAR_1 1, 0, 0}'s data was\nadded to the Pokédex.\r" },
+    [802] = { [144] = "Pokédex registration completed." },
+    [237] = { [158] = "Totodile" },
+    [816] = { [158] = "Big Jaw" },
+    [803] = { [158] = "It bites." },
+    [815] = { [158] = "0.6m" },
+    [813] = { [158] = "9.5kg" },
+  })
+  local args = ownerArgs(pool)
+  args.messages = provider
+  local owner = Owner.new(args)
+  local monCatalog, catalog = Fixture.catalogs()
+  local dexOwner = Fixture.ownerWithHistory(monCatalog, catalog)
+  local snapshot = Fixture.registrationSnapshot(dexOwner, monCatalog, "TOTODILE", 0)
+  local lease = owner:acquire({ purpose = "registration" })
+  local ready = nil
+  for _ = 1, 64 do
+    local outcome = lease:prepare(Fixture.registrationDemand(snapshot, "card-wait-control"))
+    if outcome.kind == "ready" then
+      ready = outcome
+      break
+    end
+    Assert.isTrue(outcome.kind ~= "failed", "the announcement never fails its bank: " .. tostring(outcome.error))
+  end
+  Assert.notNil(ready, "the announcement converges on a complete bundle")
+  Assert.equal(
+    ready.assets.messages.registrationAnnouncement,
+    "TOTODILE's data was\nadded to the Pokédex.",
+    "the announcement keeps its line break but drops the trailing wait control"
+  )
+  lease:release()
+  owner:release()
+  Assert.equal(pool:stats().outstandingLeases, 0, "the announcement returns every image interest")
+end
+
 -- The registration card resolves its caught-specimen slots through the
 -- borrowed banks: the dex number from the demanded order, the name,
 -- category, flavor, height, and weight by stable catalog identity, plus

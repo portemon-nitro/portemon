@@ -480,6 +480,13 @@ end
 ---@return table envelope live field-local presented-battle envelope
 ---@return integer binding token-guarded factory binding identity
 ---@return table doubles recording host boundaries behind the envelope
+---@param bankId integer retained bank identity under test driving
+---@return boolean ready true without touching bank files
+local function stubbedRequireBattleBankSources(_, bankId)
+  assert(type(bankId) == "number", "retained bank identities arrive as numbers")
+  return true
+end
+
 local function bindEnvelope(game, versionId, measurement, overrides)
   local doubles = { audio = recordingAudio(), windows = recordingWindows(), text = recordingText() }
   local options = {
@@ -498,6 +505,11 @@ local function bindEnvelope(game, versionId, measurement, overrides)
     -- is owned by the battle staging tests with a controllable host.
     -- Selected leaves answer ready because the suite stages exactly the
     -- receipts its journeys declare; nothing prefetches a family.
+    -- The retained-source seam answers ready with the bank seam: the
+    -- music gate retains pre-seeded cry banks beside the files, so a
+    -- missing closure must not fail a launch this suite stages no
+    -- files for. Retention itself rides the same staging-suite
+    -- ownership as bank files.
     derivedAssets = {
       requestAudioBank = function()
         return true
@@ -518,6 +530,17 @@ local function bindEnvelope(game, versionId, measurement, overrides)
   }
   for key, value in pairs(overrides or {}) do
     options[key] = value
+  end
+  -- Substitute the retained-source seam on the live runtime audio the
+  -- coordinator carries into launch descriptors: with no bank files
+  -- staged, retention answers ready exactly like the bank seam above.
+  local runtimeAudio = game.runtime.audio
+  if
+    type(runtimeAudio) == "table"
+    and type(runtimeAudio.requireBattleBankSources) == "function"
+    and runtimeAudio.requireBattleBankSources ~= stubbedRequireBattleBankSources
+  then
+    runtimeAudio.requireBattleBankSources = stubbedRequireBattleBankSources
   end
   local Presentation = require(PRESENTATION_OWNER)
   local envelope = Presentation.new(options)

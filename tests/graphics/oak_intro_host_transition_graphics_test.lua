@@ -467,6 +467,14 @@ local function bootCoveredField(scope)
           return { visible = false }
         end,
       },
+      -- The covered entry draws through the real actor presentation, which
+      -- queries live reflections: no actor reflects during the black entry,
+      -- so an empty status suffices.
+      fieldReflections = {
+        status = function()
+          return {}
+        end,
+      },
       resizePresentation = function() end,
       dispose = function() end,
       update = function() end,

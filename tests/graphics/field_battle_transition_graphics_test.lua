@@ -299,6 +299,9 @@ suite.metadata.derivedAssets = {
   -- The launch voices the battle effect bank and the CHIKORITA lead's cry.
   "audio-bank:751",
   "audio-bank:152",
+  -- The Route 29 trainer opener (Wade's CATERPIE) voices its send-out cry
+  -- from its species bank: admission pre-seeds every foe-side opener.
+  "audio-bank:10",
   -- The encounter music the field starts on its transition tick: the wild
   -- and ordinary-trainer battle tracks live in their own source bank.
   "audio-bank:720",

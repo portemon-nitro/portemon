@@ -362,6 +362,13 @@ local function terrainHeight(runtimeMap, x, z, currentY, surfaceId)
   if Errors.is(sample) and sample.code == FieldErrors.TERRAIN_SURFACE_NOT_FOUND then
     return 0
   end
+  -- The sample only positions a cosmetic reflection, so an exact tie between
+  -- covering surfaces keeps the actor's own height (continuity first) instead
+  -- of crashing the field update. Overlapping records of one floor legitimately
+  -- share a height; movement resolution stays strict elsewhere.
+  if Errors.is(sample) and sample.code == FieldErrors.TERRAIN_SURFACE_AMBIGUOUS then
+    return currentY
+  end
   error(sample, 0)
 end
 
@@ -389,7 +396,15 @@ local function observePlayer(out, playerVisual, player, fishing, runtimeMap)
   out.facing, out.fishing = player.facing, fishing
   out.fieldX, out.fieldZ = player.fieldX, player.fieldZ
   out.x, out.y, out.z = player.worldX, player.worldY, player.worldZ
-  out.groundY = terrainHeight(runtimeMap, player.worldX, player.worldZ, player.worldY, player.surfaceId)
+  local hopLift = player:jumpLift()
+  -- Airborne hops keep their takeoff ground for the hidden reflection:
+  -- terrain at the interpolated air position would snap to the destination
+  -- land mid-hop, while retail leaves the reflection at ground level.
+  if hopLift > 0 then
+    out.groundY = player.worldY - hopLift
+  else
+    out.groundY = terrainHeight(runtimeMap, player.worldX, player.worldZ, player.worldY, player.surfaceId)
+  end
   local to = player.to
   if to ~= nil and (player.motion == "walking" or player.motion == "jumping") then
     if to.fieldX ~= player.fieldX or to.fieldZ ~= player.fieldZ then
@@ -398,7 +413,7 @@ local function observePlayer(out, playerVisual, player, fishing, runtimeMap)
   end
   -- Every arc (a ledge jump, a scripted jump, a hop on or off the water)
   -- lifts the facing vector rather than the ground position.
-  out.lift = player:jumpLift()
+  out.lift = hopLift
   out.y = player.worldY - out.lift
   return out
 end

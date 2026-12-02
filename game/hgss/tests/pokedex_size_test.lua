@@ -285,7 +285,8 @@ function T.heavier_side_mirrors_small_tilts_and_clamps_large_ones()
   local traces = {}
   for _, sign in ipairs({ 1, -1 }) do
     local monCatalog, catalog = catalogs()
-    pinEeveeWeight(catalog, 400 + sign * 3)
+    -- Retail buckets are kilograms: 30 hg (3 kg) lands class 3's tilt.
+    pinEeveeWeight(catalog, 400 + sign * 30)
     local owner = enabledOwner(monCatalog, catalog)
     catch(owner, monCatalog, "EEVEE", 31)
     local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
@@ -309,7 +310,8 @@ function T.heavier_side_mirrors_small_tilts_and_clamps_large_ones()
   local wide = {}
   for _, sign in ipairs({ 1, -1 }) do
     local monCatalog, catalog = catalogs()
-    pinEeveeWeight(catalog, 400 + sign * 200)
+    -- 300 hg (30 kg) lands class 9's beam on both sides without negative weights.
+    pinEeveeWeight(catalog, 400 + sign * 300)
     local owner = enabledOwner(monCatalog, catalog)
     catch(owner, monCatalog, "EEVEE", 31)
     local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
@@ -330,7 +332,8 @@ end
 function T.thrown_figures_start_on_the_limit_update_and_land_or_escape()
   local PokedexController = requirePresent("numeric size traces and authored height presentation")
   local monCatalog, catalog = catalogs()
-  pinEeveeWeight(catalog, 400 + 40)
+  -- 400 hg (40 kg) lands class 10's throw; the old 40 hg pin is class 4's tilt.
+  pinEeveeWeight(catalog, 400 + 400)
   local owner = enabledOwner(monCatalog, catalog)
   catch(owner, monCatalog, "EEVEE", 31)
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
@@ -377,7 +380,8 @@ function T.thrown_figures_start_on_the_limit_update_and_land_or_escape()
   Assert.isTrue(landed, "an ordinary throw lands its figure at pan height minus sixteen")
   controller:dispose()
   local escapeCatalogs, escapeCatalog = catalogs()
-  pinEeveeWeight(escapeCatalog, 400 + 400)
+  -- 4000 hg (400 kg) lands class 16's escape; 400 hg is only class 10's throw.
+  pinEeveeWeight(escapeCatalog, 400 + 4000)
   local escapeOwner = enabledOwner(escapeCatalogs, escapeCatalog)
   catch(escapeOwner, escapeCatalogs, "EEVEE", 31)
   local escape = newBrowser(PokedexController, escapeOwner, escapeCatalogs, escapeCatalog, "male")
@@ -407,7 +411,8 @@ end
 function T.restart_finishes_its_old_motion_before_a_fresh_drop()
   local PokedexController = requirePresent("numeric size traces and authored height presentation")
   local monCatalog, catalog = catalogs()
-  pinEeveeWeight(catalog, 400 + 3)
+  -- 30 hg (3 kg) keeps class 3's tilt for the restart's old motion.
+  pinEeveeWeight(catalog, 400 + 30)
   local owner = enabledOwner(monCatalog, catalog)
   catch(owner, monCatalog, "EEVEE", 31)
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")
@@ -541,7 +546,8 @@ end
 function T.weight_drop_start_plays_the_fall_tone_once()
   local PokedexController = requirePresent("weight drop fall tone")
   local monCatalog, catalog = catalogs()
-  pinEeveeWeight(catalog, 400 + 40)
+  -- 400 hg (40 kg) lands class 10's throw with its fall tone; 40 hg is class 4's tilt.
+  pinEeveeWeight(catalog, 400 + 400)
   local owner = enabledOwner(monCatalog, catalog)
   catch(owner, monCatalog, "EEVEE", 31)
   local controller = newBrowser(PokedexController, owner, monCatalog, catalog, "male")

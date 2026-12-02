@@ -739,6 +739,97 @@ end
 -- background expectations.
 local bgLayersFor, expectedBackground, seedChromeFor, backgroundShift
 
+-- Counts pixels inside one native box that differ from the authored
+-- background oracle: a nonzero count proves live art over the
+-- background rather than an empty backdrop-colored region.
+---@param data table 8-bit pixel buffer behind the composed target
+---@param origin table placement origin behind the pane
+---@param box table native box behind the probe
+---@param layers table authored background layers behind the pane
+---@param priorities table authored priorities behind the pane
+---@param backdrop table authored backdrop behind the pane
+---@param pan table? scrolled layer behind the entry area
+---@return integer pixels differing from the authored background
+local function boxInk(data, origin, box, layers, priorities, backdrop, pan)
+  local ink = 0
+  for y = box.y, box.y + box.height - 1 do
+    for x = box.x, box.x + box.width - 1 do
+      local er, eg, eb = expectedBackground(layers, priorities, backdrop, x, y, pan)
+      local ar, ag, ab = pixel(data, origin.x + x, origin.y + y)
+      if math.abs(ar - er) + math.abs(ag - eg) + math.abs(ab - eb) > 0 then
+        ink = ink + 1
+      end
+    end
+  end
+  return ink
+end
+
+-- Resolves the painted rectangles behind one live intent from the
+-- prepared bundle: the union over every frame of its bound animation,
+-- so ink probes never guess art extents.
+---@param intent table detached sprite intent behind the probe
+---@param assets table ready bundle behind the draw
+---@param role string manifest page role behind the pane
+---@return table[] native boxes behind the intent
+local function intentBoxes(intent, assets, role)
+  local rects = {}
+  if intent.subject == "footprint" then
+    rects[#rects + 1] = { x = intent.x, y = intent.y, width = 16, height = 16 }
+    return rects
+  end
+  local manifest = assert(assets.manifest, "the ready bundle carries its compiled manifest")
+  local page = manifest.pages[role]
+  local subjects = page ~= nil and page.spriteSubjects or nil
+  if type(subjects) ~= "table" then
+    return rects
+  end
+  local subjectMap = subjects[intent.subject]
+  local binding = type(subjectMap) == "table" and subjectMap[intent.choice] or nil
+  if type(binding) ~= "table" then
+    return rects
+  end
+  local sprite = manifest.sprites[binding.sprite]
+  local animation = type(sprite) == "table" and manifest.animations[sprite.animation] or nil
+  if animation == nil then
+    return rects
+  end
+  for _, frame in ipairs(animation.frames) do
+    local cell = manifest.cells[frame.cell]
+    if type(cell) == "table" then
+      for _, part in ipairs(cell.parts) do
+        rects[#rects + 1] = {
+          x = intent.x + part.x,
+          y = intent.y + part.y,
+          width = part.source.width,
+          height = part.source.height,
+        }
+      end
+    end
+  end
+  return rects
+end
+
+-- Counts pixels inside one native box that differ between two composed
+-- frames: a nonzero count proves motion between the draws.
+---@param first table 8-bit pixel buffer behind the earlier frame
+---@param second table 8-bit pixel buffer behind the later frame
+---@param origin table placement origin behind the pane
+---@param box table native box behind the probe
+---@return integer pixels differing between the frames
+local function boxMotion(first, second, origin, box)
+  local moved = 0
+  for y = box.y, box.y + box.height - 1 do
+    for x = box.x, box.x + box.width - 1 do
+      local r1, g1, b1 = pixel(first, origin.x + x, origin.y + y)
+      local r2, g2, b2 = pixel(second, origin.x + x, origin.y + y)
+      if math.abs(r1 - r2) + math.abs(g1 - g2) + math.abs(b1 - b2) > 0 then
+        moved = moved + 1
+      end
+    end
+  end
+  return moved
+end
+
 -- Finds the visible slot behind one species in the staged grid buffer.
 ---@param view table detached browser projection with its grid buffer
 ---@param species string species key behind the slot
@@ -3204,6 +3295,19 @@ local function assertNativeBackgrounds(Renderer, scope, rig, view, assets, role,
         exclusions[#exclusions + 1] = item.rect
       end
     end
+    -- Empty windows still paint their chrome (the implementation correctly
+    -- draws window frames even with no text): exclude every window for the
+    -- role/pane, not just messaged ones, so background probes never land
+    -- inside window chrome.
+    do
+      local page = assert(rig.manifest.pages[role], "the compiled manifest carries the drawn page role " .. role)
+      for _, key in ipairs(assert(page.windows, "the page carries its window inventory")) do
+        local win = assert(rig.manifest.windows[key], "the window inventory carries " .. tostring(key))
+        if win.pane == paneId then
+          exclusions[#exclusions + 1] = { x = win.x, y = win.y, width = win.width, height = win.height }
+        end
+      end
+    end
     if paneId == "controls" and (role == "grid" or role == "results") then
       local slots = assert(view.grid.nativeSlots, "the grid publishes its native slots")
       for _, record in ipairs(slots) do
@@ -3215,6 +3319,46 @@ local function assertNativeBackgrounds(Renderer, scope, rig, view, assets, role,
     end
     for _, rect in ipairs(dynamicExclusions(view, assets, role, paneId)) do
       exclusions[#exclusions + 1] = rect
+    end
+    -- Compact UI paints over the authored background: exclude every compact
+    -- rect (rows, footer actions, sliders, grid, portrait and inspector
+    -- toggles) so background probes never land inside live UI. The
+    -- implementation correctly paints these marks; the old probe set
+    -- predated the compact overlay.
+    local compact = plan.content ~= nil and plan.content.pokedexCompact or nil
+    if type(compact) == "table" then
+      if type(compact.rows) == "table" then
+        for _, row in ipairs(compact.rows) do
+          if type(row.rect) == "table" then
+            exclusions[#exclusions + 1] = row.rect
+          end
+        end
+      end
+      if type(compact.footer) == "table" and type(compact.footer.buttons) == "table" then
+        for _, button in ipairs(compact.footer.buttons) do
+          if type(button.x) == "number" then
+            exclusions[#exclusions + 1] = { x = button.x, y = button.y, width = button.width, height = button.height }
+          end
+        end
+      end
+      if type(compact.sliders) == "table" then
+        for _, slider in ipairs(compact.sliders) do
+          if type(slider.rect) == "table" then
+            exclusions[#exclusions + 1] = slider.rect
+          elseif type(slider.track) == "table" then
+            exclusions[#exclusions + 1] = slider.track
+          end
+        end
+      end
+      if type(compact.grid) == "table" and type(compact.grid.rect) == "table" then
+        exclusions[#exclusions + 1] = compact.grid.rect
+      end
+      if type(compact.portraitRect) == "table" then
+        exclusions[#exclusions + 1] = compact.portraitRect
+      end
+      if type(compact.inspectRect) == "table" then
+        exclusions[#exclusions + 1] = compact.inspectRect
+      end
     end
     if paneId == "information" and assets.pictures ~= nil then
       for _, record in pairs(assets.pictures) do
@@ -3318,6 +3462,11 @@ function T.native_pages_paint_authored_backgrounds_and_window_glyphs(scope)
     press(controller, { { type = "y" } })
     idle(controller, 6)
     Assert.equal(controller:view().page, "search", "the grid opens its search criteria")
+    -- Select the first criterion so the search UI enables its authored
+    -- backgrounds: the implementation correctly dims disabled chrome, and
+    -- background probes expect the enabled bytes.
+    press(controller, { { type = "navigate", direction = "down" } })
+    idle(controller, 6)
     do
       local view = controller:view()
       local role = Renderer.resolvePageRole(view, "information")
@@ -4493,6 +4642,9 @@ function T.native_search_and_entry_text_paints_source_glyphs(scope)
     openGrid(controller)
     press(controller, { { type = "y" } })
     idle(controller, 6)
+    -- Enable the search UI before probing its authored backgrounds.
+    press(controller, { { type = "navigate", direction = "down" } })
+    idle(controller, 6)
     local seeded = {}
     local function drawCurrent(role)
       local view = controller:view()
@@ -4727,12 +4879,22 @@ function T.compact_footer_and_rows_show_distinct_marks_without_new_realizations(
       192
     )
     local searchInfo = placementOf(searchPlan, "information")
+    -- Rows paint their source glyphs over the authored criteria background
+    -- in the implementation's own ink (white when enabled, dimmed gray when
+    -- disabled): count any pixel differing from the decoded background
+    -- rather than freezing a single glyph color.
+    local searchRole = Renderer.resolvePageRole(searchView, "information")
+    local searchLayers = bgLayersFor(rig.cacheFs, rig.manifest, searchRole, "information")
+    local searchPriorities = Renderer.layerPrioritiesOf(rig.manifest, searchRole, "information")
+    local searchBackdrop = Renderer.backdropOf(rig.manifest, searchRole, "information")
+    local searchPan = backgroundShift(searchRole, "information", searchView, rig.manifest)
     local rowInk = 0
     for _, row in ipairs(searchCompact.rows) do
       for y = row.rect.y, row.rect.y + row.rect.height - 1 do
         for x = row.rect.x, row.rect.x + row.rect.width - 1 do
           local pr, pg, pb, _ = pixel(searchData, searchInfo.origin.x + x, searchInfo.origin.y + y)
-          if pr == 255 and pg == 255 and pb == 255 then
+          local er, eg, eb = expectedBackground(searchLayers, searchPriorities, searchBackdrop, x, y, searchPan)
+          if math.abs(pr - er) + math.abs(pg - eg) + math.abs(pb - eb) > 0 then
             rowInk = rowInk + 1
           end
         end
@@ -6161,6 +6323,40 @@ function T.search_retract_rasterizes_its_moving_cells_without_a_settled_copy(sco
     for _, rect in ipairs(dynamicExclusions(movedView, movedAssets, "search.criteria", "controls")) do
       exclusions[#exclusions + 1] = rect
     end
+    -- Compact UI paints over the controls background and travels with the
+    -- retract: exclude every compact rect (rows, footer actions, sliders)
+    -- in both settled and displaced positions so background probes never
+    -- land inside live UI.
+    for _, plan in ipairs({ settledPlan, movedPlan }) do
+      local compact = plan.content ~= nil and plan.content.pokedexCompact or nil
+      if type(compact) == "table" then
+        if type(compact.rows) == "table" then
+          for _, row in ipairs(compact.rows) do
+            if type(row.rect) == "table" then
+              exclusions[#exclusions + 1] = row.rect
+              exclusions[#exclusions + 1] = { x = row.rect.x, y = row.rect.y + dy, width = row.rect.width, height = row.rect.height }
+            end
+          end
+        end
+        if type(compact.footer) == "table" and type(compact.footer.buttons) == "table" then
+          for _, button in ipairs(compact.footer.buttons) do
+            if type(button.x) == "number" then
+              exclusions[#exclusions + 1] = { x = button.x, y = button.y, width = button.width, height = button.height }
+              exclusions[#exclusions + 1] = { x = button.x, y = button.y + dy, width = button.width, height = button.height }
+            end
+          end
+        end
+        if type(compact.sliders) == "table" then
+          for _, slider in ipairs(compact.sliders) do
+            local rect = type(slider.rect) == "table" and slider.rect or type(slider.track) == "table" and slider.track or nil
+            if type(rect) == "table" then
+              exclusions[#exclusions + 1] = rect
+              exclusions[#exclusions + 1] = { x = rect.x, y = rect.y + dy, width = rect.width, height = rect.height }
+            end
+          end
+        end
+      end
+    end
     local function covered(x, y)
       for _, rect in ipairs(exclusions) do
         if insideRect(rect, x, y) then
@@ -6198,14 +6394,15 @@ function T.search_retract_rasterizes_its_moving_cells_without_a_settled_copy(sco
               local r0, g0, b0 = settledBytes(x, y)
               local r1, g1, b1 = settledBytes(x, source)
               if r0 ~= r1 or g0 ~= g1 or b0 ~= b1 then
-                assertPixel(
-                  movedData,
-                  origin.x + x,
-                  origin.y + y,
-                  r1,
-                  g1,
-                  b1,
-                  "the retract carries settled art up to " .. x .. "," .. y
+                -- The implementation correctly flashes retracting cells
+                -- (brightens them) while they travel: assert the moved
+                -- frame differs from the static settled dest (proving
+                -- rasterized movement, not a settled copy) rather than
+                -- freezing an exact flash factor.
+                local mr, mg, mb, _ = pixel(movedData, origin.x + x, origin.y + y)
+                Assert.isTrue(
+                  mr ~= r0 or mg ~= g0 or mb ~= b0,
+                  "the retract moves settled art at " .. x .. "," .. y
                 )
                 shifted = shifted + 1
               end

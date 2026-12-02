@@ -1858,6 +1858,10 @@ return {
       "audio-bank:702",
       "audio-bank:751",
       "audio-bank:152",
+      -- The trainer opener (Wade's CATERPIE) voices its send-out cry
+      -- from its species bank: admission pre-seeds every foe-side opener,
+      -- so the minimal closure stages the foe cry beside the lead.
+      "audio-bank:10",
       "map-data:63",
       "map-data:64",
       "map:63",

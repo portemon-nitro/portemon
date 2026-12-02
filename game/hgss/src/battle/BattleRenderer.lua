@@ -22,6 +22,7 @@ local BattlePicturePass = require("libs.hgss.src.presentation.BattlePicturePass"
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local BattleMenuRegions = require("game.hgss.src.battle.BattleMenuRegions")
 local BattleViewRoster = require("game.hgss.src.battle.BattleViewRoster")
+local NamingScreenLayout = require("libs.hgss.src.ui.NamingScreenLayout")
 
 -- Interim battler anchors on the native canvas: retained for layout
 -- compatibility while native picture geometry lives in the visual
@@ -4639,6 +4640,60 @@ local function drawChild(resources, view, child)
   drawChildFooter(text, view, child)
 end
 
+-- Draws the capture-nickname naming lane as a text keyboard over the
+-- interaction pane: the staged name, the page/back/OK controls, every
+-- glyph cell from the native snapshot, and a cursor marker. The battle
+-- cache stages no naming chrome, so the lane paints through the shared
+-- text services at the canonical layout cells the input mapper owns;
+-- pointer taps and paint agree on one geometry without new assets.
+---@param resources table<string, unknown> borrowed application collaborators
+---@param child table<string, unknown> detached naming child view under drawing
+function BattleRenderer.drawNamingLane(resources, child)
+  local text = assert(resources.text, "the battle naming lane borrows its text services")
+  local windows = assert(resources.windows, "the battle naming lane borrows its window services")
+  windows.drawWindow({ x = 0, y = 0, width = 256, height = 192 }, resources.frameKey, { 0, 0, 0 })
+  local native = type(child.native) == "table" and child.native or {}
+  local staged = type(child.text) == "string" and child.text or ""
+  local layout = NamingScreenLayout.compute({ x = 0, y = 0, width = 256, height = 192 })
+  text.drawText("Give a nickname?", 8, 8)
+  text.drawText(staged .. "_", layout.nameSlots.x, layout.nameSlots.y)
+  local labels = { upper = "Upper", lower = "Lower", symbols = "Symbl", back = "Back", ok = "OK" }
+  for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
+    local region = layout.controls[id]
+    if region ~= nil then
+      text.drawText(labels[id], region.x, region.y)
+    end
+  end
+  local grid = type(native.grid) == "table" and native.grid or {}
+  for row = 2, 6 do
+    local gridRow = grid[row]
+    if type(gridRow) == "table" then
+      for column = 1, 13 do
+        local cell = gridRow[column]
+        if
+          type(cell) == "table"
+          and cell.kind == "glyph"
+          and type(cell.glyph) == "string"
+          and cell.glyph ~= ""
+          and cell.glyph ~= " "
+        then
+          local pos = layout.cells[row][column]
+          text.drawText(cell.glyph, pos.x, pos.y)
+        end
+      end
+    end
+  end
+  local cursor = type(native.cursor) == "table" and native.cursor or nil
+  if type(cursor) == "table" and type(cursor.row) == "number" and type(cursor.column) == "number" then
+    local crow, ccol = cursor.row, cursor.column
+    if layout.cells[crow] ~= nil and layout.cells[crow][ccol] ~= nil then
+      local pos = layout.cells[crow][ccol]
+      text.drawText("*", pos.x, math.max(0, pos.y - 10))
+    end
+  end
+  text.drawText("A: pick  B: back  START: OK", 8, 178)
+end
+
 -- Battle borrows the field session's native application renderer for
 -- party children. Their controller status and generated geometry travel
 -- together from the same child composition. The battle bag never paints
@@ -4746,6 +4801,15 @@ end
 ---@param content table<string, unknown> canonical plan content carrying the layout
 ---@param placement LayoutGeometry.Placement resolved placement of the interaction pane
 local function drawInteraction(resources, view, content, placement)
+  if
+    view.mode == "outcome"
+    and type(view.childView) == "table"
+    and view.childView.kind == "naming"
+    and view.completionQuestion ~= true
+  then
+    BattleRenderer.drawNamingLane(resources, view.childView --[[@as table<string, unknown>]])
+    return
+  end
   if view.mode == "child" and type(view.childView) == "table" then
     local child = view.childView --[[@as table<string, unknown>]]
     if BattleRenderer.drawNativeChild(resources, child, placement) then

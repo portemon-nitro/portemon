@@ -1989,6 +1989,59 @@ function T.later_ball_selectors_hold_their_cue_until_staged()
   rig.battle:dispose()
 end
 
+-- An unstaged send-out cry holds its delivery: the opening packet waits
+-- in the deferred queue while its species bank is still building and only
+-- presents (voicing the cry) once the enlarged exact demand settles, so
+-- a slow bank build delays the send-out instead of failing the launch.
+function T.unstaged_send_out_cry_holds_its_delivery_until_staged()
+  local modules = battleScreenModules("unstaged send-out cry demand", STATE_MODULE)
+  local assets = stubAssets({})
+  local bankStaged = false
+  function assets.prepare(demand)
+    assets.prepared[#assets.prepared + 1] = demand
+    local audio = type(demand) == "table" and demand.audio or nil
+    local cries = type(audio) == "table" and audio.cries or nil
+    if not bankStaged and type(cries) == "table" then
+      for _, cry in ipairs(cries) do
+        if cry == "cry:PICHU" then
+          return false
+        end
+      end
+    end
+    return true
+  end
+  local audio = recordingAudio(false)
+  local rig = openWildRig(
+    modules,
+    "launch-screen-cold-cry",
+    { species = "EEVEE", level = 20, seed = 0x33333333 },
+    { species = "EEVEE", level = 5, seed = 0x44444444, ability = "RUN_AWAY" },
+    foeRecord("PICHU", 20, 0x5EED0002),
+    { assets = assets, audio = audio }
+  )
+  for _ = 1, 1200 do
+    rig.pump(1)
+    local status = rig.screen:status()
+    if status.mode == "failed" then
+      error("the held opening failed while its cry bank staged: " .. tostring(status.error), 0)
+    end
+    if audio.count("cry:PICHU") > 0 then
+      break
+    end
+  end
+  Assert.equal(audio.count("cry:PICHU"), 0, "the unstaged foe cry never voices ahead of its bank")
+  Assert.isTrue(
+    #rig.screen._deferredPackets > 0,
+    "the opening delivery waits for its cry bank"
+  )
+  bankStaged = true
+  driveToMode(rig, "command", 600)
+  Assert.equal(audio.count("cry:PICHU"), 1, "the staged foe cry voices once with its send-out")
+  Assert.equal(#rig.screen._deferredPackets, 0, "the staged bank replays the queued delivery")
+  rig.screen:dispose()
+  rig.battle:dispose()
+end
+
 -- A cold thrown ball holds its packet until its event-only leaf stages:
 -- the attempted GREAT_BALL never appears in the active views, so the
 -- canonical packet union (views plus throw events) must gate admission.
@@ -2415,8 +2468,8 @@ function T.live_tackle_strike_runs_its_selected_program_before_health()
       mode == "intro"
       or mode == "narration"
       or mode == "outcome"
-      or rig.screen._timeline:messageActive()
-      or rig.screen._timeline:levelUpStats() ~= nil
+      or screen._timeline:messageActive()
+      or screen._timeline:levelUpStats() ~= nil
     then
       screen:input({ { type = "confirm" } })
     end
@@ -2434,8 +2487,8 @@ function T.live_tackle_strike_runs_its_selected_program_before_health()
       mode == "intro"
       or mode == "narration"
       or mode == "outcome"
-      or rig.screen._timeline:messageActive()
-      or rig.screen._timeline:levelUpStats() ~= nil
+      or screen._timeline:messageActive()
+      or screen._timeline:levelUpStats() ~= nil
     then
       screen:input({ { type = "confirm" } })
     end
@@ -2549,8 +2602,8 @@ function T.benched_reserves_contribute_no_live_side_positions()
       mode == "intro"
       or mode == "narration"
       or mode == "outcome"
-      or rig.screen._timeline:messageActive()
-      or rig.screen._timeline:levelUpStats() ~= nil
+      or screen._timeline:messageActive()
+      or screen._timeline:levelUpStats() ~= nil
     then
       screen:input({ { type = "confirm" } })
     end
@@ -2568,8 +2621,8 @@ function T.benched_reserves_contribute_no_live_side_positions()
       mode == "intro"
       or mode == "narration"
       or mode == "outcome"
-      or rig.screen._timeline:messageActive()
-      or rig.screen._timeline:levelUpStats() ~= nil
+      or screen._timeline:messageActive()
+      or screen._timeline:levelUpStats() ~= nil
     then
       screen:input({ { type = "confirm" } })
     end

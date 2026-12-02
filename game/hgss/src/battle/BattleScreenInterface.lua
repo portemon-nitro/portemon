@@ -10,8 +10,60 @@
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
 local LogicalSurface = require("libs.ui.src.LogicalSurface")
 local NativeDisplay = require("libs.ui.src.NativeDisplay")
+local NamingScreenLayout = require("libs.hgss.src.ui.NamingScreenLayout")
 local BattleBagPockets = require("game.hgss.src.battle.BattleBagPockets")
 local BattleMenuRegions = require("game.hgss.src.battle.BattleMenuRegions")
+
+-- The capture-nickname naming lane stays on the outcome mode while the
+-- centered specimen owns the detail pane: the child view names the
+-- naming keyboard while the question predicate is already false. Input
+-- and paint own that lane ahead of the shared dialogue fallback so a
+-- Yes answer actually opens an operable keyboard instead of an empty
+-- modal behind dialogue taps.
+---@param view table<string, unknown> internal semantic snapshot under testing
+---@return boolean naming true while the outcome naming lane owns input and paint
+local function isNamingLane(view)
+  return type(view) == "table"
+    and view.mode == "outcome"
+    and type(view.childView) == "table"
+    and view.childView.kind == "naming"
+    and view.completionQuestion ~= true
+end
+
+-- Maps one naming-lane pointer to the native controller edges through
+-- the canonical naming layout, mirroring the field naming interface:
+-- activation stays on downs, cancellation stays mute, and taps outside
+-- every cell map to nothing instead of acknowledging battle dialogue.
+---@param event table<string, unknown> session-inverted logical input under mapping
+---@return table<string, unknown>? semantic naming input, nil when naming ignores it
+local function mapNamingPointer(event)
+  local eventType = event.type
+  if eventType == "pointer_cancel" then
+    return { type = "pointer_cancel", pointerId = event.pointerId }
+  end
+  if eventType ~= "pointer_down" or event.outside == true then
+    return nil
+  end
+  local x, y = event.x, event.y
+  if type(x) ~= "number" or type(y) ~= "number" then
+    return nil
+  end
+  local layout =
+    NamingScreenLayout.compute({ x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT })
+  for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
+    if NamingScreenLayout.contains(layout.controls[id], x, y) then
+      return { type = "name_control", id = id }
+    end
+  end
+  for row = 1, 6 do
+    for column = 1, 13 do
+      if NamingScreenLayout.contains(layout.cells[row][column], x, y) then
+        return { type = "name_cell", row = row, column = column }
+      end
+    end
+  end
+  return nil
+end
 
 ---@class BattleScreenInterface
 local BattleScreenInterface = {}
@@ -390,6 +442,19 @@ local function mapBattleInput(event, view, plan)
       -- two-option regions; keys keep the shared toggle-plus-confirm
       -- edges below. Dialogue taps would only acknowledge settled text.
       return mapPointer(event, view, regions)
+    end
+    if isNamingLane(view) then
+      local naming = mapNamingPointer(event)
+      if naming ~= nil then
+        return naming
+      end
+      if event.type == "confirm" or event.type == "cancel" then
+        return { type = event.type }
+      end
+      if event.type == "navigate" then
+        return { type = "navigate", direction = event.direction, pointerId = event.pointerId }
+      end
+      return nil
     end
     return mapDialogue(event, view)
   end

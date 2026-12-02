@@ -204,10 +204,18 @@ function T.valid_level_one_deflate_uses_native_gzip_fallback_without_retaining_w
   }
   local realDecompress = love.data.decompress
   local formats, wrappers = {}, {}
+  -- The pinned native raw-DEFLATE API rejects some valid level-1 streams,
+  -- but the rejection is build-dependent: force the first raw attempt to
+  -- fail so the gzip-framing fallback is always exercised deterministically.
+  local forceRawFailure = true
   love.data.decompress = function(container, format, data)
     formats[#formats + 1] = format
     if format == "gzip" then
       wrappers[#wrappers + 1] = data
+    end
+    if format == "deflate" and forceRawFailure then
+      forceRawFailure = false
+      error("simulated raw DEFLATE rejection for fallback coverage", 0)
     end
     return realDecompress(container, format, data)
   end

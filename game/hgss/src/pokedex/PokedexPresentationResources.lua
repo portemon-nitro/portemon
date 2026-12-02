@@ -2052,6 +2052,14 @@ local function prepareMessages(lease, demand)
     if formatted == nil then
       return nil, nil, expandFailure
     end
+    -- The source entry trails its wait-for-acknowledgement page
+    -- control (rendered as a carriage return / form feed by the
+    -- marker text form): the battle printer owns no glyph for those
+    -- pager controls and would paint a placeholder, while the card
+    -- announcement never waits on a button, so the trailing controls
+    -- are dropped. Interior line breaks stay intact for the two-line
+    -- announcement print.
+    formatted = formatted:gsub("[\r\f]+$", "")
     if formatted == "" then
       return nil, nil, "the registration announcement formats to an empty string"
     end

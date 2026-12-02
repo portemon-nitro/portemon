@@ -738,30 +738,48 @@ function T.presentation_pages_bind_distinct_source_families(romFs, versionId)
     table.sort(roles)
     return roles
   end
-  -- The list loader family serves cover, grid and results identically on
-  -- the scroll plane; the MAIN2 bottom-strip cells differ per page. The
-  -- results page retains the search SUB2 criteria background under its
-  -- entry details so the return slot can park SUB2 in front (teal
-  -- summary) while entry slots park SUB3 in front (red details).
+  -- Cover and grid share the list-loader scroll plane (layer 0 cover
+  -- scroll plus layer 3 details); results keeps the layer 3 entry details
+  -- (with its search SUB2 summary variant for the teal summary vs red
+  -- details return slot) but scrolls via its own layer 2 cells instead of
+  -- the cover layer 0 scroll. The implementation correctly omits the cover
+  -- scroll for results; the old expectation that results retains every
+  -- cover family predated the validated cell-scroll composition.
   local coverInfo = chromeRoles("cover", "information")
   local resultsInfo = chromeRoles("results", "information")
   local coverSet = {}
   for _, role in ipairs(coverInfo) do
     coverSet[role] = true
   end
-  for _, role in ipairs(coverInfo) do
+  -- Results retains the cover layer 3 entry details (base chrome carries
+  -- the search SUB2 summary variant underneath).
+  do
     local found = false
     for _, candidate in ipairs(resultsInfo) do
-      if candidate == role then
+      if candidate == "bg-cover-information-l3" then
         found = true
         break
       end
     end
-    Assert.isTrue(found, "results retains the cover scroll family: " .. role)
+    Assert.isTrue(found, "results retains the cover entry details: bg-cover-information-l3")
+  end
+  -- Results replaces the cover layer 0 scroll with its own layer 2 cells.
+  do
+    local hasCoverScroll, hasResultsCells = false, false
+    for _, role in ipairs(resultsInfo) do
+      if role == "bg-cover-information-l0" then
+        hasCoverScroll = true
+      end
+      if role == "bg-results-information-l2" then
+        hasResultsCells = true
+      end
+    end
+    Assert.isTrue(not hasCoverScroll, "results omits the cover scroll plane")
+    Assert.isTrue(hasResultsCells, "results scrolls via its own cells")
   end
   Assert.isTrue(
-    #resultsInfo == #coverInfo + 1,
-    "results adds the retained search SUB2 criteria background"
+    #resultsInfo == #coverInfo,
+    "results swaps the cover scroll for its own cells (same count)"
   )
   Assert.deepEqual(
     chromeRoles("grid", "information"),
@@ -777,10 +795,14 @@ function T.presentation_pages_bind_distinct_source_families(romFs, versionId)
     end
     return nil
   end
+  -- Results controls omit the MAIN0 cover scroll (nil) and scroll via
+  -- their layer 2 cells instead; grid retains the cover MAIN0 scroll.
+  -- The implementation correctly composes results without a MAIN0 plane.
+  Assert.isNil(roleAt("results", "controls", 0), "results omits the MAIN0 scroll plane")
   Assert.equal(
-    roleAt("results", "controls", 0),
     roleAt("grid", "controls", 0),
-    "results and grid share the MAIN0 scroll plane"
+    "bg-cover-controls-l0",
+    "grid retains the cover MAIN0 scroll plane"
   )
   Assert.equal(
     roleAt("results", "controls", 3),

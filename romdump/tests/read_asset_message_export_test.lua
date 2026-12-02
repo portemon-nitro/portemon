@@ -482,7 +482,16 @@ function T.message_text_mode_routes_through_targeted_preparation()
     assert(exportedPath):sub(-#"/0543.messages.lua") == "/0543.messages.lua",
     "a message export writes beside the compact bank as 0543.messages.lua, got: " .. tostring(exportedPath)
   )
-  contains(assert(exportedPath), env.tempDir .. "/read-asset.", "the export")
+  -- The helper prefers its project-ignored scratch (.agents/tmp) when writable
+  -- and falls back to TMPDIR otherwise: accept either scratch parent while
+  -- still proving the export lands in an isolated read-asset directory.
+  local exportPath = assert(exportedPath)
+  local inTempDir = exportPath:find(env.tempDir .. "/read-asset.", 1, true) ~= nil
+  local inProjectScratch = exportPath:find(".agents/tmp/read-asset.", 1, true) ~= nil
+  Assert.isTrue(
+    inTempDir or inProjectScratch,
+    "the export must mention " .. string.format("%q", env.tempDir .. "/read-asset.") .. " or .agents/tmp/read-asset., got:\n" .. tostring(exportPath)
+  )
 end
 
 -- Removes exactly the scratch root this suite acquired. A test failure is

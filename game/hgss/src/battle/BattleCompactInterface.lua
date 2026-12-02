@@ -14,6 +14,8 @@
 -- semantic controls.
 
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
+local NamingScreenLayout = require("libs.hgss.src.ui.NamingScreenLayout")
+local NativeDisplay = require("libs.ui.src.NativeDisplay")
 local BattleBagPockets = require("game.hgss.src.battle.BattleBagPockets")
 local BattleChildText = require("game.hgss.src.battle.BattleChildText")
 local BattlePartyPages = require("game.hgss.src.battle.BattlePartyPages")
@@ -984,6 +986,35 @@ function BattleCompactInterface.mapInput(event, view, plan)
   if eventType == "pointer_cancel" then
     return { type = kinds.pointer_cancel, pointerId = event.pointerId }
   end
+  if
+    view.mode == "outcome"
+    and type(view.childView) == "table"
+    and view.childView.kind == "naming"
+    and view.completionQuestion ~= true
+  then
+    if eventType ~= "pointer_down" or event.outside == true then
+      return nil
+    end
+    local x, y = event.x, event.y
+    if type(x) ~= "number" or type(y) ~= "number" then
+      return nil
+    end
+    local layout =
+      NamingScreenLayout.compute({ x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT })
+    for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
+      if NamingScreenLayout.contains(layout.controls[id], x, y) then
+        return { type = "name_control", id = id }
+      end
+    end
+    for row = 1, 6 do
+      for column = 1, 13 do
+        if NamingScreenLayout.contains(layout.cells[row][column], x, y) then
+          return { type = "name_cell", row = row, column = column }
+        end
+      end
+    end
+    return nil
+  end
   if regions == nil then
     return nil
   end
@@ -1093,14 +1124,6 @@ end
 ---@return string[] wrapped lines fitting the prompt panel
 local function wrapPrompt(text, message, maxWidth, maxLines)
   local lines = {}
-  local words = {}
-  for word in tostring(message):gmatch("%S+") do
-    words[#words + 1] = word
-  end
-  if #words == 0 then
-    return lines
-  end
-  local current = ""
   local function widthOf(candidate)
     if type(text.measure) ~= "function" then
       return #candidate * 8
@@ -1111,20 +1134,35 @@ local function wrapPrompt(text, message, maxWidth, maxLines)
     end
     return #candidate * 8
   end
-  for _, word in ipairs(words) do
-    local candidate = current == "" and word or (current .. " " .. word)
-    if widthOf(candidate) <= maxWidth or current == "" then
-      current = candidate
-    else
-      lines[#lines + 1] = current
+  -- Staged wording keeps its explicit line breaks: each paragraph
+  -- wraps on its own so a source page break never glues two pages
+  -- onto one overflowing line. The panel cap still applies overall.
+  for paragraph in (tostring(message) .. "\n"):gmatch("([^\n]*)\n") do
+    local words = {}
+    for word in paragraph:gmatch("%S+") do
+      words[#words + 1] = word
+    end
+    if #words > 0 then
+      local current = ""
+      for _, word in ipairs(words) do
+        local candidate = current == "" and word or (current .. " " .. word)
+        if widthOf(candidate) <= maxWidth or current == "" then
+          current = candidate
+        else
+          lines[#lines + 1] = current
+          if #lines >= maxLines then
+            return lines
+          end
+          current = word
+        end
+      end
+      if current ~= "" and #lines < maxLines then
+        lines[#lines + 1] = current
+      end
       if #lines >= maxLines then
         return lines
       end
-      current = word
     end
-  end
-  if current ~= "" and #lines < maxLines then
-    lines[#lines + 1] = current
   end
   return lines
 end
@@ -2539,6 +2577,21 @@ function BattleCompactInterface.render(resources, view, plan)
   local placement = assert(pane.placement, "the compact pane carries its placement")
   local BattleRenderer = require("game.hgss.src.battle.BattleRenderer")
   LogicalSurface.draw(graphics, placement, function()
+    if
+      view.mode == "outcome"
+      and type(view.childView) == "table"
+      and view.childView.kind == "naming"
+      and view.completionQuestion ~= true
+    then
+      local function drawNamingDock()
+        BattleRenderer.drawNamingLane(resources, view.childView --[[@as table<string, unknown>]])
+      end
+      BattleRenderer.drawCompactDock(resources, view, {
+        draw = drawNamingDock,
+        rect = { x = 0, y = 0, width = 256, height = 192 },
+      })
+      return
+    end
     if view.mode == "child" and type(content.child) == "table" and type(view.childView) == "table" then
       -- Child modals compose through the sub engine fullscreen: the
       -- modal content owns every role it paints, never a post-composed

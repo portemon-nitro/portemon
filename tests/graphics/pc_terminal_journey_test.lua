@@ -83,6 +83,7 @@ local function pixelVisualPaths(manifest)
     storage.ui.tray.cursor,
     storage.ui.tray.wallpaperCursor,
     storage.ui.tray.label,
+    storage.ui.wallpaperGap,
   }
   for _, pose in pairs(storage.ui.cursors) do
     for _, frame in ipairs(pose.frames) do

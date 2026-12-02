@@ -4348,6 +4348,14 @@ function BattleScreenState:_completionChildView(current)
       text = staged
     end
   end
+  local native = nil
+  local draw = child.draw
+  if type(draw) == "function" then
+    local ok, snapshot = pcall(draw, child, nil)
+    if ok and type(snapshot) == "table" then
+      native = snapshot
+    end
+  end
   return {
     kind = "naming",
     purpose = "nickname",
@@ -4356,6 +4364,7 @@ function BattleScreenState:_completionChildView(current)
     rows = {},
     focusId = nil,
     text = text,
+    native = native,
     application = "naming",
   } --[[@as table<string, unknown>]]
 end
@@ -4759,10 +4768,14 @@ function BattleScreenState:_portPresent(packet)
     authored.after = self:_lessonAuthorView(packet.after)
     packet = authored
   end
-  -- Leaf demand before cue construction: the canonical packet union
-  -- (views plus event-only thrown balls) reaches the asset holder
-  -- first. While any entry is still pending the packet waits in the
-  -- deferred queue instead of advancing source cues without their art;
+  -- Leaf and portrait demand before cue construction: the canonical
+  -- packet union (views plus event-only thrown balls and transient
+  -- portraits) reaches the asset holder first. Naming the packet's
+  -- view portraits here (not after cue construction) folds the
+  -- send-out cries into the same enlarged exact demand, so the
+  -- readiness hold below stages their species banks too. While any
+  -- entry is still pending the packet waits in the deferred queue
+  -- instead of advancing source cues without their art or voices;
   -- the holder (and the runtime back-pressure behind it) stays waiting
   -- while the next update replays the queue in order once the leaves
   -- stage.
@@ -4778,7 +4791,51 @@ function BattleScreenState:_portPresent(packet)
     if #balls > 0 then
       self._assets:addBattleBalls(balls)
     end
+    -- Both endpoint and event-time provenances disclose before their
+    -- requiresImage cues proceed: a transient activation may be absent
+    -- from both endpoints while its own checkpoint still pictures it.
+    do
+      local provenances = {} ---@type table<integer, table<string, unknown>>
+      if type(packet.before) == "table" then
+        provenances[#provenances + 1] = packet.before --[[@as table<string, unknown>]]
+      end
+      if type(packet.after) == "table" then
+        provenances[#provenances + 1] = packet.after --[[@as table<string, unknown>]]
+      end
+      if type(packet.events) == "table" then
+        for _, event in ipairs(packet.events) do
+          if type(event) == "table" and type(event.eventTime) == "table" then
+            provenances[#provenances + 1] = event.eventTime --[[@as table<string, unknown>]]
+          end
+        end
+      end
+      local demanded, seen = {}, {} ---@type string[], table<string, boolean>
+      for _, view in ipairs(provenances) do
+        for _, selector in ipairs(selectorsOf(view)) do
+          if not seen[selector] then
+            seen[selector] = true
+            demanded[#demanded + 1] = selector
+          end
+        end
+      end
+      self._assets:addSelectors(demanded)
+    end
     if not self:_packetLeavesStaged(packet) or not self:_eventTimePortraitsStaged(packet) then
+      self._deferredPackets[#self._deferredPackets + 1] = packet
+      return
+    end
+    -- Poll the enlarged demand before admitting the packet: a newly
+    -- named portrait reopens holder preparation (which requests its
+    -- cry bank beside the art), so the state below observes the fresh
+    -- preparation instead of last tick's. The poll is idempotent and
+    -- advances no clock; genuinely pending demands defer to the replay
+    -- queue while a settled demand presents without waiting.
+    self._assets:update()
+    -- Hold the packet until the enlarged exact demand settles, so a
+    -- send-out cry never voices an unstaged species bank. A terminal
+    -- preparation failure still fails closed through the update's
+    -- holder check.
+    if self._assets:state() ~= "ready" then
       self._deferredPackets[#self._deferredPackets + 1] = packet
       return
     end
@@ -4925,9 +4982,9 @@ function BattleScreenState:_portPresent(packet)
   if type(packet.after) == "table" then
     self._latestView = packet.after
   end
-  -- Both endpoint and event-time provenances disclose before their
-  -- requiresImage cues proceed: a transient activation may be absent
-  -- from both endpoints while its own checkpoint still pictures it.
+  -- Endpoint and event-time provenances disclose the standing names:
+  -- the selector demand itself moved ahead of the admission gate, so
+  -- only the name bookkeeping stays here.
   local provenances = {} ---@type table<integer, table<string, unknown>>
   if type(packet.before) == "table" then
     provenances[#provenances + 1] = packet.before --[[@as table<string, unknown>]]
@@ -4941,18 +4998,6 @@ function BattleScreenState:_portPresent(packet)
         provenances[#provenances + 1] = event.eventTime --[[@as table<string, unknown>]]
       end
     end
-  end
-  do
-    local demanded, seen = {}, {} ---@type string[], table<string, boolean>
-    for _, view in ipairs(provenances) do
-      for _, selector in ipairs(selectorsOf(view)) do
-        if not seen[selector] then
-          seen[selector] = true
-          demanded[#demanded + 1] = selector
-        end
-      end
-    end
-    self._assets:addSelectors(demanded)
   end
   for _, view in ipairs(provenances) do
     if self._lastPlayerName == nil and type(view.playerName) == "string" then
@@ -9201,15 +9246,22 @@ function BattleScreenState:updateFixed(dt)
   -- the head waits while its art is still pending, and a processed
   -- head reveals the next packet without advancing source time here.
   -- The gate uses the same canonical packet union as demand, so an
-  -- event-only thrown ball still holds its packet.
+  -- event-only thrown ball still holds its packet. A re-queued head
+  -- (its enlarged demand, cries included, is still settling) blocks
+  -- the packets behind it until a later tick: replaying it again
+  -- here would spin without advancing source time.
   while #self._deferredPackets > 0 do
     local head = self._deferredPackets[1]
     if not self:_packetLeavesStaged(head) or not self:_eventTimePortraitsStaged(head) then
       break
     end
     table.remove(self._deferredPackets, 1)
+    local queued = #self._deferredPackets
     self:_portPresent(head)
     if self._disposed or self._mode == "failed" then
+      break
+    end
+    if #self._deferredPackets > queued then
       break
     end
   end

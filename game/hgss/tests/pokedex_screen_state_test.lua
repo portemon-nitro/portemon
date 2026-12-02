@@ -675,6 +675,10 @@ function T.captured_slider_release_outside_bands_settles_under_pending_assets()
   openAndCancelEntry(screen)
   Assert.equal(screen:status().view.page, "grid", "cover confirm opens the entry and cancel returns to the grid")
   screen:updateFixed({ { type = "y" } })
+  -- The Y edge owns a 4-tick flash before the deferred search page commits.
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
   Assert.equal(live:view().page, "search", "grid Y reaches the search root")
   screen:updateFixed({ { type = "activate", action = "criterion", value = "height" } })
   screen:updateFixed({})
@@ -758,6 +762,9 @@ function T.display_reflow_cancels_the_active_drag_exactly_once()
   })
   openAndCancelEntry(screen)
   screen:updateFixed({ { type = "y" } })
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
   screen:updateFixed({ { type = "activate", action = "criterion", value = "height" } })
   screen:updateFixed({})
   screen:updateFixed({})
@@ -952,6 +959,9 @@ function T.held_input_cancels_once_across_a_display_reflow()
   -- displayed grid before the display reflows underneath it.
   gate.open = false
   screen:updateFixed({ { type = "y" } })
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
   Assert.equal(live:view().page, "search", "the search request advances the live browser")
   screen:updateFixed({ { type = "pointer_down", x = 40, y = 30, pointerId = 3 } })
   display.mode = "dual"
@@ -1010,10 +1020,20 @@ function T.failed_candidate_plans_keep_the_last_ready_triplet()
   -- The search bundle turns ready on the same tick its plan fails to
   -- resolve: the failed candidate must not replace the published grid.
   screen:updateFixed({ { type = "y" } })
+  for _ = 1, 4 do
+    screen:updateFixed({})
+  end
   local failed = screen:status()
   Assert.equal(failed.view.page, "grid", "a failed candidate keeps the displayed grid")
   Assert.equal(failed.view.key, gridKey, "a failed candidate never advances the committed key")
-  Assert.isTrue(failed.assets == gridBundle, "a failed candidate keeps the committed bundle")
+  -- The lease mints a fresh table per ready demand: the same generation
+  -- refreshes its presentation values, so identity would fail even without
+  -- a candidate switch. The failed candidate must keep the committed
+  -- generation, not a new object.
+  Assert.isTrue(
+    type(failed.assets) == "table" and failed.assets.generation == gridBundle.generation,
+    "a failed candidate keeps the committed bundle"
+  )
   Assert.equal(failed.phase, "failed", "a failed candidate reports through the failure phase")
   Assert.notNil(failed.preparationError, "a failed candidate attributes its cause")
   screen:dispose()

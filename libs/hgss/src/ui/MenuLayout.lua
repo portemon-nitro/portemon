@@ -77,15 +77,22 @@ local function selectSurface(topology, foreground)
   return selected
 end
 
+-- Single-line list rows have no newline glyph: retail entries fold their line,
+-- prompt, and page breaks to spaces so measurement and display never see a
+-- missing-glyph placeholder.
+local function foldLineBreaks(text)
+  return text:gsub("\r\n", " "):gsub("[\r\n\f]", " ")
+end
+
 local function itemText(item)
   if type(item.label) == "string" then
-    return item.label
+    return foldLineBreaks(item.label)
   end
   if type(item.text) == "string" then
-    return item.text
+    return foldLineBreaks(item.text)
   end
   if type(item.text) == "table" and type(item.text.text) == "string" then
-    return item.text.text
+    return foldLineBreaks(item.text.text)
   end
   return ""
 end

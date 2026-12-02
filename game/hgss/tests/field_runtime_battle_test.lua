@@ -2854,6 +2854,36 @@ function T.roaming_launches_stage_the_borrowed_record()
   Assert.isNil(assert(launches[1]).request.roamerBattle, "an ordinary wild launch stages no roamer decision")
 end
 
+-- Admission carries the prepared foe record into the staged wild launch:
+-- the coordinator pre-seeds the foe cry bank from the carried record, so
+-- the send-out cry never voices a species bank the worker has not staged.
+function T.wild_launches_carry_the_prepared_foe_record()
+  local runtime = fakeRuntime({})
+  local launches = {}
+  runtime.battleCoordinator = {
+    nextLaunchIdentity = function()
+      return "wild#1"
+    end,
+    clearReceipt = function() end,
+    launchPresentedBattle = function(_, launchId, request, method)
+      launches[#launches + 1] = { launchId = launchId, request = request, method = method }
+    end,
+  }
+  local foe = { species = "PIDGEY", form = 0, level = 4 }
+  runtime:_admitStepEncounter({
+    id = 9,
+    mons = { { mon = foe } },
+    environment = { weather = "none" },
+  }, "grass", nil)
+  local launched = assert(launches[1], "the wild encounter reaches the presented launch")
+  Assert.equal(launched.request.payload.species, "PIDGEY", "the launch names the prepared species")
+  Assert.equal(launched.request.payload.attemptId, 9, "the launch names the prepared attempt")
+  Assert.isTrue(
+    launched.request.payload.mon == foe,
+    "the launch carries the prepared foe record for cry-bank preseeding"
+  )
+end
+
 -- The settled battle publishes one lifecycle word in the same publication
 -- step: 0 while roaming, 1 caught and 2 defeated. A receipt without a roamer
 -- settlement, an uncommitted receipt and a custom species without a source

@@ -4379,6 +4379,203 @@ function T.selected_audio_banks_gate_the_launch_without_unrelated_tracks()
   end
 end
 
+-- A carried wild foe record stages its cry bank at admission: preseed
+-- requests the foe species bank at required urgency beside the music
+-- closure, and the music gate retains it, so the send-out cry never
+-- voices a bank the worker has not staged.
+function T.carried_wild_foe_preseeds_its_cry_bank()
+  local ManifestFixture = require("tests.support.BattlePresentationManifestFixture")
+  local AudioCache = require("libs.assets.src.audio.AudioCache")
+  local MUSIC_BANK = 702
+  local core = ManifestFixture.coreManifest()
+  local audioIndex = {
+    sequences = { [MUSIC_BANK] = { bankId = MUSIC_BANK } },
+    sequenceBySymbol = { SEQ_GS_VS_WILD = MUSIC_BANK },
+  }
+  local cache = { versionId = "foe-cry-probe" }
+  function cache:loadLua(path)
+    if path == BattlePresentationCache.manifestPath() then
+      return core
+    end
+    if path == AudioCache.indexPath() then
+      return audioIndex
+    end
+    return nil
+  end
+  function cache:exists()
+    return true
+  end
+  local bankRequests = {}
+  local host = { derivedAssets = {} }
+  function host.derivedAssets.requestBattlePresentation(_)
+    return true, nil
+  end
+  function host.derivedAssets.requestBattleScene(_, _)
+    return true, nil
+  end
+  function host.derivedAssets.requestAudioBank(bankId, urgency)
+    bankRequests[#bankRequests + 1] = { bank = bankId, urgency = urgency }
+    return true, nil
+  end
+  local monCatalog = {
+    species = function(_, key)
+      if key == "PIDGEY" then
+        return { nativeId = 16 }
+      end
+      return nil
+    end,
+  }
+  local envelope = FieldBattlePresentation.new({
+    splRandomState = { state = 0 },
+    cacheFs = cache,
+    windows = recordingWindows(),
+    text = recordingText(),
+    measureDisplay = function()
+      return dualMeasurement("foe-cry:dual")
+    end,
+    derivedAssets = host.derivedAssets,
+    imagePool = scriptedPool(cacheFs),
+    monCatalog = monCatalog,
+  })
+  local ok, failure = xpcall(function()
+    envelope._musicRole = "SEQ_GS_VS_WILD"
+    local descriptor = {
+      environment = { sceneKey = "general/grass/day" },
+      leadMon = { species = "CHIKORITA", form = 0 },
+      foeMon = { species = "PIDGEY", form = 0 },
+    }
+    envelope._descriptor = descriptor
+    envelope:_preseedLaunchDemands(descriptor)
+    Assert.deepEqual(
+      envelope._cryBankIds,
+      { 16 },
+      "the admission snapshot retains the wild foe cry bank for the music gate"
+    )
+    local requested = {}
+    for _, entry in ipairs(bankRequests) do
+      requested[#requested + 1] = entry.bank
+    end
+    Assert.isTrue(
+      requested[#requested] == 16,
+      "preseed requests the wild foe cry bank at required urgency"
+    )
+    for _, entry in ipairs(bankRequests) do
+      Assert.equal(entry.urgency, "required", "every bank request carries required urgency")
+    end
+  end, debug.traceback)
+  pcall(function()
+    envelope:dispose()
+  end)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
+-- Doubles seconds and partner allies stage their cry banks at admission:
+-- preseed requests each extra opener's species bank at required urgency
+-- beside the music closure, and the music gate retains them, so no
+-- send-out cries after the first voice an unstaged bank.
+function T.doubles_and_ally_openers_preseed_their_cry_banks()
+  local ManifestFixture = require("tests.support.BattlePresentationManifestFixture")
+  local AudioCache = require("libs.assets.src.audio.AudioCache")
+  local MUSIC_BANK = 702
+  local core = ManifestFixture.coreManifest()
+  local audioIndex = {
+    sequences = { [MUSIC_BANK] = { bankId = MUSIC_BANK } },
+    sequenceBySymbol = { SEQ_GS_VS_TRAINER = MUSIC_BANK },
+  }
+  local cache = { versionId = "foe-cries-probe" }
+  function cache:loadLua(path)
+    if path == BattlePresentationCache.manifestPath() then
+      return core
+    end
+    if path == AudioCache.indexPath() then
+      return audioIndex
+    end
+    return nil
+  end
+  function cache:exists()
+    return true
+  end
+  local bankRequests = {}
+  local host = { derivedAssets = {} }
+  function host.derivedAssets.requestBattlePresentation(_)
+    return true, nil
+  end
+  function host.derivedAssets.requestBattleScene(_, _)
+    return true, nil
+  end
+  function host.derivedAssets.requestAudioBank(bankId, urgency)
+    bankRequests[#bankRequests + 1] = { bank = bankId, urgency = urgency }
+    return true, nil
+  end
+  local monCatalog = {
+    species = function(_, key)
+      if key == "PIDGEY" then
+        return { nativeId = 16 }
+      end
+      if key == "SPEAROW" then
+        return { nativeId = 21 }
+      end
+      if key == "RATTATA" then
+        return { nativeId = 19 }
+      end
+      return nil
+    end,
+  }
+  local envelope = FieldBattlePresentation.new({
+    splRandomState = { state = 0 },
+    cacheFs = cache,
+    windows = recordingWindows(),
+    text = recordingText(),
+    measureDisplay = function()
+      return dualMeasurement("foe-cries:dual")
+    end,
+    derivedAssets = host.derivedAssets,
+    imagePool = scriptedPool(cacheFs),
+    monCatalog = monCatalog,
+  })
+  local ok, failure = xpcall(function()
+    envelope._musicRole = "SEQ_GS_VS_TRAINER"
+    local descriptor = {
+      environment = { sceneKey = "general/grass/day" },
+      leadMon = { species = "CHIKORITA", form = 0 },
+      foeMon = { species = "PIDGEY", form = 0 },
+      foeMon2 = { species = "SPEAROW", form = 0 },
+      allyMon = { species = "RATTATA", form = 0 },
+    }
+    envelope._descriptor = descriptor
+    envelope:_preseedLaunchDemands(descriptor)
+    Assert.deepEqual(
+      envelope._cryBankIds,
+      { 16, 19, 21 },
+      "the admission snapshot retains every foe-side opener cry bank for the music gate"
+    )
+    local requested = {}
+    for _, entry in ipairs(bankRequests) do
+      requested[#requested + 1] = entry.bank
+    end
+    local cryBanks = {}
+    for index = #requested - 2, #requested do
+      cryBanks[#cryBanks + 1] = requested[index]
+    end
+    Assert.deepEqual(
+      cryBanks,
+      { 16, 21, 19 },
+      "preseed requests every foe-side opener cry bank after the music closure"
+    )
+    for _, entry in ipairs(bankRequests) do
+      Assert.equal(entry.urgency, "required", "every bank request carries required urgency")
+    end
+  end, debug.traceback)
+  pcall(function()
+    envelope:dispose()
+  end)
+  if not ok then
+    error(failure, 0)
+  end
+end
+
 -- A readable leaf from a retired generation still stages: the trusted
 -- load publishes the selected entry into the per-launch maps, the
 -- shared core stays untouched, and a later current-generation leaf

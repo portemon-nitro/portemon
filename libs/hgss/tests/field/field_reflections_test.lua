@@ -325,6 +325,105 @@ function T.tests.update_field_keeps_reflections_with_their_resident_map()
   )
 end
 
+-- The ground-height sample behind a reflection is cosmetic: when two terrain
+-- surfaces tie exactly at an actor's position (duplicate covering records of
+-- one floor), the sample keeps the actor's own height instead of crashing
+-- the field update.
+function T.tests.ambiguous_terrain_falls_back_to_the_actor_height()
+  local reflections = FieldReflections.new()
+  local flat = { x = 0, y = 1, z = 0 }
+  local terrain = TerrainSurface.new({
+    plates = {
+      { id = 40, minX = 100, minZ = 100, maxX = 104, maxZ = 104, normal = flat, distance = 0 },
+      { id = 1, minX = 0, minZ = 0, maxX = 32, maxZ = 32, normal = flat, distance = 0 },
+      { id = 2, minX = 0, minZ = 0, maxX = 32, maxZ = 32, normal = flat, distance = 0 },
+    },
+  })
+  local residentMap = {
+    mapId = 2,
+    coordinateOrigin = { x = 0, z = 0 },
+    terrain = terrain,
+    collision = {
+      containsLocal = function()
+        return true
+      end,
+      getLocal = function()
+        return { behavior = ICE }
+      end,
+    },
+  }
+  local actor = {
+    actorId = "map:2:object:0",
+    visualId = 7,
+    numericState = function()
+      return {
+        resident = 1,
+        hasWorldPosition = 1,
+        visible = 1,
+        fieldX = 3,
+        fieldZ = 3,
+        worldX = -12.5,
+        worldY = 0,
+        worldZ = -12.5,
+        hasSurfaceId = 1,
+        surfaceId = 40,
+      }
+    end,
+    scriptedMotionState = function()
+      return nil
+    end,
+    getPresentationOffset = function()
+      return { x = 0, y = 0, z = 0 }
+    end,
+  }
+  local player = {
+    actorId = "player",
+    spriteId = 1,
+    fieldX = 1,
+    fieldZ = 1,
+    worldX = -14.5,
+    worldY = 0,
+    worldZ = -14.5,
+    surfaceId = nil,
+    facing = "south",
+    jumpLift = function()
+      return 0
+    end,
+  }
+  local plainMap = {
+    mapId = 1,
+    coordinateOrigin = { x = 0, z = 0 },
+    collision = {
+      containsLocal = function()
+        return true
+      end,
+      getLocal = function()
+        return { behavior = FLOOR }
+      end,
+    },
+  }
+  reflections:updateField({
+    map = plainMap,
+    player = player,
+    playerVisual = { actorId = "player", spriteId = 1, heldOffset = function() return 0, 0 end },
+    playerAvatar = { visualState = function() return "walking" end },
+    actors = {
+      partnerId = function() return nil end,
+      forEachResidentActor = function(_, visit)
+        visit(actor, residentMap)
+      end,
+    },
+  })
+  local key = "map:2:object:0"
+  Assert.notNil(live(reflections, key), "the actor keeps its reflection on ambiguous terrain")
+  Assert.near(
+    reflections:placementInto({}, key, 1).y,
+    -14 / 16,
+    1e-9,
+    "an exact tie keeps the actor height before the reflection depth"
+  )
+end
+
 function T.tests.ordinary_reflections_hide_while_lifted_or_invisible()
   local reflections = FieldReflections.new()
   local behaviorAt = grid({ ["1:1"] = ICE })
