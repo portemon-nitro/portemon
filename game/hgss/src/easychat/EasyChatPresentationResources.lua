@@ -253,17 +253,25 @@ local function prepareLease(owner, lease)
   -- A field UI manifest without the prompt section fails instead of
   -- publishing a renderer that cannot draw choice rows. Prompt-only
   -- interests poll for readiness here but are never acquired: the
-  -- prompt constructor owns its borrows below, identically on the
-  -- first-poll-ready and delayed-ready paths.
+  -- prompt constructor owns its independent borrows below, identically on
+  -- the first-poll-ready and delayed-ready paths. Shared paths reuse the
+  -- already-acquired editor borrow as their readiness proof and never
+  -- re-poll a consumed token.
   if lease._prompt == nil then
     for _, path in ipairs(lease._promptPaths or {}) do
-      local token = assert(lease._tokens[path], "prompt interests resolve their token")
-      local status, pollFailure = pool:poll(token)
-      if status == "failed" then
-        return failCleanup(owner, lease, "easy chat prompt image is missing: " .. tostring(pollFailure))
-      end
-      if status ~= "ready" then
-        return { kind = "pending" }
+      if promptOnly[path] ~= true then
+        if lease._acquired[path] == nil then
+          return failCleanup(owner, lease, "easy chat prompt image is missing: shared path never acquired at " .. path)
+        end
+      else
+        local token = assert(lease._tokens[path], "prompt interests resolve their token")
+        local status, pollFailure = pool:poll(token)
+        if status == "failed" then
+          return failCleanup(owner, lease, "easy chat prompt image is missing: " .. tostring(pollFailure))
+        end
+        if status ~= "ready" then
+          return { kind = "pending" }
+        end
       end
     end
     local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
@@ -277,6 +285,23 @@ local function prepareLease(owner, lease)
       return failCleanup(owner, lease, "easy chat prompt failed: " .. tostring(prompt))
     end
     lease._prompt = prompt
+    -- The prompt owns its independent borrows now: settle the temporary
+    -- readiness-only interests immediately so no pending token outlives
+    -- its consumer and the ordinary close cancels nothing it never used.
+    for path in pairs(promptOnly) do
+      local token = lease._tokens[path]
+      if token ~= nil then
+        pcall(pool.cancel, pool, token)
+        lease._tokens[path] = nil
+        for index = #lease._pendingTokens, 1, -1 do
+          if lease._pendingTokens[index] == token then
+            table.remove(lease._pendingTokens, index)
+            break
+          end
+        end
+      end
+    end
+    lease._promptOnly = {}
   end
   local EasyChatRenderer = require("libs.hgss.src.ui.EasyChatRenderer")
   local okRenderer, renderer = pcall(EasyChatRenderer.new, {

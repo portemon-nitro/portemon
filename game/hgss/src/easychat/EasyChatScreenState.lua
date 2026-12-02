@@ -144,6 +144,25 @@ function EasyChatScreenState:_releaseLease()
 end
 
 ---@param self EasyChatScreenState
+---@param cause unknown primary failure
+---@param disposeController boolean? true disposes the editor core as well
+---@return string combined diagnostic carrying cleanup detail
+function EasyChatScreenState:_failWith(cause, disposeController)
+  local releaseFailure = self:_releaseLease()
+  self._phase = "failed"
+  local combined = tostring(cause)
+  if releaseFailure ~= nil then
+    combined = combined .. "; release: " .. tostring(releaseFailure)
+  end
+  self._preparationError = combined
+  if disposeController == true and self._controller ~= nil then
+    pcall(self._controller.dispose, self._controller)
+    self._controller = nil
+  end
+  return combined
+end
+
+---@param self EasyChatScreenState
 ---@param assets table<string, unknown> committed whole ready bundle
 ---@return table<string, unknown> same bundle after validating its renderer port
 function EasyChatScreenState:_commitBundle(assets)
@@ -168,38 +187,18 @@ function EasyChatScreenState:_stepPreparing(events)
   local lease = assert(self._lease, "preparation steps resolve their lease")
   local ok, outcome = pcall(lease.prepare, lease)
   if not ok then
-    local cause = outcome
-    local releaseFailure = self:_releaseLease()
-    self._phase = "failed"
-    self._preparationError = tostring(cause)
-    if releaseFailure ~= nil then
-      self._preparationError = self._preparationError .. "; release: " .. tostring(releaseFailure)
-    end
-    error(cause, 0)
+    error(self:_failWith(outcome, false), 0)
   end
   assert(type(outcome) == "table", "the preparation lease reports its state")
   if outcome.kind == "failed" then
-    local cause = outcome.error or "editor preparation failed"
-    local releaseFailure = self:_releaseLease()
-    self._phase = "failed"
-    self._preparationError = tostring(cause)
-    if releaseFailure ~= nil then
-      self._preparationError = self._preparationError .. "; release: " .. tostring(releaseFailure)
-    end
-    error(cause, 0)
+    error(self:_failWith(outcome.error or "editor preparation failed", false), 0)
   end
   if outcome.kind == "ready" then
     local commitOk, bundle = pcall(function()
       return self:_commitBundle(assert(outcome.assets, "the ready bundle carries its assets"))
     end)
     if not commitOk then
-      local releaseFailure = self:_releaseLease()
-      self._phase = "failed"
-      self._preparationError = tostring(bundle)
-      if releaseFailure ~= nil then
-        self._preparationError = self._preparationError .. "; release: " .. tostring(releaseFailure)
-      end
-      error(bundle, 0)
+      error(self:_failWith(bundle, false), 0)
     end
     self._assets = bundle
     self._phase = "editor"
@@ -221,17 +220,7 @@ function EasyChatScreenState:_stepEditor(events)
   local controller = assert(self._controller, "editor steps resolve their controller")
   local ok, failure = pcall(controller.updateFixed, controller, mapped)
   if not ok then
-    local releaseFailure = self:_releaseLease()
-    self._phase = "failed"
-    self._preparationError = tostring(failure)
-    if releaseFailure ~= nil then
-      self._preparationError = self._preparationError .. "; release: " .. tostring(releaseFailure)
-    end
-    if self._controller ~= nil then
-      pcall(self._controller.dispose, self._controller)
-      self._controller = nil
-    end
-    error(failure, 0)
+    error(self:_failWith(failure, true), 0)
   end
   local view = controller:view()
   if type(view) == "table" and view.exiting == true and self._published == nil then
@@ -247,11 +236,7 @@ function EasyChatScreenState:_stepExit()
   if controller ~= nil then
     local ok, failure = pcall(controller.updateFixed, controller, {})
     if not ok then
-      self._phase = "failed"
-      self._preparationError = tostring(failure)
-      pcall(controller.dispose, controller)
-      self._controller = nil
-      error(failure, 0)
+      error(self:_failWith(failure, true), 0)
     end
   end
   self._exitTick = self._exitTick + 1
@@ -379,10 +364,13 @@ end
 
 -- Idempotent release of the per-open lifetime: the session, controller,
 -- and lease release exactly once in every phase; a pending result is
--- discarded and no result is reported after disposal.
+-- discarded and no result is reported after disposal. Returns the first
+-- lease cleanup failure so an ordinary close surfaces instead of latching
+-- a clean release.
+---@return string? first lease cleanup failure
 function EasyChatScreenState:dispose()
   if self._disposed then
-    return
+    return nil
   end
   self._disposed = true
   self._session:dispose()
@@ -390,8 +378,9 @@ function EasyChatScreenState:dispose()
     self._controller:dispose()
     self._controller = nil
   end
-  self:_releaseLease()
+  local failure = self:_releaseLease()
   self._published = nil
+  return failure
 end
 
 return EasyChatScreenState

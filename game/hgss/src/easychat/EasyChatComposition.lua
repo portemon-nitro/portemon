@@ -129,6 +129,9 @@ function EasyChatComposition.open(runtime, request)
     if not okRelease then
       error(tostring(screen) .. "; lease release failed: " .. tostring(releaseFailure), 0)
     end
+    if releaseFailure ~= nil then
+      error(tostring(screen) .. "; lease release failed: " .. tostring(releaseFailure), 0)
+    end
     error(screen, 0)
   end
   return screen

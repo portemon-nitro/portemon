@@ -1304,6 +1304,22 @@ function EasyChatController:_sentenceFor(
   }
 end
 
+-- Projects the in-browser selected sentence: the pair stays visible but
+-- deactivated while any browser command runs, matching the source
+-- Cmd_OpenCategories deactivation (easy_chat_app_view.c 462-485) where the
+-- sentence cursor deactivates but never hides. MAIN rides its offset
+-- (naturally off-screen mid-transfer) while SUB appears on the
+-- information pane; close completion restores the active MAIN through the
+-- stable composition projection.
+---@param self EasyChatController
+---@param mainOffsetY integer
+---@param subOffsetY integer
+---@param windowMask string
+---@return table<string, unknown> sentence facts
+function EasyChatController:_browserSentence(mainOffsetY, subOffsetY, windowMask)
+  return self:_sentenceFor(mainOffsetY, subOffsetY, windowMask, true, false, false)
+end
+
 ---@param self EasyChatController
 ---@param visible boolean
 ---@param offsetX number native sampling offset, fractional mid-transition
@@ -1395,8 +1411,7 @@ function EasyChatController:_commandPanels(command)
   if kind == "openCategories" then
     local bright = lagged(elapsed, 16)
     local scroll = lagged(elapsed, 6)
-    local sentence =
-      self:_sentenceFor(scroll * 8, -192 + scroll * 8, elapsed < 6 and "closing" or "browse", false, false, false)
+    local sentence = self:_browserSentence(scroll * 8, -192 + scroll * 8, elapsed < 6 and "closing" or "browse")
     local category = self:_categoryFor(true, categoryBaseX(self._tab), brightnessAt(-10, 0, 16, bright), 16, false)
     local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
     return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("narrow", false, false) }
@@ -1405,7 +1420,7 @@ function EasyChatController:_commandPanels(command)
     local toX = categoryBaseX(command.toTab or self._tab)
     local step = lagged(elapsed, 16)
     local offsetX = fromX + (toX - fromX) * step / 16
-    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
+    local sentence = self:_browserSentence(48, -144, "browse")
     local category = self:_categoryFor(true, offsetX, 0, 16, false)
     category.tab = self._tab
     category.selection = 0
@@ -1414,12 +1429,12 @@ function EasyChatController:_commandPanels(command)
   elseif kind == "closeCategories" then
     local scroll = lagged(elapsed, 6)
     local dim = chained(elapsed, 6, 16)
-    local sentence = self:_sentenceFor(48 - scroll * 8, -144 - scroll * 8, "closing", false, false, false)
+    local sentence = self:_browserSentence(48 - scroll * 8, -144 - scroll * 8, "closing")
     local category = self:_categoryFor(true, categoryBaseX(self._tab), brightnessAt(0, -10, 16, dim), 16, false)
     local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
     return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true, false) }
   elseif kind == "openWordList" then
-    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
+    local sentence = self:_browserSentence(48, -144, "browse")
     local chrome = self:_chromeFor("narrow", false, false)
     if elapsed < 12 then
       local category = self:_categoryFor(true, categoryBaseX(self._tab), 0, alphaOutAt(lagged(elapsed, 12), 12), false)
@@ -1457,7 +1472,7 @@ function EasyChatController:_commandPanels(command)
       outCol = outgoing.col or 0
       outCancel = outgoing.onCancel == true
     end
-    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
+    local sentence = self:_browserSentence(48, -144, "browse")
     local chrome = self:_chromeFor("narrow", false, false)
     if elapsed < 12 then
       local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 0, false)
@@ -1494,11 +1509,11 @@ function EasyChatController:_commandPanels(command)
       outRow = outgoing.row or 0
       outCol = outgoing.col or 0
     end
-    local sentence = self:_sentenceFor(0, -192, "closing", false, false, false)
+    local sentence = self:_browserSentence(0, -192, "closing")
     local chrome = self:_chromeFor("full", true, false)
     if elapsed < 12 then
       local scroll = lagged(elapsed, 6)
-      sentence = self:_sentenceFor(48 - scroll * 8, -144 - scroll * 8, "closing", false, false, false)
+      sentence = self:_browserSentence(48 - scroll * 8, -144 - scroll * 8, "closing")
       sentence.words = command.outWords or sentence.words
       local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 0, false)
       -- Source CloseWordList hides the list cursor and disables the page
@@ -1546,7 +1561,7 @@ function EasyChatController:_commandPanels(command)
     if firstRow < 0 then
       firstRow = 0
     end
-    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
+    local sentence = self:_browserSentence(48, -144, "browse")
     local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 0, false)
     local scrolled = self:_listFor({
       visible = true,
@@ -2202,35 +2217,128 @@ function EasyChatController:_stepListCursor(direction)
   return false
 end
 
+---@param event table<string, unknown>?
+---@return boolean isKey
+local function isKeyEdge(event)
+  if type(event) ~= "table" then
+    return false
+  end
+  local kind = event.type
+  return kind == "confirm" or kind == "cancel" or kind == "navigate" or kind == "button"
+end
+
 ---@param self EasyChatController
 ---@param events table[]
 ---@param observation table<string, unknown>? read-only navigation sample
----@return table[] gated events honoring the active input device
----@return table<string, unknown>? gated observation honoring the active input device
+---@return table[] gated events honoring admitted edges
+---@return table<string, unknown>? gated observation honoring the admitted mode
 function EasyChatController:_gatedEvents(events, observation)
-  -- Headless callers drive the editor with semantic edges and no live
-  -- observation: those edges are the explicit device equivalent, so they
-  -- pass through ungated. With a live observation the arbitrated mode
-  -- owns the frame: button mode drops touch edges, touch mode drops
-  -- key edges and key directions. Pointer-cancel always passes so a
-  -- stale capture can never leak across a mode change.
+  -- Ordered edge admission: the device of an admitted pointer-down owns
+  -- the pointer through its move/up, and a fresh key edge reclaims button
+  -- mode when no admitted pointer is held. Final held facts alone cannot
+  -- decide: a down+up tap coalesced in one host update and a pressed key
+  -- released before the navigation sample both arrive with no held flag
+  -- but carry valid semantic edges the shared queue intentionally
+  -- preserved. Genuinely held opposition still wins: button mode drops a
+  -- new touch while a key stays held, touch mode drops fresh keys while an
+  -- admitted pointer stays held. Pointer-cancel always passes.
   if observation == nil then
-    return events, observation
-  end
-  if self._inputMode == "touch" then
-    local kept = {}
+    local held = false
     for _, event in ipairs(events) do
-      if type(event) == "table" and (event.type == "touch" or event.type == "pointer_cancel") then
-        kept[#kept + 1] = event
+      if type(event) == "table" and event.type == "touch" then
+        if event.phase == "down" then
+          held = true
+        elseif event.phase == "up" or event.phase == "cancel" then
+          held = false
+          self._sliderHeld = false
+        end
+      elseif type(event) == "table" and event.type == "pointer_cancel" then
+        held = false
+        self._sliderHeld = false
       end
     end
-    return kept, nil
+    self._touchHeld = held
+    if held then
+      self._inputMode = "touch"
+    end
+    return events, observation
+  end
+  local buttonsHeld = observation.buttonsHeld == true
+  local mode = self._inputMode
+  local admitted = self._touchHeld and mode == "touch"
+  if mode == "touch" and not admitted and buttonsHeld then
+    mode = "buttons"
   end
   local kept = {}
   for _, event in ipairs(events) do
-    if type(event) ~= "table" or event.type ~= "touch" then
+    if type(event) ~= "table" then
+      kept[#kept + 1] = event
+    elseif event.type == "pointer_cancel" then
+      kept[#kept + 1] = event
+      admitted = false
+      self._sliderHeld = false
+    elseif event.type == "touch" then
+      if event.phase == "down" then
+        if mode == "buttons" then
+          if buttonsHeld then
+            -- A key stays held: the touch never admits and never flips mode.
+          else
+            kept[#kept + 1] = event
+            mode = "touch"
+            admitted = true
+          end
+        else
+          if admitted then
+            kept[#kept + 1] = event
+          elseif buttonsHeld then
+            -- No admitted pointer and a key held: the key owns the frame.
+            mode = "buttons"
+          else
+            kept[#kept + 1] = event
+            admitted = true
+          end
+        end
+      else
+        if admitted then
+          kept[#kept + 1] = event
+        end
+        if event.phase == "up" or event.phase == "cancel" then
+          admitted = false
+          self._sliderHeld = false
+        elseif event.phase == "move" then
+          -- A move without admission carries no capture; keep the slider
+          -- released so a dropped down never drags.
+          if not admitted then
+            self._sliderHeld = false
+          end
+        end
+      end
+    elseif isKeyEdge(event) then
+      if mode == "touch" then
+        if admitted then
+          -- An admitted pointer stays held: touch owns the frame.
+        else
+          kept[#kept + 1] = event
+          mode = "buttons"
+        end
+      else
+        kept[#kept + 1] = event
+      end
+    else
       kept[#kept + 1] = event
     end
+  end
+  self._touchHeld = admitted
+  -- End-of-frame held reconciliation: with no admitted pointer a held
+  -- key reclaims button mode even when the batch carried only its
+  -- release (for example touch up while the key stays held). An admitted
+  -- pointer keeps touch even against held keys.
+  if not admitted and buttonsHeld then
+    mode = "buttons"
+  end
+  self._inputMode = mode
+  if mode == "touch" then
+    return kept, nil
   end
   return kept, observation
 end
@@ -2238,10 +2346,10 @@ end
 ---@param self EasyChatController
 ---@param buttonsHeld boolean
 function EasyChatController:_arbitrateModality(buttonsHeld)
-  -- Source UpdateMenuInputState: touch mode stays on touch while touch
-  -- is held and drops to buttons the moment any key is held; button
-  -- mode stays on buttons while any key is held and rises to touch the
-  -- moment touch is held with no keys held.
+  -- Retained for the held-only stay: with no fresh edges the admitted
+  -- pointer decides, then the held key facts. The ordered _gatedEvents
+  -- walk above owns every frame with edges; this covers idle held
+  -- reconciliation without duplicating edge policy.
   if self._inputMode == "touch" then
     if self._touchHeld then
       return
@@ -2263,20 +2371,20 @@ end
 ---@param events table[]
 ---@param buttonsHeld boolean
 function EasyChatController:_trackTouchHeld(events, buttonsHeld)
+  -- Edge-free reconciliation only: frames carrying semantic edges are
+  -- admitted in order by _gatedEvents, which owns both the admitted
+  -- pointer and the mode flip. Here an idle frame (no touch, no key
+  -- edges) still reconciles genuinely held devices so a held key
+  -- reclaims button mode and a held admitted pointer keeps touch.
+  local hasEdge = false
   for _, event in ipairs(events) do
-    if type(event) == "table" and event.type == "touch" then
-      if event.phase == "down" then
-        self._touchHeld = true
-      elseif event.phase == "up" or event.phase == "cancel" then
-        -- Release bookkeeping runs on the unfiltered batch so a gated
-        -- release can never leak a stale touch or slider capture.
-        self._touchHeld = false
-        self._sliderHeld = false
-      end
-    elseif type(event) == "table" and event.type == "pointer_cancel" then
-      self._touchHeld = false
-      self._sliderHeld = false
+    if type(event) == "table" and (event.type == "touch" or event.type == "pointer_cancel" or isKeyEdge(event)) then
+      hasEdge = true
+      break
     end
+  end
+  if hasEdge then
+    return
   end
   self:_arbitrateModality(buttonsHeld)
 end

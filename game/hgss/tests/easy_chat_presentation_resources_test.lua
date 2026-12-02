@@ -436,9 +436,9 @@ function T.tests.delayed_prompt_readiness_acquires_each_token_exactly_once()
 end
 
 -- An ordinary close surfaces its cleanup failure only after returning
--- everything possible: the failing borrow reports while every other
--- acquired image still releases and the pending prompt interest still
--- cancels.
+-- everything possible: the failing prompt borrow reports while every other
+-- acquired image still releases. The temporary readiness interest already
+-- settled at commit, so the close cancels nothing further.
 function T.tests.ordinary_close_surfaces_release_failure_after_returning_everything()
   local pool = scriptedPool({ failReleasePath = "test/prompt-atlas.g4im" })
   local demand = scriptedDemand({ true })
@@ -453,7 +453,7 @@ function T.tests.ordinary_close_surfaces_release_failure_after_returning_everyth
   )
   local counts = pool._counts()
   Assert.equal(counts.releases, 2, "both editor images still release past the prompt failure")
-  Assert.equal(counts.cancels, 1, "the pending prompt interest still cancels")
+  Assert.equal(counts.cancels, 1, "the temporary interest settled at commit, never again at close")
   owner:release()
 end
 
@@ -478,6 +478,54 @@ function T.tests.construction_failure_appends_cleanup_failure_to_primary_cause()
   )
   Assert.equal(#graphics.canvases, 0, "the failed construction owns no surface")
   lease:release()
+  owner:release()
+end
+
+-- The prompt owns its borrow at commit: temporary readiness-only interests
+-- settle immediately instead of lingering until close, and a shared path
+-- reuses the already-acquired editor borrow instead of re-polling a
+-- consumed token.
+function T.tests.prompt_interests_settle_at_commit_and_shared_paths_reuse_the_editor_borrow()
+  local pool = scriptedPool()
+  local demand = scriptedDemand({ true })
+  local owner = openOwner(pool, demand, twoImageManifest())
+  local lease = owner:acquire()
+  Assert.equal(lease:prepare().kind, "ready", "the demand commits")
+  Assert.equal(pool._counts().cancels, 1, "the temporary prompt interest cancels at commit")
+  local before = pool._counts().cancels
+  local failure = lease:release()
+  Assert.isNil(failure, "a clean close surfaces no failure")
+  Assert.equal(pool._counts().cancels, before, "the ordinary close cancels nothing it never used")
+  owner:release()
+end
+
+-- A path shared between the editor closure and the prompt button atlas
+-- reuses the already-acquired editor borrow: the prompt readiness proof
+-- never re-polls a token the editor acquire already consumed.
+function T.tests.shared_editor_and_prompt_paths_reuse_the_acquired_borrow()
+  local pool = scriptedPool()
+  local demand = scriptedDemand({ true })
+  local manifest = twoImageManifest()
+  local sharedUi = promptUiManifest()
+  sharedUi.assets["test-prompt-atlas"].image = "test/easy-chat-first.g4im"
+  local owner = EasyChatPresentationResources.new({
+    cacheFs = scriptedCacheFs(manifest),
+    graphics = love.graphics,
+    imagePool = pool,
+    derivedAssets = demand,
+    uiManifest = sharedUi,
+    text0 = {},
+    text1 = {},
+    text4 = {},
+    window = {},
+  })
+  local lease = owner:acquire()
+  local outcome = lease:prepare()
+  Assert.equal(outcome.kind, "ready", "the shared path commits without re-polling its consumed token")
+  local images = assert(outcome.assets ~= nil and outcome.assets.images, "the bundle carries its image set")
+  Assert.notNil(images["test/easy-chat-first.g4im"], "the shared editor image stays committed")
+  Assert.equal(pool._counts().cancels, 0, "a shared path needs no temporary interest to cancel")
+  Assert.isNil(lease:release(), "a shared close surfaces no failure")
   owner:release()
 end
 

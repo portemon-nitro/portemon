@@ -65,8 +65,9 @@ end
 -- rejection path can prove it never commits blank.
 ---@param script string[] "pending", "ready", or "failed" per prepare call
 ---@param port table? renderer draw port behind a committed ready bundle
+---@param failRelease string? cleanup failure the lease release returns
 ---@return table lease
-local function scriptedLease(script, port)
+local function scriptedLease(script, port, failRelease)
   local calls = 0
   local releases = 0
   local lease = {
@@ -86,6 +87,7 @@ local function scriptedLease(script, port)
     end,
     release = function()
       releases = releases + 1
+      return failRelease
     end,
   }
   lease._releases = function()
@@ -480,6 +482,51 @@ function T.tests.dispose_during_pending_releases_once_and_never_commits()
   end
   Assert.isNil(screen:takeResult(), "a late bundle publishes no result after disposal")
   Assert.equal(lease._releases(), 1, "a late bundle never leaks a second release")
+end
+
+-- An ordinary close surfaces its lease cleanup failure: the actual screen
+-- disposal returns the failing release instead of latching a clean close,
+-- and a failed preparation carries both the primary cause and the
+-- cleanup detail.
+function T.tests.actual_screen_disposal_surfaces_its_failing_release()
+  local controller = scriptedController()
+  local port = {}
+  function port.drawPair() end
+  local lease = scriptedLease({ "ready" }, port, "injected lease release failure")
+  local screen = openScreen(controller, lease)
+  screen:updateFixed({})
+  Assert.isFalse(screen:status().preparing, "the ready screen leaves preparing")
+  local failure = screen:dispose()
+  Assert.notNil(failure, "the actual screen disposal surfaces its cleanup failure")
+  Assert.isTrue(
+    tostring(failure):find("injected lease release failure", 1, true) ~= nil,
+    "the surfaced failure names its cause: " .. tostring(failure)
+  )
+  Assert.equal(lease._releases(), 1, "the failing disposal still releases exactly once")
+  local second = screen:dispose()
+  Assert.isNil(second, "repeated disposal after failure never reports twice")
+end
+
+function T.tests.failed_prepare_carries_cleanup_detail_in_its_diagnostic()
+  local controller = scriptedController()
+  local lease = scriptedLease({ "failed" }, nil, "injected release failure")
+  local screen = openScreen(controller, lease)
+  local ok, err = pcall(screen.updateFixed, screen, {})
+  Assert.isFalse(ok, "a failed preparation surfaces instead of pending")
+  Assert.isTrue(
+    tostring(err):find("test image pool failure", 1, true) ~= nil,
+    "the primary cause stays first: " .. tostring(err)
+  )
+  Assert.isTrue(
+    tostring(err):find("injected release failure", 1, true) ~= nil,
+    "the cleanup detail propagates with the cause: " .. tostring(err)
+  )
+  local status = screen:status()
+  Assert.isTrue(
+    tostring(status.preparationError):find("injected release failure", 1, true) ~= nil,
+    "the status carries the same cleanup detail"
+  )
+  screen:dispose()
 end
 
 return T

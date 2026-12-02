@@ -268,6 +268,7 @@ local function openScreen(scope, versionId, topologyName, request)
   )
   local poolReleases, poolCancels, poolRequests = 0, 0, 0
   local poolTokens, nextToken = {}, 0
+  local poolLive = {}
   local pool = {}
   function pool:request(path)
     nextToken = nextToken + 1
@@ -281,6 +282,9 @@ local function openScreen(scope, versionId, topologyName, request)
   end
   function pool:acquire(token)
     local path = assert(poolTokens[token], "the pool acquires its own request token")
+    -- The real pool consumes its ticket on acquire: a second acquire or a
+    -- later poll of the same token fails instead of aliasing a new borrow.
+    poolTokens[token] = nil
     -- The shared pool serves both the editor closure and the prompt
     -- button visuals: editor paths resolve from the staged editor
     -- images, prompt-only paths realize from the prepared field UI
@@ -292,15 +296,21 @@ local function openScreen(scope, versionId, topologyName, request)
       image = scope:own(love.graphics.newImage(ImageDerivative.imageDataFromBytes(assert(bytes), path)))
       images[path] = image
     end
-    return { image = image, path = path, _pool = pool }
+    local handle = { image = image, path = path, _pool = pool, _released = false }
+    poolLive[handle] = true
+    return handle
   end
   function pool:release(handle)
     assert(handle ~= nil and handle._pool == pool, "image leases return to the staging pool")
+    assert(poolLive[handle], "image leases release exactly once")
+    assert(not handle._released, "image leases release exactly once")
+    handle._released = true
+    poolLive[handle] = nil
     poolReleases = poolReleases + 1
     return true
   end
   function pool:cancel(token)
-    assert(poolTokens[token] ~= nil, "the pool cancels its own request token")
+    assert(poolTokens[token] ~= nil, "the pool cancels its own outstanding token")
     poolTokens[token] = nil
     poolCancels = poolCancels + 1
     return true
@@ -372,11 +382,23 @@ local function openScreen(scope, versionId, topologyName, request)
     images = images,
     width = width,
     height = height,
+    owner = owner,
+    runtime = runtime,
+    cache = cache,
+    manifest = manifest,
     releases = function()
       return releases
     end,
     poolCounts = function()
-      return { releases = poolReleases, cancels = poolCancels, requests = poolRequests }
+      local outstanding = 0
+      for _ in pairs(poolTokens) do
+        outstanding = outstanding + 1
+      end
+      local live = 0
+      for _ in pairs(poolLive) do
+        live = live + 1
+      end
+      return { releases = poolReleases, cancels = poolCancels, requests = poolRequests, outstanding = outstanding, live = live }
     end,
     closeBundles = releaseBundles,
   }
@@ -1181,7 +1203,83 @@ function T.browser_transfer_draws_the_sub_cursor_at_its_anchor(scope, context)
       counts.requests,
       versionId .. " every staged token settles exactly once"
     )
-    Assert.isTrue(counts.cancels >= 1, versionId .. " the prompt-only interests cancel at close")
+    Assert.equal(counts.outstanding, 0, versionId .. " no staged token stays outstanding after close")
+    Assert.equal(counts.live, 0, versionId .. " no staged borrow stays live after close")
+    Assert.isTrue(counts.cancels >= 1, versionId .. " the prompt-only interests settle at commit")
+    rig.closeBundles()
+  end
+end
+
+-- The same preparation owner opens, settles, closes, and reopens: the
+-- second open settles warm with no new demand block, every token settles
+-- exactly once with no outstanding or live leases, and closing mid-demand
+-- never commits late. The staged pool consumes its tickets on acquire so
+-- one duplicated release and one omitted release cannot cancel out in the
+-- count.
+function T.warm_reopen_settles_without_new_demand_and_never_leaks(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual", {
+      mode = 0,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "buttons",
+    })
+    waitReady(rig)
+    settleEntry(rig)
+    -- The first demand blocked once (cold) and the commit settled every
+    -- temporary prompt interest: no token outstanding while settled.
+    local cold = rig.poolCounts()
+    Assert.equal(cold.outstanding, 0, versionId .. " the cold commit leaves no outstanding token")
+    Assert.isTrue(cold.cancels >= 1, versionId .. " the cold commit settles its prompt-only interests")
+    rig.screen:dispose()
+    Assert.equal(rig.releases(), 1, versionId .. " the cold close releases its lease exactly once")
+    local closed = rig.poolCounts()
+    Assert.equal(
+      closed.releases + closed.cancels,
+      closed.requests,
+      versionId .. " the cold close settles every token exactly once"
+    )
+    Assert.equal(closed.live, 0, versionId .. " the cold close leaves no live borrow")
+    -- Reopen through the same owner over the same staged bytes: the
+    -- semantic demand is already satisfied, so the warm open settles
+    -- without another demand block and releases balanced.
+    local realLease = rig.owner:acquire()
+    local lease = {}
+    function lease:prepare()
+      return realLease:prepare()
+    end
+    function lease:release()
+      return realLease:release()
+    end
+    rig.runtime._easyChatPreparation.acquire = function()
+      return lease
+    end
+    local Composition = require("game.hgss.src.easychat.EasyChatComposition")
+    local warm = Composition.open(rig.runtime, {
+      mode = 0,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "buttons",
+    })
+    for _ = 1, READY_BUDGET do
+      warm:updateFixed({})
+      if not warm:status().preparing then
+        break
+      end
+    end
+    Assert.isFalse(warm:status().preparing, versionId .. " the warm reopen settles")
+    Assert.notNil(warm:status().assets, versionId .. " the warm reopen commits its bundle")
+    warm:dispose()
+    local counts = rig.poolCounts()
+    Assert.equal(
+      counts.releases + counts.cancels,
+      counts.requests,
+      versionId .. " the warm close settles every token exactly once"
+    )
+    Assert.equal(counts.outstanding, 0, versionId .. " the warm close leaves no outstanding token")
+    Assert.equal(counts.live, 0, versionId .. " the warm close leaves no live borrow")
     rig.closeBundles()
   end
 end

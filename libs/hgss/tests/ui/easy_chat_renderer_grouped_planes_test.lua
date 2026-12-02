@@ -795,4 +795,52 @@ function T.tests.choice_draws_its_prompt_once_and_hides_button_rows()
   renderer:dispose()
 end
 
+-- Source DrawMainButtons/DrawListButton copy the patch art first, then fill
+-- only the actual 56x16 / 48x16 text windows: transparent patch texels
+-- outside the windows stay transparent instead of gaining an opaque patch
+-- sized backdrop.
+function T.tests.button_backgrounds_fill_only_their_text_windows()
+  local manifest = manifestDouble()
+  local graphics = FakeGraphics.new()
+  local records = {}
+  local renderer = rendererFor(manifest, graphics, records)
+  local status = statusFor(records, {}, panels(homeSentence(), hiddenCategory(), hiddenList(), compositionChrome()))
+  status.catalog.interface.ordinary = { { kind = "glyph", code = 3 } }
+  drawPair(renderer, graphics, status)
+  local function hasRect(x, y, w, h)
+    for _, rect in ipairs(graphics.rectangles) do
+      if rect.x == x and rect.y == y and rect.w == w and rect.h == h then
+        return true
+      end
+    end
+    return false
+  end
+  Assert.isTrue(hasRect(192, 112, 56, 16), "the confirm window fills its 56x16 text box")
+  Assert.isTrue(hasRect(192, 136, 56, 16), "the cancel window fills its 56x16 text box")
+  Assert.isFalse(hasRect(184, 104, 72, 56), "no opaque fill covers the full main patch bounds")
+  renderer:dispose()
+  local listGraphics = FakeGraphics.new()
+  local listRecords = {}
+  local listRenderer = rendererFor(manifest, listGraphics, listRecords)
+  local listStatus = statusFor(
+    listRecords,
+    {},
+    panels(homeSentence(), hiddenCategory(), hiddenList(), { tab = "groups", mainButtons = false, listButton = true, messageWindow = "narrow" })
+  )
+  listStatus.catalog.interface.buttons[3] = { { kind = "glyph", code = 3 } }
+  listStatus.catalog.interface.ordinary = { { kind = "glyph", code = 3 } }
+  drawPair(listRenderer, listGraphics, listStatus)
+  local function hasListRect(x, y, w, h)
+    for _, rect in ipairs(listGraphics.rectangles) do
+      if rect.x == x and rect.y == y and rect.w == w and rect.h == h then
+        return true
+      end
+    end
+    return false
+  end
+  Assert.isTrue(hasListRect(200, 168, 48, 16), "the Back window fills its 48x16 text box")
+  Assert.isFalse(hasListRect(192, 160, 64, 32), "no opaque fill covers the full list patch bounds")
+  listRenderer:dispose()
+end
+
 return T

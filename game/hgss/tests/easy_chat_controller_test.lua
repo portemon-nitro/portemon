@@ -1836,4 +1836,112 @@ function T.tests.settled_browser_draws_the_transferred_sub_cursor()
   renderer:dispose()
 end
 
+-- The selected pair stays visible and deactivated through every browser
+-- command: open, tab switch, list fade, scroll, and both closes. MAIN rides
+-- its offset (naturally off-screen mid-transfer) while SUB stays on the
+-- information pane; close completion restores the active MAIN.
+function T.tests.browser_commands_keep_the_selected_pair_visible()
+  local controller = openEditor(largeCatalog(14), {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  local function assertBrowserPair(where)
+    local panels = assert(view(controller).panels, where .. " projects its panels")
+    local sentence = assert(panels.sentence, where .. " projects its sentence")
+    Assert.isTrue(sentence.cursorVisible, where .. " keeps the selected pair visible")
+    Assert.isFalse(sentence.cursorActive, where .. " keeps the selected pair deactivated")
+  end
+  send(controller, { { type = "confirm" } })
+  Assert.equal(view(controller).level, "transition", "opening the browser runs a transition")
+  assertBrowserPair("mid-open")
+  waitLevel(controller, "categories", 30)
+  assertBrowserPair("settled categories")
+  send(controller, { { type = "button", button = "select" } })
+  Assert.equal(view(controller).level, "transition", "switching tabs runs a transition")
+  assertBrowserPair("mid-tab")
+  waitLevel(controller, "abc", 30)
+  assertBrowserPair("settled abc")
+  send(controller, { { type = "button", button = "select" } })
+  waitLevel(controller, "categories", 30)
+  send(controller, { { type = "confirm" } })
+  Assert.equal(view(controller).level, "transition", "opening the list runs a transition")
+  assertBrowserPair("mid-list-fade")
+  for _ = 1, 13 do
+    send(controller, {})
+  end
+  assertBrowserPair("mid-list-fade-late")
+  waitLevel(controller, "list", 30)
+  assertBrowserPair("settled list")
+  for _ = 1, 4 do
+    send(controller, { { type = "navigate", direction = "down" } })
+  end
+  send(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(view(controller).level, "transition", "scrolling runs its own command")
+  assertBrowserPair("mid-scroll")
+  waitLevel(controller, "list", 30)
+  send(controller, { { type = "cancel" } })
+  Assert.equal(view(controller).level, "transition", "leaving the list runs a transition")
+  assertBrowserPair("mid-list-to-categories")
+  waitLevel(controller, "categories", 60)
+  send(controller, { { type = "cancel" } })
+  Assert.equal(view(controller).level, "transition", "closing the browser runs a transition")
+  assertBrowserPair("mid-close")
+  waitLevel(controller, "composition", 60)
+  local home = assert(view(controller).panels, "composition projects its panels").sentence
+  Assert.isTrue(home.cursorVisible, "the MAIN cursor returns visible")
+  Assert.isTrue(home.cursorActive, "the MAIN cursor returns active")
+end
+
+-- Coalesced host edges in one update stay valid: a touch down+up tap
+-- with no key held opens the browser and selects touch, and a fresh key
+-- edge with no pointer held reclaims button mode even after the key
+-- released before the navigation sample.
+function T.tests.coalesced_host_edges_admit_their_valid_tap_and_key()
+  local buttonsHeld = false
+  local controller = openEditor(realCatalog(), {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, function()
+    return { active = true, buttonsHeld = buttonsHeld }
+  end)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, {
+    { type = "touch", phase = "down", x = 128, y = 24, pane = "controls" },
+    { type = "touch", phase = "up", x = 128, y = 24, pane = "controls" },
+  })
+  Assert.equal(view(controller).level, "transition", "a same-update tap opens the browser")
+  Assert.equal(view(controller).inputMode, "touch", "the admitted tap selects touch")
+  waitLevel(controller, "categories", 30)
+  local touchController = openEditor(realCatalog(), {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "touch",
+  }, function()
+    return { active = true, buttonsHeld = false }
+  end)
+  for _ = 1, 10 do
+    send(touchController, {})
+  end
+  send(touchController, { { type = "confirm" } })
+  Assert.equal(
+    view(touchController).level,
+    "transition",
+    "a fresh key edge with no pointer held acts instead of dropping"
+  )
+  Assert.equal(view(touchController).inputMode, "buttons", "the fresh key reclaims button mode")
+end
+
 return T

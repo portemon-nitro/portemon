@@ -998,16 +998,19 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
     end
   end
   -- A live choice owns the prompt surface: no button rows paint below
-  -- it. Source DrawMainButtons/DrawListButton fill the complete button
-  -- windows with palette bank 13 index 14 before printing, so each
-  -- chrome row fills its full content window before its label.
+  -- it. Source DrawMainButtons/DrawListButton copies the art first, then
+  -- fills each actual 56x16 / 48x16 text window with palette bank 13
+  -- index 14 before printing its label, so transparent patch texels
+  -- outside the text windows stay transparent.
   if not choiceActive and chrome.mainButtons == true then
-    -- Main button art with its centered labels.
-    self:_fillRect(graphics, { x = 184, y = 104, width = 72, height = 56 }, colors.buttons.background)
+    -- Main button art first, then each filled content window with its
+    -- centered label.
     self:_drawPatch(graphics, variant, "mainButtons")
     local buttons = interface.buttons
     if buttons ~= nil then
+      self:_fillRect(graphics, CONFIRM_BOX, colors.buttons.background)
       drawCenteredLine(self._text4, buttons[1], CONFIRM_BOX, colors.buttons)
+      self:_fillRect(graphics, CANCEL_BOX, colors.buttons.background)
       drawCenteredLine(self._text4, buttons[2], CANCEL_BOX, colors.buttons)
     end
     -- Focus cursor beside the sentence-mode template controls, gated by
@@ -1032,13 +1035,15 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
       end
     end
   elseif not choiceActive then
-    -- Browser list affordance: source DrawListButton replaces the main
-    -- buttons with the list button patch over its filled window.
-    self:_fillRect(graphics, { x = 192, y = 160, width = 64, height = 32 }, colors.buttons.background)
+    -- Browser list affordance: source DrawListButton copies the list art,
+    -- then fills the 48x16 Back window before printing its label.
     local buttons = interface.buttons
     if buttons ~= nil then
       self:_drawPatch(graphics, variant, "listButton")
+      self:_fillRect(graphics, BACK_BOX, colors.buttons.background)
       drawCenteredLine(self._text4, buttons[3], BACK_BOX, colors.buttons)
+    else
+      self:_drawPatch(graphics, variant, "listButton")
     end
   end
   self:_drawMessageWindow(status, variant, messageTokens, narrow)
