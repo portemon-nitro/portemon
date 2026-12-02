@@ -255,9 +255,7 @@ function T.tests.production_bundle_opens_steps_and_releases_balanced()
   local patches = {}
   for _, role in ipairs({
     "mainButtons",
-    "mainButtonsClear",
     "listButton",
-    "listButtonClear",
     "groupSelected",
     "groupNormal",
     "abcSelected",

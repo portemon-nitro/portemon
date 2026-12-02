@@ -67,9 +67,7 @@ local function manifestDouble()
   local patches = {}
   for _, role in ipairs({
     "mainButtons",
-    "mainButtonsClear",
     "listButton",
-    "listButtonClear",
     "groupSelected",
     "groupNormal",
     "abcSelected",
@@ -121,7 +119,7 @@ local function manifestDouble()
   for _ = 1, 6 do
     variants[#variants + 1] = { layers = layers, patches = patches, colors = colors }
   end
-  return { schema = "hgss-easy-chat-ui-v2", variants = variants, sequences = sequences }
+  return { schema = "hgss-easy-chat-ui-v3", variants = variants, sequences = sequences }
 end
 
 ---@param manifest table staged manifest double
@@ -504,8 +502,11 @@ function T.tests.sentence_window_mask_clips_the_top_strip()
   end
   Assert.isFalse(intersections[1], "the home mask draws the strip unclipped")
   Assert.isTrue(intersections[2], "the browse mask clips the strip below the top strip")
-  -- The settled browse mask additionally splits BG0 sampling: the top
-  -- 48px ride the animated scroll while the lower strip samples Y=0.
+  -- Settled browse excludes BG0 from the top band (the settled hardware
+  -- mask 0x1A keeps BG1/BG3/OBJ only): only the unscrolled lower band
+  -- draws. Any in-flight transfer ("closing", covering both the opening
+  -- and closing scrolls) samples the top band scrolled and the lower
+  -- band at Y=0.
   do
     local graphics = FakeGraphics.new()
     local records = {}
@@ -526,8 +527,32 @@ function T.tests.sentence_window_mask_clips_the_top_strip()
         bottom = true
       end
     end
-    Assert.isTrue(top, "the browse mask draws the scrolling top band")
-    Assert.isTrue(bottom, "the browse mask draws the unscrolled lower band")
+    Assert.isFalse(top, "settled browse draws no sentence pixels in the excluded top band")
+    Assert.isTrue(bottom, "settled browse draws the unscrolled lower band")
+    renderer:dispose()
+  end
+  do
+    local graphics = FakeGraphics.new()
+    local records = {}
+    local renderer = rendererFor(manifest, graphics, records)
+    local status = statusFor(
+      records,
+      {},
+      panels(homeSentence({ mainOffsetY = 24, windowMask = "closing" }), hiddenCategory(), hiddenList(), compositionChrome())
+    )
+    drawPair(renderer, graphics, status)
+    local top, bottom = false, false
+    for _, entry in ipairs(graphics.scissorIntersections) do
+      local requested = entry.requested
+      if requested[1] == 0 and requested[2] == 0 and requested[3] == 256 and requested[4] == 48 then
+        top = true
+      end
+      if requested[1] == 0 and requested[2] == 48 and requested[3] == 256 and requested[4] == 144 then
+        bottom = true
+      end
+    end
+    Assert.isTrue(top, "an in-flight transfer scrolls the top band")
+    Assert.isTrue(bottom, "an in-flight transfer holds the lower band at Y=0")
     renderer:dispose()
   end
 end
@@ -685,6 +710,88 @@ function T.tests.plane_failure_restores_caller_graphics_state()
   Assert.equal(sw, 3, "the caller scissor width returns")
   Assert.equal(sh, 4, "the caller scissor height returns")
   Assert.equal(graphics.pushDepth(), 0, "the composite scope pops on failure")
+  renderer:dispose()
+end
+
+-- The incomplete notice selects exactly one instruction stream: the
+-- notice tokens draw once through the message window and the ordinary
+-- instruction never paints over them, while the persistent button rows
+-- stay drawn below.
+function T.tests.notice_draws_its_message_exactly_once()
+  local manifest = manifestDouble()
+  local graphics = FakeGraphics.new()
+  local records = {}
+  local renderer = rendererFor(manifest, graphics, records)
+  local ordinary = { { kind = "glyph", code = 3 } }
+  local incomplete = { { kind = "glyph", code = 9 } }
+  local status = statusFor(
+    records,
+    {},
+    panels(homeSentence(), hiddenCategory(), hiddenList(), compositionChrome())
+  )
+  status.catalog.interface.ordinary = ordinary
+  status.catalog.interface.prompts = { incomplete = incomplete }
+  status.view.prompt = { kind = "incomplete", selected = "yes" }
+  drawPair(renderer, graphics, status)
+  local ordinaryDraws, noticeDraws, buttonDraws = 0, 0, 0
+  for _, record in ipairs(records) do
+    if record.key == "text1" then
+      if record.tokens == ordinary then
+        ordinaryDraws = ordinaryDraws + 1
+      elseif record.tokens == incomplete then
+        noticeDraws = noticeDraws + 1
+      end
+    elseif record.key == "text4" then
+      buttonDraws = buttonDraws + 1
+    end
+  end
+  Assert.equal(noticeDraws, 1, "the notice message draws exactly once")
+  Assert.equal(ordinaryDraws, 0, "the ordinary instruction never overwrites the notice")
+  Assert.isTrue(buttonDraws > 0, "the notice keeps the persistent button rows")
+  renderer:dispose()
+end
+
+-- A live choice draws its own prompt tokens once and hides every button
+-- row; the prompt renderer draws last over the preserved background.
+function T.tests.choice_draws_its_prompt_once_and_hides_button_rows()
+  local manifest = manifestDouble()
+  local graphics = FakeGraphics.new()
+  local records = {}
+  local renderer = rendererFor(manifest, graphics, records)
+  local prompted = 0
+  renderer._prompt = {
+    draw = function()
+      prompted = prompted + 1
+    end,
+  }
+  local ordinary = { { kind = "glyph", code = 3 } }
+  local answer = { { kind = "glyph", code = 7 } }
+  local status = statusFor(
+    records,
+    {},
+    panels(homeSentence(), hiddenCategory(), hiddenList(), compositionChrome())
+  )
+  status.catalog.interface.ordinary = ordinary
+  status.catalog.interface.prompts = { answer = answer }
+  status.view.prompt = { kind = "answer", selected = "yes", status = { active = true } }
+  drawPair(renderer, graphics, status)
+  local ordinaryDraws, answerDraws = 0, 0
+  for _, record in ipairs(records) do
+    if record.key == "text1" then
+      if record.tokens == ordinary then
+        ordinaryDraws = ordinaryDraws + 1
+      elseif record.tokens == answer then
+        answerDraws = answerDraws + 1
+      end
+    end
+    Assert.isFalse(
+      record.key == "text4",
+      "a live choice hides every button row while the prompt owns the surface"
+    )
+  end
+  Assert.equal(answerDraws, 1, "the choice message draws exactly once")
+  Assert.equal(ordinaryDraws, 0, "the ordinary instruction never paints under a live choice")
+  Assert.equal(prompted, 1, "the prompt renderer draws last over the preserved background")
   renderer:dispose()
 end
 

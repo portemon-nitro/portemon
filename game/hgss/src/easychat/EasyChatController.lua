@@ -582,6 +582,34 @@ local COMMAND_TOTAL = {
   closeWordList = 40,
 }
 
+-- Source fx32 brightness recurrence (EasyChatBlendFade_StartBrightness /
+-- BrightnessTask): the VBlank task adds the C-truncated step to a 1/4096
+-- fixed-point accumulator and displays the accumulator shifted right by
+-- 12 (floor for negative stops). Start and target are the exact source
+-- register coefficients, so the projected sequence is integral: no
+-- floating-point dim ever reaches the hardware.
+---@param start integer source start coefficient
+---@param target integer source target coefficient
+---@param frames integer source frame count
+---@param progress integer completed advances
+---@return integer displayed brightness coefficient
+local function brightnessAt(start, target, frames, progress)
+  if progress <= 0 then
+    return start
+  end
+  if progress >= frames then
+    return target
+  end
+  local quotient = (target - start) * 4096 / frames
+  local step
+  if quotient >= 0 then
+    step = math.floor(quotient)
+  else
+    step = math.ceil(quotient)
+  end
+  return math.floor((start * 4096 + step * progress) / 4096)
+end
+
 -- Signed C truncation toward zero for the panel step recurrences.
 ---@param value number
 ---@param frames integer
@@ -1368,8 +1396,8 @@ function EasyChatController:_commandPanels(command)
     local bright = lagged(elapsed, 16)
     local scroll = lagged(elapsed, 6)
     local sentence =
-      self:_sentenceFor(scroll * 8, -192 + scroll * 8, elapsed < 6 and "none" or "browse", false, false, false)
-    local category = self:_categoryFor(true, categoryBaseX(self._tab), -10 + 10 * bright / 16, 16, false)
+      self:_sentenceFor(scroll * 8, -192 + scroll * 8, elapsed < 6 and "closing" or "browse", false, false, false)
+    local category = self:_categoryFor(true, categoryBaseX(self._tab), brightnessAt(-10, 0, 16, bright), 16, false)
     local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
     return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("narrow", false, false) }
   elseif kind == "switchListMode" then
@@ -1386,9 +1414,8 @@ function EasyChatController:_commandPanels(command)
   elseif kind == "closeCategories" then
     local scroll = lagged(elapsed, 6)
     local dim = chained(elapsed, 6, 16)
-    local sentence =
-      self:_sentenceFor(48 - scroll * 8, -144 - scroll * 8, elapsed < 6 and "browse" or "closing", false, false, false)
-    local category = self:_categoryFor(true, categoryBaseX(self._tab), -10 * dim / 16, 16, false)
+    local sentence = self:_sentenceFor(48 - scroll * 8, -144 - scroll * 8, "closing", false, false, false)
+    local category = self:_categoryFor(true, categoryBaseX(self._tab), brightnessAt(0, -10, 16, dim), 16, false)
     local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
     return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true, false) }
   elseif kind == "openWordList" then
@@ -1500,7 +1527,7 @@ function EasyChatController:_commandPanels(command)
       return { sentence = sentence, category = category, list = list, chrome = chrome }
     end
     local dim = chained(elapsed, 24, 16)
-    local category = self:_categoryFor(true, categoryBaseX(self._tab), -10 * dim / 16, 16, false)
+    local category = self:_categoryFor(true, categoryBaseX(self._tab), brightnessAt(0, -10, 16, dim), 16, false)
     local list = self:_listFor({ visible = false, tab = outTab, selection = outGroup })
     return { sentence = sentence, category = category, list = list, chrome = chrome }
   elseif kind == "scrollList" then
@@ -1551,7 +1578,13 @@ end
 ---@param self EasyChatController
 ---@return table<string, unknown> panels projection
 function EasyChatController:_stablePanels()
-  if self._level == "composition" then
+  if self._level == "composition" or self._level == "notice" or self._level == "prompt" then
+    -- Composition, the incomplete notice, and a live choice share one
+    -- background: an incomplete notice performs only PrintMessage, so
+    -- the ordinary composition background, dimmed category plane,
+    -- buttons, slider and cursor persist unchanged. A live choice draws
+    -- over the same preserved background; the renderer hides the cleared
+    -- buttons and cursors through its choiceActive gates.
     local menuFocus = self:_menuFocus()
     local sentence = self:_sentenceFor(0, -192, "none", menuFocus == "edit", true, self._mode == 2)
     -- The closed browser stays on the layer dimmed to -10 behind the
@@ -1560,7 +1593,11 @@ function EasyChatController:_stablePanels()
     local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
     return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true, true) }
   elseif self._level == "categories" or self._level == "abc" then
-    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
+    -- The browser transfer preserves the selected pair deactivated: the
+    -- MAIN cursor rides its scrolled offset out of view while the SUB
+    -- counterpart appears on the information pane. Both stay visible;
+    -- only the sequence deactivates.
+    local sentence = self:_sentenceFor(48, -144, "browse", true, false, false)
     local category = self:_categoryFor(true, categoryBaseX(self._tab), 0, 16, true)
     local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
     return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("narrow", false, false) }
@@ -1575,7 +1612,7 @@ function EasyChatController:_stablePanels()
     if lastRow > maxRow then
       lastRow = maxRow
     end
-    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
+    local sentence = self:_sentenceFor(48, -144, "browse", true, false, false)
     local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 0, false)
     local listed = self:_listFor({
       visible = true,
@@ -1593,17 +1630,6 @@ function EasyChatController:_stablePanels()
       selection = self._group,
     })
     return { sentence = sentence, category = category, list = listed, chrome = self:_chromeFor("narrow", false, false) }
-  elseif self._level == "notice" or self._level == "prompt" then
-    -- An incomplete notice performs only PrintMessage: the ordinary
-    -- composition background, dimmed category plane, buttons, slider
-    -- and cursor persist unchanged. A live choice draws over the same
-    -- preserved background; the renderer hides the cleared buttons and
-    -- cursors through its choiceActive gates.
-    local menuFocus = self:_menuFocus()
-    local sentence = self:_sentenceFor(0, -192, "none", menuFocus == "edit", true, self._mode == 2)
-    local category = self:_categoryFor(true, categoryBaseX(self._tab), -10, 16, false)
-    local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
-    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true, true) }
   end
   local sentence = self:_sentenceFor(0, -192, "none", false, false, false)
   local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 16, false)
@@ -2177,6 +2203,39 @@ function EasyChatController:_stepListCursor(direction)
 end
 
 ---@param self EasyChatController
+---@param events table[]
+---@param observation table<string, unknown>? read-only navigation sample
+---@return table[] gated events honoring the active input device
+---@return table<string, unknown>? gated observation honoring the active input device
+function EasyChatController:_gatedEvents(events, observation)
+  -- Headless callers drive the editor with semantic edges and no live
+  -- observation: those edges are the explicit device equivalent, so they
+  -- pass through ungated. With a live observation the arbitrated mode
+  -- owns the frame: button mode drops touch edges, touch mode drops
+  -- key edges and key directions. Pointer-cancel always passes so a
+  -- stale capture can never leak across a mode change.
+  if observation == nil then
+    return events, observation
+  end
+  if self._inputMode == "touch" then
+    local kept = {}
+    for _, event in ipairs(events) do
+      if type(event) == "table" and (event.type == "touch" or event.type == "pointer_cancel") then
+        kept[#kept + 1] = event
+      end
+    end
+    return kept, nil
+  end
+  local kept = {}
+  for _, event in ipairs(events) do
+    if type(event) ~= "table" or event.type ~= "touch" then
+      kept[#kept + 1] = event
+    end
+  end
+  return kept, observation
+end
+
+---@param self EasyChatController
 ---@param buttonsHeld boolean
 function EasyChatController:_arbitrateModality(buttonsHeld)
   -- Source UpdateMenuInputState: touch mode stays on touch while touch
@@ -2188,7 +2247,6 @@ function EasyChatController:_arbitrateModality(buttonsHeld)
       return
     end
     if buttonsHeld then
-      self._touchButton = 4
       self._inputMode = "buttons"
     end
     return
@@ -2210,10 +2268,14 @@ function EasyChatController:_trackTouchHeld(events, buttonsHeld)
       if event.phase == "down" then
         self._touchHeld = true
       elseif event.phase == "up" or event.phase == "cancel" then
+        -- Release bookkeeping runs on the unfiltered batch so a gated
+        -- release can never leak a stale touch or slider capture.
         self._touchHeld = false
+        self._sliderHeld = false
       end
     elseif type(event) == "table" and event.type == "pointer_cancel" then
       self._touchHeld = false
+      self._sliderHeld = false
     end
   end
   self:_arbitrateModality(buttonsHeld)
@@ -2240,6 +2302,9 @@ function EasyChatController:updateFixed(events)
   -- including prompt, notice, and busy command frames, from the held
   -- touch and held key facts.
   self:_trackTouchHeld(events, buttonsHeld)
+  -- The arbitrated mode owns the frame: only the active device acts.
+  -- Release bookkeeping above already ran on the unfiltered batch.
+  local gated, gatedObservation = self:_gatedEvents(events, observation)
   if self._command ~= nil then
     -- A busy frame drops normal input edges without replay while the
     -- clock still advances once: release/cancel capture cleanup runs
@@ -2255,11 +2320,11 @@ function EasyChatController:updateFixed(events)
     return
   end
   if self._level == "prompt" then
-    self:_stepPrompt(events)
+    self:_stepPrompt(gated)
     return
   end
   if self._level == "notice" then
-    for _, event in ipairs(events) do
+    for _, event in ipairs(gated) do
       if type(event) == "table" and type(event.type) == "string" then
         local kind = event.type
         if kind == "confirm" or kind == "cancel" or kind == "navigate" then
@@ -2276,16 +2341,16 @@ function EasyChatController:updateFixed(events)
     return
   end
   if self._level == "composition" then
-    self:_stepComposition(events, observation)
+    self:_stepComposition(gated, gatedObservation)
   elseif self._level == "categories" or self._level == "abc" then
     if self._tab == "abc" and self._level ~= "abc" then
       self._level = "abc"
     elseif self._tab == "groups" and self._level ~= "categories" then
       self._level = "categories"
     end
-    self:_stepBrowser(events, observation)
+    self:_stepBrowser(gated, gatedObservation)
   elseif self._level == "list" then
-    self:_stepList(events, observation)
+    self:_stepList(gated, gatedObservation)
   end
 end
 

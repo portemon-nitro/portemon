@@ -123,16 +123,24 @@ function EasyChatScreenState.new(opts)
 end
 
 ---@param self EasyChatScreenState
+---@return string? first lease release failure
 function EasyChatScreenState:_releaseLease()
   if self._released then
-    return
+    return nil
   end
   self._released = true
   local lease = self._lease
   self._lease = nil
   if lease ~= nil then
-    lease:release()
+    local ok, failure = pcall(lease.release, lease)
+    if not ok then
+      return tostring(failure)
+    end
+    if failure ~= nil then
+      return tostring(failure)
+    end
   end
+  return nil
 end
 
 ---@param self EasyChatScreenState
@@ -161,17 +169,23 @@ function EasyChatScreenState:_stepPreparing(events)
   local ok, outcome = pcall(lease.prepare, lease)
   if not ok then
     local cause = outcome
-    self:_releaseLease()
+    local releaseFailure = self:_releaseLease()
     self._phase = "failed"
     self._preparationError = tostring(cause)
+    if releaseFailure ~= nil then
+      self._preparationError = self._preparationError .. "; release: " .. tostring(releaseFailure)
+    end
     error(cause, 0)
   end
   assert(type(outcome) == "table", "the preparation lease reports its state")
   if outcome.kind == "failed" then
     local cause = outcome.error or "editor preparation failed"
-    self:_releaseLease()
+    local releaseFailure = self:_releaseLease()
     self._phase = "failed"
     self._preparationError = tostring(cause)
+    if releaseFailure ~= nil then
+      self._preparationError = self._preparationError .. "; release: " .. tostring(releaseFailure)
+    end
     error(cause, 0)
   end
   if outcome.kind == "ready" then
@@ -179,9 +193,12 @@ function EasyChatScreenState:_stepPreparing(events)
       return self:_commitBundle(assert(outcome.assets, "the ready bundle carries its assets"))
     end)
     if not commitOk then
-      self:_releaseLease()
+      local releaseFailure = self:_releaseLease()
       self._phase = "failed"
       self._preparationError = tostring(bundle)
+      if releaseFailure ~= nil then
+        self._preparationError = self._preparationError .. "; release: " .. tostring(releaseFailure)
+      end
       error(bundle, 0)
     end
     self._assets = bundle
@@ -204,9 +221,12 @@ function EasyChatScreenState:_stepEditor(events)
   local controller = assert(self._controller, "editor steps resolve their controller")
   local ok, failure = pcall(controller.updateFixed, controller, mapped)
   if not ok then
-    self:_releaseLease()
+    local releaseFailure = self:_releaseLease()
     self._phase = "failed"
     self._preparationError = tostring(failure)
+    if releaseFailure ~= nil then
+      self._preparationError = self._preparationError .. "; release: " .. tostring(releaseFailure)
+    end
     if self._controller ~= nil then
       pcall(self._controller.dispose, self._controller)
       self._controller = nil

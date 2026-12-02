@@ -280,7 +280,7 @@ function T.real_dump_compiles_the_versioned_native_variant_closure(romFs, versio
   local bundle =
     assert(Compiler.compilePresentation(romFs, versionId, data), versionId .. " compiles its word editor presentation")
   local manifest = assert(bundle.manifest, versionId .. " the presentation bundle carries its manifest")
-  Assert.equal(manifest.schema, "hgss-easy-chat-ui-v2", versionId .. " the manifest carries the native schema")
+  Assert.equal(manifest.schema, "hgss-easy-chat-ui-v3", versionId .. " the manifest carries the native schema")
   local variants = assert(manifest.variants, versionId .. " the manifest carries its six palette variants")
   Assert.equal(#variants, 6, versionId .. " the variants cover ordinary plus one per sentence bank")
   local requiredLayers =

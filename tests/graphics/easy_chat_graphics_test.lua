@@ -248,53 +248,90 @@ local function openScreen(scope, versionId, topologyName, request)
   -- enters the smoke; staged bytes back every realized image.
   local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
   local FieldWindowRenderer = require("libs.hgss.src.ui.FieldWindowRenderer")
-  local YesNoPromptRenderer = require("libs.hgss.src.ui.YesNoPromptRenderer")
-  local Renderer = require("libs.hgss.src.ui.EasyChatRenderer")
   local text0 = FieldTextRenderer.new({ cacheFs = fontCache, fontId = 0 })
   local text1 = FieldTextRenderer.new({ cacheFs = fontCache, fontId = 1 })
   local text4 = FieldTextRenderer.new({ cacheFs = fontCache, fontId = 4 })
   local window = FieldWindowRenderer.new({ cacheFs = fontCache, manifest = uiManifest })
-  local prompt = YesNoPromptRenderer.new({ cacheFs = fontCache, manifest = uiManifest })
   scope:own(text0)
   scope:own(text1)
   scope:own(text4)
   scope:own(window)
-  scope:own(prompt)
-  local handles = {}
-  for path, image in pairs(images) do
-    handles[path] = { kind = "rgba8", image = image }
+  -- Production preparation: the real EasyChatPresentationResources over a
+  -- staged-byte pool double implementing the shared pool lease protocol.
+  -- The first demand poll stays pending so the journey covers cold
+  -- demand, pending interests, and the warm ready commit; every later
+  -- poll is ready. Acquires hand out the staged realized images, and
+  -- release/cancel counters prove the exact once-only ownership.
+  local Owner = requireFeature(
+    "game.hgss.src.easychat.EasyChatPresentationResources",
+    versionId .. " has no shared word editor preparation owner yet"
+  )
+  local poolReleases, poolCancels, poolRequests = 0, 0, 0
+  local poolTokens, nextToken = {}, 0
+  local pool = {}
+  function pool:request(path)
+    nextToken = nextToken + 1
+    poolTokens[nextToken] = path
+    poolRequests = poolRequests + 1
+    return nextToken
   end
-  local renderer = Renderer.new({
-    manifest = manifest,
-    images = handles,
+  function pool:poll(token)
+    assert(poolTokens[token] ~= nil, "the pool resolves its own request token")
+    return "ready"
+  end
+  function pool:acquire(token)
+    local path = assert(poolTokens[token], "the pool acquires its own request token")
+    -- The shared pool serves both the editor closure and the prompt
+    -- button visuals: editor paths resolve from the staged editor
+    -- images, prompt-only paths realize from the prepared field UI
+    -- scope exactly once and then share the realized handle.
+    local image = images[path]
+    if image == nil then
+      local bytes = fontCache:read(path)
+      assert(bytes, "the prepared field UI scope carries image " .. path)
+      image = scope:own(love.graphics.newImage(ImageDerivative.imageDataFromBytes(assert(bytes), path)))
+      images[path] = image
+    end
+    return { image = image, path = path, _pool = pool }
+  end
+  function pool:release(handle)
+    assert(handle ~= nil and handle._pool == pool, "image leases return to the staging pool")
+    poolReleases = poolReleases + 1
+    return true
+  end
+  function pool:cancel(token)
+    assert(poolTokens[token] ~= nil, "the pool cancels its own request token")
+    poolTokens[token] = nil
+    poolCancels = poolCancels + 1
+    return true
+  end
+  local demandCalls = 0
+  local derivedAssets = {
+    requestEasyChat = function(_)
+      demandCalls = demandCalls + 1
+      return demandCalls > 1
+    end,
+  }
+  local owner = Owner.new({
+    cacheFs = cache,
+    imagePool = pool,
+    derivedAssets = derivedAssets,
+    uiManifest = uiManifest,
     text0 = text0,
     text1 = text1,
     text4 = text4,
     window = window,
-    prompt = prompt,
   })
-  scope:own(renderer)
   local releases = 0
-  local lease = {
-    prepare = function()
-      return {
-        kind = "ready",
-        assets = {
-          renderer = renderer,
-          manifest = manifest,
-          images = handles,
-          text0 = text0,
-          text1 = text1,
-          text4 = text4,
-          window = window,
-          prompt = prompt,
-        },
-      }
-    end,
-    release = function()
-      releases = releases + 1
-    end,
-  }
+  local realLease = owner:acquire()
+  local lease = {}
+  function lease:prepare()
+    return realLease:prepare()
+  end
+  function lease:release()
+    releases = releases + 1
+    return realLease:release()
+  end
   local runtime = {
     easyChatCatalog = catalog,
     easyChatState = State.restore(nil, "english", catalog),
@@ -338,6 +375,9 @@ local function openScreen(scope, versionId, topologyName, request)
     releases = function()
       return releases
     end,
+    poolCounts = function()
+      return { releases = poolReleases, cancels = poolCancels, requests = poolRequests }
+    end,
     closeBundles = releaseBundles,
   }
 end
@@ -380,6 +420,8 @@ local function visiblePixels(imageData)
   end
   return count
 end
+
+
 
 -- Counts visible pixels in the upper and lower canvas halves for the
 -- stacked dual display, where each half carries one native surface.
@@ -764,7 +806,7 @@ function T.initial_frames_carry_native_backdrops_sentence_fields_and_instruction
   for _, versionId in ipairs(readyVersionIds(context)) do
     local _, presentation, closeBundles = compileBundles(versionId)
     local manifest = assert(presentation.manifest, versionId .. " the bundle carries its manifest")
-    Assert.equal(manifest.schema, "hgss-easy-chat-ui-v2", versionId .. " the staged manifest carries the native schema")
+    Assert.equal(manifest.schema, "hgss-easy-chat-ui-v3", versionId .. " the staged manifest carries the native schema")
     local variants = assert(manifest.variants, versionId .. " the staged manifest carries its six variants")
     Assert.equal(#variants, 6, versionId .. " the staged variants cover ordinary plus one per bank")
     for _, role in ipairs({
@@ -824,6 +866,38 @@ end
 -- the Yes/No choice reports a live selection that toggles, and declining
 -- restores the button row. An incomplete draft instead raises the notice,
 -- which keeps every persistent control and only swaps the message.
+-- Counts pixels that differ between two frames inside one host
+-- rectangle of a drawn frame. Defined before the prompt journey so the
+-- notice assertion can compare its message region.
+---@param a string first frame pixel bytes
+---@param b string second frame pixel bytes
+---@param width integer canvas width
+---@param x0 integer
+---@param y0 integer
+---@param w integer
+---@param h integer
+---@return integer differing pixels
+local function regionDiff(a, b, width, x0, y0, w, h)
+  local stride = width * 4
+  local count = 0
+  for y = y0, y0 + h - 1 do
+    for x = x0, x0 + w - 1 do
+      local base = y * stride + x * 4 + 1
+      local same = true
+      for k = 0, 3 do
+        if a:byte(base + k) ~= b:byte(base + k) then
+          same = false
+          break
+        end
+      end
+      if not same then
+        count = count + 1
+      end
+    end
+  end
+  return count
+end
+
 function T.prompt_hides_its_main_buttons_and_restores_them_on_decline(scope, context)
   for _, versionId in ipairs(readyVersionIds(context)) do
     local rig = openScreen(scope, versionId, "dual", {
@@ -899,6 +973,10 @@ function T.prompt_hides_its_main_buttons_and_restores_them_on_decline(scope, con
     })
     waitReady(notice)
     settleEntry(notice)
+    -- The composition baseline message: the notice must replace these
+    -- pixels, never paint under them. A double-drawn ordinary message
+    -- would leave this region identical.
+    local baseline = draw(scope, notice):getString()
     focusConfirmButton(notice)
     notice.screen:updateFixed({ { type = "confirm" } })
     waitLevel(notice, "prompt", 20)
@@ -906,59 +984,36 @@ function T.prompt_hides_its_main_buttons_and_restores_them_on_decline(scope, con
     Assert.equal(incomplete.kind, "incomplete", versionId .. " the empty draft raises the notice")
     local noticeAssets = assert(notice.screen:status().assets, versionId .. " the notice commits its bundle")
     local noticeText4 = assert(noticeAssets.text4, versionId .. " the notice commits its button text owner")
-    local noticeButtons, noticeTabs = 0, 0
+    local noticeFinish, noticeCancel, noticeTabs = 0, 0, 0
     local noticeOriginal = noticeText4.drawLineWithPalette
     noticeText4.drawLineWithPalette = function(self, tokens, x, y, palette)
       if type(tokens) == "table" and #tokens > 0 then
         -- Composition button rows live in the CONFIRM/CANCEL boxes
         -- (x192..248/y112..152); tab labels live in the 72x32 tab plates.
-        if x >= 192 and x < 256 and (y == 112 or y == 136) then
-          noticeButtons = noticeButtons + 1
+        if x >= 192 and x < 256 and y == 112 then
+          noticeFinish = noticeFinish + 1
+        elseif x >= 192 and x < 256 and y == 136 then
+          noticeCancel = noticeCancel + 1
         else
           noticeTabs = noticeTabs + 1
         end
       end
       return noticeOriginal(self, tokens, x, y, palette)
     end
-    draw(scope, notice)
+    local noticeFrame = draw(scope, notice)
     Assert.isTrue(noticeTabs > 0, versionId .. " the notice keeps its persistent tab labels")
-    Assert.isTrue(noticeButtons > 0, versionId .. " the notice keeps its Finish/Cancel button rows")
+    Assert.isTrue(noticeFinish > 0, versionId .. " the notice keeps its Finish button row")
+    Assert.isTrue(noticeCancel > 0, versionId .. " the notice keeps its Cancel button row")
+    Assert.isTrue(
+      regionDiff(baseline, noticeFrame:getString(), notice.width, 16, 192 + 168, 216, 16) > 0,
+      versionId .. " the notice replaces the ordinary instruction instead of painting under it"
+    )
     noticeText4.drawLineWithPalette = noticeOriginal
     notice.screen:dispose()
     notice.closeBundles()
   end
 end
 
--- Counts pixels that differ between two frames inside one host
--- rectangle of a drawn frame.
----@param a string first frame pixel bytes
----@param b string second frame pixel bytes
----@param width integer canvas width
----@param x0 integer
----@param y0 integer
----@param w integer
----@param h integer
----@return integer differing pixels
-local function regionDiff(a, b, width, x0, y0, w, h)
-  local stride = width * 4
-  local count = 0
-  for y = y0, y0 + h - 1 do
-    for x = x0, x0 + w - 1 do
-      local base = y * stride + x * 4 + 1
-      local same = true
-      for k = 0, 3 do
-        if a:byte(base + k) ~= b:byte(base + k) then
-          same = false
-          break
-        end
-      end
-      if not same then
-        count = count + 1
-      end
-    end
-  end
-  return count
-end
 
 -- Browser commands keep their outgoing content visible through every
 -- intermediate frame and gate their arrows by scrollability: opening a
@@ -1042,6 +1097,91 @@ function T.browser_commands_keep_outgoing_content_visible_and_gate_arrows_by_scr
     waitLevel(rig, "composition", 60)
     rig.screen:dispose()
     Assert.equal(rig.releases(), 1, versionId .. " the browser screen releases its lease exactly once")
+    rig.closeBundles()
+  end
+end
+
+-- The browser transfer moves the selected pair onto the information
+-- pane through the real preparation path: the settled categories keep
+-- the deactivated pair visible, the transferred SUB cursor paints at
+-- its calculated anchor, and closing returns the MAIN cursor to the
+-- same slot. Every staged token settles exactly once on disposal.
+function T.browser_transfer_draws_the_sub_cursor_at_its_anchor(scope, context)
+  for _, versionId in ipairs(readyVersionIds(context)) do
+    local rig = openScreen(scope, versionId, "dual", {
+      mode = 1,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = false,
+      inputMode = "buttons",
+    })
+    -- Cold preparation resolves pending first, then commits: the rig
+    -- proves the real demand/pool/commit protocol, not a ready fake.
+    Assert.isTrue(rig.screen:status().preparing, versionId .. " the cold open starts pending")
+    waitReady(rig)
+    settleEntry(rig)
+    rig.screen:updateFixed({ { type = "navigate", direction = "right" } })
+    Assert.equal(rig.screen:status().view.slot, 2, versionId .. " the pair selects its second field")
+    local baseline = draw(scope, rig):getString()
+    rig.screen:updateFixed({ { type = "confirm" } })
+    waitLevel(rig, "categories", 30)
+    local settled = rig.screen:status()
+    local sentence = assert(settled.view.panels, versionId .. " the browser projects its panels").sentence
+    Assert.isTrue(sentence.cursorVisible, versionId .. " the settled browser keeps the selected pair visible")
+    Assert.isFalse(sentence.cursorActive, versionId .. " the settled browser deactivates the selected pair")
+    local cursor = assert(
+      settled.view.sentenceLayout.slots ~= nil and settled.view.sentenceLayout.slots[2] ~= nil
+        and settled.view.sentenceLayout.slots[2].cursor,
+      versionId .. " the layout anchors its second slot"
+    )
+    -- The SUB counterpart rides the transferred plane offset onto the
+    -- upper native half (the dual information pane): compare a tight
+    -- box around its anchor, where only the cursor sprite can appear.
+    local subY = cursor.y - sentence.subOffsetY
+    local x0 = math.max(cursor.x - 8, 0)
+    local y0 = math.max(math.min(subY - 8, 192 - 24), 0)
+    local frame = draw(scope, rig):getString()
+    Assert.isTrue(
+      regionDiff(baseline, frame, rig.width, x0, y0, 24, 24) > 0,
+      versionId .. " the browser transfer draws the SUB cursor at its anchor"
+    )
+    -- The sequence spy names the exact draw: the deactivated SUB
+    -- cursor at the transferred anchor, distinct from the MAIN cursor
+    -- riding its own scrolled offset.
+    local Renderer = require("libs.hgss.src.ui.EasyChatRenderer")
+    local renderer = assert(settled.assets, versionId .. " the settled screen commits its bundle").renderer
+    assert(renderer ~= nil, "renderer asserted above")
+    local roles = {}
+    local originalSequence = Renderer._drawSequenceFrame
+    renderer._drawSequenceFrame = function(self, graphics, role, tick, x, y)
+      roles[#roles + 1] = { role = role, x = x, y = y }
+      return originalSequence(self, graphics, role, tick, x, y)
+    end
+    draw(scope, rig)
+    renderer._drawSequenceFrame = originalSequence
+    local anchored = false
+    for _, entry in ipairs(roles) do
+      if entry.role == "wordSlotCursorInactive" and entry.x == cursor.x and entry.y == subY then
+        anchored = true
+      end
+    end
+    Assert.isTrue(anchored, versionId .. " the SUB cursor draws at its transferred anchor")
+    rig.screen:updateFixed({ { type = "cancel" } })
+    waitLevel(rig, "composition", 60)
+    Assert.equal(
+      rig.screen:status().view.slot,
+      2,
+      versionId .. " closing the browser returns to the selected slot"
+    )
+    rig.screen:dispose()
+    Assert.equal(rig.releases(), 1, versionId .. " the transfer screen releases its lease exactly once")
+    local counts = rig.poolCounts()
+    Assert.equal(
+      counts.releases + counts.cancels,
+      counts.requests,
+      versionId .. " every staged token settles exactly once"
+    )
+    Assert.isTrue(counts.cancels >= 1, versionId .. " the prompt-only interests cancel at close")
     rig.closeBundles()
   end
 end

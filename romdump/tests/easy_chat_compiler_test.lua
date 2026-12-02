@@ -398,7 +398,7 @@ function T.tests.synthetic_archives_compile_to_a_versioned_native_variant_closur
   local bundle = Compiler.compilePresentation(stubRomFs(), "heartgold", assert(data))
   Assert.notNil(bundle, "the synthetic archives compile their presentation")
   local manifest = assert(assert(bundle).manifest, "the presentation bundle carries its manifest")
-  Assert.equal(manifest.schema, "hgss-easy-chat-ui-v2", "the presentation manifest carries the native variant schema")
+  Assert.equal(manifest.schema, "hgss-easy-chat-ui-v3", "the presentation manifest carries the native variant schema")
   local variants = manifest.variants
   Assert.notNil(variants, "the presentation compiles its six palette variants")
   assert(variants ~= nil, "variants asserted above")
@@ -440,7 +440,7 @@ function T.tests.synthetic_archives_compile_to_a_versioned_native_variant_closur
   local Contract = require("libs.assets.src.DerivedAssetContract")
   Assert.equal(
     Contract.easyChat.schema,
-    "hgss-easy-chat-ui-v2",
+    "hgss-easy-chat-ui-v3",
     "the derived contract publishes the native variant schema"
   )
   local Schema = require("libs.assets.src.EasyChatAssetSchema")

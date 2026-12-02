@@ -60,9 +60,7 @@ local function manifestDouble()
   local patches = {}
   for _, role in ipairs({
     "mainButtons",
-    "mainButtonsClear",
     "listButton",
-    "listButtonClear",
     "groupSelected",
     "groupNormal",
     "abcSelected",
@@ -138,7 +136,7 @@ local function manifestDouble()
   for _ = 1, 6 do
     variants[#variants + 1] = { layers = layers, patches = patches, colors = colors }
   end
-  return { schema = "hgss-easy-chat-ui-v2", variants = variants, sequences = sequences }
+  return { schema = "hgss-easy-chat-ui-v3", variants = variants, sequences = sequences }
 end
 
 ---@param manifest table staged manifest double
@@ -547,8 +545,9 @@ function T.tests.browser_cursors_draw_only_on_phase()
   }
   local status = {
     view = view,
-    catalog = {},
-    assets = { menu = { groups = groups, initials = {}, grid = {} }, interface = { tabs = {}, ordinary = { { kind = "glyph", code = 3 } } } },
+    catalog = { interface = { tabs = {}, ordinary = { { kind = "glyph", code = 3 } } } },
+    menu = { groups = groups, initials = {}, grid = {} },
+    assets = {},
     brightness = 0,
   }
   local plan = { panes = panes() }
@@ -602,8 +601,9 @@ function T.tests.initial_cursor_draws_only_on_phase()
   }
   local status = {
     view = view,
-    catalog = {},
-    assets = { menu = { groups = {}, initials = {}, grid = grid }, interface = { tabs = {}, ordinary = { { kind = "glyph", code = 3 } } } },
+    catalog = { interface = { tabs = {}, ordinary = { { kind = "glyph", code = 3 } } } },
+    menu = { groups = {}, initials = {}, grid = grid },
+    assets = {},
     brightness = 0,
   }
   local plan = { panes = panes() }
@@ -658,8 +658,10 @@ function T.tests.list_cursor_draws_only_on_phase()
       wordTokens = function()
         return { { kind = "glyph", code = 1 } }
       end,
+      interface = { tabs = {}, ordinary = { { kind = "glyph", code = 3 } } },
     },
-    assets = { menu = { groups = groups, initials = {} }, interface = { tabs = {}, ordinary = { { kind = "glyph", code = 3 } } } },
+    menu = { groups = groups, initials = {} },
+    assets = {},
     brightness = 0,
   }
   local plan = { panes = panes() }
@@ -701,15 +703,15 @@ function T.tests.main_button_cursor_draws_only_on_phase()
   }
   local status = {
     view = view,
-    catalog = {},
-    assets = {
-      menu = { groups = {}, initials = {}, grid = {} },
+    catalog = {
       interface = {
         tabs = {},
         buttons = { { { kind = "glyph", code = 1 } }, { { kind = "glyph", code = 2 } } },
         ordinary = { { kind = "glyph", code = 3 } },
       },
     },
+    menu = { groups = {}, initials = {}, grid = {} },
+    assets = {},
     brightness = 0,
   }
   local plan = { panes = panes() }
@@ -748,15 +750,15 @@ function T.tests.static_sprites_carry_no_clock()
   }
   local status = {
     view = view,
-    catalog = {},
-    assets = {
-      menu = { groups = {}, initials = {}, grid = {} },
+    catalog = {
       interface = {
         tabs = {},
         buttons = { { { kind = "glyph", code = 1 } }, { { kind = "glyph", code = 2 } } },
         ordinary = { { kind = "glyph", code = 3 } },
       },
     },
+    menu = { groups = {}, initials = {}, grid = {} },
+    assets = {},
     brightness = 0,
   }
   local plan = { panes = panes() }

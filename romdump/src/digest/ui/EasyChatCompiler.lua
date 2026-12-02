@@ -640,8 +640,9 @@ local function _compilePresentation(romFs, versionId, data)
     end
     -- Source tilemap patches (panels 890-926,983-1009): the button
     -- art on member 14 through char 1, the tab plates on member 15
-    -- through char 5, each with its semantic destination. Clear
-    -- records overwrite the same rect with source tile 0.
+    -- through char 5, each with its semantic destination. Replacement
+    -- is the filled source palette window the runtime paints, never a
+    -- staged clear patch, so no clear records are compiled.
     ---@param tileEntries table<integer, table<string, unknown>>
     ---@param width integer pixel width
     ---@param height integer pixel height
@@ -661,27 +662,14 @@ local function _compilePresentation(romFs, versionId, data)
     end
     local buttonScreen = mustDecode(screens[14], "screen")
     local tabScreen = mustDecode(screens[15], "screen")
-    ---@param sourceEntries table<integer, table<string, unknown>>
-    ---@return table<integer, table<string, unknown>> tile-zeroed copy
-    local function clearEntries(sourceEntries)
-      local out = {}
-      for index, entry in ipairs(sourceEntries) do
-        out[index] = { tile = 0, palette = entry.palette, flipH = false, flipV = false }
-      end
-      return out
-    end
     local mainSource = sliceEntries(buttonScreen, 0, 0, 9, 7)
     local listSource = sliceEntries(buttonScreen, 0, 7, 8, 4)
     local tabSelected = sliceEntries(tabScreen, 0, 6, 11, 6)
     local tabNormal = sliceEntries(tabScreen, 0, 0, 11, 6)
     local mainButtons = stagePatch(mainSource, 72, 56, 1, mainPalette, "main-buttons")
     mainButtons.x, mainButtons.y = 184, 104
-    local mainButtonsClear = stagePatch(clearEntries(mainSource), 72, 56, 1, mainPalette, "main-buttons-clear")
-    mainButtonsClear.x, mainButtonsClear.y = 184, 104
     local listButton = stagePatch(listSource, 64, 32, 1, mainPalette, "list-button")
     listButton.x, listButton.y = 192, 160
-    local listButtonClear = stagePatch(clearEntries(listSource), 64, 32, 1, mainPalette, "list-button-clear")
-    listButtonClear.x, listButtonClear.y = 192, 160
     local groupSelected = stagePatch(tabSelected, 88, 48, 5, mainPalette, "tab-selected")
     groupSelected.x, groupSelected.y = 16, 0
     local abcSelected = stagePatch(tabSelected, 88, 48, 5, mainPalette, "tab-selected")
@@ -709,9 +697,7 @@ local function _compilePresentation(romFs, versionId, data)
       layers = layers,
       patches = {
         mainButtons = mainButtons,
-        mainButtonsClear = mainButtonsClear,
         listButton = listButton,
-        listButtonClear = listButtonClear,
         groupSelected = groupSelected,
         groupNormal = groupNormal,
         abcSelected = abcSelected,

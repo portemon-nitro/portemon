@@ -64,6 +64,8 @@ local function scriptedPool(behavior)
   behavior = behavior or {}
   local cancels, releases = 0, 0
   local nextToken, live = 0, {}
+  local acquireCounts = {}
+  local pendingSeen = {}
   local pool = { _paths = {} }
   function pool:request(path)
     nextToken = nextToken + 1
@@ -77,6 +79,10 @@ local function scriptedPool(behavior)
     if behavior.failPollPath == record.path then
       return "failed", "injected image pool failure"
     end
+    if behavior.pendingOnce ~= nil and behavior.pendingOnce[record.path] == true and pendingSeen[token] ~= true then
+      pendingSeen[token] = true
+      return "pending"
+    end
     return "ready"
   end
   function pool:acquire(token)
@@ -85,6 +91,7 @@ local function scriptedPool(behavior)
     if behavior.failAcquirePath == record.path then
       error("injected image acquire failure", 0)
     end
+    acquireCounts[record.path] = (acquireCounts[record.path] or 0) + 1
     live[token] = nil
     local image = {
       setFilter = function() end,
@@ -103,6 +110,9 @@ local function scriptedPool(behavior)
     if lease._released then
       return false
     end
+    if behavior.failReleasePath == lease.path then
+      error("injected image release failure at " .. tostring(lease.path), 0)
+    end
     lease._released = true
     releases = releases + 1
     return true
@@ -117,6 +127,13 @@ local function scriptedPool(behavior)
   end
   function pool._counts()
     return { cancels = cancels, releases = releases }
+  end
+  function pool._acquireCounts()
+    local out = {}
+    for path, count in pairs(acquireCounts) do
+      out[path] = count
+    end
+    return out
   end
   return pool
 end
@@ -159,9 +176,7 @@ local function twoImageManifest()
   local patches = {}
   for _, role in ipairs({
     "mainButtons",
-    "mainButtonsClear",
     "listButton",
-    "listButtonClear",
     "groupSelected",
     "groupNormal",
     "abcSelected",
@@ -337,9 +352,9 @@ function T.tests.release_during_preparation_cancels_once_and_never_commits()
   owner:release()
 end
 
--- A field UI manifest without the prompt section fails instead of
--- committing a renderer that cannot draw choice rows: nothing commits
--- and every acquired image returns exactly once.
+-- A field UI manifest without the prompt section fails before enrolling
+-- any image interest instead of committing a renderer that cannot draw
+-- choice rows: nothing acquires, nothing commits, nothing releases.
 function T.tests.missing_prompt_section_fails_instead_of_committing_without_it()
   local pool = scriptedPool()
   local demand = scriptedDemand({ true })
@@ -362,7 +377,8 @@ function T.tests.missing_prompt_section_fails_instead_of_committing_without_it()
     "the failure names the missing prompt section: " .. tostring(outcome.error)
   )
   local counts = pool._counts()
-  Assert.equal(counts.releases, 2, "the acquired editor images release exactly once")
+  Assert.equal(counts.releases, 0, "the fail-fast prompt check acquires no editor image")
+  Assert.equal(counts.cancels, 0, "the fail-fast prompt check enrolls no token to cancel")
   lease:release()
   owner:release()
 end
@@ -390,6 +406,77 @@ function T.tests.renderer_construction_failure_reports_cause_and_returns_everyth
   Assert.equal(#graphics.canvases, 0, "the failed construction owns no surface")
   local counts = pool._counts()
   Assert.equal(counts.releases, 3, "every acquired image releases exactly once: images plus prompt borrow")
+  lease:release()
+  owner:release()
+end
+
+-- A prompt that turns ready late never dual-acquires: editor paths
+-- acquire into the renderer image set while prompt-only paths stay
+-- pending interests on both the first-poll-ready and delayed-ready
+-- paths. The prompt constructor owns its single borrow, and the
+-- renderer image set excludes prompt-only paths.
+function T.tests.delayed_prompt_readiness_acquires_each_token_exactly_once()
+  local pool = scriptedPool({ pendingOnce = { ["test/prompt-atlas.g4im"] = true } })
+  local demand = scriptedDemand({ true })
+  local owner = openOwner(pool, demand, twoImageManifest())
+  local lease = owner:acquire()
+  Assert.equal(lease:prepare().kind, "pending", "the pending prompt interest stays pending")
+  local outcome = lease:prepare()
+  Assert.equal(outcome.kind, "ready", "the settled prompt interest commits")
+  local images = assert(outcome.assets ~= nil and outcome.assets.images, "the bundle carries its image set")
+  Assert.isNil(images["test/prompt-atlas.g4im"], "prompt-only interests never enter the renderer image set")
+  Assert.notNil(images["test/easy-chat-first.g4im"], "the renderer keeps its first editor image")
+  Assert.notNil(images["test/easy-chat-second.g4im"], "the renderer keeps its second editor image")
+  for path, count in pairs(pool._acquireCounts()) do
+    Assert.equal(count, 1, "each image acquires exactly once: " .. path)
+  end
+  local failure = lease:release()
+  Assert.isNil(failure, "a clean ordinary close surfaces no failure")
+  owner:release()
+end
+
+-- An ordinary close surfaces its cleanup failure only after returning
+-- everything possible: the failing borrow reports while every other
+-- acquired image still releases and the pending prompt interest still
+-- cancels.
+function T.tests.ordinary_close_surfaces_release_failure_after_returning_everything()
+  local pool = scriptedPool({ failReleasePath = "test/prompt-atlas.g4im" })
+  local demand = scriptedDemand({ true })
+  local owner = openOwner(pool, demand, twoImageManifest())
+  local lease = owner:acquire()
+  Assert.equal(lease:prepare().kind, "ready", "the demand commits before the failing close")
+  local failure = lease:release()
+  Assert.notNil(failure, "the ordinary close surfaces its cleanup failure")
+  Assert.isTrue(
+    tostring(failure):find("injected image release failure", 1, true) ~= nil,
+    "the surfaced failure names its cause: " .. tostring(failure)
+  )
+  local counts = pool._counts()
+  Assert.equal(counts.releases, 2, "both editor images still release past the prompt failure")
+  Assert.equal(counts.cancels, 1, "the pending prompt interest still cancels")
+  owner:release()
+end
+
+-- A renderer construction failure appends its cleanup failure to the
+-- primary cause instead of replacing it: the allocation cause stays
+-- first and the release fault follows.
+function T.tests.construction_failure_appends_cleanup_failure_to_primary_cause()
+  local pool = scriptedPool({ failReleasePath = "test/prompt-atlas.g4im" })
+  local demand = scriptedDemand({ true })
+  local graphics = FakeGraphics.new({ failOnCanvasCall = 1 })
+  local owner = openOwner(pool, demand, twoImageManifest(), graphics)
+  local lease = owner:acquire()
+  local outcome = lease:prepare()
+  Assert.equal(outcome.kind, "failed", "the failed construction never commits")
+  Assert.isTrue(
+    tostring(outcome.error):find("easy chat renderer failed", 1, true) ~= nil,
+    "the primary allocation cause stays first: " .. tostring(outcome.error)
+  )
+  Assert.isTrue(
+    tostring(outcome.error):find("release: ", 1, true) ~= nil,
+    "the cleanup failure appends instead of replacing: " .. tostring(outcome.error)
+  )
+  Assert.equal(#graphics.canvases, 0, "the failed construction owns no surface")
   lease:release()
   owner:release()
 end

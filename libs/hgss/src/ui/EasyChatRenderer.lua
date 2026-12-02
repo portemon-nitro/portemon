@@ -79,9 +79,7 @@ local LAYER_ROLES = {
 
 local PATCH_ROLES = {
   "mainButtons",
-  "mainButtonsClear",
   "listButton",
-  "listButtonClear",
   "groupSelected",
   "groupNormal",
   "abcSelected",
@@ -688,10 +686,7 @@ end
 -- Draws the authored group labels at their source BG1 map positions.
 -- Empty groups print the dedicated bank-282 message 12 in the disabled
 -- color instead of their normal category name (DrawCategories). Source
--- fills every 72x16 window with palette-11 index 15 before printing;
--- the renderer fills the same extents with the generated slot fill so
--- the window overwrite is explicit even though the ROM artwork beneath
--- is unmeasured.
+-- fills every 72x16 window with palette bank 11 index 15 before printing.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
 ---@param menu table<string, unknown>
@@ -705,7 +700,7 @@ function EasyChatRenderer:_drawGroupLabels(graphics, menu, interface, colors, dr
     local column = (index - 1) % 3
     local row = math.floor((index - 1) / 3)
     local rect = { x = drawX + 8 + column * 80, y = 56 + row * 24, width = 72, height = 16 }
-    self:_fillRect(graphics, rect, colors.slotFill)
+    self:_fillRect(graphics, rect, colors.categoryEnabled.background)
     local empty = #(entry.wordIds or {}) == 0
     local label = (empty and emptyTokens) or entry.labelTokens or {}
     local triple = empty and colors.categoryDisabled or colors.categoryEnabled
@@ -718,15 +713,14 @@ end
 -- runtime window opens at tile (34,10) and each letter prints at the grid
 -- (x+3,y) in the source enabled/disabled color (DrawInitials). Disabled
 -- initials keep focus but never open a list. Source fills the complete
--- 200x64 initial window before printing; the renderer fills the same
--- extent with the generated slot fill.
+-- 200x64 initial window with palette bank 11 index 15 before printing.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
 ---@param menu table<string, unknown>
 ---@param colors table<string, unknown>
 ---@param drawX number native horizontal plane translation (negated bg scroll)
 function EasyChatRenderer:_drawInitialLabels(graphics, menu, colors, drawX)
-  self:_fillRect(graphics, { x = drawX + 272, y = 64, width = 200, height = 64 }, colors.slotFill)
+  self:_fillRect(graphics, { x = drawX + 272, y = 64, width = 200, height = 64 }, colors.categoryEnabled.background)
   local grid = menu.grid or {}
   local initials = menu.initials or {}
   for index, entry in ipairs(initials) do
@@ -880,9 +874,10 @@ end
 -- Draws every ready editor surface from the controller panels in source
 -- priority order (BG3 plates, BG1 categories, BG2 word list, BG0
 -- sentence): transparent independent planes composite back-to-front over
--- the display backdrop fill. BG0 uses the source two-band sampling while
--- the browser is settled: scanlines below 48 sample the animated scroll
--- and scanlines 48 onward sample Y=0. Text windows carry their source
+-- the display backdrop fill. BG0 follows the source native window/scroll
+-- projection: in-flight transfers sample the top band scrolled and the
+-- lower band at Y=0, while settled browse excludes the top band.
+-- Text windows carry their source
 -- fills; OBJ cursors draw at their proper priority after the BG planes.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
@@ -894,14 +889,10 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
   local colors = assert(variant.colors, "the editor variant carries its palette roles")
   -- Screen-owned semantic state stays on the status: the resource bundle
   -- owns only the ready port (renderer/images/fonts), never the menu,
-  -- catalog, or frame choice. Legacy test bundles may still carry the
-  -- menu/interface inside assets; prefer the status authorities.
+  -- catalog, or frame choice.
   local catalog = assert(status.catalog, "editor drawing requires its word catalog")
-  local assets = type(status.assets) == "table" and status.assets or {}
-  local menu = status.menu or assets.menu
-  assert(type(menu) == "table", "editor drawing requires its menu slice")
-  local interface = catalog.interface or assets.interface
-  assert(type(interface) == "table", "editor drawing requires its interface text")
+  local menu = assert(status.menu, "editor drawing requires its menu slice")
+  local interface = assert(catalog.interface, "editor drawing requires its interface text")
   local sentence = assert(panels.sentence, "editor drawing requires its sentence facts")
   local category = assert(panels.category, "editor drawing requires its category facts")
   local listed = assert(panels.list, "editor drawing requires its word list facts")
@@ -956,54 +947,63 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
       self:_drawProjectedListChrome(graphics, view, listed)
     end
   end
-  -- BG0 sentence plane with source two-band sampling. While the browse
-  -- mask is settled, scanlines 0..47 sample the animated scroll and
-  -- scanlines 48..191 sample Y=0 (HBlankCallback); the strip and its
-  -- cursor ride the matching offset per band. Other masks draw the
-  -- whole plane once at the projected offset.
+  -- BG0 sentence plane with the source native window/scroll projection.
+  -- Home ("none") draws the whole plane once at its zero offset. Any
+  -- in-flight transfer ("closing", covering both the opening scroll
+  -- and the closing scroll) samples the top band at the animated scroll
+  -- and the lower band at Y=0. Settled browse draws only the lower band
+  -- at Y=0: the settled hardware mask 0x1A excludes BG0 from the top
+  -- band, so no sentence pixels belong there. OBJ cursors are not BG0
+  -- content: the selected MAIN cursor draws once after the planes at
+  -- its own projected offset, never inside a BG0 band clip.
   local function drawSentenceAt(offsetY)
     self:_drawPlane(graphics, variant, "controlsSentence", 0, offsetY)
     self:_drawSentenceStrip(graphics, view, catalog, colors, 0, offsetY, sentence.words)
-    if sentence.cursorVisible == true and not choiceActive then
-      self:_drawSlotCursors(graphics, view, sentence, offsetY)
-    end
   end
   if mask == "browse" then
+    LogicalSurface.clip(graphics, { x = 0, y = 48, width = 256, height = 144 }, function()
+      drawSentenceAt(0)
+    end)
+  elseif mask == "closing" then
     LogicalSurface.clip(graphics, { x = 0, y = 0, width = 256, height = 48 }, function()
       drawSentenceAt(-mainOffsetY)
     end)
     LogicalSurface.clip(graphics, { x = 0, y = 48, width = 256, height = 144 }, function()
       drawSentenceAt(0)
     end)
-  elseif mask == "closing" then
-    drawSentenceAt(-mainOffsetY)
   else
     drawSentenceAt(-mainOffsetY)
   end
+  if sentence.cursorVisible == true and not choiceActive then
+    self:_drawSlotCursors(graphics, view, sentence, -mainOffsetY)
+  end
+  -- Exactly one instruction draw per frame: the ordinary text, the
+  -- incomplete notice tokens, or the live choice tokens. The prompt
+  -- kind selects the token stream before any chrome paints; a live
+  -- choice hides every button row and draws its prompt renderer last,
+  -- while a notice keeps the persistent composition chrome below.
+  local messageWindow = assert(chrome.messageWindow, "editor drawing requires its message window")
+  assert(messageWindow == "full" or messageWindow == "narrow", "editor drawing names its message window")
+  local narrow = messageWindow == "narrow"
+  local messageTokens = assert(interface.ordinary, "editor drawing requires its ordinary instruction")
   if prompt ~= nil then
     local prompts = interface.prompts
     local promptTokens = type(prompts) == "table" and prompts[prompt.kind] or nil
-    self:_drawMessageWindow(status, variant, promptTokens, false)
     if choiceActive then
-      -- A live choice clears the button art (the prompt renderer draws
-      -- over the preserved tabs and dimmed background); cursors and the
-      -- slider stay hidden through the choiceActive gates above.
-      local promptRenderer = assert(self._prompt, "editor drawing requires its prompt renderer")
-      if prompt.status ~= nil and prompt.status.active == true then
-        promptRenderer:draw(prompt.status)
-      end
+      messageTokens = promptTokens
+      narrow = false
     else
       assert(noticeActive, "non-choice prompts are incomplete notices")
-      -- An incomplete notice keeps the ordinary composition chrome
-      -- below; fall through to the normal button/slider/message draw so
-      -- the persistent controls never disappear for the notice.
-    end
-    if choiceActive then
-      return
+      messageTokens = promptTokens
     end
   end
-  if chrome.mainButtons == true and not choiceActive then
+  -- A live choice owns the prompt surface: no button rows paint below
+  -- it. Source DrawMainButtons/DrawListButton fill the complete button
+  -- windows with palette bank 13 index 14 before printing, so each
+  -- chrome row fills its full content window before its label.
+  if not choiceActive and chrome.mainButtons == true then
     -- Main button art with its centered labels.
+    self:_fillRect(graphics, { x = 184, y = 104, width = 72, height = 56 }, colors.buttons.background)
     self:_drawPatch(graphics, variant, "mainButtons")
     local buttons = interface.buttons
     if buttons ~= nil then
@@ -1031,28 +1031,28 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
         self:_drawSequenceFrame(graphics, "sliderThumb", 0, thumbX, 64)
       end
     end
-  else
+  elseif not choiceActive then
     -- Browser list affordance: source DrawListButton replaces the main
-    -- buttons with the list button patch. No transparent clear patch
-    -- erases already-drawn pixels; the composition simply draws the
-    -- active chrome for the phase.
+    -- buttons with the list button patch over its filled window.
+    self:_fillRect(graphics, { x = 192, y = 160, width = 64, height = 32 }, colors.buttons.background)
     local buttons = interface.buttons
     if buttons ~= nil then
       self:_drawPatch(graphics, variant, "listButton")
       drawCenteredLine(self._text4, buttons[3], BACK_BOX, colors.buttons)
     end
   end
-  -- Framed instruction: the source browser selects the narrow window
-  -- and still prints the instruction (OpenCategories); composition uses
-  -- the full window with the same text.
-  local messageWindow = assert(chrome.messageWindow, "editor drawing requires its message window")
-  assert(messageWindow == "full" or messageWindow == "narrow", "editor drawing names its message window")
-  self:_drawMessageWindow(
-    status,
-    variant,
-    assert(interface.ordinary, "editor drawing requires its ordinary instruction"),
-    messageWindow == "narrow"
-  )
+  self:_drawMessageWindow(status, variant, messageTokens, narrow)
+  if choiceActive then
+    -- The live choice draws over the preserved tabs and dimmed
+    -- background; cursors and the slider stay hidden through the
+    -- choiceActive gates above.
+    local promptRenderer = assert(self._prompt, "editor drawing requires its prompt renderer")
+    local promptStatus = assert(prompt, "choice prompts carry their projected prompt").status
+    if promptStatus ~= nil and promptStatus.active == true then
+      promptRenderer:draw(promptStatus)
+    end
+    return
+  end
 end
 
 ---@param self EasyChatRenderer

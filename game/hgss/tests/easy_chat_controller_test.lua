@@ -1286,14 +1286,26 @@ function T.tests.browser_commands_project_source_phases_and_gate_input_until_com
   Assert.equal(level, "categories", "the category command completes to its stable categories")
   Assert.equal(brightness[1], -10, "the traced brightness starts at the source dim")
   Assert.equal(brightness[#brightness], 0, "the traced brightness settles at full")
-  local advances = 0
-  for index = 2, #brightness do
-    Assert.isTrue(brightness[index] >= brightness[index - 1], "the traced brightness never steps back")
-    if brightness[index] ~= brightness[index - 1] then
-      advances = advances + 1
+  -- The source fx32 step (truncated (target-start)/frames added to a
+  -- 1/4096 accumulator, displayed shifted right by 12) only crosses an
+  -- integral register coefficient on some frames: the exact projected
+  -- sequence below, not sixteen distinct advances.
+  local expected = { -10, -10, -9, -9, -8, -7, -7, -6, -5, -5, -4, -4, -3, -2, -2, -1, 0 }
+  for index, want in ipairs(expected) do
+    Assert.equal(brightness[index], want, "the traced brightness follows the source fx32 step at update " .. index)
+  end
+  for index = 1, #brightness do
+    Assert.isTrue(
+      brightness[index] % 1 == 0,
+      "every projected brightness is an integral register coefficient"
+    )
+    if index > 1 then
+      Assert.isTrue(
+        brightness[index] >= brightness[index - 1],
+        "the traced brightness never steps back"
+      )
     end
   end
-  Assert.equal(advances, 16, "the traced brightness advances over sixteen source updates")
   Assert.equal(sentence[1], 0, "the traced sentence transfer starts unscrolled")
   Assert.equal(sentence[#sentence], 48, "the traced sentence transfer ends fully open")
   Assert.isNil(view(controller).command, "no command fact survives the stable categories")
@@ -1514,6 +1526,314 @@ function T.tests.back_cursor_restarts_on_either_plane_and_freezes_off_it()
   send(controller, { { type = "navigate", direction = "down" } })
   Assert.isFalse(view(controller).browser.group == 0xFE, "leaving BACK returns to a group entry")
   Assert.equal(view(controller).spriteTicks.backCursor, 0, "leaving BACK restarts its shared role")
+end
+
+-- A held key keeps button mode owning the frame: a tap on the live word
+-- slot while a key stays held must neither act nor leak into touch.
+function T.tests.held_key_blocks_touch_browser_activation()
+  local buttonsHeld = true
+  local controller = openEditor(realCatalog(), {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, function()
+    return { active = true, buttonsHeld = buttonsHeld }
+  end)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  tap(controller, 128, 24)
+  Assert.equal(view(controller).level, "composition", "a cross-device tap while a key is held opens nothing")
+  Assert.equal(view(controller).inputMode, "buttons", "the held key keeps button mode")
+  buttonsHeld = false
+  tap(controller, 128, 24)
+  waitLevel(controller, "categories", 30)
+  Assert.equal(view(controller).level, "categories", "the same tap acts once no key is held")
+  Assert.equal(view(controller).inputMode, "touch", "the unheld tap selects touch")
+end
+
+-- A held touch keeps touch mode owning the frame: pressing B while the
+-- pointer stays held must not open Quit, but the same key acts once the
+-- pointer releases and the mode returns to buttons.
+function T.tests.held_touch_blocks_button_quit()
+  local buttonsHeld = false
+  local controller = openEditor(realCatalog(), {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "touch",
+  }, function()
+    return { active = true, buttonsHeld = buttonsHeld }
+  end)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  tap(controller, 10, 10)
+  send(controller, { { type = "cancel" } })
+  Assert.equal(view(controller).level, "composition", "a cross-device B while touch is held opens no Quit")
+  Assert.equal(view(controller).inputMode, "touch", "the held touch keeps touch mode")
+  send(controller, { { type = "touch", phase = "up", x = 10, y = 10, pane = "controls" } })
+  buttonsHeld = true
+  send(controller, { { type = "cancel" } })
+  waitLevel(controller, "prompt", 20)
+  Assert.equal(view(controller).prompt.kind, "quit", "the same B acts once the mode returns to buttons")
+  Assert.equal(view(controller).inputMode, "buttons", "the held key reclaims button mode")
+end
+
+-- The settled browser preserves the selected pair deactivated: slot 2
+-- stays selected with the sentence cursor visible but inactive through
+-- categories and its word list, and the MAIN cursor returns active to
+-- the same slot after closing.
+function T.tests.settled_browser_preserves_the_deactivated_selected_pair()
+  local controller = openEditor(realCatalog(), {
+    mode = 1,
+    words = { NULL_WORD, 7 },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  })
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "navigate", direction = "right" } })
+  Assert.equal(view(controller).slot, 2, "the pair slot selects its second field")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "categories", 30)
+  Assert.equal(view(controller).slot, 2, "opening the browser keeps the selected slot")
+  local browser = assert(view(controller).panels, "the browser projects its panels").sentence
+  Assert.isTrue(browser.cursorVisible, "the settled browser keeps the selected pair visible")
+  Assert.isFalse(browser.cursorActive, "the settled browser deactivates the selected pair")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "list", 30)
+  local listed = assert(view(controller).panels, "the list projects its panels").sentence
+  Assert.isTrue(listed.cursorVisible, "the settled list keeps the selected pair visible")
+  Assert.isFalse(listed.cursorActive, "the settled list deactivates the selected pair")
+  send(controller, { { type = "cancel" } })
+  waitLevel(controller, "categories", 60)
+  send(controller, { { type = "cancel" } })
+  waitLevel(controller, "composition", 60)
+  Assert.equal(view(controller).slot, 2, "closing the browser returns to the selected slot")
+  local home = assert(view(controller).panels, "composition projects its panels").sentence
+  Assert.isTrue(home.cursorVisible, "the MAIN cursor returns visible")
+  Assert.isTrue(home.cursorActive, "the MAIN cursor returns active")
+end
+
+-- The production controller facts drive the production SUB cursor draw:
+-- settling the browser onto slot 2 paints the deactivated SUB cursor at
+-- the transferred information-pane anchor, while composition keeps it
+-- off-screen and closing restores the MAIN cursor to the same slot.
+function T.tests.settled_browser_draws_the_transferred_sub_cursor()
+  local FakeGraphics = require("tests.support.FakeGraphics")
+  local Renderer = require("libs.hgss.src.ui.EasyChatRenderer")
+  local catalog = realCatalog()
+  catalog.interface = {
+    tabs = { { { kind = "glyph", code = 1 } }, { { kind = "glyph", code = 1 } } },
+    buttons = { { { kind = "glyph", code = 1 } }, { { kind = "glyph", code = 2 } }, { { kind = "glyph", code = 3 } } },
+    ordinary = { { kind = "glyph", code = 3 } },
+    prompts = { incomplete = { { kind = "glyph", code = 9 } } },
+    categoryEmpty = { { kind = "glyph", code = 11 } },
+  }
+  local menu = catalog:buildMenu({ gameCleared = false, seen = {}, greetings = 0, trendy = 0 })
+  local controller = openEditor(catalog, {
+    mode = 1,
+    words = { NULL_WORD, 7 },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  })
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "navigate", direction = "right" } })
+  Assert.equal(view(controller).slot, 2, "the pair slot selects its second field")
+  local layers = {}
+  for _, role in ipairs({
+    "controlsBackdrop",
+    "categoryPlane",
+    "controlsSentence",
+    "informationPage",
+    "informationSentence",
+  }) do
+    layers[role] = { image = "test/layer-" .. role .. ".g4im", width = 256, height = 192 }
+  end
+  local patches = {}
+  for _, role in ipairs({ "mainButtons", "listButton", "groupSelected", "groupNormal", "abcSelected", "abcNormal" }) do
+    patches[role] = { image = "test/patch-" .. role .. ".g4im", width = 8, height = 8, x = 0, y = 0 }
+  end
+  local sequences = {}
+  for _, role in ipairs({
+    "wordSlotCursorActive",
+    "wordSlotCursorInactive",
+    "mainButtonCursorActive",
+    "mainButtonCursorInactive",
+    "categoryCursorActive",
+    "initialCursorActive",
+    "listWordCursorActive",
+    "sentenceCursorActive",
+    "sentenceCursorInactive",
+    "backCursor",
+    "sliderThumb",
+    "templateArrowLeft",
+    "templateArrowRight",
+    "sliderBar",
+    "listArrowUp",
+    "listArrowDown",
+  }) do
+    sequences[role] = {
+      playMode = "forward",
+      loopStartFrameIdx = 0,
+      frames = { { image = "test/sequence-" .. role .. ".g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 4 } },
+    }
+  end
+  local function rgb()
+    return { r = 1, g = 2, b = 3 }
+  end
+  local function triple()
+    return { foreground = rgb(), shadow = rgb(), background = { r = 4, g = 5, b = 6, a = 1 } }
+  end
+  local manifest = {
+    schema = "hgss-easy-chat-ui-v3",
+    variants = { {
+      layers = layers,
+      patches = patches,
+      colors = {
+        controlsBackdrop = rgb(),
+        informationBackdrop = rgb(),
+        sentenceFill = rgb(),
+        slotFill = rgb(),
+        literal = triple(),
+        word = triple(),
+        instruction = triple(),
+        buttons = triple(),
+        categoryEnabled = triple(),
+        categoryDisabled = triple(),
+        listWord = triple(),
+        tab = triple(),
+      },
+    } },
+    sequences = sequences,
+  }
+  for _ = 2, 6 do
+    manifest.variants[#manifest.variants + 1] = manifest.variants[1]
+  end
+  local graphics = FakeGraphics.new()
+  local images = {}
+  local function collect(node)
+    if type(node) ~= "table" then
+      return
+    end
+    if type(node.image) == "string" then
+      if images[node.image] == nil then
+        images[node.image] = { image = graphics.newImage() }
+      end
+      return
+    end
+    for key, value in pairs(node) do
+      if key ~= "image" then
+        collect(value)
+      end
+    end
+  end
+  collect(manifest)
+  local textDouble = {
+    drawLineWithPalette = function() end,
+    lineWidth = function()
+      return 10
+    end,
+  }
+  local renderer = Renderer.new({
+    manifest = manifest,
+    images = images,
+    graphics = graphics,
+    text0 = textDouble,
+    text1 = textDouble,
+    text4 = textDouble,
+    window = { drawWindow = function() end },
+    prompt = { draw = function() end },
+  })
+  local seqDraws = {}
+  local originalSeq = Renderer._drawSequenceFrame
+  renderer._drawSequenceFrame = function(self, drawGraphics, role, ticks, x, y)
+    seqDraws[#seqDraws + 1] = { role = role, x = x, y = y }
+    return originalSeq(self, drawGraphics, role, ticks, x, y)
+  end
+  local rect = { x = 0, y = 0, width = 256, height = 192 }
+  local plan = { panes = {
+    { id = "information", placement = { frame = rect, origin = { x = 0, y = 0 }, clipRect = rect, scale = 1 } },
+    { id = "controls", placement = { frame = rect, origin = { x = 0, y = 0 }, clipRect = rect, scale = 1 } },
+  } }
+  local function render(view)
+    for index = #seqDraws, 1, -1 do
+      seqDraws[index] = nil
+    end
+    renderer:drawPair(graphics, { view = view, catalog = catalog, menu = menu }, plan)
+  end
+  local function drawsAt(role, x, y)
+    for _, draw in ipairs(seqDraws) do
+      if draw.role == role and draw.x == x and draw.y == y then
+        return true
+      end
+    end
+    return false
+  end
+  -- Composition baseline: the SUB counterpart rides off-screen below
+  -- the information pane, so no deactivated cursor paints on-screen.
+  do
+    local composed = view(controller)
+    local anchor = assert(
+      composed.sentenceLayout.slots ~= nil and composed.sentenceLayout.slots[2] ~= nil
+        and composed.sentenceLayout.slots[2].cursor,
+      "the pair layout anchors its second slot"
+    )
+    render(composed)
+    for _, draw in ipairs(seqDraws) do
+      if draw.role == "wordSlotCursorInactive" and draw.y >= 0 and draw.y < 192 then
+        error("composition paints no on-screen SUB cursor", 0)
+      end
+    end
+    Assert.isFalse(
+      drawsAt("wordSlotCursorInactive", anchor.x, anchor.y + 144),
+      "composition keeps the transferred SUB anchor blank"
+    )
+  end
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "categories", 30)
+  do
+    local settled = view(controller)
+    local sentence = assert(settled.panels, "the browser projects its panels").sentence
+    Assert.isTrue(sentence.cursorVisible, "the settled browser keeps the selected pair visible")
+    local anchor = assert(
+      settled.sentenceLayout.slots ~= nil and settled.sentenceLayout.slots[2] ~= nil
+        and settled.sentenceLayout.slots[2].cursor,
+      "the browser layout anchors its second slot"
+    )
+    render(settled)
+    Assert.isTrue(
+      drawsAt("wordSlotCursorInactive", anchor.x, anchor.y - sentence.subOffsetY),
+      "the settled browser draws the SUB cursor at its transferred anchor"
+    )
+  end
+  -- Closing restores the MAIN cursor to the same selected slot.
+  send(controller, { { type = "cancel" } })
+  waitLevel(controller, "composition", 60)
+  do
+    local home = view(controller)
+    Assert.equal(home.slot, 2, "closing the browser returns to the selected slot")
+    local anchor = assert(
+      home.sentenceLayout.slots ~= nil and home.sentenceLayout.slots[2] ~= nil
+        and home.sentenceLayout.slots[2].cursor,
+      "the home layout anchors its second slot"
+    )
+    render(home)
+    Assert.isTrue(
+      drawsAt("wordSlotCursorActive", anchor.x, anchor.y),
+      "the MAIN cursor returns active to the selected slot"
+    )
+  end
+  renderer:dispose()
 end
 
 return T

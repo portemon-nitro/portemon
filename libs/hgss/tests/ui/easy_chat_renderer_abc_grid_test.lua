@@ -51,9 +51,7 @@ local function manifestDouble()
   local patches = {}
   for _, role in ipairs({
     "mainButtons",
-    "mainButtonsClear",
     "listButton",
-    "listButtonClear",
     "groupSelected",
     "groupNormal",
     "abcSelected",
@@ -120,7 +118,7 @@ local function manifestDouble()
   for _ = 1, 6 do
     variants[#variants + 1] = { layers = layers, patches = patches, colors = colors }
   end
-  return { schema = "hgss-easy-chat-ui-v2", variants = variants, sequences = sequences }
+  return { schema = "hgss-easy-chat-ui-v3", variants = variants, sequences = sequences }
 end
 
 ---@param manifest table staged manifest double
@@ -236,9 +234,7 @@ function T.tests.abc_initials_draw_once_each_on_distinct_grid_rows()
         chrome = { tab = "abc", mainButtons = false, listButton = true, messageWindow = "narrow" },
       },
     },
-    catalog = {},
-    assets = {
-      menu = { groups = {}, initials = initials, grid = grid },
+    catalog = {
       interface = {
         tabs = {},
         buttons = {},
@@ -247,6 +243,8 @@ function T.tests.abc_initials_draw_once_each_on_distinct_grid_rows()
         prompts = {},
       },
     },
+    menu = { groups = {}, initials = initials, grid = grid },
+    assets = {},
     brightness = 0,
   }
   local plan = {

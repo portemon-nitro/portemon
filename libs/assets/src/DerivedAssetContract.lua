@@ -876,7 +876,7 @@ DerivedAssetContract.pokedex = {
 DerivedAssetContract.easyChat = {
   cacheFormat = "hgss-easy-chat-v1",
   catalogSchema = "hgss-easy-chat-catalog-v1",
-  schema = "hgss-easy-chat-ui-v2",
+  schema = "hgss-easy-chat-ui-v3",
 }
 
 -- The summary class carries the source-independent native summary

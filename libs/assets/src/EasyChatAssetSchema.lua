@@ -499,9 +499,7 @@ local LAYER_ROLES = {
 
 local PATCH_ROLES = {
   mainButtons = true,
-  mainButtonsClear = true,
   listButton = true,
-  listButtonClear = true,
   groupSelected = true,
   groupNormal = true,
   abcSelected = true,
