@@ -20,6 +20,11 @@
 -- the expanded transition names, or the narrowed rocket routes must fail
 -- readiness; only the identities change.
 --
+-- revision 23 / pokegear cache v4/schema v6: required flypoint semantic keys
+-- invalidate prior release generations as well as stale family manifests.
+--
+-- pokegear cache v4/schema v6: flypoint records carry their required
+-- namespaced semantic key, so old v3/v5 manifests cannot pass trusted reuse.
 -- pokegear cache v3/schema v5: the map catalog drops the removed
 -- map-projection placement fields (region-map cells and radio regions now
 -- resolve from each field map's own header facts, never from this table).
@@ -287,7 +292,7 @@
 
 local DerivedAssetContract = {}
 
-DerivedAssetContract.revision = 22
+DerivedAssetContract.revision = 23
 
 DerivedAssetContract.map = {
   cacheFormat = "map-cache-v8",
@@ -481,6 +486,10 @@ DerivedAssetContract.newGameInit = {
 }
 
 DerivedAssetContract.fieldEffects = {
+  -- v21 adds the retail Flash darkness model; stale v20 classes rebuild.
+  -- v20 adds both player-gender Fly trainer sequences and the retail generic
+  -- flyer sprite to the cut-in effect definition.
+  -- v19 publishes the retail field-move models and clips, including Sweet Scent.
   -- v18 requires per-channel legendary durations and publishes Lance's
   -- source Dragonite/trainer/flyer departure resources.
   -- v17 selects native model/texture banks from the published effect model
@@ -490,8 +499,8 @@ DerivedAssetContract.fieldEffects = {
   -- summary, and per cinematic shot one shared part plus one overlay per
   -- time-of-day variant.
   -- v14 adds the source models and animation clips used by both Ho-Oh cinematic shots.
-  cacheFormat = "field-effect-cache-v18",
-  indexSchema = "g4-field-effect-index-v5",
+  cacheFormat = "field-effect-cache-v21",
+  indexSchema = "g4-field-effect-index-v7",
 }
 
 -- The League ending's own bundle: the Hall of Fame registration and showcase
@@ -579,13 +588,13 @@ DerivedAssetContract.fieldEntry = {
   schema = "g4-field-entry-v1",
 }
 
--- The field-move cut-in banner family carries the single BG3 banner surface
--- of the move cut-in (one 256x256 G4IM raster per game version) with the hardware
--- palette slot its composition was built against. It stages apart from the
--- map and field families, so the banner producer runs and rebuilds alone.
+-- The field-move cut-in family carries its BG3 banner surface and authored
+-- scrolling sprite frames from the same source archive. The banner raster is
+-- a 256x256 G4IM image with the hardware palette slot its composition uses.
+-- It stages apart from the map and field families, so its producer rebuilds alone.
 DerivedAssetContract.fieldMoveCutInBanner = {
-  cacheFormat = "field-move-cut-in-banner-cache-v1",
-  schema = "g4-field-move-cut-in-banner-v1",
+  cacheFormat = "field-move-cut-in-banner-cache-v2",
+  schema = "g4-field-move-cut-in-banner-v2",
 }
 
 DerivedAssetContract.intro = {
@@ -826,8 +835,8 @@ DerivedAssetContract.pc = {
 -- phone invitation resolves through, so a stale family whose rematch
 -- catalog was always empty must not pass readiness.
 DerivedAssetContract.pokegear = {
-  cacheFormat = "pokegear-cache-v3",
-  schema = "g4-pokegear-assets-v5",
+  cacheFormat = "pokegear-cache-v4",
+  schema = "g4-pokegear-assets-v6",
 }
 
 -- The Pokedex family carries the semantic data catalog (species orders,

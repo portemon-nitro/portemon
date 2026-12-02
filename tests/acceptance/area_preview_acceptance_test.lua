@@ -61,13 +61,13 @@ local function freezeAutonomousActors(game)
   end
 end
 
-local function withGame(fn)
+local function withGame(fn, map)
   local harness = AcceptanceHarness.new()
   local versionId = AcceptanceHarness.defaultVersion()
   -- Route 46 boots fresh at its own default spawn a short walk from the Dark
   -- Cave mouth. The cave-entry behavior under test is identical from any
   -- start, and this avoids the unrelated north-Route-29 autonomy defect.
-  local game = harness:boot({ versionId = versionId, map = ROUTE_46, save = "fresh" })
+  local game = harness:boot({ versionId = versionId, map = map or ROUTE_46, save = "fresh" })
   OpeningLifecycle.seedNewBarkWestExitScene(game)
   OpeningLifecycle.settleNewBarkFriendScene(game)
   freezeAutonomousActors(game)
@@ -79,6 +79,24 @@ local function withGame(fn)
   if not ok then
     error(failure, 0)
   end
+end
+
+function T.tests.loaded_cave_activation_commits_the_flash_anchor_without_a_draw()
+  withGame(function(game)
+    local function assertAnchor(stage)
+      local runtimeMap = game.runtime.runtimeMap
+      Assert.notNil(runtimeMap.flashDarknessScale, stage .. " activates Flash darkness")
+      local playerPosition = game.runtime.player:renderPositionInto({}, 1)
+      local eye = assert(game.runtime.camera.eye)
+      Assert.deepEqual(runtimeMap.flashDarknessCameraOffset, {
+        x = (eye.x - playerPosition.x) / 3,
+        y = (eye.y - playerPosition.y) / 3,
+        z = (eye.z - playerPosition.z) / 3,
+      }, stage .. " publishes the committed camera/player aperture anchor")
+    end
+    assertAnchor("loaded activation")
+    Assert.equal(game:renderAttempts(), 0, "activation publishes the anchor before any field draw")
+  end, DARK_CAVE)
 end
 
 -- Warp-tile discovery from compiled warp data: the tile on the given map

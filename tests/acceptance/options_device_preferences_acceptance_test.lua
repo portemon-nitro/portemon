@@ -15,6 +15,7 @@ local FieldApplicationHost = require("libs.hgss.src.field.FieldApplicationHost")
 local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldState = require("game.hgss.src.field.FieldState")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local OptionsInterface = require("game.hgss.src.options.OptionsInterface")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
@@ -77,15 +78,14 @@ end
 -- behavior of its own. The shortcut-press table mirrors what FieldState.new
 -- installs so the production press/release path observes the same shape.
 local function hostCallbacks(game)
-  return setmetatable({
+  return FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       input = game.runtime.input,
       actionKeys = game.runtime.actionKeys,
       cancelKeys = game.runtime.cancelKeys,
       menuKeys = game.runtime.menuKeys,
     },
-    _shortcutTabPresses = {},
-  }, FieldState)
+  }, FieldState))
 end
 
 local function hostPhase(game)

@@ -33,6 +33,7 @@ local T = {}
 local function stubPresentationRuntime(cache)
   cache = cache or FieldStatePresentationFixture.cache()
   local effects = FieldStatePresentationFixture.terrainEffects(cache)
+  effects.flash_darkness = { model = { batches = {}, materials = {} } }
   -- The bag hero and the staged effect builds borrow the selected CPU pair from
   -- the session image owner and receive the same pair explicitly, exactly like
   -- the production runtime. The fixture worker realizes the produced geometry

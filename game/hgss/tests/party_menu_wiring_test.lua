@@ -14,6 +14,7 @@ local FieldApplicationHost = require("libs.hgss.src.field.FieldApplicationHost")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldMoveContext = require("game.hgss.src.field.FieldMoveContext")
 local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
+local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 local FieldMoveTask = require("libs.hgss.src.script.tasks.FieldMoveTask")
 local FieldMenuCompositionCoordinator = require("game.hgss.src.field.FieldMenuCompositionCoordinator")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
@@ -205,6 +206,9 @@ local function worldPorts(overrides)
       end,
       facing = function()
         return "south"
+      end,
+      avatarMode = function()
+        return "walking"
       end,
       beginScriptedAction = function() end,
       advanceScriptedAction = function() end,
@@ -546,7 +550,83 @@ function T.tests.rock_smash_and_headbutt_menu_use_runs_their_menu_scripts_with_t
     context = { selfActor = "test:rock" },
   })
   Assert.equal(vars[0x8000], 2, "the menu script reads its mon slot from the first special variable")
+  for id = 0x8001, 0x8003 do
+    Assert.equal(vars[id], 0, "FieldMove_SetArgs clears unused special variable " .. string.format("%04X", id))
+  end
   Assert.isFalse(composition.fieldMoves:isBusy(), "the menu script owns the operation, not the field-move queue")
+  composition.dispose()
+end
+
+function T.tests.cut_menu_use_runs_the_retail_script_with_a_fresh_move_argument_record()
+  local composition = openComposition()
+  local started, vars = {}, {}
+  local client = {
+    startApplicationScript = function(_, scriptId, tick, context)
+      started[#started + 1] = { scriptId = scriptId, tick = tick, context = context }
+      return "instance"
+    end,
+  }
+  local runtime = admissionRuntime(composition, client, {
+    playerData = { profile = { badges = BadgeSets.all() } },
+  })
+  runtime.scripts.worldState = {
+    setVar = function(_, id, value)
+      vars[id] = value
+    end,
+  }
+  runtime:_admitFieldAction("pokemon.field_move", { move = "cut", slot = 2 })
+  Assert.deepEqual(started[1], {
+    scriptId = "common.menu_cut",
+    tick = 42,
+    context = { selfActor = "test:tree" },
+  })
+  Assert.deepEqual(vars, { [0x8000] = 2, [0x8001] = 0, [0x8002] = 0, [0x8003] = 0 })
+  Assert.isFalse(composition.fieldMoves:isBusy(), "the retail script owns the move")
+  composition.dispose()
+end
+
+function T.tests.active_strength_menu_use_starts_its_retail_script_after_eligibility()
+  local composition = openComposition({
+    worldPorts = worldPorts({
+      events = {
+        setFlag = function() end,
+        isFlagSet = function()
+          return true
+        end,
+      },
+    }),
+  })
+  local started, vars = {}, {}
+  local client = {
+    startApplicationScript = function(_, scriptId, tick, context)
+      started[#started + 1] = { scriptId = scriptId, tick = tick, context = context }
+      return "instance"
+    end,
+  }
+  local actors = {
+    actorsOf = function()
+      return { { actorId = "test:boulder", sourceEvent = { obstacleKind = "strength_boulder" } } }
+    end,
+    getPosition = function(_, actorId)
+      return actorId == "test:boulder" and { fieldX = 4, fieldZ = 6 } or nil
+    end,
+  }
+  local runtime = admissionRuntime(composition, client, {
+    playerData = { profile = { badges = BadgeSets.all() } },
+    actors = actors,
+  })
+  runtime.scripts.worldState = {
+    setVar = function(_, id, value)
+      vars[id] = value
+    end,
+  }
+  runtime:_admitFieldAction("pokemon.field_move", { move = "strength", slot = 0 })
+  Assert.deepEqual(started[1], {
+    scriptId = "common.menu_strength",
+    tick = 42,
+    context = { selfActor = "test:boulder" },
+  })
+  Assert.deepEqual(vars, { [0x8000] = 0, [0x8001] = 0, [0x8002] = 0, [0x8003] = 0 })
   composition.dispose()
 end
 
@@ -840,7 +920,30 @@ function T.tests.field_menu_coordinator_passes_its_runtime_mailbox_and_loaded_pc
   local deps = compositionDeps()
   local mailbox = Mailbox.new()
   local pcManifest = pcManifest()
-  local cacheFs = {}
+  local cutInManifest = {
+    schema = FieldMoveCutInBannerAssetCache.SCHEMA,
+    reference = {
+      width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+      height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+    },
+    assets = {
+      banner = {
+        image = "assets/generated/field/cutin-banner/banner.png",
+        width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+        height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+      },
+    },
+    banner = "banner",
+    paletteSlot = FieldMoveCutInBannerAssetCache.PALETTE_SLOT,
+  }
+  local cacheFs = {
+    loadLua = function(_, path)
+      if path == FieldMoveCutInBannerAssetCache.manifestPath() then
+        return cutInManifest
+      end
+      return nil
+    end,
+  }
   local originalPcLoad, originalBagLoad, originalPartyLoad, originalSummaryLoad =
     PcCache.loadManifest, BagCache.loadManifest, PartyCache.loadManifest, SummaryCache.loadManifest
   local seenPcFs
@@ -875,6 +978,7 @@ function T.tests.field_menu_coordinator_passes_its_runtime_mailbox_and_loaded_pc
     playerData = { profile = deps.worldPorts.profile, options = { textSpeed = "mid" } },
     player = {},
     playerAvatar = {},
+    followingMon = {},
     presentationDisplay = stubMeasurement(),
     versionId = "heartgold",
     derivedAssets = deps.derivedAssets,

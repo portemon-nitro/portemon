@@ -194,6 +194,7 @@ function T.region_map_carries_the_source_location_and_flypoint_tables(romFs, ver
     overlay = { srcX = 5, srcY = 40, width = 1, height = 1 },
   }, versionId .. " keeps a location with an overlay copy")
   Assert.deepEqual(regionMap.flypoints[1], {
+    key = "hg.flypoint.pallet",
     nameMapId = 49,
     nameSectionEntry = 138,
     warpMapId = 49,
@@ -205,6 +206,7 @@ function T.region_map_carries_the_source_location_and_flypoint_tables(romFs, ver
     overlay = { srcX = 0, srcY = 20, destX = 1, destY = 1, width = 3, height = 3 },
   }, versionId .. " keeps the first source flypoint")
   Assert.deepEqual(regionMap.flypoints[26], {
+    key = "hg.flypoint.pokeathlon",
     nameMapId = 96,
     nameSectionEntry = 207,
     warpMapId = 280,

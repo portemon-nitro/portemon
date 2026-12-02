@@ -19,6 +19,7 @@ local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
 local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FieldState = require("game.hgss.src.field.FieldState")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local FieldTextRenderer = require("libs.hgss.src.ui.FieldTextRenderer")
 local GameSaveStore = require("libs.hgss.src.save.GameSaveStore")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
@@ -40,6 +41,8 @@ local T = {
       "field-runtime",
       "new-game-intro",
       "audio-bank:730",
+      "message-bank:542",
+      "message-bank:543",
       "map-data:7",
       "map-data:61",
       "map:7",
@@ -164,14 +167,14 @@ local function cursorActionId(status)
 end
 
 local function hostCallbacks(game)
-  return setmetatable({
+  return FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = {
       input = game.runtime.input,
       actionKeys = game.runtime.actionKeys,
       cancelKeys = game.runtime.cancelKeys,
       menuKeys = game.runtime.menuKeys,
     },
-  }, FieldState)
+  }, FieldState))
 end
 
 local function navigateTo(game, state, id)
@@ -264,13 +267,6 @@ local function openBag(game, state)
   return assert(readyFlow.child, "the bag flow must expose its live leaf status")
 end
 
-local function closeApplication(game)
-  pressCancel(game)
-  game:advanceUntil("the application closes", function()
-    return hostPhase(game) ~= FieldApplicationHost.PHASES.application
-  end, 120)
-end
-
 local function grantTrainerCard(game)
   game:setWorldState({ flag = FLAG_GOT_TRAINER_CARD })
 end
@@ -353,13 +349,83 @@ function T.tests.start_menu_switch_cancels_stale_press_without_state_loss()
   end)
 end
 
--- The Bag keeps its pocket, cursor, and stocked quantities across a
--- topology change; a reflowed release never issues an inventory mutation.
-function T.tests.bag_preserves_browse_state_across_topology_change()
+-- Frame borders and non-interactive panes are application interior: a press
+-- there changes nothing, and a press fully outside all panes and frames is
+-- reported without coordinates for the leaf outside policy.
+local function hostRectContains(rect, x, y)
+  return x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height
+end
+
+-- Geometry-only interior: every visible pane clip plus every published
+-- outer frame clip. Fade coverage is transition metadata, never a hit
+-- region, so it stays out of this probe by construction.
+local function planOwnsPoint(plan, x, y)
+  for _, pane in ipairs(assert(plan.panes, "the plan must carry its panes for hit probing")) do
+    local clip = assert(pane.placement, "every pane carries its placement").clipRect
+    if clip ~= nil and hostRectContains(clip, x, y) then
+      return true
+    end
+  end
+  for _, frame in ipairs(plan.frames or {}) do
+    local clip = assert(frame.placement, "every frame carries its placement").clipRect
+    if clip ~= nil and hostRectContains(clip, x, y) then
+      return true
+    end
+  end
+  return false
+end
+
+local function outsidePoint(plan, width, height)
+  local candidates = {
+    { 8, 8 },
+    { width - 8, 8 },
+    { 8, height - 8 },
+    { width - 8, height - 8 },
+    { width / 2, 8 },
+    { 8, height / 2 },
+  }
+  for _, candidate in ipairs(candidates) do
+    if not planOwnsPoint(plan, candidate[1], candidate[2]) then
+      return candidate[1], candidate[2]
+    end
+  end
+  error("the framed plan leaves no outside margin on this host", 0)
+end
+
+-- Two host pixels inside the outer frame origin: within the left/top
+-- border for any integer scale >= 1, hence application interior that must
+-- never dismiss.
+local function frameBorderPoint(plan)
+  local frameRecord = assert((plan.frames or {})[1], "the plan must publish an outer frame")
+  local outer = assert(frameRecord.placement, "the frame carries its placement").frame
+  return outer.x + 2, outer.y + 2
+end
+
+local function downOnly(game, source, x, y)
+  game.runtime.input:pointerDown(source, x, y)
+  game:step()
+end
+
+local function upOnly(game, source, x, y)
+  game.runtime.input:pointerUp(source, x, y)
+  game:step()
+end
+
+-- One bag journey through the production application host: a topology
+-- reflow preserves browse state, a focus blur across a held press stays
+-- inert while fresh input recovers, and ordinary Cancel unwinds one nested
+-- level while an outside press dismisses. The three phases share one field
+-- boot because each only needs the open bag, never a fresh game.
+function T.tests.bag_journey_preserves_state_across_topology_blur_and_nested_cancel()
   withFieldGame({}, function(game)
     local state = hostCallbacks(game)
     grantBag(game)
     stockBasics(game)
+    local bag = assert(game.runtime.bagService, "field runtime owns the live bag service")
+    Assert.isTrue(bag:add("FULL_RESTORE", 3), "setup stocks a second medicine item")
+
+    -- Phase 1: the open bag keeps its pocket, cursor, and stocked
+    -- quantities across a topology change; hero-pane input selects nothing.
     switchDisplay(game, 640, 480)
     local opened = openBag(game, state)
     local pocketBefore = opened.pocket ~= nil and opened.pocket or opened.currentPocket
@@ -403,24 +469,9 @@ function T.tests.bag_preserves_browse_state_across_topology_change()
     local afterHero = assert(afterHeroFlow.child, "the bag flow must expose its live leaf status")
     Assert.deepEqual(afterHero.selected, selectedBefore, "hero input must never change the selection")
 
-    closeApplication(game)
-    local bag = assert(game.runtime.bagService, "field runtime owns the live bag service")
-    Assert.equal(bag:quantity("POTION"), 5, "reflow and hero presses must issue no inventory mutation")
-  end)
-end
-
--- A pointer press held on a Bag cell across a field focus loss must not
--- survive the blur: the stale release activates nothing, and a fresh press
--- after refocus maps through the live session exactly once.
-function T.tests.bag_blur_cancels_stale_press_and_fresh_input_recovers()
-  withFieldGame({}, function(game)
-    local state = hostCallbacks(game)
-    grantBag(game)
-    stockBasics(game)
-    local bag = assert(game.runtime.bagService, "field runtime owns the live bag service")
-    Assert.isTrue(bag:add("FULL_RESTORE", 3), "setup stocks a second medicine item")
+    -- Phase 2: back at native geometry, a held press across a focus loss
+    -- activates nothing while a fresh press after refocus maps exactly once.
     switchDisplay(game, 640, 480)
-    openBag(game, state)
     local function bagView()
       local flow =
         assert(game.runtime.applicationHost:status().application, "the bag must stay open through the focus journey")
@@ -476,7 +527,9 @@ function T.tests.bag_blur_cancels_stale_press_and_fresh_input_recovers()
     -- Hold a press on the already-selected cell, then blur and refocus
     -- through the production focus wiring: the field state clears physical
     -- input and asks the live host to cancel its capture.
-    local focusState = setmetatable({ runtime = game.runtime }, FieldState)
+    local focusState = FieldStatePresentationFixture.withPressTracking(setmetatable({
+      runtime = game.runtime,
+    }, FieldState))
     game.runtime.input:pointerDown("focus:stale", cellX, cellY)
     game:step()
     focusState:focus(false)
@@ -518,10 +571,126 @@ function T.tests.bag_blur_cancels_stale_press_and_fresh_input_recovers()
       end
     end
     Assert.equal(bagView().state, "browsing", "cancelling the menu returns to browsing")
-    closeApplication(game)
-    game:advanceUntil("the start menu returns after the bag closes", function()
+
+    -- Phase 3: wide again, ordinary Cancel unwinds one nested level while
+    -- an outside press from the same nested state closes the bag at once.
+    switchDisplay(game, 1280, 720)
+    local targetPocket = bag:pocketOf("POTION")
+    local function bagApp()
+      local flow = assert(game.runtime.applicationHost:status().application, "the bag must stay open")
+      return assert(flow.child, "the bag flow must expose its live leaf status")
+    end
+    Assert.equal(bagApp().state, "browsing", "the reflowed bag stays in top-level browsing")
+    for _ = 1, 160 do
+      local view = bagApp()
+      local pocket = view.pocket ~= nil and view.pocket or view.currentPocket
+      if pocket == targetPocket then
+        break
+      end
+      if view.focus == "tabs" then
+        if view.tabFocusPocket ~= pocket then
+          confirm(game)
+        else
+          state:keypressed("d")
+          game:step()
+          state:keyreleased("d")
+        end
+      else
+        state:keypressed("w")
+        game:step()
+        state:keyreleased("w")
+      end
+    end
+    local stocked = bagApp()
+    local stockedPocket = stocked.pocket ~= nil and stocked.pocket or stocked.currentPocket
+    Assert.equal(stockedPocket, targetPocket, "setup must reach the stocked pocket")
+    local function selectedItemKey(view)
+      local selected = view.selected
+      if selected == nil then
+        return nil
+      end
+      assert(type(selected) == "table", "the bag selection must be a record")
+      return selected.item or selected.itemKey or selected.key
+    end
+    if stocked.focus ~= "items" then
+      state:keypressed("s")
+      game:step()
+      state:keyreleased("s")
+    end
+    -- The blur phase leaves the grid cursor on the second cell, so return
+    -- to the first stocked cell through generated geometry instead of
+    -- assuming a fresh-open cursor.
+    local wideManifest = BagCache.loadManifest(GeneratedCacheFixture.reader(AcceptanceHarness.defaultVersion()))
+    local wideSlots = assert(
+      wideManifest.interactive.itemSlots and wideManifest.interactive.itemSlots.slots,
+      "the generated manifest must carry its item slot geometry"
+    )
+    local widePlacement = interactivePlacement(
+      assert(bagApp().presentation, "the open bag must publish its presentation plan"),
+      "reopened wide bag"
+    )
+    local wideFrame = assert(widePlacement.frame, "the interactive placement must expose its host frame")
+    local wideScale = assert(widePlacement.scale, "the interactive placement must expose its scale")
+    local firstRect = assert(wideSlots[1], "the manifest must carry a first item cell").rect
+    pointerPress(
+      game,
+      "journey:first-cell",
+      wideFrame.x + (firstRect.x + firstRect.width / 2) * wideScale,
+      wideFrame.y + (firstRect.y + firstRect.height / 2) * wideScale
+    )
+    local entered = bagApp()
+    Assert.equal(entered.focus, "items", "setup must hand interaction to the item grid")
+    Assert.equal(
+      selectedItemKey(entered),
+      "POTION",
+      "the stocked pocket starts on its first item once the grid owns interaction"
+    )
+    local function confirmItem()
+      confirm(game)
+      -- The confirm parks in the source selection entry first: settle
+      -- the generated transition clock before reading the stable menu.
+      for _ = 1, 30 do
+        game:step()
+        if bagApp().state == "action_menu" then
+          break
+        end
+      end
+    end
+    confirmItem()
+    local nestedFlow = assert(game.runtime.applicationHost:status().application, "the bag must stay open after confirm")
+    local nested = assert(nestedFlow.child, "the bag flow must expose its live leaf status")
+    Assert.equal(nested.state, "action_menu", "confirming an item opens the nested action menu")
+    pressCancel(game)
+    for _ = 1, 30 do
+      game:step()
+      if bagApp().state == "browsing" then
+        break
+      end
+    end
+    local unwoundFlow =
+      assert(game.runtime.applicationHost:status().application, "ordinary cancel must keep the bag open")
+    local unwound = assert(unwoundFlow.child, "the bag flow must expose its live leaf status")
+    Assert.equal(unwound.state, "browsing", "ordinary cancel unwinds one level without closing")
+    Assert.equal(
+      hostPhase(game),
+      FieldApplicationHost.PHASES.application,
+      "ordinary cancel stays inside the application"
+    )
+    confirmItem()
+    local renteredFlow =
+      assert(game.runtime.applicationHost:status().application, "the bag must stay open after the second confirm")
+    local rentered = assert(renteredFlow.child, "the bag flow must expose its live leaf status")
+    Assert.equal(rentered.state, "action_menu", "the second confirm reopens the nested action menu")
+    local plan = assert(rentered.presentation, "the nested bag must publish its plan")
+    local outsideX, outsideY = outsidePoint(plan, 1280, 720)
+    downOnly(game, "integration:outside", outsideX, outsideY)
+    game:advanceUntil("an outside press closes the nested bag", function()
       return hostPhase(game) == FieldApplicationHost.PHASES.menu
     end, 120)
+    Assert.equal(hostPhase(game), FieldApplicationHost.PHASES.menu, "dismissal returns to the menu")
+    upOnly(game, "integration:outside", outsideX, outsideY)
+    Assert.equal(bag:quantity("POTION"), 5, "dismissal must issue no inventory mutation")
+    Assert.equal(bag:quantity("FULL_RESTORE"), 3, "dismissal must issue no inventory mutation")
     closeStartMenu(game)
     Assert.equal(hostPhase(game), FieldApplicationHost.PHASES.closed, "the journey ends back on the field")
   end)
@@ -1306,68 +1475,6 @@ function T.tests.unknown_override_case_key_fails_without_publication()
   Assert.isTrue(type(err) == "string" and #err > 0, "the failure must carry a diagnostic")
 end
 
--- Frame borders and non-interactive panes are application interior: a press
--- there changes nothing, and a press fully outside all panes and frames is
--- reported without coordinates for the leaf outside policy.
-local function hostRectContains(rect, x, y)
-  return x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height
-end
-
--- Geometry-only interior: every visible pane clip plus every published
--- outer frame clip. Fade coverage is transition metadata, never a hit
--- region, so it stays out of this probe by construction.
-local function planOwnsPoint(plan, x, y)
-  for _, pane in ipairs(assert(plan.panes, "the plan must carry its panes for hit probing")) do
-    local clip = assert(pane.placement, "every pane carries its placement").clipRect
-    if clip ~= nil and hostRectContains(clip, x, y) then
-      return true
-    end
-  end
-  for _, frame in ipairs(plan.frames or {}) do
-    local clip = assert(frame.placement, "every frame carries its placement").clipRect
-    if clip ~= nil and hostRectContains(clip, x, y) then
-      return true
-    end
-  end
-  return false
-end
-
-local function outsidePoint(plan, width, height)
-  local candidates = {
-    { 8, 8 },
-    { width - 8, 8 },
-    { 8, height - 8 },
-    { width - 8, height - 8 },
-    { width / 2, 8 },
-    { 8, height / 2 },
-  }
-  for _, candidate in ipairs(candidates) do
-    if not planOwnsPoint(plan, candidate[1], candidate[2]) then
-      return candidate[1], candidate[2]
-    end
-  end
-  error("the framed plan leaves no outside margin on this host", 0)
-end
-
--- Two host pixels inside the outer frame origin: within the left/top
--- border for any integer scale >= 1, hence application interior that must
--- never dismiss.
-local function frameBorderPoint(plan)
-  local frameRecord = assert((plan.frames or {})[1], "the plan must publish an outer frame")
-  local outer = assert(frameRecord.placement, "the frame carries its placement").frame
-  return outer.x + 2, outer.y + 2
-end
-
-local function downOnly(game, source, x, y)
-  game.runtime.input:pointerDown(source, x, y)
-  game:step()
-end
-
-local function upOnly(game, source, x, y)
-  game.runtime.input:pointerUp(source, x, y)
-  game:step()
-end
-
 -- A press on the decorative frame border is application interior: it
 -- moves nothing and closes nothing, while a true outside press on the
 -- next tick dismisses the menu through the normal host lifecycle without
@@ -1400,109 +1507,6 @@ function T.tests.outside_press_dismisses_the_start_menu_while_frame_press_stays_
       FieldApplicationHost.PHASES.closed,
       "dismissal returns to the field without opening anything else"
     )
-  end)
-end
-
--- Ordinary Cancel unwinds one nested Bag level while the bag stays open;
--- an outside press from the same nested state closes the bag at once.
-function T.tests.bag_nested_cancel_unwinds_while_outside_press_closes()
-  withFieldGame({}, function(game)
-    local state = hostCallbacks(game)
-    grantBag(game)
-    stockBasics(game)
-    switchDisplay(game, 1280, 720)
-    local opened = openBag(game, state)
-    Assert.equal(opened.state, "browsing", "the bag opens in top-level browsing")
-    local bag = assert(game.runtime.bagService, "field runtime owns the live bag service")
-    local targetPocket = bag:pocketOf("POTION")
-    local function bagApp()
-      local flow = assert(game.runtime.applicationHost:status().application, "the bag must stay open")
-      return assert(flow.child, "the bag flow must expose its live leaf status")
-    end
-    for _ = 1, 160 do
-      local view = bagApp()
-      local pocket = view.pocket ~= nil and view.pocket or view.currentPocket
-      if pocket == targetPocket then
-        break
-      end
-      if view.focus == "tabs" then
-        if view.tabFocusPocket ~= pocket then
-          confirm(game)
-        else
-          state:keypressed("d")
-          game:step()
-          state:keyreleased("d")
-        end
-      else
-        state:keypressed("w")
-        game:step()
-        state:keyreleased("w")
-      end
-    end
-    local stocked = bagApp()
-    local stockedPocket = stocked.pocket ~= nil and stocked.pocket or stocked.currentPocket
-    Assert.equal(stockedPocket, targetPocket, "setup must reach the stocked pocket")
-    local function selectedItemKey(view)
-      local selected = view.selected
-      if selected == nil then
-        return nil
-      end
-      assert(type(selected) == "table", "the bag selection must be a record")
-      return selected.item or selected.itemKey or selected.key
-    end
-    Assert.equal(selectedItemKey(stocked), "POTION", "the stocked pocket starts on its first item")
-    if stocked.focus ~= "items" then
-      state:keypressed("s")
-      game:step()
-      state:keyreleased("s")
-    end
-    local entered = bagApp()
-    Assert.equal(entered.focus, "items", "setup must hand interaction to the item grid")
-    local function confirmItem()
-      confirm(game)
-      -- The confirm parks in the source selection entry first: settle
-      -- the generated transition clock before reading the stable menu.
-      for _ = 1, 30 do
-        game:step()
-        if bagApp().state == "action_menu" then
-          break
-        end
-      end
-    end
-    confirmItem()
-    local nestedFlow = assert(game.runtime.applicationHost:status().application, "the bag must stay open after confirm")
-    local nested = assert(nestedFlow.child, "the bag flow must expose its live leaf status")
-    Assert.equal(nested.state, "action_menu", "confirming an item opens the nested action menu")
-    pressCancel(game)
-    for _ = 1, 30 do
-      game:step()
-      if bagApp().state == "browsing" then
-        break
-      end
-    end
-    local unwoundFlow =
-      assert(game.runtime.applicationHost:status().application, "ordinary cancel must keep the bag open")
-    local unwound = assert(unwoundFlow.child, "the bag flow must expose its live leaf status")
-    Assert.equal(unwound.state, "browsing", "ordinary cancel unwinds one level without closing")
-    Assert.equal(
-      hostPhase(game),
-      FieldApplicationHost.PHASES.application,
-      "ordinary cancel stays inside the application"
-    )
-    confirmItem()
-    local renteredFlow =
-      assert(game.runtime.applicationHost:status().application, "the bag must stay open after the second confirm")
-    local rentered = assert(renteredFlow.child, "the bag flow must expose its live leaf status")
-    Assert.equal(rentered.state, "action_menu", "the second confirm reopens the nested action menu")
-    local plan = assert(rentered.presentation, "the nested bag must publish its plan")
-    local outsideX, outsideY = outsidePoint(plan, 1280, 720)
-    downOnly(game, "integration:outside", outsideX, outsideY)
-    game:advanceUntil("an outside press closes the nested bag", function()
-      return hostPhase(game) == FieldApplicationHost.PHASES.menu
-    end, 120)
-    Assert.equal(hostPhase(game), FieldApplicationHost.PHASES.menu, "dismissal returns to the menu")
-    upOnly(game, "integration:outside", outsideX, outsideY)
-    Assert.equal(bag:quantity("POTION"), 5, "dismissal must issue no inventory mutation")
   end)
 end
 

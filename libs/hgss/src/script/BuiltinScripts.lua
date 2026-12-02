@@ -28,7 +28,7 @@ local SCENT_FADED_SCRIPT = "common.honey_sweet_scent_faded"
 local function sweetScentSteps()
   local outcome = S.local_("outcome")
   return {
-    S.sweetScent({ result = outcome }),
+    S.sweetScent({ result = outcome, slot = S.var("VAR_SPECIAL_x8000") }),
     S.if_({
       condition = S.eq(outcome, 2),
       yes = { S.battleLaunch({ kind = "wild" }) },

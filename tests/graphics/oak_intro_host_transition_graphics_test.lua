@@ -347,6 +347,7 @@ local function bootCoveredField(scope)
     end,
   })
   local terrain = FieldStatePresentationFixture.terrainEffects(cache)
+  terrain.flash_darkness = { model = { batches = {}, materials = {} } }
   -- The draw path renders through the real field renderer, which needs a
   -- camera with projection matrices; identity matrices suffice for the
   -- black-frame entry cover under test.

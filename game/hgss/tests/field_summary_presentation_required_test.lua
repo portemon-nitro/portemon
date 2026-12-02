@@ -12,6 +12,7 @@ local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local FieldApplicationIds = require("libs.hgss.src.field.FieldApplicationIds")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 local SummaryAcceptanceFixture = require("tests.support.SummaryAcceptanceFixture")
 local FakePreparationQueue = require("tests.support.FakePreparationQueue")
@@ -132,10 +133,13 @@ local function compositionRuntime(versionId, helper)
     windowStyles = {},
     fieldEntranceIndicatorAsset = {
       model = {},
-      effects = { surf_attachment = { presentation = {}, model = {} } },
+      effects = {
+        surf_attachment = { presentation = {}, model = {} },
+        flash_darkness = { model = { batches = {}, materials = {} } },
+      },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = { effects = {} },
+    fieldEffectAssets = FieldStatePresentationFixture.runtimeEffectAssets(),
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },

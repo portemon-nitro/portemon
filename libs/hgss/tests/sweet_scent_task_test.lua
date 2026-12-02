@@ -14,6 +14,9 @@ local T = {}
 local function rig(opts)
   local log = {}
   local host = {
+    startPrelude = function(_, _)
+      return nil
+    end,
     weatherSuitable = function()
       log[#log + 1] = "weather"
       return opts.suitable ~= false
@@ -41,6 +44,31 @@ local function rig(opts)
     end,
   }
   return { services = { sweetScent = host, audio = audio } }, log
+end
+
+function T.move_user_prelude_finishes_before_weather_is_checked()
+  local ctx, log = rig({})
+  local finished = false
+  ctx.services.sweetScent.startPrelude = function(_, slot)
+    Assert.equal(slot, 2, "the menu move user reaches the Sweet Scent task")
+    log[#log + 1] = "prelude"
+    return 7
+  end
+  ctx.services.fieldMoveCue = {
+    isBlockingCueFinished = function(_, id)
+      Assert.equal(id, 7)
+      return finished
+    end,
+  }
+  local state = SweetScentTask.create({ slot = 2 }, ctx)
+  Assert.equal(state.phase, "wait_prelude")
+  SweetScentTask.poll(state, ctx)
+  Assert.deepEqual(log, { "prelude" }, "weather checks stay behind the selected-mon presentation")
+  finished = true
+  SweetScentTask.poll(state, ctx)
+  Assert.equal(state.phase, "check_weather")
+  SweetScentTask.poll(state, ctx)
+  Assert.deepEqual(log, { "prelude", "weather" }, "the shared weather task begins after presentation")
 end
 
 -- Polls until the task completes, returning its result and the tick count.

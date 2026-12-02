@@ -358,6 +358,10 @@ FieldMoveSources.FLYPOINT_SPAWNS = {
   ["hg.flypoint.cinnabar"] = "SPAWN_CINNABAR",
   ["hg.flypoint.indigo-plateau"] = "SPAWN_INDIGO",
   ["hg.flypoint.saffron"] = "SPAWN_SAFFRON",
+  ["hg.flypoint.safari"] = "SPAWN_SAFARI",
+  ["hg.flypoint.frontier"] = "SPAWN_FRONTIER",
+  ["hg.flypoint.pokeathlon"] = "SPAWN_POKEATHLON",
+  ["hg.flypoint.victory-road"] = "SPAWN_VICTORY_ROAD",
 }
 
 ---@param spawnKey string|nil

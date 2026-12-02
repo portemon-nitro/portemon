@@ -96,6 +96,166 @@ local function compileModel(narc, memberId, key, section, role)
   return descriptor, meshes, textures, Hashing.sha1hex(bytes)
 end
 
+-- Compile scripted and traversal field-move models. Source clips with no
+-- tracks are omitted only when the remaining bound clips preserve the full
+-- source completion duration.
+local function compileScriptMoveEffects(romFs)
+  local source = assert(FieldEffects.scriptMoveEffects, "script field-move source selection is required")
+  local archive = source.archive
+  local narc, openErr = romFs:openNarc(archive.alias)
+  if narc == nil then
+    Errors.raise("FIELD_EFFECT_SOURCE_MISSING", "script field-move archive is unavailable", {
+      archive = archive.alias,
+      error = tostring(openErr),
+    })
+  end
+  narc = assert(narc)
+  local models, meshes, textures, memberHashes = {}, {}, {}, {}
+  local modelByMove = {}
+  local narcByAlias = { [archive.alias] = narc }
+  for _, move in ipairs({
+    "cut",
+    "rock_smash",
+    "headbutt",
+    "sweet_scent",
+    "waterfall_splash",
+    "waterfall_loop",
+    "whirlpool",
+    "rock_climb_attachment",
+    "fly_with_follower",
+  }) do
+    local selection = assert(source.models[move], "script field-move model is missing: " .. move)
+    local modelArchive = selection.archive or archive
+    local modelNarc = narcByAlias[modelArchive.alias]
+    if modelNarc == nil then
+      local openError
+      modelNarc, openError = romFs:openNarc(modelArchive.alias)
+      if modelNarc == nil then
+        Errors.raise("FIELD_EFFECT_SOURCE_MISSING", "script field-move model archive is unavailable", {
+          archive = modelArchive.alias,
+          error = tostring(openError),
+        })
+      end
+      narcByAlias[modelArchive.alias] = assert(modelNarc)
+    end
+    local modelBytes = member(modelNarc, selection.modelMemberId, modelArchive.alias)
+    local decodedModel, modelErr = Nsbmd.decode(modelBytes, {
+      alias = modelArchive.alias,
+      memberId = selection.modelMemberId,
+      section = "script-field-move-" .. move,
+    })
+    if decodedModel == nil or decodedModel.models[1] == nil or decodedModel.embeddedTextures == nil then
+      Errors.raise("FIELD_EFFECT_SOURCE_INVALID", "script field-move model is incomplete", {
+        move = move,
+        archive = modelArchive.alias,
+        memberId = selection.modelMemberId,
+        error = tostring(modelErr),
+      })
+    end
+    decodedModel = assert(decodedModel)
+    local model = assert(decodedModel.models[1])
+    local clips = {}
+    local sourceFrameCount = 0
+    memberHashes[#memberHashes + 1] = {
+      archive = modelArchive.alias,
+      memberId = selection.modelMemberId,
+      sha1 = Hashing.sha1hex(modelBytes),
+    }
+    for animationIndex, memberId in ipairs(selection.animationMembers) do
+      local animationBytes = member(modelNarc, memberId, modelArchive.alias)
+      local decoded, animationErr = NitroAnimation.decode(animationBytes, {
+        alias = modelArchive.alias,
+        memberId = memberId,
+      })
+      if decoded == nil or type(decoded.animations) ~= "table" or #decoded.animations ~= 1 then
+        Errors.raise("FIELD_EFFECT_SOURCE_INVALID", "script field-move animation has an unexpected resource count", {
+          move = move,
+          archive = modelArchive.alias,
+          memberId = memberId,
+          count = decoded and type(decoded.animations) == "table" and #decoded.animations or 0,
+          error = tostring(animationErr),
+        })
+      end
+      decoded = assert(decoded)
+      local animation = assert(decoded.animations[1])
+      local clipId = "script-move." .. move .. "." .. (animationIndex - 1)
+      local clip = MapPropAnimCompiler.compileDecoded(decoded, {
+        name = animation.name,
+        id = clipId,
+        source = {
+          type = "field-effect",
+          format = decoded.format,
+          archive = modelArchive.alias,
+          memberId = memberId,
+          sha1 = Hashing.sha1hex(animationBytes),
+        },
+      })
+      clip.id = clipId
+      clip.semanticNames = { clipId }
+      clip.source = nil
+      sourceFrameCount = math.max(sourceFrameCount, clip.frameCount)
+      if #clip.tracks > 0 then
+        clips[#clips + 1] = clip
+      end
+      memberHashes[#memberHashes + 1] =
+        { archive = modelArchive.alias, memberId = memberId, sha1 = Hashing.sha1hex(animationBytes) }
+    end
+    local boundFrameCount = 0
+    for _, clip in ipairs(clips) do
+      boundFrameCount = math.max(boundFrameCount, clip.frameCount)
+    end
+    if #selection.animationMembers > 0 and boundFrameCount ~= sourceFrameCount then
+      Errors.raise(
+        "FIELD_EFFECT_SOURCE_INVALID",
+        "unbound script field-move clips change the source completion duration",
+        {
+          move = move,
+          sourceFrameCount = sourceFrameCount,
+          boundFrameCount = boundFrameCount,
+        }
+      )
+    end
+    local modelKey = "field-effect:script-move:" .. move
+    local descriptor, unresolved = DynamicModelCompiler.compile(
+      model,
+      decodedModel,
+      decodedModel.embeddedTextures,
+      { clips = clips },
+      {
+        role = "field-move-effect",
+        modelArchive = modelArchive.alias,
+        modelMemberId = selection.modelMemberId,
+        modelName = model.name,
+        textureArchive = modelArchive.alias,
+        textureMemberId = selection.modelMemberId,
+      },
+      selection.modelMemberId,
+      textures,
+      meshes
+    )
+    if #unresolved > 0 then
+      Errors.raise("FIELD_EFFECT_SOURCE_INVALID", "script field-move model has unresolved materials", {
+        move = move,
+        archive = modelArchive.alias,
+        memberId = selection.modelMemberId,
+        unresolved = unresolved,
+      })
+    end
+    descriptor.key = modelKey
+    FieldEffectAssetCache.rewriteModelPaths(descriptor)
+    ModelAsset.validate(descriptor)
+    models[#models + 1] = descriptor
+    modelByMove[move] = modelKey
+  end
+  modelByMove.rock_debris = modelByMove.rock_smash
+  return {
+    definition = { models = models, modelByMove = modelByMove },
+    meshes = meshes,
+    textures = textures,
+    memberHashes = memberHashes,
+  }
+end
+
 local function compileDynamicEffect(
   narc,
   animationNarc,
@@ -791,6 +951,8 @@ function Compiler.compile(romFs, hashLua)
       }
     end
   end
+  local scriptMoveEffects = compileScriptMoveEffects(romFs)
+  sourceHashesByKind.script_move_effects = scriptMoveEffects.memberHashes
   local basePack, basePackErr = Nsbtx.decode(member(narc, FieldEffects.followerReactionBase.textureMember), {
     alias = FieldEffects.archive.alias,
     memberId = FieldEffects.followerReactionBase.textureMember,
@@ -879,6 +1041,13 @@ function Compiler.compile(romFs, hashLua)
     "surf-attachment-effect",
     "field-effect"
   )
+  local flashDarkness, flashMeshes, flashTextures, _ = compileModel(
+    narc,
+    FieldEffects.effects.flash_darkness.modelMembers[1],
+    "field-effect:flash-darkness",
+    "flash-darkness-effect",
+    "field-effect"
+  )
   local transition, transitionMeshes, transitionTextures, transitionSha1s = compileTransitionEffect(
     narc,
     animationNarc,
@@ -924,6 +1093,12 @@ function Compiler.compile(romFs, hashLua)
     meshes[sha1] = mesh
   end
   for sha1, texture in pairs(surfTextures) do
+    textures[sha1] = texture
+  end
+  for sha1, mesh in pairs(flashMeshes) do
+    meshes[sha1] = mesh
+  end
+  for sha1, texture in pairs(flashTextures) do
     textures[sha1] = texture
   end
   for sha1, mesh in pairs(transitionMeshes) do
@@ -1012,12 +1187,20 @@ function Compiler.compile(romFs, hashLua)
         },
       },
     },
+    flash_darkness = { model = flashDarkness },
+    script_move_effects = scriptMoveEffects.definition,
     follower_transition = transition,
     pokemon_center_heal = centerHeal,
     hall_of_fame_machine = hallOfFameMachine,
     celebi_time_travel = celebi.definition,
     lugia_appearance = lugiaAppearance.definition,
   }
+  for sha1, mesh in pairs(scriptMoveEffects.meshes) do
+    meshes[sha1] = mesh
+  end
+  for sha1, texture in pairs(scriptMoveEffects.textures) do
+    textures[sha1] = texture
+  end
   for _, source in ipairs(FieldEffects.mechanismPropModels) do
     effects[source.key] = assert(storyEffects.definitions[source.key], "mechanism prop definition is missing")
   end
@@ -1085,6 +1268,16 @@ function Compiler.compile(romFs, hashLua)
         kind = "model",
         definition = "surf_attachment",
         path = FieldEffectAssetCache.definitionPath("surf_attachment"),
+      },
+      flash_darkness = {
+        kind = "model",
+        definition = "flash_darkness",
+        path = FieldEffectAssetCache.definitionPath("flash_darkness"),
+      },
+      script_move_effects = {
+        kind = "script_move_effects",
+        definition = "script_move_effects",
+        path = FieldEffectAssetCache.definitionPath("script_move_effects"),
       },
       follower_transition = {
         kind = "transition",
@@ -1172,6 +1365,9 @@ function Compiler.compile(romFs, hashLua)
     }
   end
   local memberSha1 = { warpSha, tallSha, veryTallSha, trainerRevealSha, surfSha }
+  for _, source in ipairs(scriptMoveEffects.memberHashes) do
+    memberSha1[#memberSha1 + 1] = source.sha1
+  end
   for _, sha1 in ipairs(transitionSha1s) do
     memberSha1[#memberSha1 + 1] = sha1
   end

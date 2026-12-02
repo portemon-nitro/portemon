@@ -25,6 +25,19 @@ local ProgressionItemUse = require("libs.hgss.src.mons.ProgressionItemUse")
 ---@class PartyItemEffects
 local PartyItemEffects = {}
 
+-- Donor eligibility shared by the party menu and transfer planner. Retail
+-- compares current HP to the full integer fifth before opening target pick.
+---@param currentHp integer
+---@param maxHp integer
+---@param isEgg boolean
+---@return boolean
+function PartyItemEffects.transferDonorEligible(currentHp, maxHp, isEgg)
+  assert(type(currentHp) == "number" and currentHp % 1 == 0, "transfer donor HP must be an integer")
+  assert(type(maxHp) == "number" and maxHp % 1 == 0 and maxHp >= 1, "transfer donor maximum must be positive")
+  local threshold = math.floor(maxHp / 5)
+  return not isEgg and currentHp > threshold
+end
+
 -- Persistent condition keys cured by field medicine, in source icon
 -- order. Poison cures clear both the poisoned and toxic records, matching
 -- the source shared cure.
@@ -656,9 +669,9 @@ function PartyItemEffects.plan(mon, itemDefinition, moveSlot, context, derived)
   return { kind = "no_effect" }
 end
 
--- Plans a donor-to-recipient health transfer on copied facts. The donor
--- loses the full fifth of its derived maximum while the recipient gains up
--- to its missing health; no power points or bag items move.
+-- Plans a donor-to-recipient health transfer on copied facts. Eligibility
+-- uses one fifth of the donor maximum; both records move by the amount the
+-- recipient can actually recover. No power points or bag items move.
 ---@param donor table<string, unknown>
 ---@param recipient table<string, unknown>
 ---@param donorDerived table<string, unknown>
@@ -681,25 +694,19 @@ function PartyItemEffects.planTransfer(donor, recipient, donorDerived, recipient
   local recipientCondition = assert(recipient.condition) --[[@as table<string, unknown>]]
   local donorHp = assert(donorCondition.currentHp) --[[@as integer]]
   local recipientHp = assert(recipientCondition.currentHp) --[[@as integer]]
-  if amount < 1 then
-    return { kind = "ineligible" }
-  end
-  if donor.isEgg == true or recipient.isEgg == true then
-    return { kind = "ineligible" }
-  end
-  if donorHp <= amount then
+  if not PartyItemEffects.transferDonorEligible(donorHp, donorMax, donor.isEgg == true) or recipient.isEgg == true then
     return { kind = "ineligible" }
   end
   if recipientHp == 0 or recipientHp >= recipientMax then
     return { kind = "ineligible" }
   end
+  local received = math.min(amount, recipientMax - recipientHp)
   local stagedDonor = copyValue(donor)
   local donorFacts = assert(stagedDonor.condition) --[[@as table<string, unknown>]]
-  donorFacts.currentHp = donorHp - amount
+  donorFacts.currentHp = donorHp - received
   local stagedRecipient = copyValue(recipient)
   local recipientFacts = assert(stagedRecipient.condition) --[[@as table<string, unknown>]]
-  recipientFacts.currentHp = math.min(recipientHp + amount, recipientMax)
-  local received = recipientFacts.currentHp --[[@as integer]] - recipientHp
+  recipientFacts.currentHp = recipientHp + received
   return {
     kind = "ready",
     donor = stagedDonor,
@@ -708,7 +715,7 @@ function PartyItemEffects.planTransfer(donor, recipient, donorDerived, recipient
       slots = {
         {
           hpBefore = donorHp,
-          hpAfter = donorHp - amount,
+          hpAfter = donorHp - received,
           effectsBefore = copyValue(donorCondition.effects),
           effectsAfter = copyValue(donorCondition.effects),
         },

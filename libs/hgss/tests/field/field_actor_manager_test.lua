@@ -1023,6 +1023,7 @@ end
 
 function T.leaving_current_map_clears_fixed_step_and_retained_draw_records()
   local mgr = manager({ object({}) })
+  Assert.notNil(mgr:activeMap(), "the actor manager exposes its current live map identity")
   local actor = assert(mgr:getById("map:61:object:0"))
   local advances = 0
   local advance = actor.advancePresentationTick
@@ -1034,6 +1035,7 @@ function T.leaving_current_map_clears_fixed_step_and_retained_draw_records()
   Assert.equal(#records, 1)
 
   mgr:leaveMap(61)
+  Assert.isNil(mgr:activeMap(), "leaving clears the active map identity before its resources retire")
   mgr:beginFixedStep()
   mgr:step(1)
 

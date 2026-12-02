@@ -119,6 +119,7 @@ end
 local function runtimeForSemanticCatchUp(counters)
   local playTime = PlayTime.new(0.9)
   playTime:start()
+  local currentMap = {}
   return FieldRuntimeFixture.withApricornDateOwner(runtimeWithNoBattle({
     audio = {
       updateSoundFrame = function()
@@ -126,8 +127,11 @@ local function runtimeForSemanticCatchUp(counters)
       end,
     },
     playTime = playTime,
+    actors = { activeMap = function() return currentMap end },
+    fieldReflections = { clear = function() end, updateField = function() end },
     session = {
       accumulator = 0,
+      currentMap = currentMap,
       setBattleActive = function() end,
       updateFixed = function()
         counters.field = counters.field + 1
@@ -173,6 +177,32 @@ function T.tests.large_host_delta_is_bounded_to_fixed_source_frames()
   Assert.equal(counters.audio, FieldSession.MAX_CATCH_UP_TICKS)
   Assert.equal(runtime.playTime:seconds(), 1)
   Assert.isTrue(runtime.session.accumulator < FieldSession.FIXED_DT)
+end
+
+function T.tests.field_move_presenter_advances_once_per_source_tick_across_host_batching()
+  local function runUpdates(parts)
+    local counters = { field = 0, presentation = 0, screenFade = 0, audio = 0, cue = 0, effect = 0 }
+    local runtime = runtimeForSemanticCatchUp(counters)
+    runtime.scripts.fieldMoveCue = {
+      updateFixed = function()
+        counters.cue = counters.cue + 1
+      end,
+    }
+    runtime.fieldMoveEffectStep = function()
+      counters.effect = counters.effect + 1
+    end
+    for _, part in ipairs(parts) do
+      runtime:update(part)
+    end
+    return counters
+  end
+
+  local batched = runUpdates({ FieldSession.FIXED_DT * 4 })
+  local split =
+    runUpdates({ FieldSession.FIXED_DT, FieldSession.FIXED_DT, FieldSession.FIXED_DT, FieldSession.FIXED_DT })
+  Assert.deepEqual(batched, split, "cue and model clocks share each source tick across host batch sizes")
+  Assert.equal(batched.cue, 4)
+  Assert.equal(batched.effect, 4)
 end
 
 function T.tests.discarded_host_lag_is_not_replayed_on_the_next_update()

@@ -78,6 +78,7 @@ function Scheduler.new(opts)
     _tasks = {},
     _tasksById = {},
     _deferredFaults = {},
+    _pendingArchiveInstanceIds = {},
     _nextEnvironmentId = 0,
     _nextInstanceId = 0,
     _nextTaskId = 0,
@@ -449,6 +450,20 @@ function Scheduler:step(tick, input)
   self:_pollTasks(tick)
   self:_promoteResumePending(tick, pendingSnapshot)
   self:_runEnvironments(tick, input)
+  for instanceId in pairs(self._pendingArchiveInstanceIds) do
+    local owner = self._instances[instanceId]
+    if
+      owner ~= nil
+      and (
+        owner.status == ScriptInstance.STATUSES.completed
+        or owner.status == ScriptInstance.STATUSES.faulted
+        or owner.status == ScriptInstance.STATUSES.cancelled
+      )
+    then
+      self:_archiveInstance(owner)
+    end
+  end
+  self._pendingArchiveInstanceIds = {}
   self:_resolveInteraction(tick, input)
   self:_settleCompletedInitEnvironments()
 end
@@ -491,11 +506,23 @@ function Scheduler:_pollTasks(tick)
     end
   end
   self:_applyDeferredFaults()
+  for index = #self._tasks, 1, -1 do
+    local task = self._tasks[index]
+    if task.discardUnobservedResult then
+      local owner = self._instances[task.ownerInstanceId]
+      self._tasksById[task.taskId] = nil
+      task:markConsumed()
+      table.remove(self._tasks, index)
+      if owner ~= nil then
+        self._pendingArchiveInstanceIds[owner.instanceId] = true
+      end
+    end
+  end
 end
 
 -- Apply one successful poll outcome: record the state, trace, and on
--- completion mark the task, run its onComplete callback inside the boundary,
--- and hand the result to the owner.
+-- completion run its callback, then either resume its waiting owner or discard
+-- an unobserved result.
 function Scheduler:_handlePollResult(task, impl, owner, ctx, result, tick)
   task.state = result.state
   self:_trace("task_polled", {
@@ -534,10 +561,12 @@ function Scheduler:_handlePollResult(task, impl, owner, ctx, result, tick)
             instanceId = owner.instanceId,
           })
       )
-    else
+    elseif owner.waitingTaskId == task.taskId then
       owner.status = ScriptInstance.STATUSES.resume_pending
       owner.readyAtTick = tick + 1
       owner.taskResult = result.result
+    else
+      task.discardUnobservedResult = true
     end
     -- A completing child_script task read the child's outcome it needed:
     -- drop the archived record now that its last observer ended.
@@ -865,6 +894,15 @@ function Scheduler:_faultInstance(instance, _, error)
   end
   instance.status = ScriptInstance.STATUSES.faulted
   instance.endReason = error.code
+  local ownedTasks = {}
+  for _, task in ipairs(self._tasks) do
+    if task.ownerInstanceId == instance.instanceId and (task.status == "active" or task.status == "completed") then
+      ownedTasks[#ownedTasks + 1] = task
+    end
+  end
+  for _, task in ipairs(ownedTasks) do
+    self:_cancelTaskState(task, error.code)
+  end
   instance:clearInstanceState()
   self:_emit("script.error", {
     scriptId = instance.scriptId,

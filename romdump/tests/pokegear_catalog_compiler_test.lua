@@ -295,6 +295,20 @@ end
 -- identity, and every flypoint reference resolves. Unknown versions fail loudly and
 -- records detach from the producer tables.
 function T.map_location_and_flypoint_records_cover_their_roles()
+  local PokegearMapReference = require("romdump.src.catalog.hgss.pokegear_map")
+  local FieldMoveSources = require("romdump.src.config.FieldMoveSources")
+  local flypointKeys = {}
+  for _, flypoint in ipairs(PokegearMapReference.flypoints) do
+    Assert.isTrue(type(flypoint.key) == "string", "region-map flypoints carry semantic destination keys")
+    Assert.isTrue(flypointKeys[flypoint.key] ~= true, "region-map destination keys are unique")
+    local spawnKey = FieldMoveSources.FLYPOINT_SPAWNS[flypoint.key]
+    Assert.notNil(spawnKey, "every visible flypoint resolves to its retail spawn")
+    Assert.notNil(FieldMoveSources.SPAWN_DESTINATIONS[spawnKey], "every flypoint has a landing record")
+    Assert.notNil(FieldMoveSources.SPECIAL_SPAWN_DESTINATIONS[spawnKey], "every flypoint has a return record")
+    flypointKeys[flypoint.key] = true
+  end
+  Assert.equal(27, #PokegearMapReference.flypoints, "the source selector exposes every retail destination row")
+
   local PokegearSources = require("romdump.src.config.PokegearSources")
   for _, versionId in ipairs({ "heartgold", "soulsilver" }) do
     local locations = PokegearSources.mapLocationRecords(versionId)
@@ -306,6 +320,11 @@ function T.map_location_and_flypoint_records_cover_their_roles()
       Assert.notNil(fly.key, "flypoints carry semantic keys")
       flyKeys[fly.key] = true
     end
+    for key in pairs(flypointKeys) do
+      Assert.isTrue(flyKeys[key] == true, versionId .. " catalog includes every selectable flypoint")
+    end
+    local roles = { outdoor = 0, indoor = 0, fallback = 0 }
+    local specials = {}
     for _, entry in ipairs(locations) do
       Assert.notNil(entry.key, "locations carry semantic keys")
       Assert.isTrue(type(entry.mapRef) == "number", "locations carry their map-header reference")

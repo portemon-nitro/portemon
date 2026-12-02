@@ -14,7 +14,7 @@ local FinalizedGameFixture = require("tests.support.FinalizedGameFixture")
 local T = {
   metadata = {
     capabilities = { "rom_dump" },
-    derivedAssets = { "field-runtime", "map:61" },
+    derivedAssets = { "field-runtime", "map:61", "message-bank:542", "message-bank:543" },
     tags = { "field", "starter", "elms-lab" },
   },
   tests = {},

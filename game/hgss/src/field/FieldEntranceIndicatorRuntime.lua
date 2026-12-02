@@ -26,6 +26,8 @@ function M.load(cacheFs)
     "very_tall_grass",
     "trainer_reveal",
     "surf_attachment",
+    "flash_darkness",
+    "script_move_effects",
     "violet_gym_car",
     "azalea_gym_spinarak",
     "blackthorn_gym_platform_wide",
@@ -35,6 +37,13 @@ function M.load(cacheFs)
     local definition = assert(cacheFs:loadLua(entry.path), "field-effect definition is missing: " .. kind)
     effects[kind] = definition
   end
+  local scriptMoveEntry = assert(index.effects.script_move_effects, "field-effect index is missing script_move_effects")
+  assert(
+    scriptMoveEntry.kind == "script_move_effects"
+      and scriptMoveEntry.definition == "script_move_effects"
+      and scriptMoveEntry.path == FieldEffectAssetCache.definitionPath("script_move_effects"),
+    "field-effect index has an invalid script_move_effects entry"
+  )
   for selector = 1, 14 do
     local kind = "follower_reaction_" .. selector
     local entry = assert(index.effects[kind], "field-effect index is missing " .. kind)

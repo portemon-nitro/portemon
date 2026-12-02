@@ -13,7 +13,6 @@ local Errors = require("libs.errors.src.Errors")
 local FieldActorManager = require("libs.hgss.src.actors.FieldActorManager")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldCameraZoom = require("libs.hgss.src.field.FieldCameraZoom")
-local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 local FieldMoveContext = require("game.hgss.src.field.FieldMoveContext")
 local FieldWarpSequence = require("libs.hgss.src.field.FieldWarpSequence")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
@@ -42,6 +41,8 @@ local PUSH_PLAYER_TICKS = MovementCalibration.actionTicks({ action = "walk_in_pl
 local SE_BOULDER_PUSH = "SEQ_SE_DP_UG_023"
 local SE_ROCK_CLIMB_DEBRIS = "SEQ_SE_DP_UG_023"
 local SE_WATER_FIELD_MOVE = "SEQ_SE_DP_FW463"
+local WHIRLPOOL_ROTATION = { north = 180, south = 0, west = 270, east = 90 }
+local CLIMB_ROTATION = { north = 180, south = 0, west = 270, east = 90 }
 
 -- Source Task_Surf mounts after an 11-update wait and hops only once a
 -- second 11-update wait has passed (timer incremented past 10 each time).
@@ -78,6 +79,7 @@ local DIRECTION_DELTAS = {
   west = { fieldX = -1, fieldZ = 0 },
   east = { fieldX = 1, fieldZ = 0 },
 }
+local DIRECTION_RAW = { north = 0, south = 1, west = 2, east = 3 }
 
 ---@class FieldMoveWorld
 ---@field private _actors table<string, unknown>
@@ -96,6 +98,7 @@ local DIRECTION_DELTAS = {
 ---@field private _cry table<string, unknown>? borrowed lead-mon cry port; absent hosts stay silent
 ---@field private _travel table<string, unknown>? borrowed durable travel owner for special-spawn rewrites
 ---@field private _cutin table<string, unknown>? borrowed cut-in/landing presenter; absent hosts run the warp covers without presentation
+---@field private _followingMon table<string, unknown>? borrowed following-mon owner for traversal presentation
 ---@field private _zoom FieldCameraZoom? the live warp zoom, bound to one camera
 ---@field private _fadeLease integer? the live warp fade's lease on the screen owner
 local FieldMoveWorld = {}
@@ -134,6 +137,7 @@ function FieldMoveWorld.new(ports)
     _player = requirePort(ports, "player", {
       "position",
       "facing",
+      "avatarMode",
       "beginScriptedAction",
       "advanceScriptedAction",
       "commitScriptedAction",
@@ -160,6 +164,7 @@ function FieldMoveWorld.new(ports)
     _cry = ports.cry,
     _travel = ports.travel,
     _cutin = ports.cutin,
+    _followingMon = ports.followingMon,
     _zoom = nil,
     _fadeLease = nil,
   }, FieldMoveWorld)
@@ -178,6 +183,7 @@ function FieldMoveWorld.new(ports)
     assert(type(world._party.leadSlot) == "function", "party port must answer the lead slot")
     assert(type(world._party.slotWithMove) == "function", "party port must find the move's user")
     assert(type(world._party.cheerFollower) == "function", "party port must cheer the follower")
+    assert(type(world._party.leadHasType) == "function", "party port must check the visible lead's type")
   end
   if world._audio ~= nil then
     assert(type(world._audio.play) == "function", "audio port must play effects")
@@ -206,20 +212,23 @@ function FieldMoveWorld.new(ports)
       "startCutIn",
       "cutInDone",
       "cancelCutIn",
+      "startFollowerFlash",
+      "followerFlashDone",
+      "cancelFollowerFlash",
+      "startFollowerJump",
+      "followerJumpDone",
+      "cancelFollowerJump",
       "startLanding",
-      "landingClimbed",
+      "landingClimbStarted",
       "landingDone",
       "cancelLanding",
+      "startFieldEffect",
+      "cancelFieldEffect",
+      "setFieldEffectAnchorMode",
+      "setFieldEffectFollowing",
+      "restoreFlyPlayer",
     }) do
       assert(type(world._cutin[method]) == "function", "cutin port must implement " .. method)
-    end
-    -- The staged banner class is validated once at composition: a malformed
-    -- generated class fails loudly here instead of presenting garbage mid-fly.
-    local manifest = assert(world._cutin.manifest, "cutin port carries its staged banner class")
-    assert(type(manifest) == "table", "staged banner classes are records")
-    local valid, err = FieldMoveCutInBannerAssetCache.validateManifest(manifest)
-    if not valid then
-      error(err, 0)
     end
   end
   return world
@@ -281,7 +290,6 @@ local FOLLOWER_MOVE_TYPES = {
   [ROCK_CLIMB] = "normal",
   dig = "ground",
   teleport = "psychic",
-  fly = "flying",
 }
 
 -- The follower performing a native field move jumps, and its mood rises by
@@ -310,8 +318,362 @@ function FieldMoveWorld:cheerPerformingFollower(plan)
   end
 end
 
+-- Run the Surf-specific task prelude after its source wait: ordinary cut-in
+-- and recall, or the adjacent lead's jump, cry, and field-move hide.
+---@param plan table<string, unknown>
+---@return boolean complete
+function FieldMoveWorld:advanceSurfPrelude(plan)
+  assert(plan.kind == "surf_enter", "Surf presentation belongs to Surf entry")
+  local cutin = assert(self._cutin, "Surf requires the live field-move presenter")
+  if plan.surfPresentationPhase == nil then
+    if plan.withFollowMon then
+      local party = assert(self._party, "a performing Surf follower requires the party service")
+      local water = party:leadHasType("water")
+      if water then
+        party:cheerFollower("water")
+      end
+      cutin:startFollowerJump(water and 2 or 1)
+      assert(self._cry, "a performing Surf follower requires the move-user cry owner"):start(
+        assert(plan.slot, "Surf cries identify the selected party slot")
+      )
+      plan.surfPresentationPhase = "performer"
+    else
+      cutin:startCutIn({ slot = assert(plan.slot, "Surf cut-ins identify the selected party slot") })
+      plan.surfPresentationPhase = "cut_in"
+    end
+    return false
+  end
+
+  if plan.surfPresentationPhase == "cut_in" then
+    if not cutin:cutInDone() then
+      return false
+    end
+    plan.followerRecallLease =
+      assert(self._followingMon, "Surf recall requires the following-mon owner"):recallToPlayerForTraversal()
+    plan.surfPresentationPhase = "done"
+  elseif plan.surfPresentationPhase == "performer" then
+    if plan.surfJumpDone ~= true then
+      plan.surfJumpDone = cutin:followerJumpDone()
+    end
+    if not assert(self._cry, "Surf cry completion requires its owner"):done() then
+      return false
+    end
+    if not plan.surfJumpDone then
+      return false
+    end
+    plan.followerHideLease =
+      assert(self._followingMon, "Surf field-move hide requires the following-mon owner"):hideUntilNextStep()
+    plan.surfPresentationPhase = "done"
+  end
+  assert(plan.surfPresentationPhase == "done", "Surf presenter entered an unknown phase")
+  return true
+end
+
+-- Explicit Waterfall and Whirlpool use the selected party mon's native
+-- field-move banner before starting traversal. Automatic Waterfall descent
+-- is dispatched by ordinary surfing movement and has no party presentation.
+---@param plan table<string, unknown>
+---@return boolean complete
+function FieldMoveWorld:advanceTraversalPrelude(plan)
+  if plan.kind == ROCK_CLIMB then
+    local cutin = assert(self._cutin, "Rock Climb requires the live field-move presenter")
+    if plan.presentationPhase == nil then
+      if plan.withFollowMon then
+        cutin:startFollowerJump(plan.firstAliveNormal and 2 or 1)
+        plan.presentationPhase = "performer_jump"
+      else
+        cutin:startCutIn({ slot = assert(plan.slot, "Rock Climb cut-ins identify the selected party slot") })
+        plan.presentationPhase = "cut_in"
+      end
+      return false
+    elseif plan.presentationPhase == "cut_in" then
+      if not cutin:cutInDone() then
+        return false
+      end
+      plan.followerRecallLease =
+        assert(self._followingMon, "Rock Climb recall requires the following-mon owner"):recallToPlayerForTraversal()
+    elseif plan.presentationPhase == "performer_jump" then
+      if not cutin:followerJumpDone() then
+        return false
+      end
+      assert(self._cry, "Rock Climb performance requires its selected-mon cry owner"):start(
+        assert(plan.slot, "Rock Climb cries identify the selected party slot")
+      )
+      plan.presentationPhase = "performer_cry"
+      return false
+    elseif plan.presentationPhase == "performer_cry" then
+      if not assert(self._cry, "Rock Climb performance requires its selected-mon cry owner"):done() then
+        return false
+      end
+      plan.followerHideLease =
+        assert(self._followingMon, "Rock Climb hide requires the following-mon owner"):hideUntilNextStep()
+    elseif plan.presentationPhase ~= "effects" then
+      error("Rock Climb entered an unknown presentation phase " .. tostring(plan.presentationPhase), 0)
+    end
+    if plan.presentationPhase ~= "effects" then
+      plan.presentationPhase = "effects"
+      self:startRockClimbEffects(plan)
+    end
+    return true
+  end
+  if plan.kind == "waterfall" and plan.auto then
+    if plan.presentationPhase == nil then
+      local cutin = assert(self._cutin, "Waterfall requires the live field-effect presenter")
+      local function markSplashDone()
+        plan.splashEffectDone = true
+      end
+      plan.splashEffectId = cutin:startFieldEffect({
+        move = "waterfall_splash",
+        loop = false,
+        onFinished = markSplashDone,
+      })
+      plan.presentationPhase = "effects"
+    end
+    return true
+  end
+  if plan.kind ~= "waterfall" and plan.kind ~= "whirlpool" then
+    return true
+  end
+  local cutin = assert(self._cutin, "water traversal requires the live field-move presenter")
+  if plan.presentationPhase == nil then
+    cutin:startCutIn({ slot = assert(plan.slot, "water traversal cut-ins identify the selected party slot") })
+    plan.presentationPhase = "cut_in"
+    return false
+  end
+  if plan.presentationPhase == "cut_in" then
+    if not cutin:cutInDone() then
+      return false
+    end
+    -- Waterfall plays this after its banner; Whirlpool plays it when its
+    -- looping effect is created. The effect owner starts the second call.
+    self:playEffect(SE_WATER_FIELD_MOVE)
+    if plan.kind == "waterfall" then
+      local function markSplashDone()
+        plan.splashEffectDone = true
+      end
+      plan.splashEffectId = cutin:startFieldEffect({
+        move = "waterfall_splash",
+        loop = false,
+        onFinished = markSplashDone,
+      })
+    else
+      local function failUnexpectedWhirlpoolCompletion()
+        error("Whirlpool's looping field effect completed unexpectedly", 0)
+      end
+      plan.loopEffectId = cutin:startFieldEffect({
+        move = "whirlpool",
+        loop = true,
+        onFinished = failUnexpectedWhirlpoolCompletion,
+        rotationDegrees = assert(WHIRLPOOL_ROTATION[plan.segments[1].direction], "Whirlpool direction is cardinal"),
+      })
+    end
+    plan.presentationPhase = "effects"
+  end
+  assert(plan.presentationPhase == "effects", "water traversal has an unknown presentation phase")
+  return true
+end
+
+---@param plan table<string, unknown>
+---@param traversalDone boolean whether the complete path has settled
+function FieldMoveWorld:updateTraversalEffects(plan, traversalDone)
+  if plan.kind == ROCK_CLIMB then
+    if traversalDone then
+      self:cancelRockClimbEffects(plan)
+      return
+    end
+    if plan.debrisEmissionActive then
+      plan.debrisTicks = plan.debrisTicks + 1
+    end
+    if plan.debrisEmissionActive and plan.debrisTicks % 5 == 0 then
+      self:spawnRockClimbDebris(plan)
+    end
+    return
+  end
+  if plan.kind ~= "waterfall" and plan.kind ~= "whirlpool" then
+    return
+  end
+  local cutin = assert(self._cutin, "water traversal effects require the live presenter")
+  if plan.kind == "waterfall" then
+    if plan.splashEffectDone and plan.loopEffectId == nil and not traversalDone then
+      local function failUnexpectedWaterfallCompletion()
+        error("Waterfall's looping field effect completed unexpectedly", 0)
+      end
+      plan.loopEffectId = cutin:startFieldEffect({
+        move = "waterfall_loop",
+        loop = true,
+        onFinished = failUnexpectedWaterfallCompletion,
+      })
+    end
+  elseif plan.kind == "whirlpool" then
+    assert(plan.loopEffectId ~= nil, "Whirlpool starts its water effect before movement")
+  end
+  if traversalDone then
+    if plan.splashEffectId ~= nil then
+      cutin:cancelFieldEffect(plan.splashEffectId)
+      plan.splashEffectId = nil
+    end
+    if plan.loopEffectId ~= nil then
+      cutin:cancelFieldEffect(plan.loopEffectId)
+      plan.loopEffectId = nil
+    end
+  end
+end
+
+function FieldMoveWorld:startRockClimbEffects(plan)
+  local cutin = assert(self._cutin, "Rock Climb effects require the live field-move presenter")
+  local direction = assert(plan.segments[1].direction, "Rock Climb has a cardinal effect direction")
+  local function failUnexpectedAttachmentCompletion()
+    error("Rock Climb's static attachment completed unexpectedly", 0)
+  end
+  plan.attachmentEffectId = cutin:startFieldEffect({
+    move = "rock_climb_attachment",
+    loop = true,
+    onFinished = failUnexpectedAttachmentCompletion,
+    rotationDegrees = assert(CLIMB_ROTATION[direction], "Rock Climb effect direction is cardinal"),
+    anchorMode = "front",
+    rotationAxis = "y",
+    actor = "player",
+    followActor = false,
+  })
+  plan.debrisRequests = {}
+  plan.debrisTicks = 0
+  plan.debrisEmissionActive = true
+  plan.lastDebrisPosition = self._player:renderPositionInto({}, 1)
+  self:playEffect(SE_ROCK_CLIMB_DEBRIS)
+  self:spawnRockClimbDebris(plan)
+  plan.effectStarted = true
+end
+
+function FieldMoveWorld:spawnRockClimbDebris(plan)
+  local active = 0
+  for _ in pairs(plan.debrisRequests) do
+    active = active + 1
+  end
+  if active >= 16 then
+    return
+  end
+  local position = self._player:renderPositionInto({}, 1)
+  local previous = plan.lastDebrisPosition
+  local offset
+  if position.x == previous.x and position.y < previous.y and position.z > previous.z then
+    offset = { x = 0, y = 0, z = 2 }
+  else
+    offset = { x = 0, y = 2, z = 1 }
+  end
+  plan.lastDebrisPosition = position
+  local id
+  local function releaseDebrisRequest()
+    plan.debrisRequests[id] = nil
+  end
+  id = assert(self._cutin, "Rock Climb debris requires the live field-move presenter"):startFieldEffect({
+    move = "rock_debris",
+    loop = false,
+    onFinished = releaseDebrisRequest,
+    anchorMode = "actor",
+    offset = offset,
+    actor = "player",
+    followActor = false,
+  })
+  plan.debrisRequests[id] = true
+end
+
+function FieldMoveWorld:cancelRockClimbEffects(plan)
+  local cutin = assert(self._cutin, "Rock Climb cleanup requires the live field-move presenter")
+  if plan.attachmentEffectId ~= nil then
+    cutin:cancelFieldEffect(plan.attachmentEffectId)
+    plan.attachmentEffectId = nil
+  end
+  for id in pairs(plan.debrisRequests or {}) do
+    cutin:cancelFieldEffect(id)
+    plan.debrisRequests[id] = nil
+  end
+end
+
+---@param plan table<string, unknown>
+---@return boolean whether a segment has committed
+function FieldMoveWorld:resolveTraversalCancellation(plan)
+  assert(type(plan) == "table", "traversal cancellation requires a plan")
+  if plan.segmentIndex > 0 then
+    return true
+  end
+  local source = assert(plan.sourceIdentity, "traversal plans carry their source identity")
+  if self._maps:current().id ~= source.mapId then
+    return false
+  end
+  local position = self._player:position()
+  local committedIndex = 0
+  for index, segment in ipairs(plan.segments) do
+    if position.fieldX == segment.fieldX and position.fieldZ == segment.fieldZ then
+      committedIndex = index
+    end
+  end
+  if committedIndex == 0 then
+    return false
+  end
+  plan.segmentIndex = committedIndex
+  plan.motionActive = false
+  plan.followerHideLease = nil
+  plan.followerRecallLease = nil
+  return true
+end
+
+---@param plan table<string, unknown>
+function FieldMoveWorld:cancelTraversalPrelude(plan)
+  if plan.segmentIndex == 0 then
+    local followingMon = self._followingMon
+    if followingMon ~= nil and plan.followerHideLease ~= nil then
+      followingMon:restoreCutsceneHide(plan.followerHideLease)
+      plan.followerHideLease = nil
+    end
+    if plan.kind ~= "dig" and plan.kind ~= "teleport" and followingMon ~= nil and plan.followerRecallLease ~= nil then
+      followingMon:restoreTraversalRecall(plan.followerRecallLease)
+      plan.followerRecallLease = nil
+    end
+  end
+  if plan.kind == SURF_ENTER then
+    if plan.surfPresentationPhase == "cut_in" then
+      self._cutin:cancelCutIn()
+    elseif plan.surfPresentationPhase == "performer" and plan.surfJumpDone ~= true then
+      self._cutin:cancelFollowerJump()
+    end
+    if plan.mountStaged then
+      assert(self._player.cancelSurfMount, "Surf abort requires the transient mount owner")(self._player)
+      plan.mountStaged = false
+    end
+    if plan.surfMusicStarted and self._audio ~= nil and self._audio.cancelSurfMusic ~= nil then
+      self._audio:cancelSurfMusic()
+      plan.surfMusicStarted = false
+    end
+  elseif plan.kind == DISEMBARK and plan.motionActive then
+    assert(self._player.cancelSurfDismount, "dismount abort restores its visual and mount")(self._player)
+  end
+  if plan.kind == ROCK_CLIMB then
+    if plan.presentationPhase == "cut_in" then
+      assert(self._cutin, "Rock Climb cut-in cleanup requires the presenter"):cancelCutIn()
+    elseif plan.presentationPhase == "performer_jump" then
+      assert(self._cutin, "Rock Climb jump cleanup requires the presenter"):cancelFollowerJump()
+    end
+    if plan.presentationPhase == "effects" then
+      self:cancelRockClimbEffects(plan)
+    end
+    plan.presentationPhase = "cancelled"
+  end
+  if plan.splashEffectId ~= nil then
+    assert(self._cutin, "water effect cancellation requires its presenter"):cancelFieldEffect(plan.splashEffectId)
+    plan.splashEffectId = nil
+  end
+  if plan.loopEffectId ~= nil then
+    assert(self._cutin, "water effect cancellation requires its presenter"):cancelFieldEffect(plan.loopEffectId)
+    plan.loopEffectId = nil
+  end
+  if plan.presentationPhase == "cut_in" then
+    assert(self._cutin, "water traversal cancellation requires its presenter"):cancelCutIn()
+    plan.presentationPhase = "cancelled"
+  end
+end
+
 -- Whether the follower performs a menu field move for one party slot: the
--- follower actor stands next to the player and the slot is the party lead
+-- visible follower is next to the player and the slot is the party lead
 -- (the follower shows the first alive mon, Task_FieldDig/Task_FieldTeleport
 -- compare FollowMon_IsNextToPlayer with the lead index). Without a party
 -- port there is no lead to compare, so nothing performs.
@@ -328,17 +690,69 @@ function FieldMoveWorld:isFollowerPerforming(slot)
   if party:leadSlot() ~= slot then
     return false
   end
+  local followingMon = self._followingMon
+  return followingMon ~= nil and followingMon:isNextToPlayer()
+end
+
+-- Surf's follower branch requires an adjacent visible lead and the walking
+-- avatar state. Cycling and surfing use the selected-mon cut-in even when a
+-- follower happens to occupy an adjacent tile (Task_Surf).
+---@param slot integer? the selected zero-based party slot
+---@param avatarMode string the captured retail player-avatar state
+---@return boolean
+function FieldMoveWorld:isSurfFollowerPerforming(slot, avatarMode)
+  avatarMode = avatarMode or self._player:avatarMode()
+  assert(type(avatarMode) == "string", "Surf performance reads the captured avatar mode")
+  if avatarMode ~= "walking" or not self:isFollowerPerforming(slot) then
+    return false
+  end
+  return true
+end
+
+-- Teleport's native task excludes its follower performer while the player is
+-- cycling or surfing. Dig uses the adjacent-lead predicate without that gate.
+---@param slot integer? the used zero-based party slot
+---@param avatarMode string the captured retail player-avatar state
+---@return boolean
+function FieldMoveWorld:isTeleportFollowerPerforming(slot, avatarMode)
+  assert(type(avatarMode) == "string", "Teleport performance reads the captured avatar mode")
+  if avatarMode == "cycling" or avatarMode == "surfing" then
+    return false
+  end
+  return self:isFollowerPerforming(slot)
+end
+
+-- Fly uses the visible selected lead, without Dig and Teleport's adjacency
+-- requirement. Cycling and Surfing always take the ordinary Fly cut-in.
+---@param slot integer the selected zero-based party slot
+---@param avatarMode string the captured retail player-avatar state
+---@return boolean
+function FieldMoveWorld:isFlyFollowerPerforming(slot, avatarMode)
+  assert(type(avatarMode) == "string", "Fly performance reads the captured avatar mode")
+  if avatarMode == "cycling" or avatarMode == "surfing" then
+    return false
+  end
+  local party = self._party
+  if party == nil or party:leadSlot() ~= slot then
+    return false
+  end
+  local followingMon = self._followingMon
+  return followingMon ~= nil and followingMon:isVisible() and followingMon:isPartnerVisible()
+end
+
+-- Fly asks the follower owner to recall an active follower when a nonlead
+-- party member performs it. The recall owner handles visible and hidden
+-- actor states; cycling and Surfing do not run that task.
+---@param slot integer the selected zero-based party slot
+---@param avatarMode string the captured retail player-avatar state
+---@return boolean
+function FieldMoveWorld:shouldRecallFlyFollower(slot, avatarMode)
+  assert(type(avatarMode) == "string", "Fly recall reads the captured avatar mode")
+  if avatarMode == "cycling" or avatarMode == "surfing" or self._party == nil then
+    return false
+  end
   local partnerId = self._actors:partnerId()
-  if partnerId == nil then
-    return false
-  end
-  local partner = self._actors:getPosition(partnerId)
-  if partner == nil then
-    return false
-  end
-  local player = self._player:position()
-  assert(type(player.fieldX) == "number" and type(player.fieldZ) == "number", "follower checks need the player tile")
-  return math.abs(partner.fieldX - player.fieldX) + math.abs(partner.fieldZ - player.fieldZ) == 1
+  return partnerId ~= nil and self._party:leadSlot() ~= slot
 end
 
 -- Name the obstacle actor ahead of the player, if any: same tile and same
@@ -533,6 +947,29 @@ function FieldMoveWorld:playEffect(sequence)
   end
 end
 
+-- Starts the source Surf traversal BGM while the avatar remains walking
+-- through the move-user prelude and mount waits.
+function FieldMoveWorld:beginSurfMusic()
+  if self._audio ~= nil and self._audio.beginSurfMusic ~= nil then
+    self._audio:beginSurfMusic()
+  end
+end
+
+function FieldMoveWorld:commitSurfMusic(plan)
+  if plan.surfMusicStarted and self._audio ~= nil and self._audio.commitSurfMusic ~= nil then
+    self._audio:commitSurfMusic()
+    plan.surfMusicStarted = false
+  end
+end
+
+function FieldMoveWorld:beginSurfMount(plan)
+  assert(type(plan) == "table", "Surf mount staging requires its resolved water segment")
+  local target = assert(plan.segments[1], "Surf entry resolves its target water tile")
+  local mountPosition =
+    FieldCoordinates.fieldToWorld(self._maps:runtimeMap(), target.fieldX, target.fieldZ, target.worldY)
+  assert(self._player.beginSurfMount, "Surf requires the transient mount owner")(self._player, mountPosition)
+end
+
 -- Advance both motions one tick. True once the calibrated push cadence
 -- completes; progress rides the plan so task state stays serializable. The
 -- player's on-the-spot walk settles on its own shorter lifetime.
@@ -575,6 +1012,21 @@ function FieldMoveWorld:cancelMotion(plan)
   end
   if plan.sequence ~= nil then
     FieldWarpSequence.cancel(plan.sequence, warpPort(self, plan))
+  end
+  local sourceMapId = plan.sourceMapId or plan.mapId
+  if plan.followerRecallLease ~= nil and sourceMapId == self._maps:current().id then
+    assert(self._followingMon, "return-warp rollback requires the following-mon owner"):restoreTraversalRecall(
+      plan.followerRecallLease
+    )
+    plan.followerRecallLease = nil
+  end
+  if plan.avatarModeBeforeWarp ~= nil and sourceMapId == self._maps:current().id then
+    self._player:queueAvatarTransition(plan.avatarModeBeforeWarp)
+    self._player:applyAvatarTransitions()
+    plan.avatarModeBeforeWarp = nil
+  end
+  if plan.kind == "fly" and sourceMapId == self._maps:current().id and self._cutin ~= nil then
+    self._cutin:restoreFlyPlayer()
   end
   local target = plan.target
   if type(target) == "table" and type(target.actorId) == "string" then
@@ -759,6 +1211,13 @@ function FieldMoveWorld:beginReturnWarp(plan)
   end
   assert(type(destination.fieldX) == "number", "return destinations carry tiles")
   assert(type(destination.fieldZ) == "number", "return destinations carry tiles")
+  plan.avatarModeBeforeWarp = self._player:avatarMode()
+  plan.sourceMapId = self._maps:current().id
+  local spawnKey = destination.specialSpawnKey
+  if spawnKey ~= nil then
+    local spawns = assert(self._spawns, "special spawn rewrites need the spawn records")
+    plan.specialSpawnAfterWarp = assert(spawns:specialFor(spawnKey), "spawn has no special spawn record")
+  end
   -- The warp task sets the avatar to walking before the map change.
   self._player:queueAvatarTransition("walking")
   self._player:applyAvatarTransitions()
@@ -767,11 +1226,6 @@ function FieldMoveWorld:beginReturnWarp(plan)
   -- once the destination is live, before the warp starts. Teleport marks
   -- its own form for the same randomization; Dig stays an ordinary warp
   -- and moves nothing.
-  if plan.kind == "fly" then
-    warps:beginFlyWarp()
-  elseif plan.kind == "teleport" then
-    warps:beginTeleportWarp()
-  end
   warps:startWarp({
     map = destination.map,
     warp = destination.warp or 0,
@@ -779,15 +1233,12 @@ function FieldMoveWorld:beginReturnWarp(plan)
     fieldZ = destination.fieldZ - placement.originZ,
     facing = destination.facing,
   })
-  plan.warpStarted = true
-  -- Teleport and Fly rewrite the special spawn with the spawn they leave
-  -- for (GetSpecialSpawnWarpData) as the warp begins.
-  local spawnKey = destination.specialSpawnKey
-  if spawnKey ~= nil then
-    local spawns = assert(self._spawns, "special spawn rewrites need the spawn records")
-    local travel = assert(self._travel, "special spawn rewrites need the travel owner")
-    travel:setSpecialSpawn(assert(spawns:specialFor(spawnKey), "spawn has no special spawn record"))
+  if plan.kind == "fly" then
+    warps:beginFlyWarp()
+  elseif plan.kind == "teleport" then
+    warps:beginTeleportWarp()
   end
+  plan.warpStarted = true
 end
 
 -- Warp animation port: the sequence reaches the avatar, camera, screen
@@ -797,12 +1248,103 @@ end
 local WarpPort = {}
 WarpPort.__index = WarpPort
 
+function WarpPort:recallFollowerForAbort()
+  if self.plan.followerRecallLease == nil then
+    self.plan.followerRecallLease = assert(
+      self.world._followingMon,
+      "return-warp follower recall requires the following-mon owner"
+    ):recallToPlayerForTraversal()
+  end
+end
+
 function WarpPort:playEffect(sequence)
   self.world:playEffect(sequence)
 end
 
+function WarpPort:startDigDebris(withFollower)
+  assert(self.plan.kind == "dig", "only Dig owns the sink debris effect")
+  if self.plan.avatarMode == "surfing" then
+    self.plan.digDebrisWithFollower = false
+    self.plan.digDebrisTicks = 0
+    self.plan.digDebrisRequests = {}
+    self.plan.digDebrisSuppressed = true
+    return
+  end
+  self.plan.digDebrisWithFollower = withFollower
+  self.plan.digDebrisTicks = 0
+  self.plan.digDebrisRequests = {}
+end
+
+function WarpPort:stepDigDebris()
+  local plan = self.plan
+  if plan.digDebrisSuppressed then
+    return
+  end
+  plan.digDebrisTicks = plan.digDebrisTicks + 1
+  if plan.digDebrisTicks % 5 ~= 1 then
+    return
+  end
+  local active = 0
+  for _ in pairs(plan.digDebrisRequests) do
+    active = active + 1
+  end
+  local count = plan.digDebrisWithFollower and 2 or 1
+  if active + count > 18 then
+    return
+  end
+  local function spawn(actor)
+    local id
+    local function releaseDigDebrisRequest()
+      plan.digDebrisRequests[id] = nil
+    end
+    id = assert(self.world._cutin, "Dig debris requires the live field-move presenter"):startFieldEffect({
+      move = "rock_debris",
+      loop = false,
+      onFinished = releaseDigDebrisRequest,
+      anchorMode = "actor",
+      offset = { x = 0, y = 1 / 16, z = 3 / 16 },
+      actor = actor,
+      followActor = false,
+    })
+    plan.digDebrisRequests[id] = true
+  end
+  spawn("player")
+  if plan.digDebrisWithFollower then
+    spawn("follower")
+  end
+end
+
+function WarpPort:stopDigDebris()
+  local requests = self.plan.digDebrisRequests
+  if requests == nil then
+    return
+  end
+  local cutin = assert(self.world._cutin, "Dig debris cleanup requires the live presenter")
+  for id in pairs(requests) do
+    cutin:cancelFieldEffect(id)
+    requests[id] = nil
+  end
+end
+
 function WarpPort:faceAvatar(direction)
   self.world._player:beginScriptedAction({ action = "face", direction = direction })
+  local movement = self.plan.sequence.movement
+  if
+    self.plan.sequence.phase == "departure"
+    and self.plan.withFollowMon
+    and self.plan.kind ~= "dig"
+    and movement ~= nil
+    and (movement.script == "spin_start" or movement.script == "spin")
+  then
+    self:faceFollower(direction)
+  end
+end
+
+function WarpPort:faceFollower(direction)
+  local follower = assert(self.world._followingMon, "follower spin requires the following-mon owner")
+  if follower:isVisible() then
+    self.world._actors:setFacing(follower:partnerActorId(), direction)
+  end
 end
 
 function WarpPort:zoomSet(mode, amount, duration)
@@ -850,6 +1392,14 @@ function WarpPort:fadeDone()
   return assert(self.world._screen, "warp covers need the screen port"):fadeDone()
 end
 
+function WarpPort:takeCutInFadeLease()
+  local lease = assert(self.world._cutin, "Fly cover handoff requires its presenter"):takeFlyFadeLease()
+  if lease ~= nil then
+    self.world._fadeLease = lease
+  end
+  return lease
+end
+
 function WarpPort:fadeClear()
   local world = self.world
   if world._fadeLease ~= nil then
@@ -865,9 +1415,131 @@ function WarpPort:startCry()
   end
 end
 
+function WarpPort:returnFollowerMovementDone()
+  local followingMon = self.world._followingMon
+  return followingMon == nil or followingMon:isMovementSettled()
+end
+
+function WarpPort:startReturnPerformer(move)
+  assert(
+    (self.plan.kind == "dig" or self.plan.kind == "teleport") and move == self.plan.kind,
+    "Dig and Teleport performer phases name their move"
+  )
+  local party = assert(self.world._party, "return move performance requires the party service")
+  local cutin = assert(self.world._cutin, "return move performance requires the live cue presenter")
+  local typeKey = move == "dig" and "ground" or "psychic"
+  cutin:startFollowerJump(party:leadHasType(typeKey) and 2 or 1)
+  self.plan.returnPerformerJumpDone = false
+  self.plan.returnPerformerCryStarted = false
+end
+
+function WarpPort:returnPerformerDone()
+  assert(
+    (self.plan.kind == "dig" or self.plan.kind == "teleport") and self.plan.withFollowMon,
+    "return performer completion needs its branch"
+  )
+  if not self.plan.returnPerformerJumpDone then
+    self.plan.returnPerformerJumpDone =
+      assert(self.world._cutin, "return performance requires its presenter"):followerJumpDone()
+  end
+  if self.plan.returnPerformerJumpDone and not self.plan.returnPerformerCryStarted then
+    self:startCry()
+    self.plan.returnPerformerCryStarted = true
+  end
+  return self.plan.returnPerformerJumpDone and self:cryDone()
+end
+
+function WarpPort:cancelReturnPerformer()
+  if self.plan.returnPerformerJumpDone then
+    return
+  end
+  assert(self.world._cutin, "return performer cancellation requires its presenter"):cancelFollowerJump()
+  self.plan.returnPerformerJumpDone = true
+end
+
 function WarpPort:cryDone()
   local cry = self.world._cry
   return cry == nil or cry:done()
+end
+
+function WarpPort:startFlyPerformer()
+  assert(self.plan.kind == "fly" and self.plan.withFollowMon, "only the Fly performer branch jumps")
+  local party = assert(self.world._party, "Fly performance requires the party service")
+  local cutin = assert(self.world._cutin, "Fly performance requires the live cue presenter")
+  local flying = party:leadHasType("flying")
+  if flying then
+    party:cheerFollower("flying")
+  end
+  cutin:startFollowerJump(flying and 2 or 1)
+  self.plan.flyPerformerJumpDone = false
+  self.plan.flyPerformerCryStarted = false
+end
+
+function WarpPort:flyPerformerDone()
+  assert(self.plan.kind == "fly" and self.plan.withFollowMon, "Fly performer completion needs its branch")
+  if not self.plan.flyPerformerJumpDone then
+    self.plan.flyPerformerJumpDone =
+      assert(self.world._cutin, "Fly performance requires its presenter"):followerJumpDone()
+  end
+  if self.plan.flyPerformerJumpDone and not self.plan.flyPerformerCryStarted then
+    self:startCry()
+    self.plan.flyPerformerCryStarted = true
+  end
+  return self.plan.flyPerformerJumpDone and self:cryDone()
+end
+
+function WarpPort:cancelFlyPerformer()
+  if self.plan.flyPerformerJumpDone then
+    return
+  end
+  assert(self.world._cutin, "Fly performer cancellation requires its presenter"):cancelFollowerJump()
+  self.plan.flyPerformerJumpDone = true
+end
+
+-- FieldTask_Fly's sFollowMovement is PauseAnimation, one normal south-facing
+-- walk-in-place, ResumeAnimation. Drive that sequence through the live
+-- player's existing scripted-motion owner.
+function WarpPort:startFlyMovement()
+  if self.plan.recallFollower then
+    self:recallFollowerForAbort()
+  end
+  local player = self.world._player
+  assert(type(player.pauseTransitionAnimation) == "function", "Fly movement requires player animation pause")
+  assert(type(player.resumeTransitionAnimation) == "function", "Fly movement requires player animation resume")
+  assert(self.plan.flyMovementStarted ~= true, "Fly movement starts once")
+  self.plan.flyMovementDuration = MovementCalibration.actionTicks({ action = "walk_in_place", speed = "normal" })
+  self.plan.flyMovementProgress = 0
+  self.plan.flyMovementStarted = true
+  player:pauseTransitionAnimation()
+  player:beginScriptedAction({ action = "walk_in_place", direction = "south", speed = "normal" })
+end
+
+function WarpPort:flyMovementDone()
+  local plan = self.plan
+  assert(plan.flyMovementStarted == true, "Fly movement must be active before it is polled")
+  local player = self.world._player
+  plan.flyMovementProgress = math.min(plan.flyMovementDuration, plan.flyMovementProgress + 1)
+  player:advanceScriptedAction(plan.flyMovementProgress, plan.flyMovementDuration)
+  if plan.flyMovementProgress < plan.flyMovementDuration then
+    return false
+  end
+  player:commitScriptedAction()
+  player:resumeTransitionAnimation()
+  plan.flyMovementStarted = false
+  return true
+end
+
+function WarpPort:cancelFlyMovement()
+  local plan = self.plan
+  if plan.flyMovementStarted ~= true then
+    return
+  end
+  local player = self.world._player
+  if player:isScriptedMoving() then
+    player:cancelScriptedMovement()
+  end
+  player:resumeTransitionAnimation()
+  plan.flyMovementStarted = false
 end
 
 -- Fly cut-in and landing presentation through the borrowed presenter. The
@@ -875,38 +1547,56 @@ end
 -- the world only hands it the staged banner record selected per the banner
 -- asset contract (the semantic banner key, never NARC/member ids) plus the
 -- departing slot, and orders the waits around the warp-cover fades the
--- sequence owns. The presenter picks the solo or follower-riding cut-in
--- from its own follower reads (FieldTask_Fly states 1/5-6). Absent
--- presenters complete immediately, so presenter-less hosts keep the legacy
--- warp covers with no behavior change.
-function WarpPort:startCutIn()
-  local cutin = self.world._cutin
-  if cutin == nil then
-    return
-  end
-  local manifest = assert(cutin.manifest, "cut-in presentation needs its staged banner class")
-  local asset = assert(manifest.assets[manifest.banner], "staged banner class carries its banner asset")
-  cutin:startCutIn({
+-- sequence owns. Fly selects its solo or follower-riding variant after the
+-- source performer and movement checks have settled.
+function WarpPort:startCutIn(flyWithFollower)
+  local cutin = assert(self.world._cutin, "field warp cut-ins require the live presenter")
+  local request = {
     slot = assert(self.plan.slot, "cut-ins name the departing party slot"),
-    banner = {
-      key = manifest.banner,
-      image = asset.image,
-      width = asset.width,
-      height = asset.height,
-      paletteSlot = manifest.paletteSlot,
-    },
-  })
+  }
+  if self.plan.kind == "fly" then
+    request.variant = flyWithFollower and "fly_with_follower" or "fly"
+  end
+  cutin:startCutIn(request)
+  self.plan.cutInStarted = true
 end
 
 function WarpPort:cutInDone()
-  local cutin = self.world._cutin
-  return cutin == nil or cutin:cutInDone()
+  assert(self.plan.cutInStarted, "warp cut-in completion requires its started presentation")
+  local done = assert(self.world._cutin, "warp cut-ins require the live presenter"):cutInDone()
+  if
+    done
+    and (self.plan.kind == "dig" or self.plan.kind == "teleport")
+    and not self.plan.withFollowMon
+    and not self.plan.followingRecallStarted
+  then
+    self:recallFollowerForAbort()
+    self.plan.followingRecallStarted = true
+  end
+  return done
 end
 
 function WarpPort:cancelCutIn()
+  if self.plan.cutInStarted then
+    self.plan.cutInStarted = false
+    assert(self.world._cutin, "warp cut-in cancellation requires its presenter"):cancelCutIn()
+  end
+end
+
+function WarpPort:startFollowerFlash()
+  assert(self.plan.kind == "teleport" and self.plan.withFollowMon, "only the Teleport performer flashes")
+  assert(self.world._cutin, "Teleport follower flash requires the live cue presenter")
+  self.world._cutin:startFollowerFlash()
+end
+
+function WarpPort:followerFlashDone()
+  return assert(self.world._cutin, "Teleport follower flash requires the live cue presenter"):followerFlashDone()
+end
+
+function WarpPort:cancelFollowerFlash()
   local cutin = self.world._cutin
   if cutin ~= nil then
-    cutin:cancelCutIn()
+    cutin:cancelFollowerFlash()
   end
 end
 
@@ -917,9 +1607,9 @@ function WarpPort:startLanding()
   end
 end
 
-function WarpPort:landingClimbed()
+function WarpPort:landingClimbStarted()
   local cutin = self.world._cutin
-  return cutin == nil or cutin:landingClimbed()
+  return cutin == nil or cutin:landingClimbStarted()
 end
 
 function WarpPort:landingDone()
@@ -962,6 +1652,11 @@ end
 ---@param plan table<string, unknown>
 function FieldMoveWorld:settleWarp(plan)
   assert(type(plan) == "table", "warp settling needs a plan")
+  plan.followerRecallLease = nil
+  if plan.specialSpawnAfterWarp ~= nil and plan.specialSpawnPublished ~= true then
+    assert(self._travel, "special spawn rewrites need the travel owner"):setSpecialSpawn(plan.specialSpawnAfterWarp)
+    plan.specialSpawnPublished = true
+  end
   self._events:clearFlag(SAFARI_FLAG_ID)
 end
 
@@ -1169,7 +1864,7 @@ end
 -- down, whatever the fall behavior's height. The facing tile must be the
 -- fall; the far tile must be water or another fall tile and carry a surface
 -- above (rising) or at or below (falling) the current height.
-local function planWaterfall(self, runtimeMap, mapId, position, facing, delta, auto)
+local function planWaterfall(self, runtimeMap, mapId, position, facing, delta, _)
   if facing ~= "north" and facing ~= "south" then
     return { kind = "not_here" }
   end
@@ -1212,11 +1907,9 @@ local function planWaterfall(self, runtimeMap, mapId, position, facing, delta, a
   appendTraversalSegment(runtimeMap, mapId, segment)
   return {
     kind = WATERFALL,
-    -- The unannounced descent carries no announcement: WaterfallDown_StartCutIn
-    -- skips the cut-in (and its follow-up SE_WATER_FIELD_MOVE) when the task
-    -- runs without one (player_avatar_actions.c sWaterfallDownSteps), so only
-    -- the announced climb plays the effect.
-    effect = not auto and SE_WATER_FIELD_MOVE or nil,
+    -- WaterfallEffect START plays this on both directions, including the
+    -- automatic descent without a cut-in (field_move_effects.c).
+    effect = SE_WATER_FIELD_MOVE,
     segments = { segment },
     sourceIdentity = { move = "waterfall", mapId = mapId, startFieldX = position.fieldX, startFieldZ = position.fieldZ },
   }
@@ -1316,14 +2009,21 @@ local function planClimb(self, runtimeMap, mapId, position, facing, delta)
     if cell == nil then
       return { kind = "not_here", reason = "connection_unprepared" }
     end
-    if
-      cell.behavior ~= MetatileBehavior.BEHAVIOR.ROCK_CLIMB_NORTH_SOUTH
-      and cell.behavior ~= MetatileBehavior.BEHAVIOR.ROCK_CLIMB_EAST_WEST
-    then
-      if not isWalkableTerminal(cell) then
+    if not climbAxisMatches(cell.behavior, facing) then
+      local perpendicularClimb = cell.behavior == MetatileBehavior.BEHAVIOR.ROCK_CLIMB_NORTH_SOUTH
+        or cell.behavior == MetatileBehavior.BEHAVIOR.ROCK_CLIMB_EAST_WEST
+      -- The source tests the current facing at every step. A perpendicular
+      -- wall receives the same final hop as ordinary ground, then climbing
+      -- stops there rather than following that wall's axis.
+      if not perpendicularClimb and not isWalkableTerminal(cell) then
         return { kind = "not_here" }
       end
-      local landing = selectTraversalSurface(runtimeMap, x, z, currentY, "above")
+      ---@type string?
+      local landingIntent = "above"
+      if perpendicularClimb then
+        landingIntent = nil
+      end
+      local landing = selectTraversalSurface(runtimeMap, x, z, currentY, landingIntent)
       if landing == nil then
         return { kind = "not_here" }
       end
@@ -1422,7 +2122,19 @@ function FieldMoveWorld:planTraversal(request, context)
   elseif move == "whirlpool" then
     return planWhirlpool(self, runtimeMap, live.id, position, facing, delta)
   elseif move == "rock_climb" then
-    return planClimb(self, runtimeMap, live.id, position, facing, delta)
+    local plan = planClimb(self, runtimeMap, live.id, position, facing, delta)
+    if plan.kind == ROCK_CLIMB then
+      plan.slot = request.slot
+      local avatarMode = self._player:avatarMode()
+      plan.withFollowMon = avatarMode ~= "cycling"
+        and avatarMode ~= "surfing"
+        and self:isFollowerPerforming(request.slot)
+      if plan.withFollowMon then
+        plan.firstAliveNormal =
+          assert(self._party, "Rock Climb performance requires the party service"):leadHasType("normal")
+      end
+    end
+    return plan
   end
   error("unknown traversal move " .. tostring(move), 0)
 end
@@ -1479,6 +2191,28 @@ end
 function FieldMoveWorld:beginTraversalSegment(plan)
   assert(type(plan) == "table", "segment begin requires a plan")
   local segment = assert(plan.segments[plan.segmentIndex + 1], "traversal has no current segment")
+  if plan.kind == ROCK_CLIMB and plan.segmentIndex + 1 == #plan.segments then
+    plan.debrisEmissionActive = false
+    if plan.attachmentEffectId ~= nil then
+      assert(self._cutin, "Rock Climb attachment requires its live presenter"):setFieldEffectFollowing(
+        plan.attachmentEffectId,
+        false
+      )
+    end
+    for id in pairs(plan.debrisRequests or {}) do
+      assert(self._cutin, "Rock Climb debris cleanup requires its live presenter"):cancelFieldEffect(id)
+      plan.debrisRequests[id] = nil
+    end
+  end
+  if plan.kind == DISEMBARK and plan.segmentIndex == 0 then
+    local position = self._player:position()
+    local mountPosition =
+      FieldCoordinates.fieldToWorld(self._maps:runtimeMap(), position.fieldX, position.fieldZ, position.worldY)
+    assert(self._player.beginSurfDismount, "disembarking owns the temporary walking visual")(
+      self._player,
+      mountPosition
+    )
+  end
   local action = {
     action = "traverse",
     direction = segment.direction,
@@ -1497,7 +2231,9 @@ function FieldMoveWorld:beginTraversalSegment(plan)
   -- committing it (FieldMoveRuntime:advance).
   self._player:beginScriptedAction(action, "tick")
   if plan.segmentIndex == 0 and plan.effect ~= nil then
-    self:playEffect(plan.effect)
+    if not plan.effectStarted then
+      self:playEffect(plan.effect)
+    end
   end
   plan.motionActive = true
 end
@@ -1508,7 +2244,10 @@ end
 ---@return boolean
 function FieldMoveWorld:traversalMotionDone(plan)
   assert(type(plan) == "table", "segment progress requires a plan")
-  return not self._player:isScriptedMoving()
+  local settled = not self._player:isScriptedMoving()
+  local traversalDone = settled and plan.segmentIndex + 1 >= #plan.segments
+  self:updateTraversalEffects(plan, traversalDone)
+  return settled
 end
 
 -- Commit one settled segment: settle the scripted motion (idempotent when
@@ -1520,6 +2259,20 @@ function FieldMoveWorld:commitTraversalSegment(plan)
   self._player:commitScriptedAction()
   plan.segmentIndex = plan.segmentIndex + 1
   plan.motionActive = false
+  if plan.segmentIndex == 1 then
+    plan.followerHideLease = nil
+    plan.followerRecallLease = nil
+  end
+  if
+    plan.kind == ROCK_CLIMB
+    and plan.segmentIndex == 1
+    and plan.segmentIndex < #plan.segments
+    and plan.attachmentEffectId ~= nil
+  then
+    local cutin = assert(self._cutin, "Rock Climb attachment needs its live presenter")
+    cutin:setFieldEffectAnchorMode(plan.attachmentEffectId, "actor")
+    cutin:setFieldEffectFollowing(plan.attachmentEffectId, true)
+  end
 end
 
 -- Apply the terminal avatar transition once the final segment committed.
@@ -1535,6 +2288,22 @@ function FieldMoveWorld:commitTraversalMode(plan)
   end
   self._player:queueAvatarTransition(terminal)
   self._player:applyAvatarTransitions()
+  if plan.kind == SURF_ENTER then
+    assert(self._player.setSurfBobbing, "Surf completion starts the mounted oscillator")(self._player, true)
+    self:commitSurfMusic(plan)
+  end
+  if self._followingMon ~= nil then
+    local direction = assert(plan.segments[#plan.segments], "traversal retains its terminal direction").direction
+    local repositioned =
+      self._followingMon:moveToPlayer(assert(DIRECTION_RAW[direction], "traversal direction is cardinal"))
+    if plan.kind == DISEMBARK and repositioned then
+      self._followingMon:hideUntilNextStep()
+      self._followingMon:faceDirection(DIRECTION_RAW.south)
+    end
+  end
+  if (plan.kind == SURF_ENTER or plan.kind == DISEMBARK) and self._audio ~= nil then
+    assert(self._audio.processSoundplate, "Surf completion selects the live field soundplate")(self._audio)
+  end
   return terminal
 end
 

@@ -38,6 +38,7 @@ local TASK_MODULES = {
   "libs.hgss.src.script.tasks.ActorOscillationTask",
   "libs.hgss.src.script.tasks.FollowerWaitTask",
   "libs.hgss.src.script.tasks.FieldMoveCueWaitTask",
+  "libs.hgss.src.script.tasks.FieldMoveEffectWaitTask",
   "libs.hgss.src.script.tasks.SweetScentTask",
   "libs.hgss.src.script.tasks.IceBlockPushTask",
   "libs.hgss.src.script.tasks.FishingTask",

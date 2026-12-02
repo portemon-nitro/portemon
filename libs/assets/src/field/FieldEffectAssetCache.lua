@@ -110,6 +110,71 @@ local function validSurfDefinition(definition, _)
     and validSurfPresentation(definition.presentation)
 end
 
+local function validScriptMoveEffects(definition)
+  if type(definition) ~= "table" or type(definition.models) ~= "table" or #definition.models ~= 9 then
+    return false
+  end
+  local keys = {
+    "cut",
+    "rock_smash",
+    "headbutt",
+    "sweet_scent",
+    "waterfall_splash",
+    "waterfall_loop",
+    "whirlpool",
+    "rock_climb_attachment",
+    "fly_with_follower",
+  }
+  -- The compiler omits source clips without tracks and verifies the surviving
+  -- clips preserve the source completion duration.
+  local animationCounts = { 3, 4, 2, 3, 2, 2, 1, 0, 2 }
+  local descriptorKeys = {}
+  for index, move in ipairs(keys) do
+    local descriptor = definition.models[index]
+    local expectedKey = "field-effect:script-move:" .. move
+    local animationCount = descriptor and type(descriptor.animations) == "table" and #descriptor.animations or nil
+    local expectedAnimationCount = animationCounts[index]
+    if
+      type(descriptor) ~= "table"
+      or descriptor.key ~= expectedKey
+      or descriptor.kind ~= "nitro-dynamic"
+      or type(descriptor.animations) ~= "table"
+      or expectedAnimationCount == 0 and animationCount ~= 0
+      or expectedAnimationCount > 0 and (animationCount == 0 or animationCount > expectedAnimationCount)
+    then
+      return false
+    end
+    descriptorKeys[move] = expectedKey
+    for _, animation in ipairs(descriptor.animations) do
+      if
+        type(animation) ~= "table"
+        or type(animation.id) ~= "string"
+        or animation.id == ""
+        or not finiteNumber(animation.frameCount)
+        or animation.frameCount < 1
+        or animation.frameCount ~= math.floor(animation.frameCount)
+      then
+        return false
+      end
+    end
+  end
+  if type(definition.modelByMove) ~= "table" then
+    return false
+  end
+  if definition.modelByMove.rock_debris ~= descriptorKeys.rock_smash then
+    return false
+  end
+  for move, descriptorKey in pairs(definition.modelByMove) do
+    if move ~= "rock_debris" and descriptorKeys[move] ~= descriptorKey then
+      return false
+    end
+    if move ~= "rock_debris" then
+      descriptorKeys[move] = nil
+    end
+  end
+  return next(descriptorKeys) == nil
+end
+
 -- Shared by the single-model animated effects (grass, trainer reveal,
 -- follower reaction): exactly one dynamic model carrying one compiled clip.
 -- Each caller keeps its own lifecycle mode and effect-specific metadata
@@ -922,15 +987,48 @@ local function validLanceDepartureDefinition(definition, kind)
   end
   assert(kind ~= nil, "Lance departure validation names its kind")
   local flyer = definition.flyer
-  return type(flyer) == "table"
-    and type(flyer.path) == "string"
-    and flyer.path:match(texturePath) ~= nil
-    and finiteNumber(flyer.width)
-    and flyer.width > 0
-    and finiteNumber(flyer.height)
-    and flyer.height > 0
-    and finiteNumber(flyer.offsetX)
-    and finiteNumber(flyer.offsetY)
+  if
+    not (
+      type(flyer) == "table"
+      and type(flyer.path) == "string"
+      and flyer.path:match(texturePath) ~= nil
+      and finiteNumber(flyer.width)
+      and flyer.width > 0
+      and finiteNumber(flyer.height)
+      and flyer.height > 0
+      and finiteNumber(flyer.offsetX)
+      and finiteNumber(flyer.offsetY)
+    )
+  then
+    return false
+  end
+  local flyCutIn = definition.flyCutIn
+  if type(flyCutIn) ~= "table" or type(flyCutIn.trainers) ~= "table" or type(flyCutIn.flyer) ~= "table" then
+    return false
+  end
+  local function validSprite(image)
+    return type(image) == "table"
+      and type(image.path) == "string"
+      and image.path:match(texturePath) ~= nil
+      and finiteNumber(image.width)
+      and image.width > 0
+      and finiteNumber(image.height)
+      and image.height > 0
+      and finiteNumber(image.offsetX)
+      and finiteNumber(image.offsetY)
+  end
+  for _, gender in ipairs({ "male", "female" }) do
+    local trainer = flyCutIn.trainers[gender]
+    if type(trainer) ~= "table" or type(trainer.sequences) ~= "table" then
+      return false
+    end
+    for _, sequence in ipairs({ 1, 2, 3, 6 }) do
+      if not validSequence(trainer.sequences[sequence]) then
+        return false
+      end
+    end
+  end
+  return validSprite(flyCutIn.flyer)
 end
 
 -- The Arceus montage: the source's closed timeline, its own layers and one
@@ -1008,6 +1106,8 @@ local FIELD_EFFECT_INVENTORY = {
   { key = "rocket_trap_rock", entryKind = "animated_model", validator = validMechanismPropDefinition },
   { key = "rocket_alarm_overlay", entryKind = "overlay", validator = validOverlayDefinition },
   { key = "surf_attachment", entryKind = "model", validator = validSurfDefinition },
+  { key = "flash_darkness", entryKind = "model", validator = validStaticMechanismPropDefinition },
+  { key = "script_move_effects", entryKind = "script_move_effects", validator = validScriptMoveEffects },
   { key = "follower_transition", entryKind = "transition", validator = validTransitionDefinition },
   { key = "pokemon_center_heal", entryKind = "healing", validator = validPokemonCenterHealDefinition },
   { key = "hall_of_fame_machine", entryKind = "hall_of_fame", validator = validHallOfFameDefinition },
@@ -1210,8 +1310,12 @@ function FieldEffectAssetCache.isReady(cacheFs, expectedMarker)
       return false
     end
     if
-      (spec.entryKind == "reaction" or spec.entryKind == "cinematic" or spec.entryKind == "scene")
-      and not spec.validator(definition, kind)
+      (
+        spec.entryKind == "reaction"
+        or spec.entryKind == "cinematic"
+        or spec.entryKind == "scene"
+        or spec.entryKind == "script_move_effects"
+      ) and not spec.validator(definition, kind)
     then
       return false
     end
@@ -1257,6 +1361,7 @@ function FieldEffectAssetCache.isReady(cacheFs, expectedMarker)
         and kind ~= "hall_of_fame_machine"
         and kind ~= "ho_oh_appearance"
         and kind ~= "lugia_appearance"
+        and kind ~= "script_move_effects"
         and definition.models ~= nil
       then
         return false
@@ -1304,6 +1409,20 @@ function FieldEffectAssetCache.isReady(cacheFs, expectedMarker)
         end
       end
       if not cacheFs:exists(definition.flyer.path) then
+        return false
+      end
+      for _, gender in ipairs({ "male", "female" }) do
+        local trainer = definition.flyCutIn.trainers[gender]
+        for _, sequence in ipairs({ 1, 3, 6 }) do
+          local record = trainer.sequences[sequence]
+          for _, frame in ipairs(record.frames) do
+            if not cacheFs:exists(frame.path) then
+              return false
+            end
+          end
+        end
+      end
+      if not cacheFs:exists(definition.flyCutIn.flyer.path) then
         return false
       end
     end

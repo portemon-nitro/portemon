@@ -325,6 +325,7 @@ local FIELD_RUNTIME_JOBS = {
   "field-emotes:global",
   "field-ui:global",
   "field-entry:global",
+  "field-move-cut-in-banner:global",
   "field-font:global",
   "actors:global",
   "mon-catalog:global",
@@ -2044,9 +2045,9 @@ DESCRIPTORS = {
     execute = executeFieldEntry,
     validate = validateFieldEntry,
   },
-  -- The cut-in banner stages alone: it is not enrolled in the
-  -- field-runtime or complete scopes, so the banner producer runs and
-  -- rebuilds without the map and field families.
+  -- The cut-in banner is a required field-runtime visual. Keeping it as a
+  -- separate job lets its source archive rebuild independently while the
+  -- runtime milestone still waits for the compiled image.
   ["field-move-cut-in-banner"] = {
     size = "normal",
     execute = executeFieldMoveCutInBanner,

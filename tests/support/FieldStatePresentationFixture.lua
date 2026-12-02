@@ -537,6 +537,11 @@ function FieldStatePresentationFixture.terrainEffects(cache)
     tall_grass = effect(),
     very_tall_grass = effect(),
     trainer_reveal = effect(),
+    flash_darkness = effect(),
+    script_move_effects = { models = {} },
+    lance_departure = {
+      flyCutIn = { trainers = { male = {}, female = {} }, flyer = {} },
+    },
   }
   return effects
 end
@@ -631,6 +636,35 @@ function FieldStatePresentationFixture.iconHost()
     end,
   }
   return host
+end
+
+-- FieldState doubles built with setmetatable bypass the production
+-- constructor, so they must opt into the pointer-press tracking tables the
+-- focus and pointer lanes read. Centralized here so the next tracking field
+-- updates one place instead of every double.
+---@param state table FieldState double under construction
+---@return table state
+function FieldStatePresentationFixture.withPressTracking(state)
+  state._menuPresses = state._menuPresses or {}
+  state._shortcutTabPresses = state._shortcutTabPresses or {}
+  state._suppressedHudPointers = state._suppressedHudPointers or {}
+  state._stalePointerTails = state._stalePointerTails or {}
+  return state
+end
+
+-- The runtime field-effect bundle every production-composed field double
+-- carries: script-move models plus the flash-darkness model and the
+-- lance-departure cut-in the presentation resources require at admission.
+-- Centralized so the next required effect updates one place.
+---@return table fieldEffectAssets
+function FieldStatePresentationFixture.runtimeEffectAssets()
+  return {
+    effects = {
+      script_move_effects = { models = {} },
+      flash_darkness = { model = { batches = {}, materials = {} } },
+      lance_departure = { flyCutIn = {} },
+    },
+  }
 end
 
 return FieldStatePresentationFixture

@@ -74,6 +74,10 @@ local PartyMenuComposition = {}
 ---@field effect (fun(sequence: string))? the production semantic sound boundary for bag children
 ---@field playCry (fun(species: integer, pattern: integer, form: integer))? the production cry boundary for summary children
 ---@field isCryFinished (fun(): boolean)? the production cry completion boundary for field moves
+---@field beginSurfMusic (fun())? starts retail Surf BGM before its performer prelude
+---@field cancelSurfMusic (fun())? restores field music when a staged Surf task aborts
+---@field commitSurfMusic (fun())? commits the staged Surf BGM transition
+---@field processSoundplate (fun())? applies the current map's soundplate
 ---@field textPolicyForOpen fun(): table<string, unknown> the live player text-speed cadence per opened child
 ---@field textPolicy nil removed boot-time snapshot; cadence now resolves per open through textPolicyForOpen
 ---@field summaryManifest table<string, unknown>? the borrowed summary family for summary children
@@ -294,13 +298,43 @@ function PartyMenuComposition.create(deps)
     ports.spawns = spawnResolver(deps.cacheFs)
   end
   local effect = deps.effect
-  if effect ~= nil then
-    -- Field moves play their source effects through the same borrowed
-    -- sequence player the menus use.
-    local function playFieldMoveEffect(_, sequence)
-      effect(sequence)
+  if
+    effect ~= nil
+    or deps.beginSurfMusic ~= nil
+    or deps.commitSurfMusic ~= nil
+    or deps.cancelSurfMusic ~= nil
+    or deps.processSoundplate ~= nil
+  then
+    -- Field moves share the field audio owner for sound effects and the
+    -- source Surf BGM transition.
+    local audioPort = {}
+    if effect ~= nil then
+      local function playFieldMoveEffect(_, sequence)
+        effect(sequence)
+      end
+      audioPort.play = playFieldMoveEffect
     end
-    ports.audio = { play = playFieldMoveEffect }
+    if deps.beginSurfMusic ~= nil then
+      function audioPort:beginSurfMusic()
+        deps.beginSurfMusic()
+      end
+    end
+    if deps.cancelSurfMusic ~= nil then
+      function audioPort:cancelSurfMusic()
+        deps.cancelSurfMusic()
+      end
+    end
+    if deps.commitSurfMusic ~= nil then
+      function audioPort:commitSurfMusic()
+        deps.commitSurfMusic()
+      end
+    end
+    if deps.processSoundplate ~= nil then
+      function audioPort:processSoundplate()
+        deps.processSoundplate()
+      end
+    end
+    ports.audio = audioPort
   end
   local function partyKnowsMove(_, move)
     return mons:partySlotWithMove(move) ~= nil
@@ -314,11 +348,16 @@ function PartyMenuComposition.create(deps)
   local function cheerFollower(_, typeKey)
     mons:cheerFollowerOfType(typeKey)
   end
+  local function leadHasType(_, typeKey)
+    local slot = mons:leadAliveSlot()
+    return slot ~= nil and mons:partyMonHasType(slot, typeKey)
+  end
   ports.party = {
     knowsMove = partyKnowsMove,
     leadSlot = partyLeadSlot,
     slotWithMove = partySlotWithMove,
     cheerFollower = cheerFollower,
+    leadHasType = leadHasType,
   }
   if deps.playCry ~= nil then
     assert(type(deps.isCryFinished) == "function", "field move cries need their completion boundary")

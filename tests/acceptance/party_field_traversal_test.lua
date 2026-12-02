@@ -23,11 +23,13 @@ local OpeningLifecycle = require("tests.acceptance.support.OpeningLifecycle")
 local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
 local FieldMoveRuntime = require("libs.hgss.src.field.FieldMoveRuntime")
 local FieldMoveWorld = require("game.hgss.src.field.FieldMoveWorld")
+local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 local FieldMoveTask = require("libs.hgss.src.script.tasks.FieldMoveTask")
 local PlayerProgression = require("libs.hgss.src.save.PlayerProgression")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
+local FakeAudioOutput = require("tests.acceptance.support.FakeAudioOutput")
 
 -- Structural port for the traversal runtime under test: names exactly the
 -- exercised boundary so helper-built subjects resolve their methods.
@@ -42,6 +44,9 @@ local T = {
     capabilities = { "rom_dump" },
     derivedAssets = {
       "field-runtime",
+      "audio-bank:152",
+      "audio-catalog:global",
+      "audio-bank:1",
       "audio-bank:702",
       "audio-bank:709",
       "map-data:31",
@@ -75,77 +80,23 @@ local function freezeAutonomousActors(game)
   end
 end
 
--- Player port over the live owners: every method forwards to production
--- state. This adapter is the only test-only glue in these scenarios; it
--- fakes nothing.
-local function livePlayerPort(game)
-  local runtime = game.runtime
-  local player = assert(runtime.player, "live player required")
-  local avatar = assert(runtime.playerAvatar, "live avatar transition owner required")
-  local port = {}
-  function port:position()
-    return { fieldX = player.fieldX, fieldZ = player.fieldZ, worldY = player.worldY }
-  end
-  function port:facing()
-    return player.facing
-  end
-  function port:beginScriptedAction(action, advancement)
-    return player:beginScriptedAction(action, advancement)
-  end
-  function port:advanceScriptedAction(progress, duration)
-    return player:advanceScriptedAction(progress, duration)
-  end
-  function port:commitScriptedAction()
-    return player:commitScriptedAction()
-  end
-  function port:cancelScriptedMovement()
-    return player:cancelScriptedMovement()
-  end
-  function port:isScriptedMoving()
-    return player:isScriptedMoving()
-  end
-  function port:queueAvatarTransition(name)
-    return avatar:queueTransition(name)
-  end
-  function port:applyAvatarTransitions()
-    return runtime:applyAvatarTransitions()
-  end
-  return port
-end
-
-local function liveWorld(game)
-  local runtime = game.runtime
-  return FieldMoveWorld.new({
-    actors = assert(runtime.actors, "live actor manager required"),
-    events = assert(runtime.eventState, "live event state required"),
-    maps = {
-      current = function()
-        local map = runtime.runtimeMap
-        return { symbol = map.mapSymbol, id = map.mapId, fieldUse = map.fieldData.fieldUse }
-      end,
-      runtimeMap = function()
-        return runtime.runtimeMap
-      end,
-    },
-    player = livePlayerPort(game),
-    profile = assert(runtime.playerData and runtime.playerData.profile, "live profile required"),
-    weather = {
-      change = function(_, _)
-        error("surf acceptance covers no weather change", 2)
-      end,
-    },
-    reactions = {
-      dispatch = function(_, _)
-        error("surf acceptance covers no reaction dispatch", 2)
-      end,
-    },
-  })
+local function liveFieldMoves(game)
+  return assert(game.runtime.partyMenu and game.runtime.partyMenu.fieldMoves, "composed field-move runtime required")
 end
 
 local function awardBadge(game, key)
   local profile = assert(game.runtime.playerData and game.runtime.playerData.profile, "live profile required")
   PlayerProgression.new(profile):awardBadge(key)
   Assert.isTrue(PlayerProgression.new(profile):hasBadge(key), "badge award must persist on the live profile")
+end
+
+local function equipSurfUser(game)
+  local mons = assert(game.runtime.monService, "live mon service required")
+  Assert.isTrue(
+    mons:giveMon({ species = "CHIKORITA", level = 5, heldItem = "NONE", form = 0, location = 7 }),
+    "the Surf user setup gift enters the party"
+  )
+  mons:setMove(0, 0, "SURF")
 end
 
 local function avatarMode(game)
@@ -191,7 +142,7 @@ local function surfContext(game)
   }
 end
 
-local function withGame(fn)
+local function withGame(fn, fieldOptions)
   local harness = AcceptanceHarness.new()
   local versionId = AcceptanceHarness.defaultVersion()
   local romFs, romSource = RomSourcePath.openReader(versionId)
@@ -199,7 +150,12 @@ local function withGame(fn)
   local facts = NavigationFacts.discover(GeneratedCacheFixture.reader(versionId), romFs)
   romFs:close()
   romSource:release()
-  local game = harness:boot({ versionId = versionId, map = "MAP_NEW_BARK", save = "fresh" })
+  local game = harness:boot({
+    versionId = versionId,
+    map = "MAP_NEW_BARK",
+    save = "fresh",
+    fieldOptions = fieldOptions,
+  })
   OpeningLifecycle.seedNewBarkWestExitScene(game)
   OpeningLifecycle.settleNewBarkFriendScene(game)
   freezeAutonomousActors(game)
@@ -220,15 +176,48 @@ end
 local function driveTask(game, runtime, state)
   local ctx = { services = { fieldMoves = runtime } }
   local result = nil
-  game:advanceUntil("field task settles", function()
-    local outcome = FieldMoveTask.poll(state, ctx)
-    if outcome.complete then
-      result = outcome.result
-      return true
-    end
-    game:step()
-    return false
-  end, 600)
+  local ok, failure = pcall(function()
+    game:advanceUntil("field task settles", function()
+      local outcome = FieldMoveTask.poll(state, ctx)
+      if outcome.complete then
+        result = outcome.result
+        return true
+      end
+      game:step()
+      return false
+    end, 600)
+  end)
+  if not ok then
+    local plan = state.plan
+    local cue = game.runtime.scripts.fieldMoveCue
+    local blocking = cue:blockingRequest()
+    local cueFinished = blocking ~= nil and cue:isBlockingCueFinished(blocking.id) or nil
+    local cryFinished = game.runtime.audio:isCryFinished()
+    error(
+      tostring(failure)
+        .. " field plan state: phase="
+        .. tostring(plan.phase)
+        .. ", surf="
+        .. tostring(plan.surfPresentationPhase)
+        .. ", segment="
+        .. tostring(plan.segmentIndex)
+        .. ", active="
+        .. tostring(plan.motionActive)
+        .. ", pre="
+        .. tostring(plan.preTicks)
+        .. ", post="
+        .. tostring(plan.postTicks)
+        .. ", jumpDone="
+        .. tostring(plan.surfJumpDone)
+        .. ", cryDone="
+        .. tostring(cryFinished)
+        .. ", cue="
+        .. tostring(blocking and blocking.kind)
+        .. ", cueFinished="
+        .. tostring(cueFinished),
+      0
+    )
+  end
   return assert(result, "field task must report a result")
 end
 
@@ -237,6 +226,32 @@ local function runSurfPlan(game, runtime, context)
   Assert.equal(queued.kind, "accepted", "surf admission must accept at a valid shore")
   local state = FieldMoveTask.create({ source = "pending" }, { services = { fieldMoves = runtime } })
   Assert.isNil(state.refused, "surf planning must produce an executable plan")
+  local cue = game.runtime.scripts.fieldMoveCue
+  local preludeRequest
+  for _ = 1, 80 do
+    local outcome = FieldMoveTask.poll(state, { services = { fieldMoves = runtime } })
+    if outcome.complete then
+      break
+    end
+    preludeRequest = cue:blockingRequest()
+    if
+      preludeRequest ~= nil
+      and (
+        preludeRequest.kind == "cut_in"
+        or preludeRequest.kind == "follower_gesture" and preludeRequest.gesture == "jump"
+      )
+    then
+      break
+    end
+    game:step()
+  end
+  Assert.notNil(preludeRequest, "Surf waits for its source move-user presentation before mounting")
+  if preludeRequest.kind == "cut_in" then
+    Assert.equal(preludeRequest.mon.species, "CHIKORITA", "the source cut-in carries the selected Surf user's identity")
+  else
+    Assert.equal(preludeRequest.gesture, "jump", "the adjacent lead uses the Surf performer animation")
+    Assert.notNil(preludeRequest.actorId, "the Surf jump is attached to the actual follower")
+  end
   local result = driveTask(game, runtime, state)
   Assert.equal(result.kind, "field_move_done", "surf entry must run to done")
 end
@@ -260,15 +275,13 @@ end
 function T.tests.surf_swims_and_disembarks_with_real_physics()
   withGame(function(game, facts)
     awardBadge(game, "fog")
+    equipSurfUser(game)
     moveTo(game, facts.water.approach)
     game:face(facts.water.direction)
     Assert.equal(avatarMode(game), "walking", "shore approach starts walking")
     local context = surfContext(game)
     Assert.isTrue(context.surfEdge, "facing tile must be surfable water")
-    local runtime = FieldMoveRuntime.new({
-      policy = FieldMovePolicy,
-      world = liveWorld(game),
-    }) --[[@as TraversalRuntimePort]]
+    local runtime = liveFieldMoves(game) --[[@as TraversalRuntimePort]]
     runSurfPlan(game, runtime, context)
     local water = facts.water
     local settled = game:snapshot()
@@ -311,19 +324,17 @@ function T.tests.surf_swims_and_disembarks_with_real_physics()
     local stayed = game:snapshot()
     Assert.equal(stayed.player.fieldX, ashore.player.fieldX, "walking must not step into water")
     Assert.equal(stayed.player.fieldZ, ashore.player.fieldZ, "walking must not step into water")
-  end)
+  end, { audioOutput = FakeAudioOutput.new() })
 end
 
 function T.tests.settled_water_save_restores_usable_surf()
   withGame(function(game, facts)
     awardBadge(game, "fog")
+    equipSurfUser(game)
     moveTo(game, facts.water.approach)
     game:face(facts.water.direction)
     local context = surfContext(game)
-    local runtime = FieldMoveRuntime.new({
-      policy = FieldMovePolicy,
-      world = liveWorld(game),
-    }) --[[@as TraversalRuntimePort]]
+    local runtime = liveFieldMoves(game) --[[@as TraversalRuntimePort]]
     runSurfPlan(game, runtime, context)
     local water = facts.water
     -- Saves during active motion are denied by the existing motion gate:
@@ -345,15 +356,12 @@ function T.tests.settled_water_save_restores_usable_surf()
     end, 120)
     -- Reload rebuilds the whole composition: plan the disembark through a
     -- runtime and world bound to the fresh owners, like production does.
-    local fresh = FieldMoveRuntime.new({
-      policy = FieldMovePolicy,
-      world = liveWorld(game),
-    }) --[[@as TraversalRuntimePort]]
+    local fresh = liveFieldMoves(game) --[[@as TraversalRuntimePort]]
     game:moveTo({ fieldX = water.fieldX, fieldZ = water.fieldZ })
     game:face(OPPOSITE[water.direction])
     runDisembarkPlan(game, fresh)
     Assert.equal(avatarMode(game), "walking", "post-reload disembark must restore walking")
-  end)
+  end, { audioOutput = FakeAudioOutput.new() })
 end
 
 -- Pure-case rig below: the real scheduler task, runtime, world, player,
@@ -458,6 +466,57 @@ end
 local function rigWorld(player, avatar, map, applied)
   local FieldEventState = require("libs.hgss.src.field.FieldEventState")
   local events = FieldEventState.new()
+  local fieldEffects = {}
+  local cutin = {
+    manifest = {
+      schema = FieldMoveCutInBannerAssetCache.SCHEMA,
+      reference = {
+        width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+        height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+      },
+      assets = {
+        banner = {
+          image = "assets/generated/field/cutin-banner/banner.png",
+          width = FieldMoveCutInBannerAssetCache.BANNER_WIDTH,
+          height = FieldMoveCutInBannerAssetCache.BANNER_HEIGHT,
+        },
+      },
+      banner = "banner",
+      paletteSlot = FieldMoveCutInBannerAssetCache.PALETTE_SLOT,
+    },
+  }
+  function cutin:startCutIn() end
+  function cutin:cutInDone()
+    return true
+  end
+  function cutin:cancelCutIn() end
+  function cutin:startFieldEffect(request)
+    local id = #fieldEffects + 1
+    fieldEffects[id] = { move = request.move, loop = request.loop, onFinished = request.onFinished }
+    return id
+  end
+  function cutin:cancelFieldEffect() end
+  function cutin:setFieldEffectAnchorMode() end
+  function cutin:setFieldEffectFollowing() end
+  function cutin:restoreFlyPlayer() end
+  function cutin:startFollowerFlash() end
+  function cutin:followerFlashDone()
+    return true
+  end
+  function cutin:cancelFollowerFlash() end
+  function cutin:startFollowerJump() end
+  function cutin:followerJumpDone()
+    return true
+  end
+  function cutin:cancelFollowerJump() end
+  function cutin:startLanding() end
+  function cutin:landingClimbStarted()
+    return true
+  end
+  function cutin:landingDone()
+    return true
+  end
+  function cutin:cancelLanding() end
   local world = FieldMoveWorld.new({
     actors = {
       getActor = function()
@@ -500,8 +559,14 @@ local function rigWorld(player, avatar, map, applied)
       position = function()
         return { fieldX = player.fieldX, fieldZ = player.fieldZ, worldY = player.worldY }
       end,
+      renderPositionInto = function(_, out, alpha)
+        return player:renderPositionInto(out, alpha)
+      end,
       facing = function()
         return player.facing
+      end,
+      avatarMode = function()
+        return avatar:status().durableState
       end,
       beginScriptedAction = function(_, action, advancement)
         return player:beginScriptedAction(action, advancement)
@@ -536,6 +601,21 @@ local function rigWorld(player, avatar, map, applied)
       dispatch = function()
         error("pure traversal rig covers no reaction dispatch", 2)
       end,
+    },
+    audio = {
+      play = function() end,
+      beginSurfMusic = function() end,
+      commitSurfMusic = function() end,
+      cancelSurfMusic = function() end,
+      processSoundplate = function() end,
+    },
+    cutin = cutin,
+    followingMon = {
+      recallToPlayerForTraversal = function()
+        return {}
+      end,
+      restoreTraversalRecall = function() end,
+      hideUntilNextStep = function() end,
     },
   })
   return world, events

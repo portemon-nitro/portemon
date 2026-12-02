@@ -327,6 +327,7 @@ function T.tests.production_trainer_card_service_counts_no_frontier_star()
         end,
       },
       fieldTerrainEffectController = {},
+      fieldEffectAssets = { effects = { script_move_effects = { models = {} } } },
       scriptHosts = nil,
       screenFade = require("libs.hgss.src.transition.FieldScriptScreenFade").new(),
       auxiliaryFieldUi = {},

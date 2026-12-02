@@ -15,6 +15,8 @@ local FieldEventState = require("libs.hgss.src.field.FieldEventState")
 local FieldMoveRuntime = require("libs.hgss.src.field.FieldMoveRuntime")
 local FieldMovePolicy = require("libs.hgss.src.field.FieldMovePolicy")
 local FieldMoveWorld = require("game.hgss.src.field.FieldMoveWorld")
+local FieldWarpSequence = require("libs.hgss.src.field.FieldWarpSequence")
+local FieldMoveCutInBannerAssetCache = require("libs.assets.src.field.FieldMoveCutInBannerAssetCache")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local Runtime = require("libs.script.src.Runtime")
 local RuntimeValues = require("libs.hgss.src.script.RuntimeValues")
@@ -133,8 +135,15 @@ local function playerFacade(overrides)
     position = function(self)
       return { fieldX = self.positionValue.fieldX, fieldZ = self.positionValue.fieldZ }
     end,
+    renderPositionInto = function(self, out)
+      out.x, out.y, out.z = self.positionValue.fieldX, self.positionValue.worldY, self.positionValue.fieldZ
+      return out
+    end,
     facing = function(self)
       return self.facingValue
+    end,
+    avatarMode = function()
+      return "walking"
     end,
     began = {},
     commits = 0,
@@ -172,6 +181,9 @@ local function playerFacade(overrides)
     applyAvatarTransitions = function(self)
       self.avatarApplies = self.avatarApplies + 1
       return nil
+    end,
+    setSurfBobbing = function(self, active)
+      self.surfBobbing = active
     end,
   }
   for key, value in pairs(overrides or {}) do
@@ -412,6 +424,199 @@ function T.validate_push_rejects_an_occupied_destination()
   manager:dispose()
 end
 
+function T.teleport_follower_performance_excludes_cycling_and_surfing_but_dig_uses_adjacency()
+  local filled = setup()
+  local world = filled.world
+  local followerId = "test:follower"
+  world._actors.partnerId = function()
+    return followerId
+  end
+  world._actors.getPosition = function(_, actorId)
+    assert(actorId == followerId)
+    return { fieldX = 5, fieldZ = 4 }
+  end
+  world._party = {
+    leadSlot = function()
+      return 0
+    end,
+  }
+  world._followingMon = {
+    isNextToPlayer = function()
+      return true
+    end,
+  }
+  Assert.isTrue(world:isFollowerPerforming(0), "Dig retains its source adjacency predicate")
+  Assert.isFalse(world:isTeleportFollowerPerforming(0, "cycling"), "Teleport excludes cycling")
+  Assert.isFalse(world:isTeleportFollowerPerforming(0, "surfing"), "Teleport excludes surfing")
+  Assert.isTrue(world:isTeleportFollowerPerforming(0, "walking"), "a walking adjacent lead performs Teleport")
+  filled.manager:dispose()
+end
+
+function T.surf_performer_requires_the_walking_adjacent_visible_lead()
+  local filled = setup()
+  local world = filled.world
+  local followerId = "test:follower"
+  world._actors.partnerId = function()
+    return followerId
+  end
+  world._actors.getPosition = function(_, actorId)
+    assert(actorId == followerId)
+    return { fieldX = 5, fieldZ = 4 }
+  end
+  world._actors.isVisible = function(_, actorId)
+    assert(actorId == followerId)
+    return true
+  end
+  world._party = {
+    leadSlot = function()
+      return 0
+    end,
+  }
+  world._followingMon = {
+    isVisible = function()
+      return true
+    end,
+    isPartnerVisible = function()
+      return world._actors:isVisible(followerId)
+    end,
+    isNextToPlayer = function()
+      return world._actors:isVisible(followerId)
+    end,
+  }
+
+  Assert.isTrue(world:isSurfFollowerPerforming(0, "walking"), "an adjacent visible lead performs Surf on foot")
+  Assert.isFalse(world:isSurfFollowerPerforming(1, "walking"), "a selected nonlead uses the move-user cut-in")
+  Assert.isFalse(world:isSurfFollowerPerforming(0, "cycling"), "cycling uses the move-user cut-in")
+  Assert.isFalse(world:isSurfFollowerPerforming(0, "surfing"), "surfing uses the move-user cut-in")
+  world._actors.isVisible = function()
+    return false
+  end
+  world._followingMon.isPartnerVisible = function()
+    return false
+  end
+  Assert.isFalse(world:isSurfFollowerPerforming(0, "walking"), "a hidden follower cannot perform")
+  filled.manager:dispose()
+end
+
+function T.fly_performer_uses_visible_lead_without_an_adjacency_requirement()
+  local filled = setup()
+  local world = filled.world
+  local followerId = "test:follower"
+  local followerVisible = true
+  world._actors.partnerId = function()
+    return followerId
+  end
+  world._actors.isVisible = function(_, actorId)
+    assert(actorId == followerId)
+    return true
+  end
+  world._party = {
+    leadSlot = function()
+      return 0
+    end,
+  }
+  world._followingMon = {
+    isVisible = function()
+      return true
+    end,
+    isPartnerVisible = function()
+      return followerVisible
+    end,
+  }
+  Assert.isTrue(world:isFlyFollowerPerforming(0, "walking"), "visible lead performs Fly from any distance")
+  Assert.isFalse(world:isFlyFollowerPerforming(1, "walking"), "a nonlead Fly user takes the ordinary cut-in")
+  Assert.isFalse(world:isFlyFollowerPerforming(0, "cycling"), "cycling takes the ordinary cut-in")
+  Assert.isFalse(world:isFlyFollowerPerforming(0, "surfing"), "surfing takes the ordinary cut-in")
+  Assert.isTrue(world:shouldRecallFlyFollower(1, "walking"), "a visible follower is recalled for a nonlead user")
+  Assert.isFalse(world:shouldRecallFlyFollower(1, "cycling"), "cycling does not recall the follower")
+  world._actors.isVisible = function()
+    return false
+  end
+  followerVisible = false
+  Assert.isFalse(world:isFlyFollowerPerforming(0, "walking"), "a hidden lead does not perform Fly")
+  world._followingMon.isVisible = function()
+    return false
+  end
+  followerVisible = true
+  Assert.isFalse(world:isFlyFollowerPerforming(0, "walking"), "a stowed or map-suppressed follower does not perform Fly")
+  Assert.isTrue(world:shouldRecallFlyFollower(1, "walking"), "the recall owner handles a hidden active follower")
+  filled.manager:dispose()
+end
+
+function T.fly_walk_in_place_finishes_from_its_calibrated_duration()
+  local cutin = {
+    manifest = {
+      schema = FieldMoveCutInBannerAssetCache.SCHEMA,
+      reference = { width = 256, height = 256 },
+      paletteSlot = 12,
+      banner = "banner",
+      assets = {
+        banner = {
+          image = "assets/generated/field/cutin-banner/banner.png",
+          width = 256,
+          height = 256,
+        },
+      },
+    },
+    startCutIn = function() end,
+    cutInDone = function()
+      return false
+    end,
+    cancelCutIn = function() end,
+    startFollowerFlash = function() end,
+    followerFlashDone = function()
+      return false
+    end,
+    cancelFollowerFlash = function() end,
+    startFollowerJump = function() end,
+    followerJumpDone = function()
+      return false
+    end,
+    cancelFollowerJump = function() end,
+    startLanding = function() end,
+    landingClimbStarted = function()
+      return false
+    end,
+    landingDone = function()
+      return false
+    end,
+    cancelLanding = function() end,
+    startFieldEffect = function() end,
+    cancelFieldEffect = function() end,
+    setFieldEffectAnchorMode = function() end,
+    setFieldEffectFollowing = function() end,
+    restoreFlyPlayer = function() end,
+  }
+  local filled = setup({ ports = { cutin = cutin } })
+  local player = filled.worldPorts.player
+  player.pauseTransitionAnimation = function() end
+  player.resumeTransitionAnimation = function() end
+  player.advanceScriptedAction = function(self, progress, duration)
+    self.progress = progress
+    self.duration = duration
+  end
+  local plan = {
+    kind = "fly",
+    slot = 0,
+    sequence = FieldWarpSequence.new("fly"),
+    flyMovementStarted = false,
+    recallFollower = false,
+  }
+  Assert.equal(filled.world:stepWarpDeparture(plan), "running")
+  Assert.equal(plan.sequence.step, "wait_follower", "the source first waits for follower motion to settle")
+  Assert.equal(filled.world:stepWarpDeparture(plan), "running")
+  Assert.equal(plan.sequence.step, "fly_movement")
+  for _ = 1, plan.flyMovementDuration - 1 do
+    Assert.equal(filled.world:stepWarpDeparture(plan), "running")
+    Assert.equal(plan.sequence.step, "fly_movement", "the walk-in-place keeps its calibrated duration")
+  end
+  Assert.equal(filled.world:stepWarpDeparture(plan), "running")
+  Assert.equal(plan.sequence.step, "cutin", "the final movement tick releases the cut-in phase")
+  Assert.equal(player.began[1].direction, "south", "Fly's source walk-in-place faces south")
+  Assert.equal(player.commits, 1, "the completed walk-in-place commits once")
+  filled.manager:dispose()
+end
+
 function T.validate_push_rejects_uncovered_destinations()
   local plates = {
     {
@@ -592,6 +797,32 @@ function T.capture_context_validates_sources_loudly()
     filled.world:captureContext(broken)
   end)
   Assert.notNil(err, "malformed sources fail loudly")
+  filled.manager:dispose()
+end
+
+function T.rock_climb_stops_at_a_mixed_axis_wall_with_the_source_final_hop()
+  local facingNorthPlayer = playerFacade({
+    facingValue = "north",
+    position = function()
+      return { fieldX = 5, fieldZ = 3, worldY = 0 }
+    end,
+  })
+  local filled = setup({ ports = { player = facingNorthPlayer } })
+  filled.map.collision.getLocal = function(_, x, z)
+    if x == 5 and z == 2 then
+      return { behavior = 75, blocked = false }
+    end
+    if x == 5 and z == 1 then
+      return { behavior = 76, blocked = false }
+    end
+    return { behavior = 0, blocked = false }
+  end
+  local plan = filled.world:planTraversal({ move = "rock_climb" })
+  Assert.equal(plan.kind, "rock_climb", "the direction-mismatched wall is the final-hop destination")
+  Assert.equal(#plan.segments, 2, "the source task hops onto the mismatched wall and stops")
+  Assert.isTrue(plan.segments[1].hop, "the first climb segment hops onto the wall")
+  Assert.isTrue(plan.segments[2].hop, "the mixed-axis endpoint uses the final hop")
+  Assert.equal(plan.segments[2].behavior, 76)
   filled.manager:dispose()
 end
 

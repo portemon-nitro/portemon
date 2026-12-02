@@ -41,6 +41,8 @@ local AudioBank = require("libs.assets.src.audio.AudioBank")
 ---@field _currentMap unknown
 ---@field _fieldMusic integer|nil
 ---@field _musicOverride integer|nil
+---@field _surfMusicSourceOverride integer|nil
+---@field _surfMusicStaged boolean
 ---@field _environment { sequence: integer }|nil
 ---@field _pendingFieldMusicPolicy FieldAudioControllerPendingMusicPolicy|nil
 ---@field _eventState unknown
@@ -50,6 +52,8 @@ local AudioBank = require("libs.assets.src.audio.AudioBank")
 ---@field _prewarmMemoOrder string[]
 ---@field isEffectPlaying fun(self: FieldAudioController, idOrSymbol: integer|string): boolean
 ---@field isEffectWaitComplete fun(self: FieldAudioController, idOrSymbol: integer|string): boolean
+---@field beginSurfMusic fun(self: FieldAudioController)
+---@field cancelSurfMusic fun(self: FieldAudioController)
 local FieldAudioController = {}
 FieldAudioController.__index = FieldAudioController
 
@@ -87,6 +91,8 @@ function FieldAudioController.new(opts)
     _currentMap = nil,
     _fieldMusic = nil,
     _musicOverride = nil,
+    _surfMusicSourceOverride = nil,
+    _surfMusicStaged = false,
     _environment = nil,
     _pendingFieldMusicPolicy = nil,
     _policySuspendedBy = nil,
@@ -467,8 +473,9 @@ end
 -- The traversal music the live avatar mode selects on the current map: the
 -- first generated traversal rule for that mode whose suppressing flag is
 -- clear. Nil without a traversal owner, a map, or a matching rule.
+---@param modeOverride string? traversal mode to resolve instead of the live avatar mode
 ---@return integer|nil
-function FieldAudioController:_traversalMusic()
+function FieldAudioController:_traversalMusic(modeOverride)
   local traversal = self._traversal
   if traversal == nil or self._currentMap == nil then
     return nil
@@ -477,7 +484,7 @@ function FieldAudioController:_traversalMusic()
   if music == nil or music.traversalOverrides == nil then
     return nil
   end
-  local mode = traversal()
+  local mode = modeOverride or traversal()
   for _, rule in ipairs(music.traversalOverrides) do
     if rule.traversal == mode and not (rule.unlessFlagId ~= nil and self._eventState:isFlagSet(rule.unlessFlagId)) then
       return self._provider:sequence(rule.sequence).id
@@ -493,14 +500,47 @@ end
 function FieldAudioController:syncTraversalMusic()
   assert(self._traversal ~= nil, "traversal music follows an avatar traversal owner")
   local traversalMusic = self:_traversalMusic()
+  if self._policySuspendedBy ~= nil or self._sound:currentRadioSequence() ~= nil then
+    return
+  end
   if traversalMusic ~= nil then
     self._musicOverride = nil
   end
   local target = self:effectiveMusic()
-  if target == nil or self._policySuspendedBy ~= nil or self._sound:currentRadioSequence() ~= nil then
+  if target == nil then
     return
   end
   self._sound:queueMusicReplacement(target, traversalMusic ~= nil and 1 or 4)
+end
+
+-- Task_Surf starts its traversal music before the mount and follower prelude;
+-- the avatar remains in its current state until the hop is ready.
+function FieldAudioController:beginSurfMusic()
+  local traversalMusic = self:_traversalMusic("surfing")
+  if traversalMusic == nil or self._policySuspendedBy ~= nil or self._sound:currentRadioSequence() ~= nil then
+    return
+  end
+  assert(not self._surfMusicStaged, "Surf music staging cannot overlap")
+  self._surfMusicSourceOverride = self._musicOverride
+  self._surfMusicStaged = true
+  self._musicOverride = nil
+  self._sound:queueMusicReplacement(traversalMusic, 1)
+end
+
+function FieldAudioController:commitSurfMusic()
+  self._surfMusicSourceOverride = nil
+  self._surfMusicStaged = false
+end
+
+-- Restore the current field/radio policy when the staged Surf task aborts.
+function FieldAudioController:cancelSurfMusic()
+  if not self._surfMusicStaged then
+    return
+  end
+  self._musicOverride = self._surfMusicSourceOverride
+  self._surfMusicSourceOverride = nil
+  self._surfMusicStaged = false
+  self:syncTraversalMusic()
 end
 
 -- Returns the effective field music: traversal music > persisted override >

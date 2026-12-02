@@ -15,25 +15,49 @@ local function var(id)
 end
 
 local function cueDouble(finished)
-  local cue = { calls = {}, finished = finished ~= false, pendingFinish = nil }
+  local cue = {
+    calls = {},
+    finished = finished ~= false,
+    nextId = 0,
+    blockingId = nil,
+    pendingFinish = nil,
+    pendingBlockingFinish = nil,
+  }
+  local function startBlocking(self)
+    self.nextId = self.nextId + 1
+    self.blockingId = self.nextId
+    return self.blockingId
+  end
   function cue:startCutIn(slot)
     self.calls[#self.calls + 1] = { "cutIn", slot }
+    return startBlocking(self)
   end
   function cue:startFollowerGesture(gesture, a, b)
     self.calls[#self.calls + 1] = { "gesture", gesture, a, b }
+    return startBlocking(self)
   end
   function cue:startEffect(kind, onFinished)
     self.calls[#self.calls + 1] = { "effect", kind }
     self.pendingFinish = onFinished
   end
-  function cue:startEmoteMark(onFollower)
+  function cue:startEmoteMark(onFollower, onFinished)
     self.calls[#self.calls + 1] = { "emote", onFollower }
+    self.pendingBlockingFinish = onFinished
+    return startBlocking(self)
+  end
+  function cue:finishBlockingCue()
+    local complete = self.pendingBlockingFinish
+    self.pendingBlockingFinish = nil
+    self.finished = true
+    if complete then
+      complete()
+    end
   end
   function cue:addFollowerMood(amount)
     self.calls[#self.calls + 1] = { "mood", amount }
   end
-  function cue:isBlockingCueFinished()
-    return self.finished
+  function cue:isBlockingCueFinished(id)
+    return self.finished or id ~= self.blockingId
   end
   return cue
 end
@@ -76,6 +100,7 @@ function T.an_unfinished_blocking_cue_blocks_on_the_cue_wait_task()
   local run = runWith({ fieldMoveCue = cue })
   Assert.equal(Runtime.executeNode({ op = "field_move_cut_in", slot = 1 }, run), Runtime.OUTCOME_BLOCK)
   Assert.equal(run.scheduler.created.taskType, "field_move_cue_wait")
+  Assert.deepEqual(run.scheduler.created.spec, { id = 1 })
   local gesture = runWith({ fieldMoveCue = cueDouble(false) })
   Assert.equal(
     Runtime.executeNode({ op = "follower_gesture", gesture = "jump", a = 2 }, gesture),
@@ -83,15 +108,14 @@ function T.an_unfinished_blocking_cue_blocks_on_the_cue_wait_task()
   )
 end
 
-function T.effect_clears_the_done_variable_and_the_cue_completes_it_later()
+function T.effect_clears_its_done_variable_and_registers_an_owner_lifetime_task()
   local cue = cueDouble(true)
-  local run, stored = runWith({ fieldMoveCue = cue }, { [0x8005] = 7 })
-  local node = { op = "field_move_effect", effect = 3, done = var(0x8005) }
+  local run = runWith({ fieldMoveCue = cue }, { VAR_FIELD_EFFECT = 7 })
+  local node = { op = "field_move_effect", effect = 3, done = var("VAR_FIELD_EFFECT") }
   Assert.equal(Runtime.executeNode(node, run), Runtime.OUTCOME_CONTINUE)
-  Assert.equal(stored[0x8005], 0, "the script polls a cleared variable until the cue completes")
-  Assert.deepEqual(cue.calls, { { "effect", 3 } })
-  cue.pendingFinish()
-  Assert.equal(stored[0x8005], 1, "completion writes the polled variable through the world")
+  Assert.notNil(run.scheduler.created, "an asynchronous effect needs an instance-owned lifetime task")
+  Assert.equal(run.scheduler.created.taskType, "field_move_effect_wait")
+  Assert.deepEqual(run.scheduler.created.spec, { effect = 3, doneVariable = "VAR_FIELD_EFFECT" })
 end
 
 function T.follower_gesture_and_mood_reach_the_cue()
@@ -170,8 +194,13 @@ local function aftermathDouble(result)
 end
 
 function T.rock_smash_item_check_writes_the_found_item_after_the_emote_cue()
-  local cue = cueDouble(true)
-  local aftermath = aftermathDouble({ kind = "item", item = 17 })
+  local cue = cueDouble(false)
+  local aftermath = aftermathDouble({
+    kind = "item_pending",
+    complete = function()
+      return { kind = "item", item = 17 }
+    end,
+  })
   local run, stored = runWith({ fieldMoveCue = cue, fieldMoveAftermath = aftermath }, { [0x8007] = 1 })
   local node = {
     op = "rock_smash_item_check",
@@ -179,9 +208,12 @@ function T.rock_smash_item_check_writes_the_found_item_after_the_emote_cue()
     found = var(0x800C),
     item = var(0x8006),
   }
-  Assert.equal(Runtime.executeNode(node, run), Runtime.OUTCOME_CONTINUE)
+  Assert.equal(Runtime.executeNode(node, run), Runtime.OUTCOME_BLOCK)
   Assert.deepEqual(aftermath.calls, { { "rockSmash", true } })
   Assert.deepEqual(cue.calls, { { "emote", true } })
+  Assert.equal(stored[0x800C], 0, "the result stays clear while the discovery emote is active")
+  Assert.equal(stored[0x8006], 0)
+  cue:finishBlockingCue()
   Assert.equal(stored[0x800C], 1)
   Assert.equal(stored[0x8006], 17)
 end

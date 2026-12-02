@@ -4,6 +4,7 @@
 
 local Assert = require("tests.support.Assert")
 local FieldNavigationBoundary = require("libs.hgss.src.world.FieldNavigationBoundary")
+local FieldRuntimeFixture = require("tests.support.FieldRuntimeFixture")
 local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
 local FieldRuntime = require("game.hgss.src.field.FieldRuntime")
 local FieldWorldSwapCoordinator = require("game.hgss.src.field.FieldWorldSwapCoordinator")
@@ -41,7 +42,7 @@ local function releaseSpy(name, matrixMemberId, anchorX, anchorZ)
 end
 
 local function newSourceMap()
-  return { mapId = 61 }
+  return { mapId = 61, renderEnvironment = { baseWeatherId = 0 } }
 end
 
 local function outdoorMap(coverage)
@@ -50,6 +51,7 @@ local function outdoorMap(coverage)
     scene = { type = "outdoor" },
     coverage = coverage,
     fieldData = { transitionEnvironment = "outdoors" },
+    renderEnvironment = { baseWeatherId = 0 },
   }
 end
 
@@ -86,6 +88,7 @@ local function runtimeForSwap(sourceCoverage)
       end,
     },
   }, FieldRuntime)
+  FieldRuntimeFixture.withSwapPresentationNoops(runtime)
   runtime.worldSwapCoordinator = FieldWorldSwapCoordinator.new(runtime)
   return runtime, sourceRuntimeMap
 end
@@ -552,6 +555,7 @@ local function destinationMap(coverage)
     coverage = coverage,
     scene = { type = "outdoor" },
     fieldData = { transitionEnvironment = "outdoors" },
+    renderEnvironment = { baseWeatherId = 0 },
   }
 end
 

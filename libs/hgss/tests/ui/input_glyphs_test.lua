@@ -150,4 +150,10 @@ function T.tests.face_geometry_is_borrowed_verbatim_without_admission_policing()
   )
 end
 
+function T.tests.construction_accepts_the_compilers_trimmed_keyboard_geometry()
+  local section = glyphSection()
+  section.glyphs.keyTab.width = 30
+  Assert.notNil(resolveNew(section), "keyboard crop geometry comes from the source glyph")
+end
+
 return { tests = T.tests }

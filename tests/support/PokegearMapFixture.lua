@@ -95,6 +95,7 @@ function PokegearMapFixture.regionMap()
         nameMapId = 10,
         nameSectionEntry = 41,
         warpMapId = 10,
+        key = "test.fly.violet",
         flypoint = 3,
         x = 12,
         y = 8,
@@ -106,6 +107,7 @@ function PokegearMapFixture.regionMap()
         nameMapId = 75,
         nameSectionEntry = 44,
         warpMapId = 75,
+        key = "test.fly.new-bark",
         flypoint = 15,
         x = 5,
         y = 8,
@@ -173,7 +175,7 @@ function PokegearMapFixture.manifest()
     textPalette[skin] = { upper = paletteBank(16), lower = paletteBank(16) }
   end
   return {
-    schema = "g4-pokegear-assets-v5",
+    schema = "g4-pokegear-assets-v6",
     skins = { 0, 1, 2, 3, 4, 5 },
     shell = { foreground = visualRef("assets/generated/pokegear/shell-foreground-skin-0.g4im") },
     configure = { panel = visualRef("assets/generated/pokegear/configure-panel.g4im") },

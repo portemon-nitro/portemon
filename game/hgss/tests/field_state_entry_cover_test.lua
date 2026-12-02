@@ -61,6 +61,7 @@ local function boot(withCover)
   local dims = { width = hostWidth, height = hostHeight }
   local cache = FieldStatePresentationFixture.cache()
   local terrain = FieldStatePresentationFixture.terrainEffects(cache)
+  terrain.flash_darkness = { model = { batches = {}, materials = {} } }
   -- The staged effect builds realize produced geometry through the selected
   -- CPU pair: the fixture worker serves the same upload shape a worker
   -- publishes, and the paired owner accepts the returned lease.
@@ -145,7 +146,9 @@ local function boot(withCover)
       fieldEmoteModels = {
         exclamation = { kind = "static", batches = {}, materials = {} },
       },
-      fieldEffectAssets = { effects = terrain },
+      fieldEffectAssets = {
+        effects = terrain,
+      },
       fieldTerrainEffectController = FieldTerrainEffectController.new({
         effects = terrain,
         modelFactory = function()

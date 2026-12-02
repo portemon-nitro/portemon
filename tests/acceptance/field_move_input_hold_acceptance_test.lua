@@ -18,9 +18,24 @@ local T = {
       "field-runtime",
       "map-data:33",
       "map:33",
+      "map-data:34",
+      "map:34",
+      "map-data:35",
+      "map:35",
+      "map-data:48",
+      "map:48",
+      "map-data:67",
+      "map:67",
+      "map-data:73",
+      "map:73",
+      "map-data:60",
+      "map:60",
       "audio-bank:152",
+      "audio-catalog:global",
+      "audio-bank:1",
       "audio-bank:702",
       "audio-bank:703",
+      "audio-bank:709",
       "message-bank:23",
       "message-bank:150",
     },
@@ -48,6 +63,7 @@ local function withGame(fn)
   })
   local ok, err = xpcall(function()
     game:waitForFieldEntry()
+    game.runtime.fieldTravel:setLastHealSpawn("SPAWN_CHERRYGROVE")
     fn(game)
     Assert.equal(game:renderAttempts(), 0, "field-move input-hold acceptance stops before GPU rendering")
   end, debug.traceback)
@@ -66,18 +82,6 @@ local function equipTeleport(game)
   mons:setMove(0, 0, "TELEPORT")
 end
 
--- The harness stands in for the field-move presentation by finishing
--- blocking cues and effects each tick, so a cut-in or cry the departure
--- plays observes the same one-tick completion production reports.
-local function pumpCue(game)
-  local scheduler = game.runtime.scripts.scheduler
-  local cue = scheduler ~= nil and scheduler._services.fieldMoveCue or nil
-  if cue ~= nil then
-    cue:finishBlockingCue()
-    cue:finishEffects()
-  end
-end
-
 -- Steps until the named application script ends, failing on a script fault.
 local function runEntryToEnd(game, scriptId, firstEvent)
   for _ = 1, 900 do
@@ -91,14 +95,36 @@ local function runEntryToEnd(game, scriptId, firstEvent)
     if game:snapshot().dialogue.waiting or game:snapshot().dialogue.modal then
       game.runtime:pressAction()
       game:step()
-      pumpCue(game)
       game.runtime:releaseAction()
     else
       game:step()
-      pumpCue(game)
     end
   end
-  error(scriptId .. " did not end", 0)
+  local cue = game.runtime.scripts and game.runtime.scripts.fieldMoveCue
+  local blocking = cue and cue:blockingRequest()
+  local snapshot = game:snapshot()
+  local tasks = {}
+  for _, task in ipairs(game.runtime.scripts.scheduler:tasks()) do
+    local plan = task.state and task.state.plan
+    tasks[#tasks + 1] = tostring(task.taskType) .. ":" .. tostring(task.status)
+      .. ":" .. tostring(plan and plan.phase)
+      .. ":warp=" .. tostring(plan and plan.warpStarted)
+      .. ":step=" .. tostring(plan and plan.sequence and plan.sequence.step)
+      .. ":destination=" .. tostring(plan and plan.destination and plan.destination.map)
+      .. ":departure=" .. tostring(plan and plan.departureSequence ~= nil)
+      .. ":arrival=" .. tostring(plan and plan.arrivalSequence ~= nil)
+  end
+  error(
+    scriptId .. " did not end; foreground=" .. tostring(snapshot.foregroundScript)
+      .. ", blocking=" .. tostring(blocking and blocking.kind)
+      .. ", phase=" .. tostring(blocking and blocking.phase)
+      .. ", tick=" .. tostring(snapshot.tick)
+      .. ", map=" .. tostring(snapshot.mapSymbol)
+      .. ", transition=" .. tostring(snapshot.transition.phase)
+      .. ", entry=" .. tostring(snapshot.mapEntryStage)
+      .. ", tasks=" .. table.concat(tasks, ","),
+    0
+  )
 end
 
 function T.tests.teleport_departure_ignores_held_directions_until_arrival()
@@ -111,18 +137,22 @@ function T.tests.teleport_departure_ignores_held_directions_until_arrival()
     -- Hold east through the departure: the warp sequence spins for ~100
     -- ticks before the white/black cover completes, so 40 held ticks stay
     -- well inside the departure on every version.
+    local sawProductionCutIn = false
     game.runtime:press("east")
     for _ = 1, 40 do
       game:step()
-      pumpCue(game)
+      sawProductionCutIn = sawProductionCutIn
+        or game.runtime.scripts.fieldMoveCue:cutInPresentation() ~= nil
       local snapshot = game:snapshot()
       Assert.equal(snapshot.player.fieldX, startX, "held input must not step the player during the departure")
       Assert.equal(snapshot.player.fieldZ, startZ, "held input must not step the player during the departure")
       Assert.equal(snapshot.player.motion, "idle", "held input must not turn the player during the departure")
     end
+    Assert.isTrue(sawProductionCutIn, "Teleport runs its selected-mon cut-in through the live cue owner")
     game.runtime:release("east")
     local ended = runEntryToEnd(game, "runtime.field_move_entry", events)
     Assert.isTrue(ended.completed, "the entry script settles the arrival after the hold releases")
+    Assert.equal(game:snapshot().mapSymbol, "MAP_CHERRYGROVE", "Teleport reaches its configured heal spawn")
   end)
 end
 

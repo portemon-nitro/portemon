@@ -40,7 +40,7 @@ end
 local function fakeMons(moveKeys, secondMoves)
   local catalog = CatalogFixture.makeCatalog()
   local revision = 5
-  local function monRecord(moves)
+  local function monRecord(moves, currentHp)
     local entries = {}
     for _, key in ipairs(moves) do
       entries[#entries + 1] = { move = key, pp = 10, ppUps = 0 }
@@ -50,7 +50,7 @@ local function fakeMons(moveKeys, secondMoves)
       form = 0,
       nickname = nil,
       personality = 0,
-      condition = { currentHp = 20, effects = {} },
+      condition = { currentHp = currentHp or 20, effects = {} },
       moves = entries,
       heldItem = "NONE",
       isEgg = false,
@@ -60,7 +60,7 @@ local function fakeMons(moveKeys, secondMoves)
   end
   local records = { monRecord(moveKeys) }
   if secondMoves ~= nil then
-    records[2] = monRecord(secondMoves)
+    records[2] = monRecord(secondMoves, 10)
   end
   return {
     partyCount = function()

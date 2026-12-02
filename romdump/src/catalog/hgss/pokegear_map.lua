@@ -1311,6 +1311,7 @@ return {
     {
       nameMapId = 49,
       warpMapId = 49,
+      key = "hg.flypoint.pallet",
       flypoint = 0,
       x = 32,
       y = 11,
@@ -1321,6 +1322,7 @@ return {
     {
       nameMapId = 50,
       warpMapId = 50,
+      key = "hg.flypoint.viridian",
       flypoint = 1,
       x = 31,
       y = 7,
@@ -1331,6 +1333,7 @@ return {
     {
       nameMapId = 51,
       warpMapId = 51,
+      key = "hg.flypoint.pewter",
       flypoint = 2,
       x = 32,
       y = 2,
@@ -1341,6 +1344,7 @@ return {
     {
       nameMapId = 52,
       warpMapId = 52,
+      key = "hg.flypoint.cerulean",
       flypoint = 3,
       x = 40,
       y = 3,
@@ -1351,6 +1355,7 @@ return {
     {
       nameMapId = 53,
       warpMapId = 53,
+      key = "hg.flypoint.lavender",
       flypoint = 4,
       x = 44,
       y = 7,
@@ -1361,6 +1366,7 @@ return {
     {
       nameMapId = 54,
       warpMapId = 54,
+      key = "hg.flypoint.vermilion",
       flypoint = 5,
       x = 40,
       y = 9,
@@ -1371,6 +1377,7 @@ return {
     {
       nameMapId = 55,
       warpMapId = 55,
+      key = "hg.flypoint.celadon",
       flypoint = 6,
       x = 37,
       y = 7,
@@ -1381,6 +1388,7 @@ return {
     {
       nameMapId = 56,
       warpMapId = 56,
+      key = "hg.flypoint.fuchsia",
       flypoint = 7,
       x = 37,
       y = 12,
@@ -1391,6 +1399,7 @@ return {
     {
       nameMapId = 57,
       warpMapId = 57,
+      key = "hg.flypoint.cinnabar",
       flypoint = 8,
       x = 32,
       y = 15,
@@ -1401,6 +1410,7 @@ return {
     {
       nameMapId = 58,
       warpMapId = 58,
+      key = "hg.flypoint.indigo-plateau",
       flypoint = 9,
       x = 28,
       y = 6,
@@ -1411,6 +1421,7 @@ return {
     {
       nameMapId = 59,
       warpMapId = 59,
+      key = "hg.flypoint.saffron",
       flypoint = 10,
       x = 40,
       y = 6,
@@ -1421,6 +1432,7 @@ return {
     {
       nameMapId = 60,
       warpMapId = 60,
+      key = "hg.flypoint.new-bark",
       flypoint = 11,
       x = 21,
       y = 12,
@@ -1431,6 +1443,7 @@ return {
     {
       nameMapId = 67,
       warpMapId = 67,
+      key = "hg.flypoint.cherrygrove",
       flypoint = 12,
       x = 16,
       y = 12,
@@ -1441,6 +1454,7 @@ return {
     {
       nameMapId = 73,
       warpMapId = 73,
+      key = "hg.flypoint.violet",
       flypoint = 13,
       x = 14,
       y = 7,
@@ -1451,6 +1465,7 @@ return {
     {
       nameMapId = 74,
       warpMapId = 74,
+      key = "hg.flypoint.azalea",
       flypoint = 14,
       x = 12,
       y = 14,
@@ -1461,6 +1476,7 @@ return {
     {
       nameMapId = 75,
       warpMapId = 75,
+      key = "hg.flypoint.goldenrod",
       flypoint = 15,
       x = 5,
       y = 10,
@@ -1471,6 +1487,7 @@ return {
     {
       nameMapId = 76,
       warpMapId = 76,
+      key = "hg.flypoint.ecruteak",
       flypoint = 16,
       x = 9,
       y = 10,
@@ -1481,6 +1498,7 @@ return {
     {
       nameMapId = 77,
       warpMapId = 77,
+      key = "hg.flypoint.olivine",
       flypoint = 17,
       x = 8,
       y = 7,
@@ -1491,6 +1509,7 @@ return {
     {
       nameMapId = 78,
       warpMapId = 78,
+      key = "hg.flypoint.cianwood",
       flypoint = 18,
       x = 11,
       y = 4,
@@ -1501,6 +1520,7 @@ return {
     {
       nameMapId = 87,
       warpMapId = 87,
+      key = "hg.flypoint.mahogany",
       flypoint = 19,
       x = 16,
       y = 5,
@@ -1511,6 +1531,7 @@ return {
     {
       nameMapId = 89,
       warpMapId = 89,
+      key = "hg.flypoint.blackthorn",
       flypoint = 21,
       x = 20,
       y = 4,
@@ -1521,6 +1542,7 @@ return {
     {
       nameMapId = 88,
       warpMapId = 88,
+      key = "hg.flypoint.lake-of-rage",
       flypoint = 20,
       x = 15,
       y = 1,
@@ -1531,6 +1553,7 @@ return {
     {
       nameMapId = 90,
       warpMapId = 90,
+      key = "hg.flypoint.mount-silver",
       flypoint = 22,
       x = 25,
       y = 8,
@@ -1541,6 +1564,7 @@ return {
     {
       nameMapId = 174,
       warpMapId = 174,
+      key = "hg.flypoint.safari",
       flypoint = 30,
       x = 2,
       y = 8,
@@ -1551,6 +1575,7 @@ return {
     {
       nameMapId = 272,
       warpMapId = 411,
+      key = "hg.flypoint.frontier",
       flypoint = 27,
       x = 6,
       y = 6,
@@ -1561,6 +1586,7 @@ return {
     {
       nameMapId = 96,
       warpMapId = 280,
+      key = "hg.flypoint.pokeathlon",
       flypoint = 35,
       x = 10,
       y = 6,
@@ -1571,6 +1597,7 @@ return {
     {
       nameMapId = 124,
       warpMapId = 30,
+      key = "hg.flypoint.victory-road",
       flypoint = 33,
       x = 28,
       y = 7,

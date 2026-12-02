@@ -37,6 +37,7 @@ local TrainerCardScreenState = require("game.hgss.src.field.TrainerCardScreenSta
 local OptionsScreenState = require("game.hgss.src.options.OptionsScreenState")
 local ApricornBoxScreenState = require("game.hgss.src.apricorn.ApricornBoxScreenState")
 local FieldEvolutionScene = require("game.hgss.src.field.FieldEvolutionScene")
+local FieldMoveCuePresenter = require("game.hgss.src.field.FieldMoveCuePresenter")
 local ApricornBoxAssetCache = require("libs.assets.src.ApricornBoxAssetCache")
 
 -- The audio-output sample rate of the production composition (the mixer and
@@ -636,6 +637,7 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
   local function readLiveCamera()
     return assert(runtime.camera, "field move zooms need the live camera")
   end
+  local cutInPresenter = FieldMoveCuePresenter.new(runtime)
   local worldPorts = {
     actors = assert(runtime.actors, "the menu composition requires the actor manager"),
     events = assert(runtime.eventState, "the menu composition requires the event state"),
@@ -658,7 +660,9 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     -- The swap replaces the camera, so warp zooms read the live one.
     camera = readLiveCamera,
     screen = assert(runtime.screenFade, "field move covers need the screen fade"),
+    cutin = cutInPresenter,
     travel = assert(runtime.fieldTravel, "field moves record special spawns on the travel owner"),
+    followingMon = assert(runtime.followingMon, "Fly choreography requires the following-mon owner"),
   }
   -- The icon preparation binding belongs to the presentation lifetime
   -- and may postdate this composition: the closures resolve it per
@@ -808,6 +812,18 @@ function FieldMenuCompositionCoordinator:composePartyMenu(cacheFs)
     gameStats = assert(runtime.gameStats, "the menu composition requires the shared stats owner"),
     playCry = playSummaryCry,
     isCryFinished = isFieldCryFinished,
+    beginSurfMusic = runtime.audio ~= nil and function()
+      runtime.audio:beginSurfMusic()
+    end or nil,
+    commitSurfMusic = runtime.audio ~= nil and function()
+      runtime.audio:commitSurfMusic()
+    end or nil,
+    cancelSurfMusic = runtime.audio ~= nil and function()
+      runtime.audio:cancelSurfMusic()
+    end or nil,
+    processSoundplate = runtime.audio ~= nil and function()
+      runtime.audio:processSoundplate()
+    end or nil,
     textPolicyForOpen = textPolicyForOpen,
     summaryManifest = summaryManifest,
     summaryContext = summaryContext,
@@ -870,6 +886,9 @@ function FieldMenuCompositionCoordinator:menuPlayerPort()
   local function readFacing(_)
     return live().facing
   end
+  local function readPlayerAvatarMode(_)
+    return avatar:durableState()
+  end
   local function beginPlayerAction(_, action, advancement)
     return live():beginScriptedAction(action, advancement)
   end
@@ -885,22 +904,71 @@ function FieldMenuCompositionCoordinator:menuPlayerPort()
   local function playerMoving(_)
     return live():isScriptedMoving()
   end
+  local function pausePlayerAnimation(_)
+    return live():pauseTransitionAnimation()
+  end
+  local function resumePlayerAnimation(_)
+    return live():resumeTransitionAnimation()
+  end
   local function queuePlayerTransition(_, name)
     return avatar:queueTransition(name)
   end
   local function applyPlayerTransitions(_)
     return runtime:applyAvatarTransitions()
   end
+  local function setSurfBobbing(_, active)
+    return avatar:setSurfBobbing(active)
+  end
+  local function beginSurfMount(_, mountPosition)
+    local before = avatar:currentSpriteId()
+    avatar:beginSurfMount(mountPosition)
+    local spriteId = avatar:currentSpriteId()
+    if spriteId ~= before then
+      assert(runtime.playerVisual, "Surf mount staging requires the live player visual"):setAvatar(spriteId)
+    end
+  end
+  local function cancelSurfMount(_)
+    local before = avatar:currentSpriteId()
+    avatar:cancelSurfMount()
+    local spriteId = avatar:currentSpriteId()
+    if spriteId ~= before then
+      assert(runtime.playerVisual, "Surf mount cleanup requires the live player visual"):setAvatar(spriteId)
+    end
+  end
+  local function beginSurfDismount(_, mountPosition)
+    local before = avatar:currentSpriteId()
+    avatar:beginSurfDismount(mountPosition)
+    local spriteId = avatar:currentSpriteId()
+    if spriteId ~= before then
+      assert(runtime.playerVisual, "Surf dismount requires the live player visual"):setAvatar(spriteId)
+    end
+  end
+  local function cancelSurfDismount(_)
+    local before = avatar:currentSpriteId()
+    avatar:cancelSurfDismount()
+    local spriteId = avatar:currentSpriteId()
+    if spriteId ~= before then
+      assert(runtime.playerVisual, "Surf dismount cleanup requires the live player visual"):setAvatar(spriteId)
+    end
+  end
   return {
     position = readPosition,
     facing = readFacing,
+    avatarMode = readPlayerAvatarMode,
     beginScriptedAction = beginPlayerAction,
     advanceScriptedAction = advancePlayerAction,
     commitScriptedAction = commitPlayerAction,
     cancelScriptedMovement = cancelPlayerMovement,
     isScriptedMoving = playerMoving,
+    pauseTransitionAnimation = pausePlayerAnimation,
+    resumeTransitionAnimation = resumePlayerAnimation,
     queueAvatarTransition = queuePlayerTransition,
     applyAvatarTransitions = applyPlayerTransitions,
+    setSurfBobbing = setSurfBobbing,
+    beginSurfMount = beginSurfMount,
+    cancelSurfMount = cancelSurfMount,
+    beginSurfDismount = beginSurfDismount,
+    cancelSurfDismount = cancelSurfDismount,
   }
 end
 

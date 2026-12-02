@@ -96,6 +96,51 @@ function T.presentation_state_into_overwrites_reused_output_for_surf_then_walkin
   Assert.equal(second.playerOffset.y, 0, "normal presentation snapshots remain independent")
 end
 
+function T.ordinary_surf_transition_uses_the_shared_bobbing_contract()
+  local state = walkingState()
+  state:queueTransition("surfing")
+  state:applyTransitions()
+  local initial = state:presentationState()
+
+  state:updateFixed()
+  Assert.isTrue(state:presentationState().surf.bobbing)
+  Assert.isTrue(
+    state:presentationState().surf.attachmentOffsetY ~= initial.surf.attachmentOffsetY,
+    "ordinary Surf transitions retain their established bobbing animation"
+  )
+end
+
+function T.staged_surf_mount_keeps_walking_state_until_the_hop_commits()
+  local state = walkingState("walking")
+  state:beginSurfMount({ x = 1.5, y = 0, z = 2.5 })
+  Assert.equal(state:durableState(), "walking")
+  Assert.equal(state:currentSpriteId(), spriteOf("walking"))
+  local mounted = state:presentationState()
+  Assert.isTrue(mounted.surf.active)
+  Assert.deepEqual(mounted.surf.mountPosition, { x = 1.5, y = 0, z = 2.5 })
+  state:updateFixed()
+  Assert.near(state:presentationState().surf.attachmentOffsetY, mounted.surf.attachmentOffsetY, 1e-12)
+  state:cancelSurfMount()
+  Assert.isFalse(state:presentationState().surf.active)
+  Assert.isNil(state:presentationState().surf.mountPosition)
+  Assert.equal(state:durableState(), "walking")
+end
+
+function T.dismount_uses_walking_visual_and_stationary_mount_until_commit_or_cancel()
+  local state = walkingState("surfing")
+  state:setSurfBobbing(true)
+  local mount = { x = 1.5, y = 0, z = 2.5 }
+  state:beginSurfDismount(mount)
+  Assert.equal(state:durableState(), "surfing")
+  Assert.equal(state:currentSpriteId(), spriteOf("walking"))
+  Assert.isFalse(state:presentationState().surf.bobbing)
+  Assert.deepEqual(state:presentationState().surf.mountPosition, mount)
+  state:cancelSurfDismount()
+  Assert.equal(state:currentSpriteId(), spriteOf("surfing"))
+  Assert.isTrue(state:presentationState().surf.bobbing)
+  Assert.isNil(state:presentationState().surf.mountPosition)
+end
+
 function T.scrambled_batch_applies_in_source_order()
   local state = walkingState()
   state:queueTransition("rocket_heal")
@@ -226,6 +271,7 @@ function T.reapplying_surfing_restarts_the_creation_phase()
   local state = walkingState()
   state:queueTransition("surfing")
   state:applyTransitions()
+  state:setSurfBobbing(true)
   for _ = 1, 3 do
     state:updateFixed()
   end
@@ -302,6 +348,7 @@ function T.surf_oscillator_bounces_at_both_bounds()
   local state = walkingState()
   state:queueTransition("surfing")
   state:applyTransitions()
+  state:setSurfBobbing(true)
   state:updateFixed()
   local first = state:presentationState()
   Assert.near(first.playerOffset.y, 0.328125, 1e-12)
@@ -333,6 +380,7 @@ function T.heal_preserves_surf_phase_then_walking_clears_it()
   local state = walkingState()
   state:queueTransition("surfing")
   state:applyTransitions()
+  state:setSurfBobbing(true)
   state:updateFixed()
   state:updateFixed()
   local before = state:presentationState()
@@ -364,6 +412,7 @@ function T.snapshots_carry_no_logical_coordinates()
   local state = walkingState()
   state:queueTransition("surfing")
   state:applyTransitions()
+  state:setSurfBobbing(true)
   state:updateFixed()
   local snapshot = state:status()
   Assert.isNil(snapshot.worldX)

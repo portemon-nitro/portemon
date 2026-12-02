@@ -429,7 +429,7 @@ function T.vitamin_preserves_damage_and_consumes_once()
   Assert.equal(mons:partyRevision(), monRevision + 1, "one party revision publishes")
 end
 
-function T.hp_transfer_costs_the_full_fifth()
+function T.hp_transfer_caps_both_hp_changes_to_the_recipients_deficit()
   local mons, bag, factory = openServices()
   local donor = addGifted(mons, factory, "CHIKORITA", 0)
   local recipient = addGifted(mons, factory, "EEVEE", 0)
@@ -450,7 +450,11 @@ function T.hp_transfer_costs_the_full_fifth()
   Assert.isTrue(cost > 3, "the fifth exceeds the recipient missing health, proving full cost")
   local outcome = actions:commit(transferRequest(mons, bag, donor, recipient))
   Assert.equal(outcome.kind, "changed")
-  Assert.equal(mons:partyMon(donor).condition.currentHp, donorMax - cost, "the donor loses the full fifth")
+  Assert.equal(
+    mons:partyMon(donor).condition.currentHp,
+    donorMax - 3,
+    "the donor loses only what the recipient recovers"
+  )
   Assert.equal(mons:partyMon(recipient).condition.currentHp, recipientMax, "the recipient gains up to full health")
   Assert.equal(mons:partyRevision(), donorRevision + 1, "transfer publishes one party revision")
   Assert.deepEqual(bag:capture(), bagBefore, "transfer consumes no bag item")

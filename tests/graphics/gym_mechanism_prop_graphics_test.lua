@@ -5,12 +5,14 @@
 -- decides where on screen they land.
 
 local Assert = require("tests.support.Assert")
-local CacheFs = require("libs.storage.src.CacheFs")
 local FieldCamera = require("libs.hgss.src.field.FieldCamera")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
 local FieldRenderer = require("libs.hgss.src.presentation.FieldRenderer")
 local FieldViewport = require("libs.hgss.src.presentation.FieldViewport")
 local GraphicsSmoke = require("tests.support.GraphicsSmoke")
+local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
+local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
+local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
 local GpuAssetPool = require("libs.hgss.src.presentation.GpuAssetPool")
 local ImageAssetPool = require("libs.hgss.src.presentation.ImageAssetPool")
 local StoryEffectRenderer = require("libs.hgss.src.presentation.StoryEffectRenderer")
@@ -68,20 +70,8 @@ local function drawSnapshot(fieldRenderer, camera, items, canvas)
 end
 
 local function canonicalAssets(context)
-  local GameVersion = require("romdump.src.source.GameVersion")
-  local RomImporter = require("romdump.src.source.RomImporter")
-  local versionId = nil
-  for _, candidate in ipairs(GameVersion.ORDER) do
-    if RomImporter.isReady(candidate) then
-      versionId = candidate
-      break
-    end
-  end
-  if versionId == nil then
-    context:skip("canonical field-effect model is unavailable")
-    return nil
-  end
-  local cache = CacheFs.forVersion(versionId)
+  local versionId = AcceptanceHarness.defaultVersion()
+  local cache = GeneratedCacheFixture.reader(versionId)
   if not cache:exists(FieldEffectAssetCache.indexPath()) then
     context:skip("canonical field-effect model is unavailable")
     return nil
@@ -108,7 +98,9 @@ function T.the_car_and_spider_models_render_at_their_published_transform(scope, 
   if cache == nil then
     return
   end
-  local imagePool = ImageAssetPool.new(cache)
+  local imagePoolRuntime = SelectedAssetRuntimeFixture.new(cache, scope)
+  local imagePool =
+    ImageAssetPool.new(cache, { queue = imagePoolRuntime.preparationQueue, decoded = imagePoolRuntime.decoded })
   scope:own({
     release = function()
       imagePool:dispose()
@@ -208,4 +200,6 @@ function T.the_car_and_spider_models_render_at_their_published_transform(scope, 
   )
 end
 
-return GraphicsSmoke.suite(T)
+local suite = GraphicsSmoke.suite(T)
+suite.metadata.derivedAssets = { "field-effects:global", "field-camera:global" }
+return suite

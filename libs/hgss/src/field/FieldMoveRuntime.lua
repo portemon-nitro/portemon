@@ -190,9 +190,6 @@ function FieldMoveRuntime:queue(request)
     return { kind = "busy" }
   end
   local move = request.move
-  if move == "strength" and request.context ~= nil and self._world:isStrengthActive() then
-    return { kind = "already_active" }
-  end
   if move ~= PUSH_STRENGTH and move ~= ESCAPE_ROPE then
     assertSlot(request.slot, move)
   end
@@ -220,6 +217,9 @@ function FieldMoveRuntime:queue(request)
     if not facingMatches(self._world, context) then
       return { kind = "stale" }
     end
+  end
+  if move == "strength" and request.context ~= nil and self._world:isStrengthActive() then
+    return { kind = "already_active" }
   end
   self._pending = copyValue(request)
   return { kind = "accepted" }
@@ -285,6 +285,8 @@ local function buildFlyPlan(self, request)
   if #permitted == 0 then
     return { kind = "not_now" }
   end
+  local withFollowMon = self._world:isFlyFollowerPerforming(assertSlot(request.slot, "fly"), context.avatarMode)
+  local recallFollower = self._world:shouldRecallFlyFollower(assertSlot(request.slot, "fly"), context.avatarMode)
   return {
     kind = "fly",
     move = "fly",
@@ -293,8 +295,10 @@ local function buildFlyPlan(self, request)
     mapId = context.mapId,
     mapContext = copyValue(mapContext),
     destinations = permitted,
+    withFollowMon = withFollowMon,
+    recallFollower = recallFollower,
     phase = "choose_destination",
-    sequence = FieldWarpSequence.new("fly"),
+    sequence = FieldWarpSequence.new("fly", { withFollowMon = withFollowMon }),
     committed = false,
     warpStarted = false,
     choice = nil,
@@ -320,12 +324,14 @@ local function buildReturnPlan(self, request, move)
   if type(destination.kind) == "string" then
     return destination
   end
-  -- Dig and Teleport resolve the follower performance from live world state
-  -- at plan time: an adjacent follower using the lead takes the cry path,
-  -- and the answer rides the plan and its warp sequence together.
+  -- Dig and Teleport have distinct source performer predicates. Dig uses
+  -- adjacency plus the selected lead; Teleport also excludes cycling and
+  -- surfing. The captured avatar mode and answer ride the executable plan.
   local withFollowMon = false
-  if move == DIG or move == TELEPORT then
+  if move == DIG then
     withFollowMon = self._world:isFollowerPerforming(request.slot) == true
+  elseif move == TELEPORT then
+    withFollowMon = self._world:isTeleportFollowerPerforming(request.slot, context.avatarMode) == true
   end
   return {
     kind = move,
@@ -333,6 +339,7 @@ local function buildReturnPlan(self, request, move)
     slot = move ~= ESCAPE_ROPE and assertSlot(request.slot, move) or nil,
     partyRevision = request.partyRevision,
     mapId = assert(context.mapId, "return plans carry their source map"),
+    avatarMode = context.avatarMode,
     destination = destination,
     phase = "depart",
     withFollowMon = withFollowMon,
@@ -363,11 +370,6 @@ end
 local function buildPlan(self, request)
   assert(isRecord(request), "field planning requires a request record")
   local move = assert(request.move, "field planning requires a move key")
-  -- Source script 0146_002 refuses a second enablement before any other
-  -- check, for menu and explicit requests alike.
-  if move == "strength" and self._world:isStrengthActive() then
-    return { kind = "already_active" }
-  end
   if move == "fly" then
     return buildFlyPlan(self, request)
   end
@@ -376,6 +378,11 @@ local function buildPlan(self, request)
     if decision.kind ~= "ok" then
       return decision
     end
+  end
+  -- The menu script checks Strength only after the normal menu eligibility
+  -- gate. Explicit script-origin requests already passed their source gate.
+  if move == "strength" and self._world:isStrengthActive() then
+    return { kind = "already_active" }
   end
   if move == DIG or move == TELEPORT or move == ESCAPE_ROPE then
     return buildReturnPlan(self, request, move)
@@ -451,7 +458,8 @@ local function buildPlan(self, request)
     -- through the world adapter. Menu requests re-check eligibility above
     -- when they carry a context; explicit script-origin requests plan from
     -- live world state like the other executable moves.
-    local traversal = self._world:planTraversal({ move = move, auto = request.auto }, request.context)
+    local traversal =
+      self._world:planTraversal({ move = move, auto = request.auto, slot = request.slot }, request.context)
     assert(isRecord(traversal) and type(traversal.kind) == "string", "traversal planning must decide")
     if not TRAVERSAL_PLANS[traversal.kind] then
       return traversal
@@ -459,10 +467,13 @@ local function buildPlan(self, request)
     local plan = {
       kind = traversal.kind,
       move = move,
+      auto = request.auto == true,
       partyRevision = request.partyRevision,
       mapId = assert(traversal.sourceIdentity.mapId, "traversal plans carry their map"),
       segments = assert(traversal.segments, "traversal plans carry segments"),
       sourceIdentity = traversal.sourceIdentity,
+      withFollowMon = traversal.withFollowMon == true,
+      firstAliveNormal = traversal.firstAliveNormal == true,
       segmentIndex = 0,
       motionActive = false,
       effect = traversal.effect,
@@ -473,6 +484,12 @@ local function buildPlan(self, request)
     }
     if move ~= "disembark" and not request.auto then
       plan.slot = assertSlot(request.slot, move)
+    end
+    if move == "surf" then
+      plan.withFollowMon = self._world:isSurfFollowerPerforming(
+        plan.slot,
+        request.context and request.context.avatarMode
+      ) == true
     end
     return plan
   end
@@ -712,21 +729,36 @@ function FieldMoveRuntime:advance(plan)
     -- segment committed; cancellation restores the last committed tile
     -- through the existing motion owner with no mode rollback.
     if not plan.motionActive then
+      if kind == SURF_ENTER and plan.surfMusicStarted ~= true then
+        self._world:beginSurfMusic()
+        plan.surfMusicStarted = true
+        return { kind = "running" }
+      end
       if plan.segmentIndex == 0 and not plan.followerCheered then
-        -- The performing follower's jump opens the traversal, once.
         plan.followerCheered = true
-        self._world:cheerPerformingFollower(plan)
+        if kind ~= SURF_ENTER then
+          self._world:cheerPerformingFollower(plan)
+        end
       end
       if plan.segmentIndex == 0 then
-        -- Surf mounts around two waits: the avatar turns to surfing between
-        -- them, before the hop.
+        if kind ~= SURF_ENTER and not self._world:advanceTraversalPrelude(plan) then
+          return { kind = "running" }
+        end
+        -- Surf creates a stationary mount between its waits while the
+        -- walking visual remains published through the hop.
         if (plan.preTicks or 0) > 0 then
           plan.preTicks = plan.preTicks - 1
           return { kind = "running" }
         end
-        if kind == SURF_ENTER and not plan.modeApplied then
-          self._world:commitTraversalMode(plan)
-          plan.modeApplied = true
+        if kind == SURF_ENTER and not plan.surfPreludeDone then
+          plan.surfPreludeDone = self._world:advanceSurfPrelude(plan)
+          if not plan.surfPreludeDone then
+            return { kind = "running" }
+          end
+        end
+        if kind == SURF_ENTER and not plan.mountStaged then
+          self._world:beginSurfMount(plan)
+          plan.mountStaged = true
         end
         if (plan.postTicks or 0) > 0 then
           plan.postTicks = plan.postTicks - 1
@@ -743,6 +775,7 @@ function FieldMoveRuntime:advance(plan)
       end
       local refused = self._world:validateTraversalSegment(plan)
       if refused ~= nil then
+        self._world:cancelTraversalPrelude(plan)
         settle(self, plan)
         return { kind = "failed", error = refused }
       end
@@ -767,7 +800,16 @@ function FieldMoveRuntime:cancel(plan)
   if not plan.cancelled then
     plan.cancelled = true
     if not plan.committed then
+      if TRAVERSAL_PLANS[plan.kind] then
+        self._world:resolveTraversalCancellation(plan)
+      end
       self._world:cancelMotion(plan)
+      if (plan.kind == SURF_ENTER or plan.kind == DISEMBARK) and plan.segmentIndex > 0 then
+        self._world:commitTraversalMode(plan)
+        plan.committed = true
+      elseif TRAVERSAL_PLANS[plan.kind] then
+        self._world:cancelTraversalPrelude(plan)
+      end
     end
   end
   settle(self, plan)

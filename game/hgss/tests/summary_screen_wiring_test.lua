@@ -8,6 +8,7 @@ local Assert = require("tests.support.Assert")
 local CatalogFixture = require("libs.mons.tests.catalog_fixture")
 local FakeGraphics = require("tests.support.FakeGraphics")
 local FieldUiFixture = require("tests.support.FieldUiFixture")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local Lcrng = require("libs.mons.src.gen4.Lcrng")
 local MonsSave = require("libs.mons.src.MonsSave")
 local Party = require("libs.mons.src.Party")
@@ -569,7 +570,7 @@ local function openProductionPartyFlow(versionId, summaryManifest)
   SummaryAcceptanceFixture.gift(service, "TOTODILE", 12)
   local context = SummaryAcceptanceFixture.displayContext(summaryManifest, service:partyCount())
   local bag = HgssBagService.new({ catalog = ItemFixture.makeCatalog() })
-  local effects = {}
+  local effects = FieldStatePresentationFixture.runtimeEffectAssets().effects
   local leases = 0
   local Mailbox = require("libs.hgss.src.save.Mailbox")
   local MailActions = require("libs.hgss.src.field.MailActions")
@@ -1020,7 +1021,7 @@ local function fprRuntime(versionId)
       effects = { surf_attachment = { presentation = {}, model = {} } },
     },
     fieldEmoteModels = {},
-    fieldEffectAssets = { effects = {} },
+    fieldEffectAssets = FieldStatePresentationFixture.runtimeEffectAssets(),
     fieldTerrainEffectController = {
       setModelFactory = function(_, _) end,
     },

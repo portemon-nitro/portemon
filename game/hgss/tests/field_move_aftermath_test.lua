@@ -75,11 +75,14 @@ function T.rock_smash_battle_wins_before_any_item_draw()
   Assert.deepEqual(events, { "attempt:rock_smash" })
 end
 
-function T.rock_smash_without_a_battle_rolls_the_item_with_the_lead_ability()
+function T.rock_smash_defers_the_item_index_until_after_the_discovery_emote()
   local aftermath, events = rig({ odds = 40, ability = "KEEN_EYE", draws = { 44, 0 } })
   local result = aftermath:rockSmash(false)
-  Assert.deepEqual(result, { kind = "item", item = "native:MAX_ETHER" })
+  Assert.equal(result.kind, "item_pending")
+  Assert.deepEqual(events, { "attempt:rock_smash", "draw" }, "the emote precedes the item-index draw")
+  Assert.deepEqual(result.complete(), { kind = "item", item = "native:MAX_ETHER" })
   Assert.deepEqual(events, { "attempt:rock_smash", "draw", "draw" })
+  Assert.throws(result.complete, "a pending reward completes only once")
   local missed = rig({ odds = 40, draws = { 40 } })
   Assert.deepEqual(missed:rockSmash(false), { kind = "none" })
 end
@@ -88,7 +91,9 @@ function T.rock_smash_item_roll_uses_the_follower_bonus()
   local aftermath = rig({ odds = 40, draws = { 44, 0 } })
   Assert.equal(aftermath:rockSmash(false).kind, "none", "no bonus without the follower")
   local boosted = rig({ odds = 40, draws = { 44, 0 } })
-  Assert.equal(boosted:rockSmash(true).kind, "item")
+  local result = boosted:rockSmash(true)
+  Assert.equal(result.kind, "item_pending")
+  Assert.equal(result.complete().kind, "item")
 end
 
 local function headbuttRecord()

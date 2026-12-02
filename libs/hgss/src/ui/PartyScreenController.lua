@@ -96,6 +96,7 @@ PartyScreenController.__index = PartyScreenController
 ---@field moveSlot integer?
 ---@field confirm boolean?
 ---@field confirmed boolean?
+---@field donorEligible boolean
 
 ---@class PartyScreenController.Capture
 ---@field kind "slot"|"menu"|"cancel"|"prompt"
@@ -844,7 +845,7 @@ function PartyScreenController:_openMessageQuestion()
   if question.kind == "give" then
     self:_transition("give_question")
   else
-    self:_openConfirm({ kind = "answer", label = "answer" }, question.returnState)
+    self:_openConfirm({ kind = "answer", label = "answer", donorEligible = false }, question.returnState)
   end
 end
 
@@ -1128,9 +1129,10 @@ function PartyScreenController:_confirmSlotTarget()
     end
     if node == donor or currentHp == 0 or currentHp == maxHp then
       self:_requestSelectSound()
-    else
-      self:_requestRecoverySound()
+      self:_showMessage({ templateKey = "transferTargetInvalid" }, "choose_hp_target")
+      return
     end
+    self:_requestRecoverySound()
     self:_emitIntent({
       kind = "transfer_hp",
       slot = donor,
@@ -1159,7 +1161,7 @@ function PartyScreenController:_confirmSlotTarget()
     if record.capsule ~= nil then
       self._capsuleSlot = node
       self._menuSlot = node
-      self:_openConfirm({ kind = "npc_trade", label = "" }, "browse")
+      self:_openConfirm({ kind = "npc_trade", label = "", donorEligible = false }, "browse")
       return
     end
     self._result = { kind = "selected", slot = node }
@@ -1301,6 +1303,11 @@ function PartyScreenController:_confirmMenuEntry()
     return
   end
   if entry.kind == "transfer_hp" then
+    assert(type(entry.donorEligible) == "boolean", "HP-transfer entries carry donor eligibility")
+    if entry.donorEligible == false then
+      self:_showMessage({ templateKey = "transferDonorLow" }, "context")
+      return
+    end
     self._donorSlot = slot
     self._donorMoveSlot = entry.moveSlot
     self._targetOrigin = "menu"
@@ -1341,7 +1348,7 @@ function PartyScreenController:_activateCareEntry(entry, slot)
   local record = assert(self._view.slots[slot + 1], "care rows open over visible slots")
   if record.capsule ~= nil then
     self._capsuleSlot = slot
-    self:_openConfirm({ kind = "store", label = entry.label }, "context")
+    self:_openConfirm({ kind = "store", label = entry.label, donorEligible = false }, "context")
     return
   end
   self:_clearCareMenu()
@@ -1580,7 +1587,7 @@ function PartyScreenController:_openGiveConfirm()
   ---@cast node integer
   local item = assert(self._pendingItem, "the replacement question names its pending item")
   self._menuSlot = node
-  self:_openConfirm({ kind = "give", label = item.key, confirmed = true }, "browse")
+  self:_openConfirm({ kind = "give", label = item.key, confirmed = true, donorEligible = false }, "browse")
 end
 
 -- Consumes one published prompt result after the tick-owned prompt step:

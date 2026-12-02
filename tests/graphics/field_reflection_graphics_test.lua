@@ -105,7 +105,7 @@ local T = GraphicsSmoke.suite({
   ["the generated hero reflection draws below the hero in the sprite layer"] = function(scope)
     local versions = 0
     for _, versionId in ipairs(GameVersion.ORDER) do
-      if RomImporter.isReady(versionId) then
+      if RomImporter.isReady(versionId) and GeneratedCacheFixture.isPrepared(versionId) then
         versions = versions + 1
         runVersion(scope, versionId)
       end

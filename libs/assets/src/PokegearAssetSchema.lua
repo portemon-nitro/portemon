@@ -331,6 +331,7 @@ local FLYPOINT_FIELDS = {
   nameMapId = 65535,
   nameSectionEntry = 65535,
   warpMapId = 65535,
+  key = false,
   flypoint = 255,
   x = 255,
   y = 255,
@@ -384,6 +385,12 @@ local function checkRegionMapList(list, fields, overlayFields, label)
     end
     if fields.mapSymbol == false and (type(record.mapSymbol) ~= "string" or record.mapSymbol == "") then
       return fail(PokegearAssetSchema.ERROR.SHAPE_INVALID, recordLabel .. ".mapSymbol must be a string", {})
+    end
+    if fields == FLYPOINT_FIELDS then
+      local keyError = checkNamespacedKey(record.key, recordLabel .. ".key")
+      if keyError then
+        return keyError
+      end
     end
     local overlayError = checkBoundedRecord(record.overlay, overlayFields, recordLabel .. ".overlay")
     if overlayError then

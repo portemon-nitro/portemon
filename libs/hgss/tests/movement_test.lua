@@ -169,8 +169,7 @@ T["timed completion yields successors while final completion settles"] = functio
     blocking = true,
   }, finalInstance, 100, nil)
   final.scheduler:step(101, nil)
-  local finalTask = assert(final.scheduler:taskById(finalTaskId))
-  Assert.equal(finalTask.status, "completed", "a final timed action settles on its completion poll")
+  Assert.isNil(final.scheduler:taskById(finalTaskId), "a final timed action leaves the scheduler on its completion poll")
   Assert.isNil(final.scheduler:activeMovementForActor(assert(final.scheduler:foregroundEnvironmentId()), "elm"))
   Assert.isFalse(assert(final.scheduler:environments()[1]):hasOutstandingMovement())
   Assert.equal(final.services.actors.actors.elm.facing, "west")
@@ -194,8 +193,7 @@ T["immediate-only movement plans finish in one poll"] = function()
   }, instance, 100, nil)
 
   h.scheduler:step(101, nil)
-  local task = assert(h.scheduler:taskById(taskId))
-  Assert.equal(task.status, "completed", "immediate operations may chain and settle in one poll")
+  Assert.isNil(h.scheduler:taskById(taskId), "immediate operations may chain and settle in one poll")
   Assert.isFalse(h.services.actors.actors.elm.visible)
   Assert.isFalse(h.services.actors.actors.elm.animationPaused)
   Assert.isNil(h.scheduler:activeMovementForActor(assert(h.scheduler:foregroundEnvironmentId()), "elm"))
@@ -682,7 +680,7 @@ T["blocking move participates in movement barriers"] = function()
   -- (the barrier record is cancelled by the environment teardown when the
   -- script stops, so its completion is asserted before then).
   h.scheduler:step(116, nil)
-  Assert.equal(assert(h.scheduler:taskById(barrierId)).status, "completed")
+  Assert.isNil(h.scheduler:taskById(barrierId), "the barrier is retired when its movement generation empties")
   Assert.isFalse(env:hasOutstandingMovement(), "the completed blocking move left the generation")
   Assert.equal(h.services.actors.actors.elm.fieldX, 5, "the actor reaches its destination")
   h.scheduler:step(117, nil)
@@ -750,7 +748,7 @@ T["lock all pauses on blocking movement"] = function()
   -- generation; the pause task completes in the same poll loop and the
   -- script continues one tick later.
   h.scheduler:step(116, nil)
-  Assert.equal(assert(h.scheduler:taskById(pauseId)).status, "completed")
+  Assert.isNil(h.scheduler:taskById(pauseId), "the pause task is retired at the pausable boundary")
   h.scheduler:step(117, nil)
   Assert.equal(h.services.world:getVar("VAR_AFTER"), 1)
   Assert.equal(h.services.actors.actors.elm.fieldX, 5)

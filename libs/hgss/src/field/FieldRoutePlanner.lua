@@ -647,12 +647,19 @@ function FieldRoutePlanner.plan(context, goal, limits)
               -- closest found.
               local distance = distanceForProgress(destination, goal, cells)
               local sourceDistance = distanceForProgress(node, goal, cells)
-              if
-                not targetInsideCurrentMap
-                and distance < sourceDistance
-                and (boundary == nil or distance < boundary.distance)
-              then
-                boundary = { node = node, direction = direction, distance = distance }
+              local entersTargetMap = targetHeader ~= nil
+                and map.coverage ~= nil
+                and type(map.coverage.mapHeaderAt) == "function"
+                and map.coverage:mapHeaderAt(destination.fieldX, destination.fieldZ) == targetHeader
+              local preferBoundary = boundary == nil
+              if boundary ~= nil then
+                local previousEntersTargetMap = boundary.entersTargetMap == true
+                preferBoundary = entersTargetMap ~= previousEntersTargetMap and entersTargetMap
+                  or entersTargetMap == previousEntersTargetMap and distance < boundary.distance
+              end
+              if not targetInsideCurrentMap and (distance < sourceDistance or entersTargetMap) and preferBoundary then
+                boundary =
+                  { node = node, direction = direction, distance = distance, entersTargetMap = entersTargetMap }
               end
             else
               local destNode = {
@@ -695,7 +702,9 @@ function FieldRoutePlanner.plan(context, goal, limits)
     -- closer by Manhattan distance). Report the walk to the edge plus its
     -- one crossing step: the caller drives both, then replans from the
     -- settled side. A candidate is recorded only when its real crossing
-    -- step reduces the selected goal's Manhattan distance from its source.
+    -- step reduces the selected goal's Manhattan distance from its source,
+    -- or when it enters the target's map even when the seam itself requires
+    -- a detour away from the goal.
     local steps = reconstructSteps(boundary.node)
     return {
       status = "boundary",

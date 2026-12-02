@@ -363,6 +363,9 @@ local function openHarness()
         facing = function()
           return "south"
         end,
+        avatarMode = function()
+          return "walking"
+        end,
         beginScriptedAction = function() end,
         advanceScriptedAction = function() end,
         commitScriptedAction = function() end,

@@ -193,6 +193,7 @@ local function compileRegionMap()
       nameMapId = source.nameMapId,
       nameSectionEntry = sectionEntry(source.nameMapId),
       warpMapId = source.warpMapId,
+      key = assert(source.key, "source flypoint rows carry semantic destination identities"),
       flypoint = source.flypoint,
       x = source.x,
       y = source.y,

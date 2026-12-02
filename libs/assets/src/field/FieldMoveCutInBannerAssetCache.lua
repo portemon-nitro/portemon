@@ -27,8 +27,26 @@ local FieldMoveCutInBannerAssetCache = {}
 ---@field schema string
 ---@field reference { width: integer, height: integer }
 ---@field assets table<string, FieldMoveCutInBannerAssetCache.Asset>
+---@field scrollSprites FieldMoveCutInBannerAssetCache.ScrollSprite[]
 ---@field banner string
 ---@field paletteSlot integer
+
+---@class FieldMoveCutInBannerAssetCache.SpriteFrame
+---@field image string
+---@field width integer
+---@field height integer
+---@field offsetX number
+---@field offsetY number
+---@field duration integer
+
+---@class FieldMoveCutInBannerAssetCache.ScrollSprite
+---@field x integer
+---@field y integer
+---@field speed integer
+---@field drawPriority integer
+---@field animation integer
+---@field layer "rear"|"front"
+---@field frames FieldMoveCutInBannerAssetCache.SpriteFrame[]
 
 FieldMoveCutInBannerAssetCache.FORMAT = Contract.fieldMoveCutInBanner.cacheFormat
 FieldMoveCutInBannerAssetCache.SCHEMA = Contract.fieldMoveCutInBanner.schema
@@ -41,6 +59,7 @@ FieldMoveCutInBannerAssetCache.BANNER_HEIGHT = 256
 -- The hardware BG palette slot the retail loader places the banner colors
 -- at; the generated G4IM raster bakes those sixteen colors.
 FieldMoveCutInBannerAssetCache.PALETTE_SLOT = 12
+FieldMoveCutInBannerAssetCache.SCROLL_SPRITE_COUNT = 13
 
 -- One error code for every malformed generated class: the manifest is the
 -- single strict structural boundary, so all violations share the code while
@@ -56,6 +75,7 @@ local TOP_LEVEL_FIELDS = {
   schema = true,
   reference = true,
   assets = true,
+  scrollSprites = true,
   banner = true,
   paletteSlot = true,
 }
@@ -69,6 +89,17 @@ end
 
 local function isPositiveInteger(value)
   return Validate.isNonNegativeInteger(value) and value >= 1
+end
+
+local function isInteger(value)
+  return Validate.isNonNegativeInteger(value)
+end
+
+local function assetPath(image)
+  return type(image) == "string"
+    and image ~= ""
+    and image:find("..", 1, true) == nil
+    and image:sub(1, #ASSET_PREFIX) == ASSET_PREFIX
 end
 
 -- Strict manifest validation: the exact top-level field set, the 256x256
@@ -134,30 +165,102 @@ local function checkManifest(manifest)
     reject("manifest assets must be a table", {})
   end
   local count = 0
+  local indexed = {}
   for key, entry in pairs(assets) do
     count = count + 1
-    if key ~= "banner" then
-      reject("manifest assets carry only the semantic banner", { key = key })
+    if key ~= "banner" and (type(key) ~= "string" or not key:match("^scroll_%d%d_%d%d$")) then
+      reject("cut-in asset index has an unknown semantic key", { key = key })
     end
     if type(entry) ~= "table" or type(entry.image) ~= "string" or entry.image == "" then
-      reject("the banner must name an image path", { key = key })
+      reject("a cut-in image entry must name an image path", { key = key })
     end
     local image = entry.image
-    if image:find("..", 1, true) ~= nil or image:sub(1, #ASSET_PREFIX) ~= ASSET_PREFIX then
-      reject("the banner image must stay under the banner root", { key = key, image = image })
+    if not assetPath(image) then
+      reject("cut-in images must stay under the banner asset root", { key = key, image = image })
+    end
+    if not image:match("%.g4im$") then
+      reject("cut-in images use the canonical G4IM extension", { key = key, image = image })
     end
     if not isPositiveInteger(entry.width) or not isPositiveInteger(entry.height) then
-      reject("the banner needs positive integral dimensions", { key = key })
+      reject("cut-in images need positive integral dimensions", { key = key })
     end
+    indexed[image] = false
   end
-  if count ~= 1 then
-    reject("manifest assets must carry exactly the banner", { count = count })
+  if assets.banner == nil then
+    reject("manifest assets require the semantic banner", {})
+  end
+  indexed[assets.banner.image] = true
+  if
+    assets.banner.width ~= FieldMoveCutInBannerAssetCache.BANNER_WIDTH
+    or assets.banner.height ~= FieldMoveCutInBannerAssetCache.BANNER_HEIGHT
+  then
+    reject("the semantic banner must be 256x256", {})
   end
   if manifest.banner ~= "banner" then
     reject("manifest banner must reference the indexed banner", { banner = manifest.banner })
   end
   if manifest.paletteSlot ~= FieldMoveCutInBannerAssetCache.PALETTE_SLOT then
     reject("manifest paletteSlot must be the retail hardware slot", { paletteSlot = manifest.paletteSlot })
+  end
+  local sprites = manifest.scrollSprites
+  if type(sprites) ~= "table" or #sprites ~= FieldMoveCutInBannerAssetCache.SCROLL_SPRITE_COUNT then
+    reject(
+      "manifest must carry all retail cut-in scroll rows",
+      { count = type(sprites) == "table" and #sprites or nil }
+    )
+  end
+  for index, sprite in ipairs(sprites) do
+    if
+      type(sprite) ~= "table"
+      or not isInteger(sprite.x)
+      or not isInteger(sprite.y)
+      or not isPositiveInteger(sprite.speed)
+      or not isInteger(sprite.drawPriority)
+      or (sprite.drawPriority ~= 0x80 and sprite.drawPriority ~= 0x85)
+      or not isInteger(sprite.animation)
+      or (sprite.animation ~= 0 and sprite.animation ~= 1)
+      or (sprite.layer ~= "rear" and sprite.layer ~= "front")
+      or type(sprite.frames) ~= "table"
+      or #sprite.frames == 0
+    then
+      reject("scroll row has an invalid source presentation", { index = index })
+    end
+    for _, frame in ipairs(sprite.frames) do
+      if
+        type(frame) ~= "table"
+        or not assetPath(frame.image)
+        or not frame.image:match("%.g4im$")
+        or not isPositiveInteger(frame.width)
+        or not isPositiveInteger(frame.height)
+        or type(frame.offsetX) ~= "number"
+        or frame.offsetX ~= frame.offsetX
+        or frame.offsetX == math.huge
+        or frame.offsetX == -math.huge
+        or type(frame.offsetY) ~= "number"
+        or frame.offsetY ~= frame.offsetY
+        or frame.offsetY == math.huge
+        or frame.offsetY == -math.huge
+        or not isInteger(frame.duration)
+      then
+        reject("scroll row animation frame is malformed", { index = index })
+      end
+      if indexed[frame.image] == nil then
+        reject("scroll row references an unindexed image", { index = index, image = frame.image })
+      end
+      indexed[frame.image] = true
+    end
+  end
+  local expectedAssets = 1
+  for _, sprite in ipairs(sprites) do
+    expectedAssets = expectedAssets + #sprite.frames
+  end
+  for image, referenced in pairs(indexed) do
+    if not referenced then
+      reject("cut-in image is not referenced by the semantic manifest", { image = image })
+    end
+  end
+  if count ~= expectedAssets then
+    reject("cut-in asset index and scroll frame references are inconsistent", { count = count })
   end
 end
 

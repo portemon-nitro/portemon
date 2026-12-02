@@ -11,6 +11,7 @@ local BagCursor = require("libs.hgss.src.items.BagCursor")
 local BagSave = require("libs.hgss.src.save.BagSave")
 local Evolution = require("libs.mons.src.gen4.Evolution")
 local Mon = require("libs.mons.src.Mon")
+local PartyItemEffects = require("libs.hgss.src.mons.PartyItemEffects")
 local BagScreenState = require("game.hgss.src.field.BagScreenState")
 local PartyScreenState = require("game.hgss.src.field.PartyScreenState")
 local SummaryScreenState = require("game.hgss.src.field.SummaryScreenState")
@@ -247,7 +248,15 @@ local function flowPartyPolicy(manifest)
       assert(type(move) == "table", "move rows arrive as records")
       local admission = PARTY_FIELD_MOVES[assert(move.key, "move rows carry semantic keys")]
       if admission ~= nil then
-        entries[#entries + 1] = { kind = admission, label = move.key, move = move.key, moveSlot = moveSlot - 1 }
+        local entry = { kind = admission, label = move.key, move = move.key, moveSlot = moveSlot - 1 }
+        if admission == "transfer_hp" then
+          entry.donorEligible = PartyItemEffects.transferDonorEligible(
+            assert(facts.currentHp, "transfer donors carry current HP"),
+            assert(facts.maxHp, "transfer donors carry max HP"),
+            facts.isEgg == true
+          )
+        end
+        entries[#entries + 1] = entry
       end
     end
     return entries

@@ -304,14 +304,47 @@ function T.friendship_bonuses_follow_source_order()
   Assert.equal(plan.updates.friendship, 70 + 5 + 1 + 1, "luxury and home bonuses precede the multiplier")
 end
 
-function T.transfer_moves_the_full_fifth()
-  local donor = mon({ condition = condition(50, {}) })
-  local recipient = mon({ condition = condition(27, {}) })
-  local plan = PartyItemEffects.planTransfer(donor, recipient, derived(100), derived(30))
+function T.transfer_conserves_hp_when_recipient_needs_less_than_the_fifth()
+  local donor = mon({ condition = condition(70, {}) })
+  local recipient = mon({ condition = condition(75, {}) })
+  local plan = PartyItemEffects.planTransfer(donor, recipient, derived(100), derived(80))
   Assert.equal(plan.kind, "ready")
-  Assert.equal(plan.donor.condition.currentHp, 30, "the donor loses the full fifth")
-  Assert.equal(plan.recipient.condition.currentHp, 30, "the recipient gains up to full health")
-  Assert.equal(donor.condition.currentHp, 50, "transfer planning never mutates the donor")
+  Assert.equal(plan.donor.condition.currentHp, 65)
+  Assert.equal(plan.recipient.condition.currentHp, 80)
+  Assert.equal(plan.feedback.bindings.amount, 5)
+  Assert.equal(plan.feedback.slots[1].hpBefore - plan.feedback.slots[1].hpAfter, 5)
+  Assert.equal(plan.feedback.slots[2].hpAfter - plan.feedback.slots[2].hpBefore, 5)
+  Assert.equal(donor.condition.currentHp, 70, "transfer planning never mutates the donor")
+end
+
+function T.transfer_caps_both_legs_to_the_actual_received_amount()
+  local cases = {
+    { recipientHp = 60, expected = 20 },
+    { recipientHp = 55, expected = 20 },
+  }
+  for _, case in ipairs(cases) do
+    local donor = mon({ condition = condition(50, {}) })
+    local recipient = mon({ condition = condition(case.recipientHp, {}) })
+    local plan = PartyItemEffects.planTransfer(donor, recipient, derived(100), derived(80))
+    Assert.equal(plan.kind, "ready")
+    Assert.equal(plan.donor.condition.currentHp, 50 - case.expected)
+    Assert.equal(plan.recipient.condition.currentHp, case.recipientHp + case.expected)
+    Assert.equal(plan.feedback.bindings.amount, case.expected)
+    Assert.equal(plan.feedback.slots[1].hpBefore - plan.feedback.slots[1].hpAfter, case.expected)
+    Assert.equal(plan.feedback.slots[2].hpAfter - plan.feedback.slots[2].hpBefore, case.expected)
+  end
+end
+
+function T.transfer_uses_full_fifth_for_donor_eligibility()
+  local recipient = mon({ condition = condition(75, {}) })
+  local exactThreshold = mon({ condition = condition(20, {}) })
+  local aboveThreshold = mon({ condition = condition(21, {}) })
+  Assert.equal(PartyItemEffects.planTransfer(exactThreshold, recipient, derived(103), derived(80)).kind, "ineligible")
+  local plan = PartyItemEffects.planTransfer(aboveThreshold, recipient, derived(103), derived(80))
+  Assert.equal(plan.kind, "ready")
+  Assert.equal(plan.donor.condition.currentHp, 16)
+  Assert.equal(plan.recipient.condition.currentHp, 80)
+  Assert.equal(plan.feedback.bindings.amount, 5)
 end
 
 function T.transfer_rejects_bad_targets()

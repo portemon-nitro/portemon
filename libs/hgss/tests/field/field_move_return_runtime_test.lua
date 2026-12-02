@@ -92,6 +92,17 @@ local function worldDouble(warps)
     self.followerSlot = slot
     return self.followerPerforming == true
   end
+  function world:isTeleportFollowerPerforming(slot, avatarMode)
+    self.teleportAvatarMode = avatarMode
+    return avatarMode ~= "cycling" and avatarMode ~= "surfing" and self:isFollowerPerforming(slot)
+  end
+  function world:isFlyFollowerPerforming(slot, avatarMode)
+    self.flyAvatarMode = avatarMode
+    return avatarMode ~= "cycling" and avatarMode ~= "surfing" and self:isFollowerPerforming(slot)
+  end
+  function world:shouldRecallFlyFollower()
+    return false
+  end
   function world:isStrengthActive()
     return false
   end
@@ -108,6 +119,7 @@ end
 local function contextWith()
   return {
     mapId = 176,
+    avatarMode = "walking",
     badges = {},
     fieldUse = { cave = true, escapeAllowed = true, teleportAllowed = true },
   }
@@ -116,6 +128,7 @@ end
 local function flyContextWith()
   return {
     mapId = 33,
+    avatarMode = "walking",
     badges = { storm = true },
     fieldUse = { flyAllowed = true },
   }
@@ -330,6 +343,7 @@ end
 
 function T.fly_stages_destination_choice()
   local world = worldDouble()
+  world.followerPerforming = true
   local runtime = runtimeWith(world)
   local travel = travelWith(nil)
   local fly = {
@@ -352,6 +366,7 @@ function T.fly_stages_destination_choice()
   local plan = runtime:plan(runtime:takePending())
   Assert.equal(plan.kind, "fly", "fly stages a destination-choice plan")
   Assert.equal(plan.phase, "choose_destination", "fly waits in its choice phase")
+  Assert.isTrue(plan.withFollowMon, "Fly captures the source visible-lead performer branch")
   Assert.isTrue(runtime:isBusy(), "the staged choice holds the runtime gate")
   local outcome = runtime:advance(plan)
   Assert.equal(outcome.kind, "running", "the choice waits without travel")

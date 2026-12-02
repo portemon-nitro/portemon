@@ -36,12 +36,13 @@ local function host(ctx)
   return scent --[[@as table<string, unknown>]]
 end
 
----@param _ table<string, unknown>
+---@param args table<string, unknown>
 ---@param ctx table<string, unknown>
 ---@return table<string, unknown> state
-function SweetScentTask.create(_, ctx)
-  host(ctx)
-  return { phase = "check_weather", timer = 0 }
+function SweetScentTask.create(args, ctx)
+  local scent = host(ctx)
+  local preludeId = scent:startPrelude(args.slot)
+  return { phase = preludeId and "wait_prelude" or "check_weather", timer = 0, preludeId = preludeId }
 end
 
 local function finish(state, outcome)
@@ -68,6 +69,14 @@ function SweetScentTask.poll(state, ctx)
   end
   local scent = host(ctx)
   local phase = state.phase
+  if phase == "wait_prelude" then
+    local cue = assert(ctx.services.fieldMoveCue, "Sweet Scent presentation needs the field-move cue owner")
+    if cue:isBlockingCueFinished(assert(state.preludeId)) then
+      state.preludeId = nil
+      state.phase = "check_weather"
+    end
+    return running(state)
+  end
   if phase == "check_weather" then
     if scent:weatherSuitable() then
       state.phase = "fade_in"
@@ -125,6 +134,10 @@ end
 ---@param ctx table<string, unknown>?
 function SweetScentTask.cancel(state, reason, ctx)
   assert(type(state) == "table", "sweet scent cancel requires its state")
+  if state.preludeId ~= nil and ctx ~= nil and ctx.services ~= nil and ctx.services.fieldMoveCue ~= nil then
+    ctx.services.fieldMoveCue:cancelBlockingCue(state.preludeId)
+    state.preludeId = nil
+  end
   if ctx ~= nil and ctx.services ~= nil and ctx.services.sweetScent ~= nil then
     ctx.services.sweetScent:clearTint()
   end

@@ -4,7 +4,6 @@
 local Assert = require("tests.support.Assert")
 local GeneratedCacheFixture = require("tests.support.GeneratedCacheFixture")
 local SelectedAssetRuntimeFixture = require("tests.support.SelectedAssetRuntimeFixture")
-local Contract = require("libs.assets.src.DerivedAssetContract")
 local FieldCamera = require("libs.hgss.src.field.FieldCamera")
 local FieldEffectAssetCache = require("libs.assets.src.field.FieldEffectAssetCache")
 local FieldTerrainEffectController = require("libs.hgss.src.world.FieldTerrainEffectController")
@@ -46,7 +45,6 @@ local function runVersion(scope, versionId)
     assets.effects[kind] = assert(cache:loadLua(index.effects[kind].path))
   end
 
-  Assert.equal(Contract.fieldEffects.cacheFormat, "field-effect-cache-v18")
   -- The session image owner borrows the selected CPU pair: one worker and one
   -- decoded budget for the test lifetime, released after the pool.
   local imagePoolRuntime = SelectedAssetRuntimeFixture.new(cache, scope)

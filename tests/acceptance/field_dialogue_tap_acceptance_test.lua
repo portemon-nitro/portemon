@@ -10,6 +10,7 @@
 local Assert = require("tests.support.Assert")
 local AcceptanceHarness = require("tests.acceptance.support.AcceptanceHarness")
 local FieldState = require("game.hgss.src.field.FieldState")
+local FieldStatePresentationFixture = require("tests.support.FieldStatePresentationFixture")
 local ScreenTopology = require("libs.ui.src.ScreenTopology")
 
 local T = {
@@ -68,15 +69,14 @@ end
 ---@param game table live acceptance game under test driving
 ---@return table FieldState over the production runtime
 local function livePointerLane(game)
-  return setmetatable({
+  return FieldStatePresentationFixture.withPressTracking(setmetatable({
     runtime = game.runtime,
     presentationResources = {
       shortcutAt = function()
         return nil
       end,
     },
-    _shortcutTabPresses = {},
-  }, FieldState)
+  }, FieldState))
 end
 
 ---@param game table live acceptance game under test driving

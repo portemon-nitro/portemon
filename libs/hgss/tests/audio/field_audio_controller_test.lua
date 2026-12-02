@@ -1298,6 +1298,28 @@ function T.surfing_plays_the_traversal_music_and_dismounting_returns_to_the_head
   Assert.equal(sound:currentMusic(), 10, "dismounting returns to the header music")
 end
 
+function T.surf_music_starts_before_the_mount_without_changing_avatar_traversal()
+  local controller, sound, state, _, settle = traversalScenario()
+  Assert.equal(state.mode, "walking", "the avatar remains walking while the Surf prelude runs")
+  controller:beginSurfMusic()
+  Assert.equal(state.mode, "walking", "the audio owner does not mutate avatar traversal")
+  state.mode = "surfing"
+  controller:syncTraversalMusic()
+  settle(3)
+  Assert.equal(sound:currentMusic(), 11, "the prelude's queued surf music survives mount reconciliation")
+end
+
+function T.aborted_surf_prelude_restores_the_persisted_music_override()
+  local controller, _, _, _, settle = traversalScenario()
+  controller:setMusicOverride("SEQ_GS_T_WAKABA")
+  controller:beginSurfMusic()
+  Assert.isNil(controller:musicOverride(), "Surf temporarily clears the override while its task is staged")
+  controller:cancelSurfMusic()
+  Assert.equal(controller:musicOverride(), 10)
+  settle(6)
+  Assert.equal(controller:effectiveMusic(), 10)
+end
+
 function T.soundplate_music_ramps_follow_the_traversal_music_that_plays()
   local controller, sound, state, _, settle = traversalScenario({
     {

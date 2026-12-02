@@ -285,4 +285,5 @@ end
 
 local suite = RomSuite.fromFacts(T)
 suite.metadata.capabilities = { "rom_dump" }
+suite.metadata.derivedAssets = { "field-effects:global" }
 return suite

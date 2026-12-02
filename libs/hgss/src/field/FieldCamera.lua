@@ -53,6 +53,7 @@ local FIELD_BILLBOARD_DEPTH_OFFSET_TILES = 0.5
 ---@field _projectionDirty boolean
 ---@field _projectionCache number[]
 ---@field _billboardProjectionCache number[]
+---@field _headbuttStrike { offset: { x: number, y: number, z: number }, timer: integer, pulses: integer, shifted: boolean }?
 ---@field _viewBuffer Matrix4.Buffer
 ---@field _projectionBuffer Matrix4.Buffer
 ---@field _billboardProjectionBuffer Matrix4.Buffer
@@ -431,6 +432,41 @@ function FieldCamera:startShake(spec)
   }
 end
 
+-- The retail Headbutt effect offsets both camera position and target for two
+-- source pulses. Keeping the displacement in the view owner leaves tracking,
+-- transition, and unrelated camera motion untouched.
+---@param offset { x: number, y: number, z: number } half-tile displacement toward the performer facing
+function FieldCamera:startHeadbuttStrike(offset)
+  assert(self._headbuttStrike == nil, "Headbutt camera strikes cannot overlap")
+  assertVectorComponents(offset, "Headbutt camera offset")
+  self._headbuttStrike = {
+    offset = { x = offset.x, y = offset.y, z = offset.z },
+    timer = 0,
+    pulses = 0,
+    shifted = false,
+  }
+end
+
+function FieldCamera:advanceHeadbuttStrike()
+  local strike = self._headbuttStrike
+  if strike == nil or strike.pulses >= 2 then
+    return
+  end
+  if strike.timer > 0 then
+    strike.timer = strike.timer - 1
+    return
+  end
+  strike.timer = 1
+  strike.shifted = not strike.shifted
+  if not strike.shifted then
+    strike.pulses = strike.pulses + 1
+  end
+end
+
+function FieldCamera:endHeadbuttStrike()
+  self._headbuttStrike = nil
+end
+
 -- Applies a retail field cutscene camera pose while leaving the normal field
 -- camera profile intact for restoration when the scene releases its lease.
 function FieldCamera:setCutscenePose(target, distance, angleXRaw, perspectiveRaw, playerTarget, angleYRaw, near, far)
@@ -575,6 +611,11 @@ function FieldCamera:view(alpha)
     targetX = shake.base.x + math.sin(phase) * shake.amplitudeX
     targetY = shake.base.y + math.sin(phase) * shake.amplitudeY
     targetZ = shake.base.z
+  end
+  local strike = self._headbuttStrike
+  if strike ~= nil and strike.shifted then
+    eyeX, eyeY, eyeZ = eyeX + strike.offset.x, eyeY + strike.offset.y, eyeZ + strike.offset.z
+    targetX, targetY, targetZ = targetX + strike.offset.x, targetY + strike.offset.y, targetZ + strike.offset.z
   end
   local up = self.up
   Matrix4.lookAtInto(self._viewBuffer, eyeX, eyeY, eyeZ, targetX, targetY, targetZ, up.x, up.y, up.z)

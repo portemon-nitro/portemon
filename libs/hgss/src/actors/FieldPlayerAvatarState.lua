@@ -54,6 +54,10 @@ local CYCLING_SOUND = "SEQ_SE_DP_JITENSYA"
 ---@field _visual string
 ---@field _pending table<string, boolean>
 ---@field _surfActive boolean
+---@field _surfBobbing boolean
+---@field _surfMountSource { durable: string, visual: string }? avatar before a staged Surf task
+---@field _surfMountPosition { x: number, y: number, z: number }? fixed tile occupied by a staged mount
+---@field _surfDismountSource { visual: string, bobbing: boolean }? reversible walking visual during dismount hop
 ---@field _oscY number
 ---@field _oscDelta number
 ---@field _playerOffset { x: number, y: number, z: number }
@@ -129,13 +133,14 @@ function FieldPlayerAvatarState.new(opts)
     _visual = initialState,
     _pending = {},
     _surfActive = false,
+    _surfBobbing = false,
     _oscY = 0,
     _oscDelta = 0,
     _playerOffset = { x = 0, y = 0, z = 0 },
     _attachmentY = 0,
   }, FieldPlayerAvatarState)
   if initialState == "surfing" then
-    self:_restartSurf()
+    self:_restartSurf(true)
   end
   return self
 end
@@ -151,10 +156,11 @@ function FieldPlayerAvatarState:queueTransition(name)
 end
 
 -- Destroy any prior surf phase and restart at the source creation phase.
-function FieldPlayerAvatarState:_restartSurf()
+function FieldPlayerAvatarState:_restartSurf(bobbing)
   local presentation = self._surf
   local initial = presentation.initialPlayerOffset
   self._surfActive = true
+  self._surfBobbing = bobbing
   self._oscY = presentation.oscillator.initialY
   self._oscDelta = presentation.oscillator.stepY
   self._playerOffset.x = initial.x
@@ -165,6 +171,7 @@ end
 
 local function deactivateSurf(working)
   working.surfActive = false
+  working.surfBobbing = false
   working.playerOffset = { x = 0, y = 0, z = 0 }
   working.attachmentY = 0
 end
@@ -194,6 +201,7 @@ function FieldPlayerAvatarState:applyTransitions()
     durable = self._durable,
     visual = self._visual,
     surfActive = self._surfActive,
+    surfBobbing = self._surfBobbing,
     oscY = self._oscY,
     oscDelta = self._oscDelta,
     playerOffset = { x = self._playerOffset.x, y = self._playerOffset.y, z = self._playerOffset.z },
@@ -222,10 +230,15 @@ function FieldPlayerAvatarState:applyTransitions()
   end
   self._durable = working.durable
   self._visual = working.visual
+  if self._pending.surfing == true then
+    self._surfMountSource = nil
+    self._surfMountPosition = nil
+  end
   if working.surfRestart then
-    self:_restartSurf()
+    self:_restartSurf(true)
   else
     self._surfActive = working.surfActive
+    self._surfBobbing = working.surfBobbing
     if not working.surfActive then
       self._playerOffset.x = working.playerOffset.x
       self._playerOffset.y = working.playerOffset.y
@@ -234,6 +247,11 @@ function FieldPlayerAvatarState:applyTransitions()
       self._oscY = 0
       self._oscDelta = 0
     end
+  end
+  if not self._surfActive then
+    self._surfMountSource = nil
+    self._surfMountPosition = nil
+    self._surfDismountSource = nil
   end
   for name in pairs(self._pending) do
     self._pending[name] = nil
@@ -245,7 +263,7 @@ end
 -- Advance the surf oscillator one fixed tick. Runs even while the world is
 -- otherwise frozen; never on host render delta.
 function FieldPlayerAvatarState:updateFixed()
-  if not self._surfActive then
+  if not self._surfActive or not self._surfBobbing then
     return
   end
   local oscillator = self._surf.oscillator
@@ -267,6 +285,71 @@ function FieldPlayerAvatarState:updateFixed()
   self._attachmentY = self._surf.attachmentBaseOffset.y + height
 end
 
+-- The mount exists while the player prepares the hop, but the source only
+-- starts its oscillator when the hop has settled.
+---@param active boolean
+function FieldPlayerAvatarState:setSurfBobbing(active)
+  assert(type(active) == "boolean", "surf bobbing phase must be boolean")
+  assert(self._surfActive, "surf bobbing requires a mounted surf effect")
+  self._surfBobbing = active
+end
+
+-- The Surf task creates its mount on the target water tile before the hop.
+---@param mountPosition { x: number, y: number, z: number } absolute world point
+function FieldPlayerAvatarState:beginSurfMount(mountPosition)
+  assert(not self._surfActive, "Surf mounting cannot overlap an existing surf phase")
+  assert(isOffset(mountPosition), "a staged Surf mount needs its target tile")
+  self._surfMountSource = { durable = self._durable, visual = self._visual }
+  self._surfMountPosition = { x = mountPosition.x, y = mountPosition.y, z = mountPosition.z }
+  self._visual = "walking"
+  self:_restartSurf(false)
+end
+
+-- A refused or canceled Surf task releases only the transient mount phase.
+function FieldPlayerAvatarState:cancelSurfMount()
+  if not self._surfActive then
+    return
+  end
+  local working = {
+    surfActive = true,
+    surfBobbing = self._surfBobbing,
+    playerOffset = { x = self._playerOffset.x, y = self._playerOffset.y, z = self._playerOffset.z },
+    attachmentY = self._attachmentY,
+  }
+  deactivateSurf(working)
+  self._surfActive = working.surfActive
+  self._surfBobbing = working.surfBobbing
+  self._playerOffset = working.playerOffset
+  self._attachmentY = working.attachmentY
+  local source = assert(self._surfMountSource, "transient Surf mount retains its source avatar")
+  self._visual = source.visual
+  self._surfMountSource = nil
+  self._surfMountPosition = nil
+end
+
+-- Retail keeps the mount on the water tile while the walking avatar hops to shore.
+---@param mountPosition { x: number, y: number, z: number } fixed water tile
+function FieldPlayerAvatarState:beginSurfDismount(mountPosition)
+  assert(self._surfActive, "Surf dismount requires the live mount")
+  assert(self._surfDismountSource == nil, "Surf dismount cannot overlap itself")
+  assert(isOffset(mountPosition), "Surf dismount retains its water tile")
+  self._surfDismountSource = { visual = self._visual, bobbing = self._surfBobbing }
+  self._surfMountPosition = { x = mountPosition.x, y = mountPosition.y, z = mountPosition.z }
+  self._visual = "walking"
+  self._surfBobbing = false
+end
+
+function FieldPlayerAvatarState:cancelSurfDismount()
+  local source = self._surfDismountSource
+  if source == nil then
+    return
+  end
+  self._visual = source.visual
+  self._surfBobbing = source.bobbing
+  self._surfDismountSource = nil
+  self._surfMountPosition = nil
+end
+
 ---@return integer
 function FieldPlayerAvatarState:currentSpriteId()
   return self._capability.states[self._visual]
@@ -284,23 +367,37 @@ function FieldPlayerAvatarState:durableState()
   return self._durable
 end
 
----@param out { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, attachmentOffsetY: number } }
----@return { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, attachmentOffsetY: number } }
+---@param out { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, bobbing: boolean, attachmentOffsetY: number, mountPosition: { x: number, y: number, z: number }? } }
+---@return { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, bobbing: boolean, attachmentOffsetY: number, mountPosition: { x: number, y: number, z: number }? } }
 function FieldPlayerAvatarState:presentationStateInto(out)
   assert(type(out) == "table", "avatar presentation output required")
   local playerOffset =
     assert(type(out.playerOffset) == "table" and out.playerOffset, "avatar presentation output needs playerOffset")
-  local surf = assert(type(out.surf) == "table" and out.surf, "avatar presentation output needs surf")
+  local surf = out.surf
+  assert(type(surf) == "table", "avatar presentation output needs surf")
   playerOffset.x = self._playerOffset.x
   playerOffset.y = self._playerOffset.y
   playerOffset.z = self._playerOffset.z
   surf.active = self._surfActive
+  surf.bobbing = self._surfBobbing
   surf.attachmentOffsetY = self._attachmentY
+  if self._surfMountPosition ~= nil then
+    local mountPosition = surf.mountPosition
+    if mountPosition == nil then
+      mountPosition = {}
+      surf.mountPosition = mountPosition
+    end
+    mountPosition.x = self._surfMountPosition.x
+    mountPosition.y = self._surfMountPosition.y
+    mountPosition.z = self._surfMountPosition.z
+  else
+    surf.mountPosition = nil
+  end
   return out
 end
 
 -- Presentation-only offsets plus surf status. Carries no logical coordinates.
----@return { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, attachmentOffsetY: number } }
+---@return { playerOffset: { x: number, y: number, z: number }, surf: { active: boolean, bobbing: boolean, attachmentOffsetY: number, mountPosition: { x: number, y: number, z: number }? } }
 function FieldPlayerAvatarState:presentationState()
   return self:presentationStateInto({ playerOffset = {}, surf = {} })
 end
@@ -308,6 +405,9 @@ end
 -- True only with no pending transitions and no temporary visual override.
 ---@return boolean
 function FieldPlayerAvatarState:isStableForSave()
+  if self._surfMountSource ~= nil or self._surfDismountSource ~= nil then
+    return false
+  end
   if self._visual ~= self._durable then
     return false
   end
