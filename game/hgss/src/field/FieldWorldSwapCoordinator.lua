@@ -536,6 +536,7 @@ function FieldWorldSwapCoordinator:createTransition(runtime, doorAt, escalatorAt
     commit = commit,
     doorAt = doorAt,
     escalatorAt = escalatorAt,
+    waitsForDoorVisual = runtime.presentation == true,
     resolveDestination = resolveDestination,
     dynamicWarp = savedDynamicWarp,
     onStart = onStart,

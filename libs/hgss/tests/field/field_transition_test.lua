@@ -1994,6 +1994,68 @@ function T.door_visual_wait_failure_aborts_before_ownership_changes()
   Assert.isFalse(transition.locked, "a failed visual wait releases the field")
 end
 
+-- A presented door-kind warp whose generated roles exist but whose live
+-- instance is not yet attached must wait for its visual instead of playing
+-- a semantic-only timer with no motion: the wait locks the field without
+-- fading or opening, and once the presentation attaches the fade begins
+-- with the live open. Headless compositions omit waitsForDoorVisual and
+-- keep the legacy semantic-timer path.
+function T.door_with_roles_but_no_instance_waits_for_its_visual_when_presented()
+  local sourceDoor = doorStub({ animated = false })
+  sourceDoor.entry = { roles = { open = { frameCount = 8 }, close = { frameCount = 8 } } }
+  local player = stubPlayer()
+  local source = {
+    mapId = 61,
+    scene = { type = "outdoor" },
+    fieldData = { transitionEnvironment = "outdoors" },
+  }
+  local transition = FieldTransition.new({
+    loader = {
+      requestWarp = function()
+        return true
+      end,
+    },
+    doorAt = function()
+      return sourceDoor
+    end,
+    playSound = function() end,
+    resolveDestination = function()
+      return {
+        destinationMap = { mapId = 60 },
+        destinationWarp = { x = 684, z = 393 },
+        fieldX = 684,
+        fieldZ = 393,
+        surfaceId = 0,
+        worldY = 0,
+      }
+    end,
+    prepare = function() end,
+    commit = function() end,
+    waitsForDoorVisual = true,
+    player = player,
+  })
+  transition:start(source, makeTrigger("door", DOOR_WARP), "south")
+  Assert.equal(
+    transition.phase,
+    "await_source_visual",
+    "a role-bearing door without its live instance waits for its visual"
+  )
+  Assert.isTrue(transition.locked, "the door visual wait locks the field")
+  Assert.equal(sourceDoor.opened, 0, "no door opens while its visual is pending")
+  Assert.equal(transition.fadeAlpha, 0, "no fade starts while the door visual is pending")
+  step(transition)
+  Assert.equal(
+    transition.phase,
+    "await_source_visual",
+    "a still-detached door keeps waiting"
+  )
+  Assert.equal(sourceDoor.opened, 0, "the pending visual still opens nothing")
+  sourceDoor.instance = {}
+  step(transition)
+  Assert.equal(transition.phase, "fade_out", "the fade begins once the live instance attaches")
+  Assert.equal(sourceDoor.opened, 1, "the attached door opens at transition start")
+end
+
 function T.absent_door_resolver_is_a_data_contract_failure_not_a_synthetic_success()
   local transition, source, _, swaps, sounds = transitionFixture({ player = stubPlayer() })
   local ok, err = pcall(transition.start, transition, source, makeTrigger("door", DOOR_WARP), "north")

@@ -227,6 +227,7 @@ function FieldTransition.new(options)
     selectPreview = options.selectPreview,
     follower = options.follower,
     player = options.player,
+    waitsForDoorVisual = options.waitsForDoorVisual,
     profileId = nil,
     transitionMode = nil,
     destinationFacing = nil,
@@ -1160,10 +1161,26 @@ end
 -- loader; otherwise demand is enrolled and the wait below keeps the field
 -- locked without starting any fade or movement. Hostless loaders keep the
 -- legacy behavior (a loud unresolved-door failure, never a silent fade).
+-- A presented composition (waitsForDoorVisual) additionally waits for the
+-- source door's live instance when generated roles exist: without it the
+-- open would play as a semantic-only timer with sound but no motion
+-- (the Violet gym exterior), so the wait holds the field until the
+-- presentation attaches instead of clipping through a closed door.
 ---@return boolean source visual is realized
 local function realizeSourceVisual(self)
   local sourceMap = assert(self.sourceMap, "door visual wait requires its source map")
   if sourceMap.scene ~= nil or sourceMap.sceneRuntime ~= nil then
+    if self.sourceKind == "door" and self.waitsForDoorVisual and self.doorAt ~= nil then
+      local ok, door = pcall(self.doorAt, sourceMap, self.sourceWarp.x, self.sourceWarp.z)
+      if ok and door ~= nil then
+        local entry = door.entry
+        local roles = entry ~= nil and entry.roles or nil
+        local hasRoles = roles ~= nil and (roles.open ~= nil or roles.close ~= nil)
+        if hasRoles and door.instance == nil then
+          return false
+        end
+      end
+    end
     return true
   end
   local mapId = sourceMap.mapId
