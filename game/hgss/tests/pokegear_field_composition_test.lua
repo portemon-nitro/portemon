@@ -112,23 +112,23 @@ local function contactCatalog()
     -- The source rematch set of the plain trainer behind contact 30.
     rematches = { [259] = { 259, 259, 260, 261, 262, 0 } },
     momPurchases = {
-      { kind = "berry", nativeItemId = 149 },
-      { kind = "berry", nativeItemId = 150 },
-      { kind = "berry", nativeItemId = 151 },
-      { kind = "berry", nativeItemId = 152 },
-      { kind = "berry", nativeItemId = 153 },
-      { kind = "berry", nativeItemId = 154 },
-      { kind = "berry", nativeItemId = 155 },
-      { kind = "berry", nativeItemId = 156 },
-      { kind = "berry", nativeItemId = 157 },
-      { kind = "berry", nativeItemId = 158 },
-      { kind = "berry", nativeItemId = 159 },
-      { kind = "berry", nativeItemId = 160 },
-      { kind = "berry", nativeItemId = 161 },
-      { kind = "berry", nativeItemId = 162 },
-      { kind = "berry", nativeItemId = 163 },
-      { kind = "berry", nativeItemId = 164 },
-      { kind = "berry", nativeItemId = 165 },
+      { kind = "berry", nativeItemId = 184 },
+      { kind = "berry", nativeItemId = 185 },
+      { kind = "berry", nativeItemId = 186 },
+      { kind = "berry", nativeItemId = 187 },
+      { kind = "berry", nativeItemId = 188 },
+      { kind = "berry", nativeItemId = 189 },
+      { kind = "berry", nativeItemId = 190 },
+      { kind = "berry", nativeItemId = 191 },
+      { kind = "berry", nativeItemId = 192 },
+      { kind = "berry", nativeItemId = 193 },
+      { kind = "berry", nativeItemId = 194 },
+      { kind = "berry", nativeItemId = 195 },
+      { kind = "berry", nativeItemId = 196 },
+      { kind = "berry", nativeItemId = 197 },
+      { kind = "berry", nativeItemId = 198 },
+      { kind = "berry", nativeItemId = 199 },
+      { kind = "berry", nativeItemId = 200 },
     },
     locations = PokegearSources.mapLocationRecords("heartgold"),
   }
@@ -736,6 +736,25 @@ function T.tests.contact_gifts_read_the_loaded_entry_destructively()
     "unregistered callers answer same-tick"
   )
   Assert.equal(vars.unregistered, 0, "an unregistered caller holds no pending gift")
+end
+
+function T.tests.mom_gift_check_answers_whether_a_parent_gift_waits()
+  local friends = companion()
+  local bundle = composeGear(friends)
+  local run, vars = handlerRun(scriptServices(bundle, friends))
+  Assert.equal(
+    Runtime.executeNode({ op = "mom_gift_check", result = { value = "var", id = "waiting" } }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "mom gift checks resolve same-tick"
+  )
+  Assert.equal(vars.waiting, 0, "an empty gift queue answers zero")
+  friends.state:setMom({ balance = 950, purchases = {}, gifts = { { item = "POTION", quantity = 1 } } })
+  Assert.equal(
+    Runtime.executeNode({ op = "mom_gift_check", result = { value = "var", id = "ready" } }, run),
+    Runtime.OUTCOME_CONTINUE,
+    "mom gift rechecks resolve same-tick"
+  )
+  Assert.equal(vars.ready, 1, "a waiting parent gift answers one, never its item identity")
 end
 
 function T.tests.contact_berry_sentinel_draws_once()

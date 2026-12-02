@@ -31,24 +31,26 @@ local SOURCE_PURCHASES = {
   { sourceIndex = 7, nativeItemId = 266, threshold = 40000, cost = 200 },
   { sourceIndex = 8, nativeItemId = 275, threshold = 50000, cost = 200 },
 }
+-- sGiftBerryTable order from mom_gift.c: the resistance berries,
+-- ITEM_OCCA_BERRY through ITEM_CHILAN_BERRY.
 local SOURCE_BERRIES = {
-  "CHERI_BERRY",
-  "CHESTO_BERRY",
-  "PECHA_BERRY",
-  "RAWST_BERRY",
-  "ASPEAR_BERRY",
-  "LEPPA_BERRY",
-  "ORAN_BERRY",
-  "PERSIM_BERRY",
-  "LUM_BERRY",
-  "SITRUS_BERRY",
-  "FIGY_BERRY",
-  "WIKI_BERRY",
-  "MAGO_BERRY",
-  "AGUAV_BERRY",
-  "IAPAPA_BERRY",
-  "RAZZ_BERRY",
-  "BLUK_BERRY",
+  "OCCA_BERRY",
+  "PASSHO_BERRY",
+  "WACAN_BERRY",
+  "RINDO_BERRY",
+  "YACHE_BERRY",
+  "CHOPLE_BERRY",
+  "KEBIA_BERRY",
+  "SHUCA_BERRY",
+  "COBA_BERRY",
+  "PAYAPA_BERRY",
+  "TANGA_BERRY",
+  "CHARTI_BERRY",
+  "KASIB_BERRY",
+  "HABAN_BERRY",
+  "COLBUR_BERRY",
+  "BABIRI_BERRY",
+  "CHILAN_BERRY",
 }
 local SOURCE_ITEM_KEYS = {
   [25] = "HYPER_POTION",
@@ -61,7 +63,7 @@ local SOURCE_ITEM_KEYS = {
   [287] = "CHOICE_SCARF",
 }
 for index, key in ipairs(SOURCE_BERRIES) do
-  SOURCE_ITEM_KEYS[148 + index] = key
+  SOURCE_ITEM_KEYS[183 + index] = key
 end
 
 local function sourceMomPurchases()
@@ -79,7 +81,7 @@ local function sourceMomPurchases()
     records[#records + 1] = {
       kind = "berry",
       sourceIndex = index - 1,
-      nativeItemId = 148 + index,
+      nativeItemId = 183 + index,
       threshold = 0,
       cost = 100,
       key = key,
@@ -1085,7 +1087,7 @@ function T.tests.savings_purchases_follow_source_order_with_fifo_boundaries()
     end
     local itemCatalog = {
       itemKeyByNativeId = function(_, nativeId)
-        assert(nativeId ~= 165, "the catalog omits the last source berry")
+        assert(nativeId ~= 200, "the catalog omits the last source berry")
         return TEST_ITEM_CATALOG:itemKeyByNativeId(nativeId)
       end,
     }
@@ -1116,7 +1118,7 @@ function T.tests.savings_purchases_follow_source_order_with_fifo_boundaries()
     local random = PokegearRandom.new(132)
     local invalidCatalog = {
       itemKeyByNativeId = function(_, nativeId)
-        assert(nativeId ~= 165, "the catalog omits the final battle berry")
+        assert(nativeId ~= 200, "the catalog omits the final battle berry")
         return TEST_ITEM_CATALOG:itemKeyByNativeId(nativeId)
       end,
     }

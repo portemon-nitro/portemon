@@ -69,6 +69,12 @@ IncomingCalls.RANDOM_CALL_TYPES = { [0] = true, [12] = true, [11] = true, [10] =
 -- The native Day-Care Man contact id behind the source's registration
 -- rule for that one trigger caller (PHONE_CONTACT_DAY_C_MAN).
 IncomingCalls.DAYCARE_MAN_CONTACT_ID = 6
+-- The native Buena contact id behind the random-call password-hour and
+-- takeover exclusions (PHONE_CONTACT_BUENA).
+IncomingCalls.BUENA_CONTACT_ID = 8
+-- The native National Park map identity behind the random-call
+-- bug-contest exclusion (MAP_NATIONAL_PARK).
+IncomingCalls.NATIONAL_PARK_MAP = 96
 -- Recent-caller chunk sizes per random-call group behind SaveMisc
 -- (_020F677C): the single chunk table lives on the save owner and is
 -- borrowed here, so validation and selection can never disagree.
@@ -465,15 +471,21 @@ function IncomingCalls:_isSameMap(contactKey, args)
   return place == args.mapKey or place == args.mapId
 end
 
--- Whether the world confirms a live contest or takeover for a constrained
--- contact. Constraints activate only on records that declare them, and an
--- unavailable fact means no exclusion: absent world systems never
--- fabricate a silence.
+-- Whether the world confirms a live contest or takeover for a
+-- constrained caller behind GearPhoneRingManager_TryRandomCall: Buena
+-- stays silent on her password hour (the civil hour modulo three is
+-- two, like Phone_IsBuenasPasswordHour) and during the rocket
+-- takeover, and any National Park caller stays silent while the bug
+-- contest runs. Only these native identities constrain; an unavailable
+-- fact means no exclusion: absent world systems never fabricate a
+-- silence.
 ---@param self IncomingCalls
 ---@param record table<string, unknown>
 ---@return boolean excluded
 function IncomingCalls:_isContestExcluded(record)
-  if record.contestPlace == nil and record.buenaRestricted ~= true then
+  local isBuena = record.id == IncomingCalls.BUENA_CONTACT_ID
+  local isPark = record.mapId == IncomingCalls.NATIONAL_PARK_MAP
+  if not isBuena and not isPark then
     return false
   end
   local reader = self._world.read
@@ -494,14 +506,18 @@ function IncomingCalls:_isContestExcluded(record)
     end
     return value
   end
-  if record.contestPlace ~= nil then
-    local contest = probe("contest.live")
-    if contest == true then
+  if isBuena then
+    local hour = probe("clock.hour")
+    if type(hour) == "number" and hour % 3 == 2 then
+      return true
+    end
+    if probe("takeover.active") == true then
       return true
     end
   end
-  if record.buenaRestricted == true then
-    if probe("takeover.active") == true then
+  if isPark then
+    local contest = probe("contest.live")
+    if contest == true then
       return true
     end
   end

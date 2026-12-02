@@ -915,24 +915,25 @@ PokegearSources.momPurchases = {
   { sourceIndex = 8, nativeItemId = 275, threshold = 50000, cost = 200 },
 }
 
+-- sGiftBerryTable order: ITEM_OCCA_BERRY through ITEM_CHILAN_BERRY.
 PokegearSources.momBerryItemIds = {
-  149,
-  150,
-  151,
-  152,
-  153,
-  154,
-  155,
-  156,
-  157,
-  158,
-  159,
-  160,
-  161,
-  162,
-  163,
-  164,
-  165,
+  184,
+  185,
+  186,
+  187,
+  188,
+  189,
+  190,
+  191,
+  192,
+  193,
+  194,
+  195,
+  196,
+  197,
+  198,
+  199,
+  200,
 }
 
 -- Version-qualified catalog phone-trigger records for one game version.

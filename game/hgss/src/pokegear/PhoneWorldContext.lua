@@ -689,6 +689,63 @@ function PhoneWorldContext:read(key)
     end
     assert(false, "phone bag reads name a known bag fact")
   end
+  if domain == "contest" then
+    if fact == "live" then
+      -- The live bug-contest flag behind the random-call National
+      -- Park exclusion, the same flag the generic header gates read.
+      local runtime = self._owners.runtime
+      local flags = self._owners.flags or (type(runtime) == "table" and runtime.eventState or nil)
+      if type(flags) ~= "table" or type(flags.isFlagSet) ~= "function" then
+        missingOwner("flags", "no live world flag owner is available")
+      end
+      assert(type(flags) == "table", "phone contest reads borrow the live flag owner")
+      local symbols = require("libs.assets.src.field.FieldScriptSymbols")
+      local flag = symbols.flagsByName.FLAG_UNK_996
+      assert(type(flag) == "number", "contest reads the native bug-contest flag")
+      local isFlagSet = flags.isFlagSet --[[@as fun(self: table<string, unknown>, flag: integer): boolean]]
+      return isFlagSet(flags, flag --[[@as integer]]) == true
+    end
+    assert(false, "phone contest reads name a known contest fact")
+  end
+  if domain == "takeover" then
+    if fact == "active" then
+      -- The rocket-takeover scene window behind the random-call Buena
+      -- exclusion, the same variable window the generic header gates
+      -- read.
+      local runtime = self._owners.runtime
+      local flags = self._owners.flags or (type(runtime) == "table" and runtime.eventState or nil)
+      if type(flags) ~= "table" or type(flags.getVar) ~= "function" then
+        missingOwner("flags", "no live world variable owner is available")
+      end
+      assert(type(flags) == "table", "phone takeover reads borrow the live variable owner")
+      local symbols = require("libs.assets.src.field.FieldScriptSymbols")
+      local var = symbols.variablesByName.VAR_SCENE_ROCKET_TAKEOVER
+      assert(type(var) == "number", "takeover reads the native scene variable")
+      local getVar = flags.getVar --[[@as fun(self: table<string, unknown>, var: integer): integer]]
+      local scene = getVar(flags, var --[[@as integer]])
+      return type(scene) == "number" and scene >= 2 and scene <= 4
+    end
+    assert(false, "phone takeover reads name a known takeover fact")
+  end
+  if domain == "clock" then
+    if fact == "hour" then
+      -- The live civil hour behind the random-call Buena password-hour
+      -- exclusion, read at decision time like the source RTC sample.
+      local runtime = self._owners.runtime
+      local clock = type(runtime) == "table" and runtime.localClock or nil
+      if type(clock) ~= "table" or type(clock.nowLocal) ~= "function" then
+        missingOwner("clock", "no live civil clock is available")
+      end
+      assert(type(clock) == "table", "phone clock reads borrow the live civil clock")
+      local nowLocal = clock.nowLocal --[[@as fun(self: table<string, unknown>): table<string, integer>]]
+      local sample = nowLocal(clock)
+      assert(type(sample) == "table" and type(sample.hour) == "number", "clock reads a civil clock sample")
+      local hour = math.floor(sample.hour)
+      assert(hour >= 0 and hour < 24, "clock reads a civil hour")
+      return hour
+    end
+    assert(false, "phone clock reads name a known clock fact")
+  end
   error("phone world reads name a known domain", 0)
 end
 

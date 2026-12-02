@@ -206,6 +206,43 @@ local function freshRig(seed, contacts, triggers, setTriggers)
   return { calls = calls, state = state, record = record, host = host, audio = audio, scriptStarts = scriptStarts }
 end
 
+-- A coordinator over a stubbed world for pool-exclusion journeys: the
+-- exclusion facts (contest, takeover, civil hour) ride the world read
+-- seam exactly like production, while the companion providers stay
+-- real.
+---@param seed integer
+---@param contacts table[]
+---@param facts table<string, unknown>
+---@return table rig
+local function poolRig(seed, contacts, facts)
+  local record = fixtureManifest(contacts, {})
+  local state = PokegearState.new({ seed = seed }, { catalog = record.catalog })
+  for _, contact in ipairs(contacts) do
+    state:registerContact(contact.key)
+  end
+  local world = {
+    read = function(_, key)
+      return facts[key]
+    end,
+  }
+  local calls = IncomingCalls.new({
+    state = state,
+    catalog = record.catalog,
+    calendar = PokegearCalendar.new(state),
+    random = PokegearRandom.new(seed),
+    world = world,
+    host = recordingHost(),
+    audio = silentAudio(),
+    startCallScript = function()
+      return "scene-1"
+    end,
+    mapReceivesCalls = function()
+      return true
+    end,
+  })
+  return { calls = calls, state = state, record = record }
+end
+
 ---@param calls table
 local function driveEligible(calls)
   calls:onFieldClock(moment(0))
@@ -1003,6 +1040,106 @@ function T.tests.a_forced_trigger_starts_the_source_call_scene_script()
   Assert.equal(pending.callScriptID, 142, "the pending request carries the trigger script identity")
   Assert.isNil(rig.state:readPhone().triggers["custom.forced"], "the launch clears the trigger flag")
   Assert.isFalse(rig.calls:notification(), "the consumed request leaves no window behind")
+  rig.calls:dispose()
+end
+
+-- Buena stays silent during her password hour (the civil hour modulo
+-- three is two, like Phone_IsBuenasPasswordHour) yet rings the same pool
+-- off the hour: the exclusion reads the live clock through the world,
+-- never the category draw.
+function T.tests.buena_stays_silent_during_its_password_hour_but_rings_otherwise()
+  local seed = findPassingSeed()
+  local contacts = {
+    {
+      key = "custom.buena",
+      name = "BUENA",
+      sortWeight = 10,
+      family = "buena",
+      id = 8,
+      entryType = 10,
+      randomCallGroup = 0,
+      mapId = 10,
+    },
+  }
+  local silenced =
+    poolRig(seed, contacts, { ["contest.live"] = false, ["takeover.active"] = false, ["clock.hour"] = 8 })
+  driveEligible(silenced.calls)
+  silenced.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  Assert.isFalse(silenced.calls:notification(), "the password hour silences the Buena pool")
+  silenced.calls:dispose()
+  local ringing = poolRig(seed, contacts, { ["contest.live"] = false, ["takeover.active"] = false, ["clock.hour"] = 9 })
+  driveEligible(ringing.calls)
+  ringing.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  local notice = ringing.calls:notification()
+  assert(type(notice) == "table", "off the password hour the pool rings")
+  Assert.equal(notice.contactKey, "custom.buena", "the admitted ring names Buena")
+  ringing.calls:dispose()
+end
+
+-- A takeover silences Buena while a live contest silences National Park
+-- callers, and neither rule touches an ordinary caller elsewhere: the
+-- pool still rings its one eligible contact.
+function T.tests.takeover_and_contest_exclusions_scope_to_their_constrained_callers()
+  local seed = findPassingSeed()
+  local contacts = {
+    {
+      key = "custom.buena",
+      name = "BUENA",
+      sortWeight = 10,
+      family = "buena",
+      id = 8,
+      entryType = 10,
+      randomCallGroup = 0,
+      mapId = 10,
+    },
+    {
+      key = "custom.park-ranger",
+      name = "RANGER",
+      sortWeight = 20,
+      family = "trainer",
+      entryType = 0,
+      randomCallGroup = 0,
+      mapId = 96,
+    },
+    {
+      key = TRAINER_KEY,
+      name = "JACE",
+      sortWeight = 30,
+      family = "trainer",
+      entryType = 0,
+      randomCallGroup = 0,
+      mapId = 10,
+    },
+  }
+  local rig = poolRig(seed, contacts, { ["contest.live"] = true, ["takeover.active"] = true, ["clock.hour"] = 9 })
+  driveEligible(rig.calls)
+  rig.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  local notice = rig.calls:notification()
+  assert(type(notice) == "table", "the constrained pool still rings its eligible caller")
+  Assert.equal(notice.contactKey, TRAINER_KEY, "takeover and contest silence only their own callers")
+  rig.calls:dispose()
+end
+
+-- A pool of only National Park callers stays silent while the contest
+-- runs: the exclusion gates on the native park map, never the caller
+-- family.
+function T.tests.park_only_pools_stay_silent_during_the_bug_contest()
+  local seed = findPassingSeed()
+  local contacts = {
+    {
+      key = "custom.park-ranger",
+      name = "RANGER",
+      sortWeight = 20,
+      family = "trainer",
+      entryType = 0,
+      randomCallGroup = 0,
+      mapId = 96,
+    },
+  }
+  local rig = poolRig(seed, contacts, { ["contest.live"] = true, ["takeover.active"] = false, ["clock.hour"] = 9 })
+  driveEligible(rig.calls)
+  rig.calls:onOpportunity(opportunityOn("custom.new-bark-town"))
+  Assert.isFalse(rig.calls:notification(), "the live contest silences the park-only pool")
   rig.calls:dispose()
 end
 

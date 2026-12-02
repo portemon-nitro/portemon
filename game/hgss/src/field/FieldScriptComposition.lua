@@ -294,10 +294,13 @@ function FieldScriptComposition.phoneContactQueries(state, catalog, random, item
     assert(type(bank) == "number", "catalogued contacts carry their message bank")
     return bank, kind + 1
   end
-  ---@return string|integer the waiting parent gift item ID, or numeric zero
+  -- ScrCmd_MomGiftCheck answers whether a parent gift waits: one while
+  -- the queue holds a head entry, else numeric zero. The headed item
+  -- itself is answered separately by PeekMomGift.
+  ---@return integer one while a parent gift waits, else numeric zero
   function adapter:momGift()
-    local itemId = self:peekMom()
-    return itemId
+    local _, quantity = self:peekMom()
+    return quantity == 0 and 0 or 1
   end
   ---@return integer, integer native item ID and quantity, or zero values
   function adapter:peekMom()

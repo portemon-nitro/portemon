@@ -54,8 +54,7 @@ local function mapNamingPointer(view, event)
   local naming = type(view) == "table" and view.namingScreen or nil
   local layout = type(naming) == "table" and naming.layout or nil
   if type(layout) ~= "table" then
-    layout =
-      NamingScreenLayout.compute({ x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT })
+    layout = NamingScreenLayout.compute({ x = 0, y = 0, width = NativeDisplay.WIDTH, height = NativeDisplay.HEIGHT })
   end
   for _, id in ipairs({ "upper", "lower", "symbols", "back", "ok" }) do
     local control = layout.controls ~= nil and layout.controls[id] or nil

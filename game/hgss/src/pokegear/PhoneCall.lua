@@ -993,8 +993,11 @@ local function selectNativeScript(self, session, record)
     else
       -- Source order past the local map: wait days split first, then
       -- an active errand without a staged invitation, then the
-      -- evening split. Retail zero-inits the persistent wait and
-      -- active flag, so missing facts read as zero and false.
+      -- evening split. The evening check reads the RTC hour, not the
+      -- wild band: hours 17..23 (RTC evening and night) print 91 even
+      -- though 17..19 ride the wild day band, while late-night hours
+      -- 0..3 fall through to 89. Retail zero-inits the persistent wait
+      -- and active flag, so missing facts read as zero and false.
       local waitDays = facts.kenjiWaitDays or 0
       assert(type(waitDays) == "number" and waitDays % 1 == 0, "kenji selection reads integral wait days")
       if waitDays > 1 then
@@ -1003,11 +1006,18 @@ local function selectNativeScript(self, session, record)
         session.scriptId = 88
       elseif facts.kenjiActive == true and not self:_kenjiSeeking(session) then
         session.scriptId = 87
-      elseif facts.timeOfDay == 2 then
-        session.scriptId = 91
       else
-        session.scriptId = facts.timeOfDay == 1 and 90 or 89
-        self:_stageKenjiErrand(session)
+        local hour = facts.hour
+        assert(
+          type(hour) == "number" and hour % 1 == 0 and hour >= 0 and hour < 24,
+          "kenji selection reads the civil hour"
+        )
+        if hour >= 17 and hour < 24 then
+          session.scriptId = 91
+        else
+          session.scriptId = facts.timeOfDay == 1 and 90 or 89
+          self:_stageKenjiErrand(session)
+        end
       end
     end
   elseif session.family == "irwin" then
