@@ -211,10 +211,22 @@ local function doubleSpeciesFacts(seeds)
     end
     local formRecord = catalog:form(species, form)
     local speciesRecord = catalog:species(species)
+    local abilities = {}
+    if type(formRecord.abilities) == "table" then
+      for _, key in ipairs(formRecord.abilities --[[@as string[] ]]) do
+        if type(key) == "string" and key ~= "" then
+          abilities[#abilities + 1] = key
+        end
+      end
+    end
+    if #abilities == 0 then
+      abilities[1] = "NONE"
+    end
     bucket[form] = {
       baseStats = formRecord.baseStats,
       growthCurve = catalog:growthCurve(speciesRecord.growthCurve --[[@as string]]),
       types = formRecord.types,
+      abilities = abilities,
       levelUpMoves = formRecord.levelUpMoves,
       baseExpYield = speciesRecord.baseExpYield,
       evYield = speciesRecord.evYield,

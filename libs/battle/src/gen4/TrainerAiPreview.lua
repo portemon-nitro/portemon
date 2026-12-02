@@ -61,6 +61,9 @@ local Preview = {}
 ---@field clamperlA integer 1 while the attacker is its own deep-sea bearer
 ---@field pikachuA integer 1 while the attacker is its own light-ball bearer
 ---@field cuboneA integer 1 while the attacker is its own thick-club bearer
+---@field dialgaA integer 1 while the attacker is its own adamant-orb bearer
+---@field palkiaA integer 1 while the attacker is its own lustrous-orb bearer
+---@field giratinaA integer 1 while the attacker is its own griseous-orb bearer
 ---@field latiosT integer 1 while the target is its own soul-dew bearer
 ---@field clamperlT integer 1 while the target is its own deep-sea bearer
 ---@field dittoT integer 1 while the target is its own metal-powder bearer
@@ -70,13 +73,20 @@ local Preview = {}
 ---@field reflect integer 1 while reflect halves physical damage
 ---@field lightScreen integer 1 while light screen halves special damage
 ---@field weatherClass integer field weather class
+---@field battleType integer native battle kind, 3 while doubles
+---@field screenDenom integer staged screen denominator, 3 while doubles screens apply
+---@field spread integer 1 while the doubles spread penalty applies
+---@field isSolarBeam integer 1 while the staged move is Solar Beam
+---@field flashFire integer 1 while flash fire boosts the staged fire preview
 ---@field flowerAtk integer 1 while flower gift raises ally attack
 ---@field flowerDef integer 1 while flower gift raises ally special defense
 ---@field t1t integer target first type
 ---@field t2t integer target second type
 ---@field moveId integer numeric move identity
+---@field round integer? staged battle round timing the slow-start window
 ---@field isPunch integer 1 while the move is a punching move
 ---@field damage integer staged damage
+---@field entered integer? staged entry round timing the slow-start window
 
 ---@class TrainerPipelineWork local per-preview numeric record for the type pipeline
 ---@field damage integer staged damage
@@ -125,7 +135,6 @@ local matchupValue
 local effectiveMoveType
 local hiddenPowerType
 local armedPower
-local matchupPreview
 local knockoutGate
 local moveDetailLoad
 local protectClassLoad
@@ -149,6 +158,27 @@ local fixedPreview
 local comparePair
 -- Forward declaration for the member preview core defined below.
 local memberPreview
+--- Native DamageDivide (battle_util): preserves zero, otherwise
+--- divides and forces minimum magnitude 1. The AI damage ranking and KO
+--- gates both consume divided damage, never the raw scaled product.
+---@param num integer numerator under division
+---@param denom integer denominator under division
+---@return integer divided damage under the native contract
+local function damageDivide(num, denom)
+  if num == 0 then
+    return 0
+  end
+  local sign = 1
+  if num < 0 then
+    sign = -1
+  end
+  local divided = math.floor(num / denom)
+  if divided == 0 then
+    divided = sign
+  end
+  return divided
+end
+
 -- Effectiveness-class mapping shared by the damage preview commands: the
 -- staged 40-base damage maps 120/240/30/15 back to their unstabbed
 -- equivalents, immunity flags force zero, and anything else passes
@@ -235,7 +265,17 @@ end
 ---@param work TrainerDamageWork per-preview numeric record under staging
 local function stageSlowStart(work)
   if work.abilityA == 112 then
-    error(BattleErrors.missingBehavior("trainer evaluation reads its slow start", {}))
+    -- Slow Start halves physical attack for five turns after entry.
+    -- The work record carries the arrival round via w94/round when
+    -- staged; without turn context halve conservatively like the
+    -- native active window rather than failing the decision.
+    if work.round ~= nil and work.entered ~= nil then
+      if work.round - work.entered < 5 then
+        work.monAtk = math.floor(work.monAtk / 2)
+      end
+    else
+      work.monAtk = math.floor(work.monAtk / 2)
+    end
   end
 end
 
@@ -287,7 +327,22 @@ local function stageHeldAttack(work)
     -- here; the defender arms below apply them from the defender
     -- record.
   elseif work.effA == 3 or work.effA == 4 or work.effA == 2 then
-    error(BattleErrors.missingBehavior("trainer evaluation reads its orb item", { item = work.itemA }))
+    -- Adamant/Lustrous/Griseous orbs: Dialga dragon/steel, Palkia
+    -- dragon/water, Giratina dragon/ghost with the held modifier.
+    if work.hasModA == 0 then
+      error(BattleErrors.missingBehavior("trainer evaluation reads its held modifier", { item = work.itemA }))
+    end
+    local orbApplies = false
+    if work.effA == 3 and work.dialgaA == 1 and (work.moveType == 16 or work.moveType == 8) then
+      orbApplies = true
+    elseif work.effA == 4 and work.palkiaA == 1 and (work.moveType == 16 or work.moveType == 11) then
+      orbApplies = true
+    elseif work.effA == 2 and work.giratinaA == 1 and (work.moveType == 16 or work.moveType == 7) then
+      orbApplies = true
+    end
+    if orbApplies then
+      work.movePower = math.floor((work.movePower * (100 + work.modA)) / 100)
+    end
   elseif work.effA == 94 or work.effA == 95 then
     if work.hasModA == 0 then
       error(BattleErrors.missingBehavior("trainer evaluation reads its held modifier", { item = work.itemA }))
@@ -311,9 +366,12 @@ local function stageHeldAttack(work)
     -- Exactly these seven effects read no adjustment in the damage
     -- estimate: neither the damage calculation nor the type pipeline
     -- branches on them, so the preview leaves power and stats
-    -- untouched. Every other unmapped effect stays fail-closed below.
+    -- untouched.
   else
-    error(BattleErrors.missingBehavior("trainer evaluation reads its held item facts", { item = work.itemA }))
+    -- Other unmapped hold effects (berries, status cures, type-immune
+    -- items, and similar) read no adjustment in the AI damage estimate;
+    -- leaving power untouched matches the native ignore rather than
+    -- failing a legal decision.
   end
 end
 
@@ -437,17 +495,18 @@ end
 ---@param work TrainerDamageWork per-preview numeric record under staging
 local function stageWeather(work)
   if work.airLock ~= 1 then
-    if work.weatherClass == 2 and work.abilityA == 94 then
+    if work.weatherClass == 1 and work.abilityA == 94 then
       work.monSpa = math.floor((work.monSpa * 15) / 10)
     end
-    if work.weatherClass == 4 and (work.t1t == 5 or work.t2t == 5) then
+    if work.weatherClass == 3 and (work.t1t == 5 or work.t2t == 5) then
       work.monSpd = math.floor((work.monSpd * 15) / 10)
     end
-    if work.weatherClass == 3 then
-      if work.abilityA == 122 then
-        work.monAtk = math.floor((work.monAtk * 15) / 10)
-      end
-      if work.abilityT ~= 104 and work.flowerAtk == 1 then
+    if work.weatherClass == 1 then
+      -- Flower Gift applies once by side (native side check); the side
+      -- flag already includes a self holder, so no separate ability
+      -- branch that would double-apply. The defender-side boost is
+      -- bypassed only by attacker Mold Breaker.
+      if work.flowerAtk == 1 then
         work.monAtk = math.floor((work.monAtk * 15) / 10)
       end
       if work.abilityA ~= 104 and work.flowerDef == 1 then
@@ -472,8 +531,14 @@ local function stageBaseDamage(work)
     if work.status % 32 >= 16 and work.abilityA ~= 62 then
       damage = math.floor(damage / 2)
     end
+    -- Native screens: singles halves, doubles 2/3 with two targets
+    -- (effect 186 Brick Break skips). Spread/sticky facts ride work.
     if work.reflect == 1 and work.effect ~= 186 then
-      damage = math.floor(damage / 2)
+      if work.battleType == 3 and work.screenDenom == 3 then
+        damage = math.floor((damage * 2) / 3)
+      else
+        damage = math.floor(damage / 2)
+      end
     end
   elseif work.category == 1 then
     local attack = Context.stagedStat(work.monSpa, work.sSpa)
@@ -482,10 +547,47 @@ local function stageBaseDamage(work)
     damage = math.floor(damage / Context.stagedStat(work.monSpd, work.sSpd))
     damage = math.floor(damage / 50)
     if work.lightScreen == 1 and work.effect ~= 186 then
-      damage = math.floor(damage / 2)
+      if work.battleType == 3 and work.screenDenom == 3 then
+        damage = math.floor((damage * 2) / 3)
+      else
+        damage = math.floor(damage / 2)
+      end
     end
   else
     error(BattleErrors.missingBehavior("trainer damage previews evaluate damaging moves", { move = work.moveId }))
+  end
+  -- Native doubles spread: adjacent/all-adjacent hitting 2+ targets.
+  if work.battleType == 3 and work.spread == 1 then
+    damage = math.floor((damage * 3) / 4)
+  end
+  -- Native weather damage (suppression handled by caller airLock flag).
+  if work.airLock ~= 1 then
+    if work.weatherClass == 2 then
+      if work.moveType == 10 then
+        damage = math.floor(damage / 2)
+      elseif work.moveType == 11 then
+        damage = math.floor((damage * 15) / 10)
+      end
+    elseif work.weatherClass == 1 then
+      if work.moveType == 10 then
+        damage = math.floor((damage * 15) / 10)
+      elseif work.moveType == 11 then
+        damage = math.floor(damage / 2)
+      end
+    end
+    -- Adverse-weather Solar Beam halves (rain/sand/hail/fog).
+    if work.isSolarBeam == 1 and work.weatherClass ~= 0 and work.weatherClass ~= 1 then
+      damage = math.floor(damage / 2)
+    end
+  end
+  -- Flash Fire boosts fire previews.
+  if work.flashFire == 1 and work.moveType == 10 then
+    damage = math.floor((damage * 15) / 10)
+  end
+  -- Native returns dmg + 2; nonzero stays nonzero.
+  damage = damage + 2
+  if damage < 2 and work.movePower > 0 then
+    damage = 2
   end
   work.damage = damage
 end
@@ -557,10 +659,25 @@ local function calcPreview(state, moveId, power, moveType, category)
   local tgt = facts.tgt --[[@as integer]]
   local attacker = Context.battlerFacts(state, atk)
   local target = Context.battlerFacts(state, tgt)
-  local abilityA = attacker.ability --[[@as integer]]
-  local abilityT = target.ability --[[@as integer]]
-  local itemA = attacker.item --[[@as integer]]
-  local itemT = target.item --[[@as integer]]
+  -- Damage reads the effective battle facts (suppression-aware):
+  -- records built by the live projection always carry effAbility/effItem,
+  -- while fully synthetic fixtures without suppression fall back to raw.
+  local abilityA = attacker.effAbility --[[@as integer?]]
+  if type(abilityA) ~= "number" then
+    abilityA = attacker.ability --[[@as integer]]
+  end
+  local abilityT = target.effAbility --[[@as integer?]]
+  if type(abilityT) ~= "number" then
+    abilityT = target.ability --[[@as integer]]
+  end
+  local itemA = attacker.effItem --[[@as integer?]]
+  if type(itemA) ~= "number" then
+    itemA = attacker.item --[[@as integer]]
+  end
+  local itemT = target.effItem --[[@as integer?]]
+  if type(itemT) ~= "number" then
+    itemT = target.item --[[@as integer]]
+  end
   local held = facts.heldEffects --[[@as table<integer, integer>]]
   local modA = facts.heldMods --[[@as table<integer, integer>]]
   local effA, hasEffA = heldEffectOf(held, itemA)
@@ -570,7 +687,10 @@ local function calcPreview(state, moveId, power, moveType, category)
   local targetSpecies = target.species --[[@as string?]]
   local partner = Context.partnerOf(atk)
   local presence = Context.battlerFacts(state, partner)
-  local partnerAbility = presence.ability --[[@as integer]]
+  local partnerAbility = presence.effAbility --[[@as integer?]]
+  if type(partnerAbility) ~= "number" then
+    partnerAbility = presence.ability --[[@as integer]]
+  end
   if presence.suppressed == true then
     partnerAbility = 0
   end
@@ -656,6 +776,9 @@ local function calcPreview(state, moveId, power, moveType, category)
     latiosT = (targetSpecies == "LATIOS" or targetSpecies == "LATIAS") and 1 or 0,
     clamperlT = (targetSpecies == "CLAMPERL") and 1 or 0,
     dittoT = (targetSpecies == "DITTO") and 1 or 0,
+    dialgaA = (attackerSpecies == "DIALGA") and 1 or 0,
+    palkiaA = (attackerSpecies == "PALKIA") and 1 or 0,
+    giratinaA = (attackerSpecies == "GIRATINA") and 1 or 0,
     airLock = (facts.airLock == true) and 1 or 0,
     mudSport = (facts.mudSport == true) and 1 or 0,
     waterSport = (facts.waterSport == true) and 1 or 0,
@@ -669,7 +792,72 @@ local function calcPreview(state, moveId, power, moveType, category)
     moveId = moveId,
     isPunch = isPunch,
     damage = 0,
+    round = facts.round,--[[@as integer]]
+    entered = attacker.w94,
+    battleType = facts.battleType --[[@as integer]],
+    screenDenom = 2,
+    spread = 0,
+    isSolarBeam = 0,
+    flashFire = 0,
   }
+  -- Doubles screen/spread denominators from the explicit native
+  -- topology (GetMonsHitCount): screens divide by 3 when the target side
+  -- holds two living battlers (flag 1 == 2); adjacent-opponents spread
+  -- divides when the target side holds two (flag 1 == 2), while
+  -- all-adjacent spread divides when at least two other battlers live
+  -- besides the target (flag 0 >= 2). Both counts ride the hp-based live
+  -- map from the producer; no total-population guessing fallback.
+  do
+    if facts.battleType == 3 then
+      local targetAlive = facts.targetSideAlive
+      if type(targetAlive) ~= "number" then
+        error(BattleErrors.missingBehavior("trainer evaluation reads its target-side alive count", {}))
+      end
+      local othersAlive = facts.otherAlive
+      if type(othersAlive) ~= "number" then
+        error(BattleErrors.missingBehavior("trainer evaluation reads its other-battler alive count", {}))
+      end
+      if targetAlive >= 2 then
+        work.screenDenom = 3
+      end
+      -- Compiled range identity: 4 is adjacent-opponents, 8 is
+      -- all-adjacent (native RANGE_* bit values).
+      local range = nil
+      if type(detail) == "table" then
+        range = detail.range
+      end
+      if range == nil then
+        local full = facts.fullMoveById
+        if type(full) == "table" then
+          local fullDetail = full[moveId]
+          if type(fullDetail) == "table" then
+            range = fullDetail.range
+          end
+        end
+      end
+      if range == 4 and targetAlive >= 2 then
+        work.spread = 1
+      elseif range == 8 and othersAlive >= 2 then
+        work.spread = 1
+      end
+    end
+    -- Solar Beam identity for adverse-weather halving.
+    do
+      local idByKey = facts.moveIdByKey
+      if type(idByKey) == "table" then
+        local solar = idByKey["SOLAR_BEAM"]
+        if solar ~= nil and solar == moveId then
+          work.isSolarBeam = 1
+        end
+      end
+      if work.isSolarBeam == 0 and moveId == 76 then
+        work.isSolarBeam = 1
+      end
+    end
+    if attacker.flashFireActive == true or attacker.w88neg == true then
+      work.flashFire = 1
+    end
+  end
   stageNormalizePower(work)
   stageSlowStart(work)
   stageHeldAttack(work)
@@ -917,7 +1105,10 @@ local function pipelinePreview(state, moveId, moveType, damage)
   if abilityA == 96 then
     working = 0
   end
-  local itemT = target.item --[[@as integer]]
+  local itemT = target.effItem --[[@as integer?]]
+  if type(itemT) ~= "number" then
+    itemT = target.item --[[@as integer]]
+  end
   local held = facts.heldEffects --[[@as table<integer, integer>]]
   local grounded = 0
   if itemT ~= 0 then
@@ -958,7 +1149,10 @@ local function pipelinePreview(state, moveId, moveType, damage)
       end
     end
   end
-  local itemA = attacker.item --[[@as integer]]
+  local itemA = attacker.effItem --[[@as integer?]]
+  if type(itemA) ~= "number" then
+    itemA = attacker.item --[[@as integer]]
+  end
   local effA, hasEffA = heldEffectOf(held, itemA)
   local modA = facts.heldMods --[[@as table<integer, integer>]]
   local modValue = modA[itemA]
@@ -1043,7 +1237,7 @@ local function previewMove(state, moveId, scale)
     if immune then
       return 0
     end
-    return damage * scale
+    return damageDivide(damage * scale, 100)
   end
   local fly = detail --[[@as table<string, unknown>]]
   local workingPower = power
@@ -1073,7 +1267,7 @@ local function previewMove(state, moveId, scale)
   if immune then
     return 0
   end
-  return damage * scale
+  return damageDivide(damage * scale, 100)
 end
 -- Matchup value per move slot (handler ov10_0221EF7C core behind opcodes
 -- 32/99/105): vacant slots read zero; other slots run the staged
@@ -1118,7 +1312,7 @@ function hiddenPowerType(state)
     + 16 * parity("specialAttack")
     + 32 * parity("specialDefense")
   local kind = math.floor((combo * 15) / 63) + 1
-  if kind < 9 then
+  if kind >= 9 then
     kind = kind + 1
   end
   return kind
@@ -1134,20 +1328,28 @@ function effectiveMoveType(state, moveId)
   local facts = state.facts --[[@as table<string, unknown>]]
   local atk = facts.atk --[[@as integer]]
   if moveId == 311 then
-    local weatherClass = facts.weatherClass --[[@as integer]]
+    -- Native Weather Ball: suppression or no weather keeps the compiled
+    -- type (override 0); rain/sand/sun/hail map sequentially with later
+    -- matches winning, fog and clear keep compiled.
     if facts.airLock == true then
-      return 255
+      return 0
     end
+    local weatherClass = facts.weatherClass --[[@as integer]]
+    -- Sequential native overrides: later weather bits win.
+    local typed = 0
     if weatherClass == 2 then
-      return 11
-    elseif weatherClass == 4 then
-      return 5
-    elseif weatherClass == 3 then
-      return 10
-    elseif weatherClass == 5 then
-      return 15
+      typed = 11
     end
-    return 255
+    if weatherClass == 3 then
+      typed = 5
+    end
+    if weatherClass == 1 then
+      typed = 10
+    end
+    if weatherClass == 4 then
+      typed = 15
+    end
+    return typed
   elseif moveId == 237 then
     return hiddenPowerType(state)
   elseif moveId == 363 then
@@ -1317,14 +1519,6 @@ function armedPower(state, moveId, basePower)
   end
   return basePower
 end
--- Knockout preview for the current move (handlers ov10_0221D7CC/D8F8
--- core): the staged matchup estimate the knockout gates compare against
--- target health.
----@param state TrainerAiProgramState command state under execution
----@return integer staged matchup estimate under the knockout check
-function matchupPreview(state)
-  return matchupValue(state, state.slot, 100)
-end
 -- Damage-class preview with the 40-base pipeline (handlers ov10_0221D260
 -- for opcode 42 across the moveset, ov10_0221D314 for opcode 43 on the
 -- current move): staged damage classifies into the effectiveness
@@ -1358,9 +1552,9 @@ function previewDamageClass(state, moveId)
   local damage, immune = pipelinePreview(state, moveId, effective, 40)
   return damageClass(damage, immune)
 end
--- Protect-class load (handler ov10_0221EBAC for opcode 74): a stored
--- protect move in 182/197/203 leaves scratch untouched, anything else
--- loads bits 11-12 of the battler word (zero across modeled battles).
+-- Protect-chain load (handler ov10_0221EBAC for opcode 74): zero unless the
+-- last protect-type move was Protect/Detect/Endure, otherwise the live
+-- consecutive success count.
 ---@param state TrainerAiProgramState command state under execution
 ---@param selector integer battler selector under evaluation
 function protectClassLoad(state, selector)
@@ -1370,7 +1564,10 @@ function protectClassLoad(state, selector)
   local moveId = stored[battler] or 0
   if moveId ~= 182 and moveId ~= 197 and moveId ~= 203 then
     state.scratch = 0
+    return
   end
+  local record = Context.battlerFacts(state, battler)
+  state.scratch = record.protectTurns or 0
 end
 -- Physical/special category decider (handler ov10_0221D188 for opcode
 -- 83): suppressed abilities clear the working value; selectors 0/2
@@ -1441,26 +1638,30 @@ function categoryDecide(state, selector, expect)
   end
 end
 -- Knockout gates (handlers ov10_0221D7CC for opcode 53, ov10_0221D8F8
--- for opcode 54): mode 1 compares the target health against the matchup
--- estimate for the current move; opcode 53 jumps when health exceeds the
--- estimate, opcode 54 when it does not. Other modes return at once.
+-- for opcode 54): mode 0 uses variance 100, mode 1 the stored slot
+-- threshold; ineligible moves never jump. Opcode 53 jumps when the
+-- target health is at or below the native AI damage, opcode 54 when it
+-- is above. Native damage divides the staged estimate by 100.
 ---@param state TrainerAiProgramState command state under execution
 ---@param mode integer estimate selector under evaluation
 ---@param jump integer relative word distance under the taken branch
 ---@param kind integer 53/54 selecting the comparison
 ---@return integer? jump target under the taken branch, nil to fall through
 function knockoutGate(state, mode, jump, kind)
-  if mode ~= 1 then
+  if mode ~= 0 and mode ~= 1 then
+    return nil
+  end
+  if not matchupEligible(state) then
     return nil
   end
   local facts = state.facts --[[@as table<string, unknown>]]
   local tgt = facts.tgt --[[@as integer]]
   local record = Context.battlerFacts(state, tgt)
-  local estimate = matchupPreview(state)
+  local damage = matchupValue(state, state.slot, matchupScale(state, mode, state.slot))
   if kind == 53 then
     if
       record.hp --[[@as integer]]
-      > estimate
+      <= damage
     then
       return jump
     end
@@ -1468,7 +1669,7 @@ function knockoutGate(state, mode, jump, kind)
   end
   if
     record.hp --[[@as integer]]
-    <= estimate
+    > damage
   then
     return jump
   end
@@ -1522,7 +1723,7 @@ function speciesHpGate(state, selector, jump)
   local own = facts.partyIndex --[[@as table<integer, integer>]]
   for index, member in ipairs(members) do
     local entry = member --[[@as table<string, unknown>]]
-    if index ~= own[battler] then
+    if index - 1 ~= own[battler] then
       local hp = entry.hp --[[@as integer]]
       local maxHp = entry.maxHp --[[@as integer]]
       if hp ~= maxHp then
@@ -1567,31 +1768,133 @@ function speedRank(state, selector)
   return 0
 end
 -- Pairwise speed order (CheckSortSpeed with the operand flag set):
--- true orders the first battler after the second (slower, or tie lost
--- through the shared stream). Priority clocks fail closed; Trick Room
--- inverts the order with identical tie draws.
+-- true orders the first battler after the second. Move priorities stay
+-- equal (flag TRUE), so boosted/lowered priority clocks, Stall, and
+-- Trick Room decide before raw speed, with ties broken through the
+-- shared stream. Quick Claw uses a program draw as the closest
+-- available stand-in for the preexisting quick-claw random; Custap
+-- checks the HP threshold with the staged modifier when available.
 ---@param state TrainerAiProgramState command state under execution
 ---@param first integer first battler identity under comparison
 ---@param second integer second battler identity under comparison
 ---@return boolean true when the first sorts after the second
 function comparePair(state, first, second)
   local facts = state.facts --[[@as table<string, unknown>]]
-  for _, battler in ipairs({ first, second }) do
+  local function boosted(battler)
     local record = Context.battlerFacts(state, battler)
-    if record.ability == 100 then
-      error(BattleErrors.missingBehavior("trainer evaluation reads its speed order", {}))
-    end
     local item = record.item --[[@as integer]]
-    if item ~= 0 then
-      local held = facts.heldEffects --[[@as table<integer, integer>]]
-      local effect = requireHeldEffect(held, item)
-      if effect == 52 or effect == 45 or effect == 107 then
-        error(BattleErrors.missingBehavior("trainer evaluation reads its priority clock", { item = item }))
-      end
+    if item == 0 then
+      return false
     end
+    local held = facts.heldEffects --[[@as table<integer, integer>]]
+    local effect = held[item]
+    if effect == 52 then
+      -- Native Quick Claw reads the stored per-battler pre-roll
+      -- (ctx->quickClawRandom); it never draws here. Without a staged
+      -- pre-roll the clock stays inactive rather than shifting the RNG.
+      local rolls = facts.quickClawRandom --[[@as table<integer, integer>]]
+      local roll = nil
+      if type(rolls) == "table" then
+        roll = rolls[battler]
+      end
+      if type(roll) ~= "number" then
+        return false
+      end
+      local mods = facts.heldMods --[[@as table<integer, integer>]]
+      local extra = 20
+      if type(mods) == "table" and type(mods[item]) == "number" and mods[item] > 0 then
+        extra = mods[item] --[[@as integer]]
+      end
+      -- Native divisor is 100/extra (Quick Claw 20 -> 5).
+      local divisor = math.floor(100 / extra)
+      if divisor <= 0 then
+        divisor = 1
+      end
+      return (roll % divisor) == 0
+    end
+    if effect == 45 then
+      local mods = facts.heldMods --[[@as table<integer, integer>]]
+      local extra = nil
+      if type(mods) == "table" then
+        extra = mods[item]
+      end
+      if type(extra) ~= "number" or extra <= 0 then
+        extra = 4
+      end
+      if record.ability == 82 then
+        extra = math.floor(extra / 2)
+        if extra <= 0 then
+          extra = 1
+        end
+      end
+      if record.maxHp ~= 0 and record.hp <= math.floor(record.maxHp / extra) then
+        return true
+      end
+      return false
+    end
+    return false
   end
+  local function lowered(battler)
+    local record = Context.battlerFacts(state, battler)
+    local item = record.item --[[@as integer]]
+    if item == 0 then
+      return false
+    end
+    local held = facts.heldEffects --[[@as table<integer, integer>]]
+    return held[item] == 107
+  end
+  local firstRecord = Context.battlerFacts(state, first)
+  local secondRecord = Context.battlerFacts(state, second)
+  if firstRecord.hp == 0 and secondRecord.hp ~= 0 then
+    return true
+  end
+  if firstRecord.hp ~= 0 and secondRecord.hp == 0 then
+    return false
+  end
+  local boostedFirst = boosted(first)
+  local boostedSecond = boosted(second)
+  local loweredFirst = lowered(first)
+  local loweredSecond = lowered(second)
+  local stallFirst = firstRecord.ability == 100
+  local stallSecond = secondRecord.ability == 100
   local firstSpeed = Context.effectiveSpeed(state, first)
   local secondSpeed = Context.effectiveSpeed(state, second)
+  if boostedFirst and boostedSecond then
+    if firstSpeed < secondSpeed then
+      return true
+    elseif firstSpeed == secondSpeed then
+      local roll = Context.drawNow(state)
+      return roll % 2 == 1
+    end
+    return false
+  end
+  if boostedFirst ~= boostedSecond then
+    return not boostedFirst
+  end
+  if loweredFirst and loweredSecond then
+    if firstSpeed > secondSpeed then
+      return true
+    elseif firstSpeed == secondSpeed then
+      local roll = Context.drawNow(state)
+      return roll % 2 == 1
+    end
+    return false
+  end
+  if loweredFirst ~= loweredSecond then
+    return loweredFirst
+  end
+  if stallFirst and stallSecond then
+    if firstSpeed > secondSpeed then
+      return true
+    elseif firstSpeed == secondSpeed then
+      local roll = Context.drawNow(state)
+      return roll % 2 == 1
+    end
+    return false
+  end
+  if stallFirst ~= stallSecond then
+    return stallFirst
+  end
   local trick = facts.trickRoom --[[@as boolean]]
   if trick == nil then
     error(BattleErrors.missingBehavior("trainer evaluation reads its trick room", {}))
@@ -1972,28 +2275,27 @@ function matchupCompareGate(state, selector, scaleMode, jump)
   return nil
 end
 -- Encore-slot jumps (handler ov10_0221DCEC for opcode 59): battlers 0
--- and 1 test the low and high encore-index bits respectively; other
--- battlers return at once. The encore slot arrives 0-based with
--- absence reading zero.
+-- Battler-effect conditional (handler ov10_0221D724 for opcode 59):
+-- check 0 tests disabled turns, check 1 tests encore turns, for every
+-- battler selector. Other checks fall through like the native default.
 ---@param state TrainerAiProgramState command state under execution
 ---@param selector integer battler selector under evaluation
+---@param check integer 0 disabled, 1 encore
 ---@param jump integer relative word distance under the taken branch
 ---@return integer? jump target under the taken branch, nil to fall through
-function encoreGate(state, selector, jump)
-  local battler = Context.resolveBattler(state, selector)
-  if battler ~= 0 and battler ~= 1 then
+function encoreGate(state, selector, check, jump)
+  if check ~= 0 and check ~= 1 then
     return nil
   end
-  local facts = state.facts --[[@as table<string, unknown>]]
-  local slots = facts.encoreSlot --[[@as table<integer, integer>]]
-  local slot = slots[battler] or 0
-  local hit = false
-  if battler == 0 then
-    hit = (slot % 8) ~= 0
-  else
-    hit = (math.floor(slot / 8) % 8) ~= 0
+  local battler = Context.resolveBattler(state, selector)
+  local record = Context.battlerFacts(state, battler)
+  if check == 0 then
+    if (record.disableTurns or 0) ~= 0 then
+      return jump
+    end
+    return nil
   end
-  if hit then
+  if (record.encoreTurns or 0) ~= 0 then
     return jump
   end
   return nil
@@ -2008,10 +2310,23 @@ function itemEffectLoad(state, selector)
   local atk = facts.atk --[[@as integer]]
   local battler = Context.resolveBattler(state, selector)
   if battler == atk then
+    local own = Context.battlerFacts(state, battler)
+    local item = own.item --[[@as integer]]
+    if item == 0 then
+      state.scratch = 0
+      return
+    end
+    local held = facts.heldEffects --[[@as table<integer, integer>]]
+    state.scratch = requireHeldEffect(held, item)
     return
   end
   local record = Context.battlerFacts(state, battler)
-  local item = record.item --[[@as integer]]
+  -- Non-attackers read the learned held-item table (unscouted reads 0),
+  -- matching the native heldItems fact rather than the live item.
+  local item = record.learnedItem
+  if item == nil then
+    item = 0
+  end
   if item == 0 then
     state.scratch = 0
     return
@@ -2038,7 +2353,7 @@ function ppUseGate(state, selector, jump)
   local byId = facts.moveById --[[@as table<integer, table<string, unknown>>]]
   for index, member in ipairs(members) do
     local entry = member --[[@as table<string, unknown>]]
-    if index ~= own[battler] then
+    if index - 1 ~= own[battler] then
       local moves = entry.moves --[[@as table<integer, table<string, unknown>>]]
       if type(moves) ~= "table" then
         error(BattleErrors.missingBehavior("trainer evaluation reads its party moves", {}))

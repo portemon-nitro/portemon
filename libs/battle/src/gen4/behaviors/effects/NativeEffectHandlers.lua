@@ -45,6 +45,26 @@ local BattleContext = require("libs.battle.src.BattleContext")
 local NativePassiveBridge = require("libs.battle.src.gen4.NativePassiveBridge")
 local BattleState = require("libs.battle.src.BattleState")
 local StatStages = require("libs.battle.src.gen4.StatStages")
+
+-- Narrow trainer-knowledge observation at semantic reveal sites (native
+-- BattlerSetAbility/BattlerSetItem via message display and ability-variable
+-- mutation): direct calls, never silenced, never heuristic. Unknown stays
+-- unknown until one of these sites fires.
+local function noteAbility(state, combatantId, abilityKey)
+  if type(combatantId) ~= "number" or type(abilityKey) ~= "string" or abilityKey == "" then
+    return
+  end
+  local TrainerAi = require("libs.battle.src.gen4.TrainerAi")
+  TrainerAi.observeAbility(state, combatantId, abilityKey)
+end
+
+local function noteItem(state, combatantId, itemKey)
+  if type(combatantId) ~= "number" or type(itemKey) ~= "string" or itemKey == "" or itemKey == "NONE" then
+    return
+  end
+  local TrainerAi = require("libs.battle.src.gen4.TrainerAi")
+  TrainerAi.observeItem(state, combatantId, itemKey)
+end
 ---@class NativeEffectHandlers
 local NativeEffectHandlers = {}
 
@@ -163,6 +183,7 @@ function NativeEffectHandlers.applyPassiveTiming(
     end
     if timing == "entry" and answer.key == "INTIMIDATE" then
       context:emit("ability", { kind = "ability", key = answer.key, combatant = target }, answer)
+      noteAbility(state, target, answer.key)
       bridge = NativePassiveBridge.wrap(state)
       for _, foe in ipairs(foes) do
         local ability = bridge:abilityOf(foe)
@@ -214,6 +235,9 @@ function NativeEffectHandlers.applyPassiveTiming(
             source = target,
             ability = ability,
           })
+          if blockedByAbility and type(ability) == "string" then
+            noteAbility(state, foe, ability)
+          end
         end
       end
     end
@@ -247,6 +271,8 @@ function NativeEffectHandlers.applyPassiveTiming(
           combatant = target,
           target = traceDonor,
         })
+        noteAbility(state, target, copied)
+        noteAbility(state, traceDonor, copied)
         copiedTrace = true
       end
     elseif timing == "entry" and answer.key == "FRISK" then
@@ -274,6 +300,8 @@ function NativeEffectHandlers.applyPassiveTiming(
           target = revealed.target,
           item = revealed.item,
         })
+        noteAbility(state, target, "FRISK")
+        noteItem(state, revealed.target, revealed.item)
       end
     elseif timing == "entry" and answer.key == "DOWNLOAD" and type(stats) == "table" then
       local defense, specialDefense = 0, 0
@@ -455,6 +483,7 @@ function NativeEffectHandlers.applyPassiveTiming(
       if answer.key == "ANTICIPATION" then
         if threatens then
           context:emit("ability", { kind = "ability", key = answer.key, combatant = target }, answer)
+          noteAbility(state, target, answer.key)
         end
       elseif selectedMove ~= nil then
         context:emit("ability", { kind = "ability", key = answer.key, combatant = target }, {
@@ -462,6 +491,7 @@ function NativeEffectHandlers.applyPassiveTiming(
           combatant = target,
           move = selectedMove,
         })
+        noteAbility(state, target, answer.key)
       end
     end
     if
@@ -491,6 +521,7 @@ function NativeEffectHandlers.applyPassiveTiming(
         }
       end
       context:emit("ability", { kind = "ability", key = answer.key, combatant = target }, answer, nil, facts)
+      noteAbility(state, target, answer.key)
     end
     if answer.loafing == true or answer.prevented == true then
       return answer.key --[[@as string]]
@@ -520,6 +551,7 @@ function NativeEffectHandlers.preventExplosion(state, context, user)
           local answer = event --[[@as table<string, unknown>]]
           if answer.key == "DAMP" and answer.prevented == true then
             context:emit("ability", { kind = "ability", key = "DAMP", combatant = combatantId }, answer)
+            noteAbility(state, combatantId, "DAMP")
             return true
           end
         end

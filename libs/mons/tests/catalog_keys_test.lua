@@ -48,6 +48,8 @@ function T.species_and_move_key_views_are_sorted_copies()
     "HELPING_HAND",
     "BULLET_SEED",
     "VOLT_TACKLE",
+    "U_TURN",
+    "LAST_RESORT",
   }
   assertKeysEqual(expectedSpecies, species)
   assertKeysEqual(expectedMoves, moves)

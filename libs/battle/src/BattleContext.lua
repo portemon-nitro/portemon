@@ -139,6 +139,11 @@ function BattleContext:emit(kind, cause, payload, audience, facts)
   BattleProtocol.validateEvent(event)
   local outbox = self._state.outbox --[[@as table<integer, table<string, unknown>>]]
   outbox[#outbox + 1] = event
+  -- Ability/item knowledge never rides generic presentation emission:
+  -- Gen IV reveals ability/item knowledge only at semantic reveal sites
+  -- (ability-message display, ability-variable mutation, item-message
+  -- display/activation), which call the trainer observation owner
+  -- explicitly. See HgssSessionExecutor ability/item observation seams.
   return event
 end
 
@@ -879,6 +884,21 @@ end
 function BattleContext:mimicMove(combatantId, slot, moveKey, pp)
   assert(type(combatantId) == "number", "Mimic names its active combatant")
   BattleState.mimicMove(self._state, combatantId, slot, moveKey, pp)
+  -- Native Mimic/Sketch copying Last Resort resets the distinct-move
+  -- count (battle_command.c Mimic/Sketch LAST_RESORT gate); other copies
+  -- keep the activation ledger, which already resets on entry.
+  if moveKey == "LAST_RESORT" then
+    local combatant = BattleState.combatant(self._state, combatantId)
+    local active = combatant.active --[[@as table<string, unknown>?]]
+    if type(active) == "table" then
+      local ledger = self._state.usedMoves
+      if type(ledger) == "table" then
+        (ledger --[[@as table<integer, unknown>]])[
+          active.activation --[[@as integer]]
+        ] = {}
+      end
+    end
+  end
 end
 
 ---@param combatantId integer active combatant resetting its Last Resort count

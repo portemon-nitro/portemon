@@ -1577,6 +1577,43 @@ local function dexCopyFormTypes(record)
   return types
 end
 
+---@param formRecord table<string, unknown> catalog form record carrying its ability slots
+---@return string[] detached ability slots in catalog order
+local function copyAbilities(formRecord)
+  local abilities = {} ---@type string[]
+  local slots = formRecord.abilities --[[@as string[] ]]
+  if type(slots) == "table" then
+    for _, key in ipairs(slots) do
+      if type(key) == "string" and key ~= "" then
+        abilities[#abilities + 1] = key
+      end
+    end
+  end
+  if #abilities == 0 then
+    abilities[1] = "NONE"
+  end
+  return abilities
+end
+
+---@param formRecord table<string, unknown> catalog form record carrying raw native ability slots
+---@return string[] detached raw native slots (NONE for zero), duplicates preserved
+local function copyAbilitySlots(formRecord)
+  local raw = formRecord.abilitySlots --[[@as string[] ]]
+  if type(raw) == "table" and #raw == 2 then
+    local valid = true
+    for _, key in ipairs(raw) do
+      if type(key) ~= "string" or key == "" then
+        valid = false
+      end
+    end
+    if valid then
+      return { raw[1], raw[2] }
+    end
+  end
+  local abilities = copyAbilities(formRecord)
+  return { abilities[1], abilities[2] or "NONE" }
+end
+
 ---@param seeds table[] combatant seeds under fact resolution
 ---@return table<string, table<integer, table<string, unknown>>> static species facts for the arrival combatants
 local function dexSpeciesFacts(seeds)
@@ -1597,6 +1634,8 @@ local function dexSpeciesFacts(seeds)
       baseStats = formRecord.baseStats,
       growthCurve = catalog:growthCurve(speciesRecord.growthCurve --[[@as string]]),
       types = dexCopyFormTypes(formRecord),
+      abilities = copyAbilities(formRecord),
+      abilitySlots = copyAbilitySlots(formRecord),
       levelUpMoves = formRecord.levelUpMoves,
       baseExpYield = speciesRecord.baseExpYield,
       evYield = speciesRecord.evYield,

@@ -127,6 +127,7 @@ function BattleSnapshot.capture(state, extensions)
     turnStrikes = copyPlain(state.turnStrikes or {}, active),
     turnActed = copyPlain(state.turnActed or {}, active),
     usedMoves = copyPlain(state.usedMoves or {}, active),
+    choiceLocks = copyPlain(state.choiceLocks or {}, active),
     lastHits = copyPlain(state.lastHits or {}, active),
     lastHitSlots = copyPlain(state.lastHitSlots or {}, active),
     lastMoves = copyPlain(state.lastMoves or {}, active),

@@ -17,6 +17,7 @@ local function validForm()
     baseStats = { hp = 45, attack = 49, defense = 65, speed = 45, specialAttack = 49, specialDefense = 65 },
     types = { "grass" },
     abilities = { "OVERGROW" },
+    abilitySlots = { "OVERGROW", "NONE" },
     tmhm = { "TOXIC" },
     levelUpMoves = { { level = 1, move = "TACKLE" } },
     evolutions = { { method = "level", level = 16, target = "BAYLEEF", form = 0 } },
@@ -88,7 +89,7 @@ end
 
 local function catalogWith(species, moves, abilities, growthCurves)
   return {
-    schema = "g4-mon-catalog-v6",
+    schema = "g4-mon-catalog-v7",
     version = { id = "heartgold", language = "english" },
     species = species,
     moves = moves,

@@ -200,7 +200,23 @@ local function effectiveSpeed(state, battler)
     error(BattleErrors.missingBehavior("trainer evaluation reads its battle speed", {}))
   end
   local stages = record.stages --[[@as table<integer, integer>]]
-  local stage = (stages[4] or 6) - 6
+  local ability = record.ability --[[@as integer]]
+  -- Suppressed abilities read as none (native GetBattlerAbility).
+  if record.suppressed == true then
+    ability = 0
+  end
+  -- Simple doubles the stage displacement before clamping to 0..12.
+  local nativeStage = (stages[4] or 6)
+  if ability == 86 then
+    nativeStage = 6 + (nativeStage - 6) * 2
+    if nativeStage > 12 then
+      nativeStage = 12
+    end
+    if nativeStage < 0 then
+      nativeStage = 0
+    end
+  end
+  local stage = nativeStage - 6
   local numerator = 2
   local denominator = 2
   if stage >= 0 then
@@ -209,15 +225,42 @@ local function effectiveSpeed(state, battler)
     denominator = 2 - stage
   end
   local speed = math.floor((base * numerator) / denominator)
-  local ability = record.ability --[[@as integer]]
   local facts = state.facts --[[@as table<string, unknown>]]
   local weather = facts.weatherClass --[[@as integer]]
-  if ability == 33 or ability == 34 then
-    if (ability == 33 and weather == 2) or (ability == 34 and weather == 3) then
-      speed = speed * 2
+  local suppressed = facts.airLock == true
+  if not suppressed then
+    if ability == 33 or ability == 34 then
+      if (ability == 33 and weather == 2) or (ability == 34 and weather == 1) then
+        speed = speed * 2
+      end
     end
   end
   local status = record.status --[[@as integer]]
+  -- Native CheckSortSpeed order after weather: speed-halving items,
+  -- Choice Scarf, Quick Powder (Ditto), then Quick Feet/paralysis,
+  -- Slow Start, Unburden, Tailwind. Integer truncation makes the order
+  -- material (e.g. base 11 paralyzed with Choice Scarf).
+  local item = record.item --[[@as integer]]
+  if item ~= 0 then
+    local held = facts.heldEffects --[[@as table<integer, integer>]]
+    local effect = held[item]
+    if effect == nil then
+      -- Unknown hold effects (including unmapped legal items) leave
+      -- speed untouched rather than failing the decision.
+    elseif Data.SPEED_HALVING[effect] == true then
+      speed = math.floor(speed / 2)
+    elseif effect == 115 then
+      speed = math.floor((speed * 15) / 10)
+    elseif effect == 102 then
+      -- Quick Powder doubles Ditto speed; other bearers ignore it.
+      local species = record.species
+      if species == "DITTO" then
+        speed = speed * 2
+      end
+      -- Quick Claw (52), Custap (45), and Lagging Tail (107) affect
+      -- priority ordering below, not raw speed; fall through.
+    end
+  end
   if ability == 95 then
     if status % 256 ~= 0 then
       speed = math.floor((speed * 15) / 10)
@@ -226,7 +269,17 @@ local function effectiveSpeed(state, battler)
     speed = math.floor(speed / 4)
   end
   if ability == 112 then
-    error(BattleErrors.missingBehavior("trainer evaluation reads its speed clock", { ability = ability }))
+    -- Slow Start halves speed for five turns after entry. The entry
+    -- word carries the arrival round; round - entry < 5 stays slowed.
+    local round = facts.round --[[@as integer]]
+    local entered = record.w94
+    if type(round) == "number" and type(entered) == "number" then
+      if round - entered < 5 then
+        speed = math.floor(speed / 2)
+      end
+    else
+      speed = math.floor(speed / 2)
+    end
   elseif ability == 84 then
     -- Unburden doubles speed only once the holder lost its item: the
     -- entry flag tells the holder arrived with one while the current
@@ -236,44 +289,159 @@ local function effectiveSpeed(state, battler)
       speed = speed * 2
     end
   end
-  local item = record.item --[[@as integer]]
-  if item ~= 0 then
-    local held = facts.heldEffects --[[@as table<integer, integer>]]
-    local effect = held[item]
-    if effect == nil then
-      error(BattleErrors.missingBehavior("trainer evaluation reads its held item facts", { item = item }))
-    end
-    if Data.SPEED_HALVING[effect] == true then
-      speed = math.floor(speed / 2)
-    elseif effect == 115 then
-      speed = math.floor((speed * 15) / 10)
-    elseif effect == 102 or effect == 52 or effect == 45 or effect == 107 then
-      error(BattleErrors.missingBehavior("trainer evaluation reads its priority clock", { item = item }))
-    end
-  end
   local sides = facts.sideWords --[[@as table<integer, integer>]]
   local side = battler % 2
   local word = sides[side] or 0
   if (math.floor(word / 256) % 4) ~= 0 then
     speed = speed * 2
   end
+  -- Tailwind staged separately when side words are absent: the live
+  -- projection sets the bit above, so no second read is needed here.
   return speed
 end
--- Speed-order comparison (CheckSortSpeed with the operand flag, handler
--- ov10_0221CF04/CF48 core): 1 when the attacker is slower, 2 on a drawn
--- tie the attacker wins, 0 otherwise. Trick Room inverts the order;
--- priority clocks fail closed when present.
+-- Speed-order comparison (CheckSortSpeed with flag TRUE, handlers
+-- ov10_0221CF04/CF48). Move priorities stay equal, so boosted/lowered
+-- priority clocks, Stall, and Trick Room decide before raw speed with
+-- the native branch order and tie draws. Quick Claw reads the stored
+-- pre-roll (facts.quickClawRandom) and never draws; Custap halves its
+-- threshold under Gluttony (82). Fainted battlers sort first.
 ---@param state TrainerAiProgramState command state under execution
 ---@return integer comparison result under the operand test
 function compareSpeed(state)
   local facts = state.facts --[[@as table<string, unknown>]]
   local atk = facts.atk --[[@as integer]]
   local tgt = facts.tgt --[[@as integer]]
+  local firstRecord = battlerFacts(state, atk)
+  local secondRecord = battlerFacts(state, tgt)
+  local hp1 = firstRecord.hp --[[@as integer]]
+  local hp2 = secondRecord.hp --[[@as integer]]
+  if hp1 == 0 and hp2 ~= 0 then
+    return 1
+  end
+  if hp1 ~= 0 and hp2 == 0 then
+    return 0
+  end
+  local function boosted(battler)
+    local record = battlerFacts(state, battler)
+    local item = record.item --[[@as integer]]
+    if item == 0 then
+      return false
+    end
+    local held = facts.heldEffects --[[@as table<integer, integer>]]
+    local effect = nil
+    if type(held) == "table" then
+      effect = held[item]
+    end
+    if effect == 52 then
+      local rolls = facts.quickClawRandom --[[@as table<integer, integer>]]
+      local roll = nil
+      if type(rolls) == "table" then
+        roll = rolls[battler]
+      end
+      if type(roll) ~= "number" then
+        return false
+      end
+      local mods = facts.heldMods --[[@as table<integer, integer>]]
+      local extra = 20
+      if type(mods) == "table" and type(mods[item]) == "number" and mods[item] > 0 then
+        extra = mods[item] --[[@as integer]]
+      end
+      -- Native divisor is 100/extra (Quick Claw 20 -> 5).
+      local divisor = math.floor(100 / extra)
+      if divisor <= 0 then
+        divisor = 1
+      end
+      return (roll % divisor) == 0
+    end
+    if effect == 45 then
+      local mods = facts.heldMods --[[@as table<integer, integer>]]
+      local extra = 4
+      if type(mods) == "table" and type(mods[item]) == "number" and mods[item] > 0 then
+        extra = mods[item] --[[@as integer]]
+      end
+      if record.ability == 82 then
+        extra = math.floor(extra / 2)
+        if extra <= 0 then
+          extra = 1
+        end
+      end
+      if record.maxHp ~= 0 and record.hp <= math.floor(record.maxHp / extra) then
+        return true
+      end
+      return false
+    end
+    return false
+  end
+  local function lowered(battler)
+    local record = battlerFacts(state, battler)
+    local item = record.item --[[@as integer]]
+    if item == 0 then
+      return false
+    end
+    local held = facts.heldEffects --[[@as table<integer, integer>]]
+    if type(held) ~= "table" then
+      return false
+    end
+    return held[item] == 107
+  end
+  local boostedFirst = boosted(atk)
+  local boostedSecond = boosted(tgt)
+  local loweredFirst = lowered(atk)
+  local loweredSecond = lowered(tgt)
+  local stallFirst = firstRecord.ability == 100
+  local stallSecond = secondRecord.ability == 100
   local first = effectiveSpeed(state, atk)
   local second = effectiveSpeed(state, tgt)
   local trick = facts.trickRoom --[[@as boolean]]
   if trick == nil then
     error(BattleErrors.missingBehavior("trainer evaluation reads its trick room", {}))
+  end
+  -- Native branch order with flag TRUE (move priorities equal).
+  if boostedFirst and boostedSecond then
+    if first < second then
+      return 1
+    end
+    if first == second then
+      local roll = drawNow(state)
+      if roll % 2 == 1 then
+        return 2
+      end
+    end
+    return 0
+  elseif (not boostedFirst) and boostedSecond then
+    return 1
+  elseif boostedFirst and not boostedSecond then
+    return 0
+  elseif loweredFirst and loweredSecond then
+    if first > second then
+      return 1
+    end
+    if first == second then
+      local roll = drawNow(state)
+      if roll % 2 == 1 then
+        return 2
+      end
+    end
+    return 0
+  elseif loweredFirst and not loweredSecond then
+    return 1
+  elseif (not loweredFirst) and loweredSecond then
+    return 0
+  elseif stallFirst and stallSecond then
+    if first > second then
+      return 1
+    end
+    if first == second then
+      local roll = drawNow(state)
+      if roll % 2 == 1 then
+        return 2
+      end
+    end
+    return 0
+  elseif stallFirst then
+    return 1
+  elseif stallSecond then
+    return 0
   end
   local slowFirst = first < second
   if trick then

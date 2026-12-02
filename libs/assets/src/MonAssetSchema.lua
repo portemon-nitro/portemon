@@ -85,6 +85,7 @@ local FORM_FIELDS = {
   baseStats = true,
   types = true,
   abilities = true,
+  abilitySlots = true,
   tmhm = true,
   levelUpMoves = true,
   evolutions = true,
@@ -216,6 +217,15 @@ function MonAssetSchema.assertForm(form, context)
     end
   end
   checkStringArray(form.abilities, context, "MON_FORM_INVALID", "abilities", 1, 2)
+  -- Raw native ability slots preserve zero (NONE) and identical pairs
+  -- for the AI imperfect-information guess; exactly two non-empty
+  -- entries ride each form, duplicates allowed.
+  if not Validate.isArray(form.abilitySlots) or #form.abilitySlots ~= 2 then
+    fail("MON_FORM_INVALID", "abilitySlots must carry both native slots", context)
+  end
+  for _, abilityKey in ipairs(form.abilitySlots) do
+    checkNonEmptyString(abilityKey, context, "MON_FORM_INVALID", "abilitySlot")
+  end
   if not Validate.isArray(form.tmhm) then
     fail("MON_FORM_INVALID", "tmhm must be an array", context)
   end
@@ -510,8 +520,8 @@ function MonAssetSchema.assertCatalog(catalog)
     abilities = true,
     growthCurves = true,
   }, context, "MON_CATALOG_INVALID", "catalog")
-  if catalog.schema ~= "g4-mon-catalog-v6" then
-    fail("MON_CATALOG_INVALID", "catalog schema must be g4-mon-catalog-v6", context)
+  if catalog.schema ~= "g4-mon-catalog-v7" then
+    fail("MON_CATALOG_INVALID", "catalog schema must be g4-mon-catalog-v7", context)
   end
   checkRecord(catalog.version, { id = true, language = true }, context, "MON_CATALOG_INVALID", "catalog version")
   checkNonEmptyString(catalog.version.id, context, "MON_CATALOG_INVALID", "catalog version id")

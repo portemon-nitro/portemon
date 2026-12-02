@@ -15,7 +15,7 @@ local BattleDataSchema = require("libs.assets.src.battle.BattleDataSchema")
 ---@class ItemAssetSchema
 local ItemAssetSchema = {}
 
-ItemAssetSchema.CATALOG_SCHEMA = "g4-item-catalog-v5"
+ItemAssetSchema.CATALOG_SCHEMA = "g4-item-catalog-v6"
 ItemAssetSchema.ICON_MANIFEST_SCHEMA = "g4-item-icons-v1"
 
 -- The eight source pockets in native order: native id, occupied-slot

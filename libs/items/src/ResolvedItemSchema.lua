@@ -467,8 +467,8 @@ function ResolvedItemSchema.assertCatalog(catalog)
   end
   -- Composed roots may carry mod metadata beyond the engine-known
   -- members; every known member below stays typed and versioned.
-  if catalog.schema ~= "g4-item-catalog-v5" then
-    fail("catalog schema must be g4-item-catalog-v5", context)
+  if catalog.schema ~= "g4-item-catalog-v6" then
+    fail("catalog schema must be g4-item-catalog-v6", context)
   end
   if type(catalog.version) ~= "table" then
     fail("catalog version must be a record", context)

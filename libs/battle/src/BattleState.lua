@@ -31,9 +31,11 @@ local BattleState = {}
 -- speed comparisons, and keeps the version-17 controller ordering state.
 -- Version 20 persists pending replacement obligations. Version 21 carries
 -- the resumable residual phase alongside its frozen battler and slot order.
--- Version 22 carries a conditional execution re-sort across controller suspension.
--- Pre-release snapshots never migrate.
-BattleState.VERSION = 22
+-- Version 23 carries the activation-scoped Choice lock map (native
+-- moveNoChoice per battler slot): keyed by live activation token so
+-- replacement and snapshot restore share one lifecycle. Pre-release
+-- snapshots never migrate.
+BattleState.VERSION = 23
 
 ---@param value unknown
 ---@return unknown
@@ -112,6 +114,7 @@ function BattleState.create(validated)
     residualContinuation = nil,
     pendingExecutionResort = false,
     ledger = {},
+    choiceLocks = {},
     lastHitSlots = {},
     lastMoves = {},
     lastPreviousMove = "NONE",
@@ -387,15 +390,63 @@ function BattleState.leave(state, positionId, fainted, battleAbility)
     end
   end
   combatant.active = nil
+  -- Activation-scoped Choice lock (native battler-slot moveNoChoice):
+  -- the departed activation unlocks so a return with the same item and
+  -- moves never inherits the previous entry's lock. Legacy roster-keyed
+  -- entries prune here as well.
+  do
+    local locks = state.choiceLocks
+    if type(locks) == "table" then
+      local activeToken = nil
+      if type(position.activation) == "number" then
+        activeToken = position.activation
+      end
+      if activeToken ~= nil then
+        (locks --[[@as table<integer, string>]])[activeToken] = nil
+      end
+    end
+    if type(state.moveNoChoice) == "table" then
+      (state.moveNoChoice --[[@as table<integer, string>]])[combatantId] = nil
+    end
+    -- Recycle memory is per-battler-slot (native moveEffectData): a
+    -- replacement forgets the consumed berry, so the ledger clears here
+    -- while the restore path (recycleHeldItem) already consumes it.
+    if type(state.recycleItems) == "table" then
+      (state.recycleItems --[[@as table<integer, string>]])[combatantId] = nil
+    end
+  end
   position.occupant = nil
   position.activation = nil
   if fainted == true then
+    -- Preserve the fainted battler's battle stages for post-KO AI
+    -- damage (native CalcMoveDamage reads the fainted attacker): the
+    -- departed record carries the copy, while the benched combatant
+    -- still resets to neutral. Slow Start timing rides along so the
+    -- halving window stays exact for the departed attacker.
+    local preservedStages = nil
+    if type(combatant.stages) == "table" then
+      preservedStages = {}
+      for key, value in
+        pairs(combatant.stages --[[@as table<string, integer>]])
+      do
+        preservedStages[key] = value
+      end
+    end
+    local preservedSlowStartTurn = nil
+    if type(combatant.active) == "table" then
+      local entryTurn = (combatant.active --[[@as table<string, unknown>]]).slowStartTurn
+      if type(entryTurn) == "number" and entryTurn % 1 == 0 then
+        preservedSlowStartTurn = entryTurn --[[@as integer]]
+      end
+    end
     combatant.stages = zeroStages()
     position.departed = {
       combatant = combatantId,
       faintedTurn = BattleState.nativeTurn(state),
       abilityCaptured = true,
       battleAbility = battleAbility,
+      stages = preservedStages,
+      slowStartTurn = preservedSlowStartTurn,
     }
   end
   return combatantId
@@ -879,6 +930,7 @@ function BattleState.validateSnapshot(snapshot)
     "turnStrikes",
     "turnActed",
     "usedMoves",
+    "choiceLocks",
     "lastHits",
     "lastHitSlots",
     "lastMoves",
@@ -891,6 +943,25 @@ function BattleState.validateSnapshot(snapshot)
   }) do
     if type(snapshot[field]) ~= "table" then
       error(BattleErrors.incompatibleSnapshot("battle snapshots must carry their turn ledgers", { field = field }))
+    end
+  end
+  do
+    local locks = snapshot.choiceLocks
+    if type(locks) ~= "table" then
+      error(BattleErrors.incompatibleSnapshot("battle snapshots must carry their Choice locks", {}))
+    end
+    for activation, key in
+      pairs(locks --[[@as table<unknown, unknown>]])
+    do
+      if
+        type(activation) ~= "number"
+        or activation % 1 ~= 0
+        or activation < 1
+        or type(key) ~= "string"
+        or key == ""
+      then
+        error(BattleErrors.incompatibleSnapshot("snapshot Choice locks name activations and moves", {}))
+      end
     end
   end
   if type(snapshot.pendingFaintObligations) ~= "table" then

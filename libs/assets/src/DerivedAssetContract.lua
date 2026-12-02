@@ -622,8 +622,8 @@ DerivedAssetContract.starterChoice = {
 -- hectograms (cacheFormat v2), so a stale v3 catalog without those facts
 -- must fail readiness.
 DerivedAssetContract.mons = {
-  cacheFormat = "mon-cache-v4",
-  catalogSchema = "g4-mon-catalog-v6",
+  cacheFormat = "mon-cache-v5",
+  catalogSchema = "g4-mon-catalog-v7",
   -- v2 replaces the whole-atlas index with a page inventory: the index binds
   -- the catalog hash to one marker per icon/portrait page.
   indexSchema = "g4-mon-index-v2",
@@ -687,9 +687,12 @@ DerivedAssetContract.encounterCatalog = {
 -- Natural Gift throw facts (cacheFormat v4), so a stale v3 catalog without
 -- those facts must fail readiness. v5 carries the friendship bands on
 -- level-up deferrals, so a stale v4 catalog without them must fail readiness.
+-- v6 requires the native hold-effect bytes on every special held binding
+-- (plates, Griseous Orb, type boosters) plus Fling power, so a stale v5
+-- catalog without those required consumer facts must fail readiness.
 DerivedAssetContract.items = {
-  cacheFormat = "item-cache-v5",
-  catalogSchema = "g4-item-catalog-v5",
+  cacheFormat = "item-cache-v6",
+  catalogSchema = "g4-item-catalog-v6",
   indexSchema = "g4-item-index-v1",
   iconManifestSchema = "g4-item-icons-v1",
 }

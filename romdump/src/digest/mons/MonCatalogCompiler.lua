@@ -705,6 +705,18 @@ local function assembleForm(speciesId, form, personal, learnsets, evos, tpArchiv
     -- ABILITY_NONE is the honest semantic record, not an invented ability.
     abilities[1] = must(MonSources.abilityKeys[0])
   end
+  -- Raw native ability slots for the AI imperfect-information guess
+  -- (trainer_ai.c AICmd_LoadBattlerAbility draws when *both* native slots
+  -- are nonzero, even when equal): the encounter-normalized `abilities`
+  -- above collapse identical pairs because PID creation cannot distinguish
+  -- them, while `abilitySlots` preserves slot order with NONE for zero so
+  -- the guess keeps its native draw. Twelve supported records carry
+  -- identical nonzero pairs (e.g. WEAVILE/PRESSURE, LEAFEON/LEAF_GUARD).
+  local abilitySlots = {}
+  for _, abilityId in ipairs(personal.abilities) do
+    local key = must(MonSources.abilityKeys[abilityId])
+    abilitySlots[#abilitySlots + 1] = key
+  end
   local eggGroups = {}
   for _, eggGroupId in ipairs(personal.eggGroups) do
     eggGroups[#eggGroups + 1] = must(MonSources.eggGroupKeys[eggGroupId])
@@ -760,6 +772,7 @@ local function assembleForm(speciesId, form, personal, learnsets, evos, tpArchiv
     baseStats = personal.baseStats,
     types = types,
     abilities = abilities,
+    abilitySlots = abilitySlots,
     tmhm = tmhm,
     levelUpMoves = levelUpMoves,
     evolutions = evolutions,

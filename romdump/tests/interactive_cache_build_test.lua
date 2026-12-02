@@ -928,7 +928,7 @@ function T.shared_prerequisite_inherits_urgent_demand()
     return curve
   end
   local catalog = {
-    schema = "g4-mon-catalog-v6",
+    schema = "g4-mon-catalog-v7",
     version = { id = "heartgold", language = "english" },
     species = {},
     moves = {},
@@ -2224,7 +2224,7 @@ local function sessionMinimalCatalog()
     return curve
   end
   return {
-    schema = "g4-mon-catalog-v6",
+    schema = "g4-mon-catalog-v7",
     version = { id = "heartgold", language = "english" },
     species = {},
     moves = {},

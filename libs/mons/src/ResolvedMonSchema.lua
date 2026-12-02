@@ -32,6 +32,7 @@ local FORM_FIELDS = {
   baseStats = true,
   types = true,
   abilities = true,
+  abilitySlots = true,
   tmhm = true,
   levelUpMoves = true,
   evolutions = true,
@@ -171,6 +172,12 @@ local function assertForm(form, context)
   end
   if not Validate.isArray(form.abilities) or #form.abilities < 1 or #form.abilities > 2 then
     fail("abilities must carry one or two entries", context)
+  end
+  if not Validate.isArray(form.abilitySlots) or #form.abilitySlots ~= 2 then
+    fail("abilitySlots must carry both native slots", context)
+  end
+  for _, abilityKey in ipairs(form.abilitySlots) do
+    checkText(abilityKey, context, "abilitySlot")
   end
   local seenAbilities = {}
   for _, abilityKey in ipairs(form.abilities) do
@@ -491,8 +498,8 @@ function ResolvedMonSchema.assertCatalog(catalog)
     abilities = true,
     growthCurves = true,
   }, context, true)
-  if catalog.schema ~= "g4-mon-catalog-v6" then
-    fail("catalog schema must be g4-mon-catalog-v6", context)
+  if catalog.schema ~= "g4-mon-catalog-v7" then
+    fail("catalog schema must be g4-mon-catalog-v7", context)
   end
   if type(catalog.version) ~= "table" then
     fail("catalog version must be a record", context)

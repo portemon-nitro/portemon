@@ -98,7 +98,7 @@ end
 -- reads it without reaching back into source data. Only moves with a
 -- real priority bracket name one; everything else stays at zero.
 ---@param priority integer? compiled priority bracket, zero when absent
-local function moveEntry(nativeId, name, description, category, power, moveType, accuracy, basePp, priority)
+local function moveEntry(nativeId, name, description, category, power, moveType, accuracy, basePp, priority, effect)
   local contactMoves = {
     [10] = true, -- Scratch
     [15] = true, -- Cut
@@ -112,7 +112,7 @@ local function moveEntry(nativeId, name, description, category, power, moveType,
     nativeId = nativeId,
     name = name,
     description = description,
-    effect = 0,
+    effect = effect or 0,
     category = category,
     power = power,
     moveType = moveType,
@@ -145,11 +145,16 @@ local function abilityEntry(nativeId, name)
   return { nativeId = nativeId, name = name, description = name }
 end
 
-local function formEntry(baseStats, types, abilities, tmhm, levelUpMoves, icon, portrait, follower)
+local function formEntry(baseStats, types, abilities, tmhm, levelUpMoves, icon, portrait, follower, abilitySlots)
+  local slots = abilitySlots
+  if slots == nil then
+    slots = { abilities[1], abilities[2] or "NONE" }
+  end
   return {
     baseStats = baseStats,
     types = types,
     abilities = abilities,
+    abilitySlots = slots,
     tmhm = tmhm,
     levelUpMoves = levelUpMoves,
     evolutions = {},
@@ -250,7 +255,7 @@ end
 
 function CatalogFixture.buildAssetRoot()
   local root = {
-    schema = "g4-mon-catalog-v6",
+    schema = "g4-mon-catalog-v7",
     version = { id = "heartgold", language = "english" },
     species = {
       CHIKORITA = speciesEntry({
@@ -428,6 +433,8 @@ function CatalogFixture.buildAssetRoot()
       PAIN_SPLIT = moveEntry(220, "Pain Split", "Shares HP with the foe.", "status", 0, "normal", 100, 20),
       HELPING_HAND = moveEntry(270, "Helping Hand", "Boosts the ally.", "status", 0, "normal", 100, 20),
       VOLT_TACKLE = moveEntry(344, "Volt Tackle", "The user electrifies.", "physical", 120, "electric", 100, 15),
+      U_TURN = moveEntry(369, "U-turn", "Hit and switch.", "physical", 70, "bug", 100, 20),
+      LAST_RESORT = moveEntry(387, "Last Resort", "All-out strike.", "physical", 130, "normal", 100, 5, 0, 246),
     },
     abilities = {
       OVERGROW = abilityEntry(65, "Overgrow"),

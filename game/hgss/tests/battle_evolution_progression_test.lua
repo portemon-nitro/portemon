@@ -177,6 +177,7 @@ local function graftNincadaLine(root)
         baseStats = stats(31, 45, 90, 40, 30, 30),
         types = { "bug", "ground" },
         abilities = { "OVERGROW" },
+        abilitySlots = { "OVERGROW", "NONE" },
         tmhm = {},
         levelUpMoves = {
           { level = 1, move = "SCRATCH" },
@@ -210,6 +211,7 @@ local function graftNincadaLine(root)
         baseStats = stats(61, 90, 45, 160, 50, 50),
         types = { "bug", "flying" },
         abilities = { "OVERGROW" },
+        abilitySlots = { "OVERGROW", "NONE" },
         tmhm = {},
         levelUpMoves = {
           { level = 1, move = "SCRATCH" },

@@ -1439,6 +1439,18 @@ local function checkAttackBinding(state, choice, moveFacts, speciesFacts)
   local entry = combatant --[[@as table<string, unknown>]]
   local moveName, ownerSlot = resolveMove(entry.mon, payload.moveSlot)
   local target = payload.target --[[@as table<string, unknown>]]
+  -- Shared Choice admission (native StruggleCheck CHOICED): the same
+  -- activation-scoped owner the AI scores through decides legality here.
+  -- Only the locked move binds; Struggle without usable PP bypasses below.
+  do
+    local okLock, ChoiceLock = pcall(require, "libs.battle.src.gen4.ChoiceLock")
+    if okLock and type(ChoiceLock) == "table" and type(ChoiceLock.lockedSlot) == "function" then
+      local okSlot, locked = pcall(ChoiceLock.lockedSlot, state, actor.combatant --[[@as integer]])
+      if okSlot and locked ~= nil and ownerSlot ~= nil and ownerSlot ~= locked then
+        return BattleErrors.input("the choice lock binds the locked move", { reason = "choice-lock" })
+      end
+    end
+  end
   if ownerSlot == nil then
     if payload.moveSlot ~= 0 or hasUsableSlot(entry.mon) then
       return BattleErrors.input("spent slots strike only through the exhausted struggle", {})
@@ -3590,6 +3602,11 @@ local function answerConsumablePhase(state, context, health, ceilings, combatant
       typed:consumeHeldItem(combatantId)
     end
   end
+  -- Semantic item reveal (native item-message display/activation): a
+  -- consumed holding announces itself to every other trainer.
+  if #events > 0 and type(effective) == "string" and effective ~= "" and effective ~= "NONE" then
+    TrainerAi.observeItem(state, combatantId, effective)
+  end
   return { events = events }
 end
 
@@ -3657,6 +3674,10 @@ local function answerGradualPhase(state, context, health, ceilings, combatantId,
         end
       end
     end
+  end
+  -- Persistent holdings announce on recovery/harm (native item-message).
+  if #events > 0 and type(effective) == "string" and effective ~= "" and effective ~= "NONE" then
+    TrainerAi.observeItem(state, combatantId, effective)
   end
   return { events = events }
 end
@@ -3737,6 +3758,9 @@ local function answerGradualLatePhase(state, context, health, ceilings, combatan
         }
       end
     end
+  end
+  if #events > 0 and type(effective) == "string" and effective ~= "" and effective ~= "NONE" then
+    TrainerAi.observeItem(state, combatantId, effective)
   end
   return { events = events }
 end
@@ -4826,6 +4850,12 @@ function StrikeFacts.recordHistory(state, actor, node, settledTargets)
     actor.combatant --[[@as integer]]
   ] = move
   state.lastPreviousMove = move
+  -- Choice-lock lifecycle lives in StrikeFacts.updateChoiceLock (native
+  -- UpdateMoveHistory/UpdateTargetMoveHistory gates, post-execution):
+  -- recordHistory stages only the last-move ledgers. The activation-
+  -- scoped ChoiceLock owner carries the independently stored moveNoChoice
+  -- with snapshot/switch lifecycle, so nothing writes roster-keyed
+  -- moveNoChoice here.
   if type(state.lastHits) ~= "table" then
     state.lastHits = {}
   end
@@ -4907,6 +4937,94 @@ function StrikeFacts.recordHistory(state, actor, node, settledTargets)
     end
   end
   entry[#entry + 1] = requestedMove
+end
+
+-- Native Choice-lock update (battle_controller_player.c
+-- UpdateMoveHistory + UpdateTargetMoveHistory, battle_util.c StruggleCheck):
+-- the gate holds on charge-turn or attack-message display, approximated by
+-- a non-failed selection. A non-Choice effective holding clears the
+-- attacker's and every settled target's activation lock; a Choice holding
+-- stores the own selected move except Struggle, called moves, and
+-- successful U-turn/Baton Pass pivots. Stale locks clear lazily at read.
+---@param state table<string, unknown> live battle state under mutation
+---@param actor table<string, unknown> executing actor owning the activation
+---@param requestedMove string requested move identity
+---@param executingMove string executed move identity
+---@param gateHolds boolean true while charge-turn or attack-message display holds
+---@param succeeded boolean true while the strike succeeded (non-failed terminal)
+---@param pivoted boolean true while a U-turn/Baton Pass switch intent was staged
+---@param settledTargets table<integer, table<string, unknown>> settled recipients
+function StrikeFacts.updateChoiceLock(
+  state,
+  actor,
+  requestedMove,
+  executingMove,
+  gateHolds,
+  succeeded,
+  pivoted,
+  settledTargets
+)
+  if gateHolds ~= true then
+    return
+  end
+  if type(requestedMove) ~= "string" or type(executingMove) ~= "string" then
+    return
+  end
+  local okLock, ChoiceLock = pcall(require, "libs.battle.src.gen4.ChoiceLock")
+  if not (okLock and type(ChoiceLock) == "table") then
+    return
+  end
+  local attackerId = actor.combatant --[[@as integer]]
+  local attackerActivation = actor.activation --[[@as integer]]
+  local heldIsChoice = false
+  do
+    local okBridge, bridge = pcall(NativePassiveBridge.wrap, state)
+    if okBridge and type(bridge) == "table" and type(bridge.effectiveHeldItem) == "function" then
+      local okEff, effective = pcall(bridge.effectiveHeldItem, bridge, attackerId)
+      if okEff and (effective == "CHOICE_BAND" or effective == "CHOICE_SCARF" or effective == "CHOICE_SPECS") then
+        heldIsChoice = true
+      end
+    end
+  end
+  if not heldIsChoice then
+    ChoiceLock.clearActivation(state, attackerActivation)
+  else
+    local excluded = false
+    if requestedMove ~= executingMove then
+      excluded = true
+    elseif executingMove == "STRUGGLE" then
+      excluded = true
+    elseif executingMove == "U_TURN" and pivoted == true then
+      excluded = true
+    elseif executingMove == "BATON_PASS" and succeeded == true then
+      excluded = true
+    end
+    if not excluded then
+      ChoiceLock.set(state, attackerActivation, executingMove)
+    end
+  end
+  -- Native target clearing: every settled target whose effective holding
+  -- is not Choice unlocks, under the same gate.
+  if type(settledTargets) == "table" then
+    for _, settled in ipairs(settledTargets) do
+      if type(settled) == "table" and type(settled.combatant) == "number" then
+        local targetId = settled.combatant --[[@as integer]]
+        local targetIsChoice = false
+        do
+          local okBridge, bridge = pcall(NativePassiveBridge.wrap, state)
+          if okBridge and type(bridge) == "table" and type(bridge.effectiveHeldItem) == "function" then
+            local okEff, effective = pcall(bridge.effectiveHeldItem, bridge, targetId)
+            if okEff and (effective == "CHOICE_BAND" or effective == "CHOICE_SCARF" or effective == "CHOICE_SPECS") then
+              targetIsChoice = true
+            end
+          end
+        end
+        if not targetIsChoice then
+          ChoiceLock.clearCombatant(state, targetId)
+        end
+      end
+    end
+  end
 end
 
 -- Sequences that lock the user into a repeated move freeze the
@@ -5385,6 +5503,9 @@ local function settleEntryAbilityPhases(state, speciesFacts, moveFacts, chart, o
                 key = "SLOW_START_END",
                 combatant = combatantId,
               })
+              do
+                TrainerAi.observeAbility(state, combatantId, abilityKey)
+              end
             end
           elseif not flags[lifecycle.flag] then
             consumeEntryFlag(active, lifecycle.flag)
@@ -5459,6 +5580,12 @@ function NativeAbilitySupport.settleEntryStatusCures(state, orderedIds)
         combatant = combatantId,
         cured = curedStatus,
       })
+      -- Semantic ability reveal (native ability-message display).
+      do
+        if type(ability) == "string" then
+          TrainerAi.observeAbility(state, combatantId, ability)
+        end
+      end
       if volatile then
         context:removeBattleEffect(combatantId, cured)
       else
@@ -6268,6 +6395,16 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         executingMove = "BIDE",
         locals = { moveFacts = moveFacts },
       }, { { combatant = target or actor.combatant } })
+      StrikeFacts.updateChoiceLock(
+        state,
+        actor,
+        "BIDE",
+        "BIDE",
+        true,
+        true,
+        false,
+        { { combatant = target or actor.combatant } }
+      )
       local release = context:emit("move-used", cause, { user = actor.combatant, targets = 1, phase = "release" })
       release.actionId = ordinal
       if target ~= nil then
@@ -6753,6 +6890,18 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         end
       end
     end
+    -- Choice-lock gates read the pre-execution selection state: the gate
+    -- holds while the selection did not fail, and the requested/executed
+    -- pair distinguishes called moves before the terminal step drops it.
+    local choiceRequested = moveName
+    local choiceExecuting = node.executingMove
+    if type(node.requestedMove) == "string" then
+      choiceRequested = node.requestedMove --[[@as string]]
+    end
+    if type(choiceExecuting) ~= "string" then
+      choiceExecuting = moveName
+    end
+    local choiceGate = nodeLocals.failed == nil
     StrikeFacts.recordHistory(state, executionActor, node, settledTargets)
     -- The terminal step drops the executed identity, so the streak
     -- refund reads it ahead of the continuation.
@@ -6808,6 +6957,22 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
           end
         end
       end
+    end
+    -- Native Choice history commits after the strike resolves: the same
+    -- gate, Struggle/called-move exclusions, and successful-pivot
+    -- exclusion decide the activation-scoped lock, with target clearing.
+    do
+      local succeeded = not (type(node) == "table" and node.result == "failed")
+      StrikeFacts.updateChoiceLock(
+        state,
+        executionActor,
+        choiceRequested,
+        choiceExecuting,
+        choiceGate,
+        succeeded,
+        pivoted,
+        settledTargets
+      )
     end
     -- A pivot with no living reserve never leaves: the leaver stays
     -- and answers normally, mirroring the reseated machine running
@@ -7173,6 +7338,26 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
     -- effects battle-only servings gate on, so no reduced view travels here.
     local plan = ItemUse.plan(choice, state, itemFacts, moveFacts)
     if plan.failureReason ~= nil then
+      -- Native trainer servings execute even at no-effect boundaries
+      -- (capped X stat, etc.): the admitted no-effect plan reuses the
+      -- single ItemUse consumption transaction (stock, target, ledger
+      -- validated before mutation) with empty effect operations. Only
+      -- truly malformed/stale servings refuse; player no-effect
+      -- refusals stay unchanged.
+      local controller = participant.controller
+      local isTrainer = type(controller) == "string" and controller:sub(1, 8) == "trainer:"
+      if isTrainer and plan.failureReason == "no_effect" then
+        local admitted = ItemUse.admitTrainerNoEffect(plan)
+        ItemUse.execute(admitted, state, nil)
+        local event = context:emit("item", cause, {
+          item = payload.item,
+          inventory = inventoryId,
+          target = { kind = "combatant", combatant = holder.combatant },
+          noEffect = true,
+        })
+        event.actionId = ordinal
+        return
+      end
       -- The holder left the field after the reply was sealed: the
       -- serving is refused with no stock, ledger, draw, or health
       -- effect. Planning draws nothing, so the stream is untouched.
@@ -8458,7 +8643,7 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
         participant = playerId,
       },
       foe = foe,
-      incoming = foeReserves[1],
+      incoming = executor:pickPostKoReserve(state, foe.participant --[[@as integer]], foeReserves, foe.combatant, {}),
       foeParticipant = foe.participant,
       obligations = internal,
     }
@@ -8570,11 +8755,18 @@ local function bindTurnHandlers(executor, moveFacts, speciesFacts, itemFacts, ch
       for _, obligation in ipairs(pending) do
         local reserves = eligibleReserves(state, obligation.participant --[[@as integer]], claimed)
         assert(#reserves > 0, "internally resolved replacements keep their reserve")
-        claimed[reserves[1]] = true
-        enterReserve(state, moneySet, obligation, reserves[1])
+        local pick = executor:pickPostKoReserve(
+          state,
+          obligation.participant --[[@as integer]],
+          reserves,
+          obligation.combatant,
+          claimed
+        )
+        claimed[pick] = true
+        enterReserve(state, moneySet, obligation, pick)
         -- The arrival runs its entry pass before it may act: a hazard
         -- faint queues through ordinary faint ownership for the drain below.
-        settleArrival(state, reserves[1], NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions), true)
+        settleArrival(state, pick, NativeAbilitySupport.combatantsAtPositions(state, checkpointPositions), true)
       end
       local fresh = drainObligations(state)
       if #fresh == 0 then
@@ -9077,6 +9269,26 @@ local function checkItemEntries(facts, raise)
     if record.pocket ~= nil and type(record.pocket) ~= "string" then
       error(raise("session item facts carry their item pocket", { item = tostring(key) }))
     end
+    -- Runtime admission for the AI consumer: every held behavior except
+    -- key-item no_hold carries its numeric native hold effect (plates,
+    -- Griseous Orb, boosters included); Fling records carry numeric power.
+    -- Stale or hand-built payloads without these required facts fail here,
+    -- never deep in a score branch.
+    if type(record.heldBehavior) == "table" then
+      local held = record.heldBehavior --[[@as table<string, unknown>]]
+      if held.key ~= "no_hold" then
+        local params = held.params --[[@as table<string, unknown>?]]
+        if type(params) ~= "table" or type(params.holdEffect) ~= "number" then
+          error(raise("session item facts carry their held effect bytes", { item = tostring(key) }))
+        end
+      end
+    end
+    if type(record.fling) == "table" then
+      local fling = record.fling --[[@as table<string, unknown>]]
+      if type(fling.power) ~= "number" then
+        error(raise("session item facts carry their fling power", { item = tostring(key) }))
+      end
+    end
   end
 end
 
@@ -9499,6 +9711,68 @@ function HgssSessionExecutor.restore(snapshotData, content)
   return executor
 end
 
+--- Picks the post-KO arrival through the Gen IV policy owner without
+--- capturing turn-seam upvalues at each call site. Falls back to roster
+--- order for player/wild sides or when the policy names none.
+---@param state table<string, unknown> live battle state under inspection
+---@param participantId integer fainted participant owning the reserves
+---@param reserves integer[] eligible bench combatants in roster order
+---@param faintedId integer? fainted combatant owning the party
+---@param claimed table<integer, boolean>? sibling claims excluding shared reserves
+---@return integer reserve combatant answering the faint
+function HgssSessionExecutor:pickPostKoReserve(state, participantId, reserves, faintedId, claimed)
+  if #reserves == 0 then
+    error(BattleErrors.invalidState("post-KO replacements keep their reserve", {}))
+  end
+  local participant = BattleState.participant(state, participantId)
+  local controller = participant.controller
+  local isTrainer = type(controller) == "string" and controller ~= "player" and controller ~= "wild"
+  if not isTrainer then
+    return reserves[1]
+  end
+  if faintedId == nil then
+    return reserves[1]
+  end
+  local side = participant.side
+  local opponents = {}
+  for _, combatantId in
+    ipairs(state.combatantOrder --[[@as integer[] ]])
+  do
+    -- Native draws between both opposing native slots even when one has
+    -- fainted; selectPostKo reconstructs fainted slots from live active
+    -- positions, but pass them here as well so the draw set is explicit.
+    local combatant = BattleState.combatant(state, combatantId)
+    if combatant.active ~= nil then
+      local other = BattleState.participant(state, combatant.participant --[[@as integer]])
+      if other.side ~= side then
+        opponents[#opponents + 1] = combatantId
+      end
+    end
+  end
+  if #opponents == 0 then
+    return reserves[1]
+  end
+  local authorities = {
+    chart = self._chart,
+    moveFacts = self._moveFacts,
+    speciesFacts = self._speciesFacts,
+    itemFacts = self._itemFacts,
+  }
+  local stream = state.rng --[[@as table<string, unknown>]]
+  local pick = TrainerAi.selectPostKo(state, authorities, faintedId, reserves, opponents, stream, nil)
+  if type(pick) == "number" then
+    for _, reserveId in ipairs(reserves) do
+      if reserveId == pick and not (type(claimed) == "table" and claimed[reserveId]) then
+        return pick
+      end
+    end
+    -- A numeric pick outside the eligible set is a programmer error, not
+    -- the native sentinel; surface it instead of silently substituting.
+    error(BattleErrors.invalidState("post-KO selection names its reserve", { pick = pick }))
+  end
+  return reserves[1]
+end
+
 --- Binds the native lifecycle to this session. Runs exactly once per
 --- session object, matching construction and restoration.
 function HgssSessionExecutor:_bindLifecycle()
@@ -9704,7 +9978,8 @@ function HgssSessionExecutor:_commitReplacement(state)
     if obligation.internal then
       local reserves = eligibleReserves(state, obligation.participant --[[@as integer]], claimed)
       assert(#reserves > 0, "held internal replacements keep their reserve")
-      reserve = reserves[1]
+      reserve =
+        self:pickPostKoReserve(state, obligation.participant --[[@as integer]], reserves, obligation.combatant, claimed)
     else
       local picked = picks[
         obligation.combatant --[[@as integer]]
@@ -11386,6 +11661,26 @@ end
 ---@param moveKey string executed move identity under observation
 function HgssSessionExecutor:_observeTrainerMove(state, userId, moveKey)
   TrainerAi.observeMove(state, userId, moveKey)
+end
+
+--- Records a revealed ability at its semantic reveal site (ability-message
+--- display, Trace copy, or ability-variable mutation). Private lifecycle
+--- plumbing; behavior lives in the trainer policy owner.
+---@param state table<string, unknown> live battle state under observation
+---@param userId integer ability owner under observation
+---@param abilityKey string revealed battle ability key under observation
+function HgssSessionExecutor:_observeTrainerAbility(state, userId, abilityKey)
+  TrainerAi.observeAbility(state, userId, abilityKey)
+end
+
+--- Records a revealed held item at its semantic reveal site (item-message
+--- display or activation/consumption). Private lifecycle plumbing;
+--- behavior lives in the trainer policy owner.
+---@param state table<string, unknown> live battle state under observation
+---@param userId integer item holder under observation
+---@param itemKey string revealed held item key under observation
+function HgssSessionExecutor:_observeTrainerItem(state, userId, itemKey)
+  TrainerAi.observeItem(state, userId, itemKey)
 end
 
 -- Answers the exact open trainer request from native session state.

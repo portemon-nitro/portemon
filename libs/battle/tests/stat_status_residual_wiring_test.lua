@@ -67,26 +67,26 @@ local function scenarioMoveFacts(seeds)
     QUICK_ATTACK = catalog:move("QUICK_ATTACK"),
     TOXIC = catalog:move("TOXIC"),
     GROWL = catalog:move("GROWL"),
-    AGILITY = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0 },
-    FAKE_OUT = { power = 40, accuracy = 100, category = "physical", moveType = "normal", priority = 1 },
-    SUCKER_PUNCH = { power = 70, accuracy = 100, category = "physical", moveType = "dark", priority = 1 },
-    PURSUIT = { power = 40, accuracy = 100, effectChance = 0, category = "physical", moveType = "dark", priority = 0 },
+    AGILITY = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 901, effect = 0 },
+    FAKE_OUT = { power = 40, accuracy = 100, category = "physical", moveType = "normal", priority = 1, nativeId = 902, effect = 0 },
+    SUCKER_PUNCH = { power = 70, accuracy = 100, category = "physical", moveType = "dark", priority = 1, nativeId = 903, effect = 0 },
+    PURSUIT = { power = 40, accuracy = 100, effectChance = 0, category = "physical", moveType = "dark", priority = 0, nativeId = 904, effect = 0 },
     -- Fixture U-turn runs below its retail 70 power so pivot
     -- choreography cannot one-shot its 29-health target.
-    U_TURN = { power = 40, accuracy = 100, category = "physical", moveType = "bug", priority = 0, contact = true },
-    BATON_PASS = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0 },
-    ROAR = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = -6 },
-    WHIRLWIND = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = -6 },
-    SUBSTITUTE = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0 },
-    PROTECT = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 4, range = 16 },
-    DETECT = { power = 0, accuracy = 0, category = "other", moveType = "fighting", priority = 4, range = 16 },
-    ENDURE = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 3, range = 16 },
-    DESTINY_BOND = { power = 0, accuracy = 0, category = "other", moveType = "ghost", priority = 1, range = 16 },
-    GRUDGE = { power = 0, accuracy = 0, category = "other", moveType = "ghost", priority = 1, range = 16 },
-    FLY = { power = 90, accuracy = 95, category = "physical", moveType = "flying", priority = 0 },
-    DIG = { power = 80, accuracy = 100, category = "physical", moveType = "ground", priority = 0 },
-    DIVE = { power = 80, accuracy = 100, category = "physical", moveType = "water", priority = 0 },
-    BOUNCE = { power = 85, accuracy = 85, category = "physical", moveType = "flying", priority = 0 },
+    U_TURN = { power = 40, accuracy = 100, category = "physical", moveType = "bug", priority = 0, contact = true, nativeId = 905, effect = 0 },
+    BATON_PASS = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 0, nativeId = 906, effect = 0 },
+    ROAR = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = -6, nativeId = 907, effect = 0 },
+    WHIRLWIND = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = -6, nativeId = 908, effect = 0 },
+    SUBSTITUTE = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 909, effect = 0 },
+    PROTECT = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 4, range = 16, nativeId = 910, effect = 0 },
+    DETECT = { power = 0, accuracy = 0, category = "other", moveType = "fighting", priority = 4, range = 16, nativeId = 911, effect = 0 },
+    ENDURE = { power = 0, accuracy = 0, category = "other", moveType = "normal", priority = 3, range = 16, nativeId = 912, effect = 0 },
+    DESTINY_BOND = { power = 0, accuracy = 0, category = "other", moveType = "ghost", priority = 1, range = 16, nativeId = 913, effect = 0 },
+    GRUDGE = { power = 0, accuracy = 0, category = "other", moveType = "ghost", priority = 1, range = 16, nativeId = 914, effect = 0 },
+    FLY = { power = 90, accuracy = 95, category = "physical", moveType = "flying", priority = 0, nativeId = 915, effect = 0 },
+    DIG = { power = 80, accuracy = 100, category = "physical", moveType = "ground", priority = 0, nativeId = 916, effect = 0 },
+    DIVE = { power = 80, accuracy = 100, category = "physical", moveType = "water", priority = 0, nativeId = 917, effect = 0 },
+    BOUNCE = { power = 85, accuracy = 85, category = "physical", moveType = "flying", priority = 0, nativeId = 918, effect = 0 },
     SHADOW_FORCE = {
       power = 120,
       accuracy = 100,
@@ -95,57 +95,53 @@ local function scenarioMoveFacts(seeds)
       priority = 0,
       flags = { protectable = false, flinchEligible = false },
     },
-    SKY_UPPERCUT = { power = 85, accuracy = 90, category = "physical", moveType = "fighting", priority = 0 },
-    SOLAR_BEAM = { power = 120, accuracy = 100, category = "special", moveType = "grass", priority = 0 },
-    AQUA_RING = { power = 0, accuracy = 0, category = "other", moveType = "water", priority = 0 },
-    SUPER_FANG = { power = 1, accuracy = 100, category = "physical", moveType = "normal", priority = 0 },
-    WILL_O_WISP = { power = 0, accuracy = 100, category = "other", moveType = "fire", priority = 0 },
-    CHARGE = { power = 0, accuracy = 0, category = "other", moveType = "electric", priority = 0 },
+    SKY_UPPERCUT = { power = 85, accuracy = 90, category = "physical", moveType = "fighting", priority = 0, nativeId = 919, effect = 0 },
+    SOLAR_BEAM = { power = 120, accuracy = 100, category = "special", moveType = "grass", priority = 0, nativeId = 920, effect = 0 },
+    AQUA_RING = { power = 0, accuracy = 0, category = "other", moveType = "water", priority = 0, nativeId = 921, effect = 0 },
+    SUPER_FANG = { power = 1, accuracy = 100, category = "physical", moveType = "normal", priority = 0, nativeId = 922, effect = 0 },
+    WILL_O_WISP = { power = 0, accuracy = 100, category = "other", moveType = "fire", priority = 0, nativeId = 923, effect = 0 },
+    CHARGE = { power = 0, accuracy = 0, category = "other", moveType = "electric", priority = 0, nativeId = 924, effect = 0 },
     THUNDERBOLT = {
       power = 30,
       accuracy = 100,
       effectChance = 10,
       category = "special",
       moveType = "electric",
-      priority = 0,
-    },
-    ROLLOUT = { power = 30, accuracy = 90, effectChance = 0, category = "physical", moveType = "rock", priority = 0 },
-    ICE_BALL = { power = 30, accuracy = 90, effectChance = 0, category = "physical", moveType = "ice", priority = 0 },
-    FURY_CUTTER = { power = 10, accuracy = 95, effectChance = 0, category = "physical", moveType = "bug", priority = 0 },
-    OUTRAGE = { power = 30, accuracy = 100, effectChance = 0, category = "physical", moveType = "dragon", priority = 0 },
+      priority = 0, nativeId = 925, effect = 0 },
+    ROLLOUT = { power = 30, accuracy = 90, effectChance = 0, category = "physical", moveType = "rock", priority = 0, nativeId = 926, effect = 0 },
+    ICE_BALL = { power = 30, accuracy = 90, effectChance = 0, category = "physical", moveType = "ice", priority = 0, nativeId = 927, effect = 0 },
+    FURY_CUTTER = { power = 10, accuracy = 95, effectChance = 0, category = "physical", moveType = "bug", priority = 0, nativeId = 928, effect = 0 },
+    OUTRAGE = { power = 30, accuracy = 100, effectChance = 0, category = "physical", moveType = "dragon", priority = 0, nativeId = 929, effect = 0 },
     FUTURE_SIGHT = {
       power = 80,
       accuracy = 100,
       effectChance = 0,
       category = "special",
       moveType = "psychic",
-      priority = 0,
-    },
+      priority = 0, nativeId = 930, effect = 0 },
     DOOM_DESIRE = {
       power = 120,
       accuracy = 100,
       effectChance = 0,
       category = "special",
       moveType = "steel",
-      priority = 0,
-    },
-    RAGE = { power = 20, accuracy = 100, effectChance = 0, category = "physical", moveType = "normal", priority = 0 },
+      priority = 0, nativeId = 931, effect = 0 },
+    RAGE = { power = 20, accuracy = 100, effectChance = 0, category = "physical", moveType = "normal", priority = 0, nativeId = 932, effect = 0 },
     HYPER_BEAM = {
       power = 40,
       accuracy = 90,
       effectChance = 0,
       category = "special",
       moveType = "normal",
-      priority = 0,
-    },
-    UPROAR = { power = 30, accuracy = 100, effectChance = 0, category = "special", moveType = "normal", priority = 1 },
-    REFLECT = { power = 0, accuracy = 100, category = "other", moveType = "psychic", priority = 0 },
-    SPORE = { power = 0, accuracy = 100, category = "other", moveType = "grass", priority = 0 },
-    POISON_POWDER = { power = 0, accuracy = 100, category = "other", moveType = "poison", priority = 0 },
-    SPLASH = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0 },
-    SWORDS_DANCE = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0 },
-    LEECH_SEED = { power = 0, accuracy = 100, category = "other", moveType = "grass", priority = 0 },
-    ROOST = { power = 0, accuracy = 100, category = "other", moveType = "flying", priority = 0 },
+      priority = 0, nativeId = 933, effect = 0 },
+    UPROAR = { power = 30, accuracy = 100, effectChance = 0, category = "special", moveType = "normal", priority = 1, nativeId = 934, effect = 0 },
+    REFLECT = { power = 0, accuracy = 100, category = "other", moveType = "psychic", priority = 0, nativeId = 935, effect = 0 },
+    SPORE = { power = 0, accuracy = 100, category = "other", moveType = "grass", priority = 0, nativeId = 936, effect = 0 },
+    POISON_POWDER = { power = 0, accuracy = 100, category = "other", moveType = "poison", priority = 0, nativeId = 937, effect = 0 },
+    SPLASH = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 938, effect = 0 },
+    SWORDS_DANCE = { power = 0, accuracy = 100, category = "other", moveType = "normal", priority = 0, nativeId = 939, effect = 0 },
+    LEECH_SEED = { power = 0, accuracy = 100, category = "other", moveType = "grass", priority = 0, nativeId = 940, effect = 0 },
+    ROOST = { power = 0, accuracy = 100, category = "other", moveType = "flying", priority = 0, nativeId = 941, effect = 0 },
   }
   facts.TACKLE.accuracy = 100
   facts.QUICK_ATTACK.accuracy = 100
@@ -182,6 +178,43 @@ local function copyFormTypes(formRecord)
   return types
 end
 
+---@param formRecord table<string, unknown> catalog form record carrying its ability slots
+---@return string[] detached ability slots in catalog order
+local function copyAbilities(formRecord)
+  local abilities = {} ---@type string[]
+  local slots = formRecord.abilities --[[@as string[] ]]
+  if type(slots) == "table" then
+    for _, key in ipairs(slots) do
+      if type(key) == "string" and key ~= "" then
+        abilities[#abilities + 1] = key
+      end
+    end
+  end
+  if #abilities == 0 then
+    abilities[1] = "NONE"
+  end
+  return abilities
+end
+
+---@param formRecord table<string, unknown> catalog form record carrying raw native ability slots
+---@return string[] detached raw native slots (NONE for zero), duplicates preserved
+local function copyAbilitySlots(formRecord)
+  local raw = formRecord.abilitySlots --[[@as string[] ]]
+  if type(raw) == "table" and #raw == 2 then
+    local valid = true
+    for _, key in ipairs(raw) do
+      if type(key) ~= "string" or key == "" then
+        valid = false
+      end
+    end
+    if valid then
+      return { raw[1], raw[2] }
+    end
+  end
+  local abilities = copyAbilities(formRecord)
+  return { abilities[1], abilities[2] or "NONE" }
+end
+
 ---@param seeds table<integer, table<string, unknown>> combatant seeds under fact resolution
 ---@return table<string, table<integer, table<string, unknown>>> static species facts for the fixture combatants
 local function scenarioSpeciesFacts(seeds)
@@ -202,6 +235,8 @@ local function scenarioSpeciesFacts(seeds)
       baseStats = catalog:form(species, form).baseStats,
       growthCurve = catalog:growthCurve(speciesRecord.growthCurve --[[@as string]]),
       types = copyFormTypes(catalog:form(species, form)),
+      abilities = copyAbilities(catalog:form(species, form)),
+      abilitySlots = copyAbilitySlots(catalog:form(species, form)),
       -- Knockout rewards read the same recipient facts on every faint,
       -- so the fixture carries the learnset and yields they require.
       levelUpMoves = catalog:form(species, form).levelUpMoves,
@@ -3173,7 +3208,7 @@ local function probeScenario(moveType)
   local alpha = eeveeCombatant(1, 11, { moveSlot("WATER_GUN", 25), moveSlot("SPLASH", 40) })
   local beta = eeveeCombatant(2, 31, { moveSlot("SPLASH", 40) })
   local setup = duelScenario({ alpha, beta }, {}, {})
-  setup.moveFacts.WATER_GUN = { power = 40, accuracy = 100, category = "special", moveType = moveType, priority = 0 }
+  setup.moveFacts.WATER_GUN = { power = 40, accuracy = 100, category = "special", moveType = moveType, priority = 0, nativeId = 942, effect = 0 }
   return setup
 end
 
@@ -3266,7 +3301,7 @@ function T.suppressing_ability_neutralizes_rain_without_clearing_it()
   local beta = eeveeCombatant(2, 31, { moveSlot("SPLASH", 40) })
   beta.mon.ability = "CLOUD_NINE"
   local setup = duelScenario({ alpha, beta }, {}, {})
-  setup.moveFacts.WATER_GUN = { power = 40, accuracy = 100, category = "special", moveType = "fire", priority = 0 }
+  setup.moveFacts.WATER_GUN = { power = 40, accuracy = 100, category = "special", moveType = "fire", priority = 0, nativeId = 943, effect = 0 }
   local contracts = SessionFixture.sessionContracts()
   local seeded = contracts.Battle.newSession(setup, content)
   local rainy = restoreWithEffects(seeded, content, {

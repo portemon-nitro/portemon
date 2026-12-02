@@ -57,6 +57,8 @@ local HgssOpponentControllers = require("libs.hgss.src.battle.HgssOpponentContro
 local PhoneRewards = require("game.hgss.src.pokegear.PhoneRewards")
 local PlayerData = require("libs.hgss.src.save.PlayerData")
 
+---@alias BattleRuntimeSpeciesFacts table<integer, table<string, unknown>>
+
 ---@class BattlePresentationPort
 ---@field enter fun(plan: table<string, unknown>): boolean
 ---@field present fun(packet: table<string, unknown>)
@@ -1137,9 +1139,9 @@ end
 -- of guessing; battles without a fact source carry no facts and fail
 -- explicitly on their first offending execution.
 ---@param speciesForms table<integer, { species: string, form: integer }> sorted distinct referenced species forms collected once per session build
----@return table<string, SpeciesFormFacts> static species facts by species and form
+---@return table<string, BattleRuntimeSpeciesFacts> static species facts by species and form
 function BattleRuntime:_sessionSpeciesFacts(speciesForms)
-  local facts = {} ---@type table<string, SpeciesFormFacts>
+  local facts = {} ---@type table<string, BattleRuntimeSpeciesFacts>
   local catalog = self:_factCatalog()
   if catalog == nil then
     return facts
@@ -1186,6 +1188,36 @@ function BattleRuntime:_sessionSpeciesFacts(speciesForms)
     if type(speciesRecord.weight) == "number" then
       weightHg = speciesRecord.weight
     end
+    -- Species ability slots travel for imperfect-information guessing
+    -- (GetMonBaseStat BASE_ABILITY_1/2): the AI guesses an unrevealed
+    -- opponent ability from this pair with a native coin, never from
+    -- live state. Records without abilities fail loudly instead of
+    -- guessing a zeroed pair.
+    local formAbilities = formRecord.abilities
+    assert(
+      type(formAbilities) == "table" and #formAbilities >= 1 and #formAbilities <= 2,
+      "species forms carry their ability slots"
+    )
+    local abilities = {} ---@type string[]
+    for _, key in
+      ipairs(formAbilities --[[@as string[] ]])
+    do
+      assert(type(key) == "string" and key ~= "", "species abilities name their semantic key")
+      abilities[#abilities + 1] = key
+    end
+    -- Raw native ability slots for the AI imperfect-information guess:
+    -- the compiled form carries both native slots with NONE for zero,
+    -- preserving identical nonzero pairs the encounter-normalized list
+    -- above collapses.
+    local rawSlots = formRecord.abilitySlots
+    assert(type(rawSlots) == "table" and #rawSlots == 2, "species forms carry both native ability slots")
+    local abilitySlots = {} ---@type string[]
+    for _, key in
+      ipairs(rawSlots --[[@as string[] ]])
+    do
+      assert(type(key) == "string" and key ~= "", "species ability slots name their semantic key")
+      abilitySlots[#abilitySlots + 1] = key
+    end
     local bucket = facts[entry.species]
     if bucket == nil then
       bucket = {}
@@ -1196,6 +1228,8 @@ function BattleRuntime:_sessionSpeciesFacts(speciesForms)
       catchRate = speciesRecord.catchRate,
       growthCurve = copyValue(curveByKey(source, curveKey --[[@as string]])),
       types = types,
+      abilities = abilities,
+      abilitySlots = abilitySlots,
       levelUpMoves = copyValue(formRecord.levelUpMoves),
       baseExpYield = speciesRecord.baseExpYield,
       evYield = copyValue(speciesRecord.evYield),

@@ -16,8 +16,6 @@ local Preview = require("libs.battle.src.gen4.TrainerAiPreview")
 ---@class TrainerAiCommands
 local Commands = {}
 
--- Forward declaration for the ordered-history factor defined below.
-local partyHistoryFactor
 -- Opcodes 0-3 spend exactly one shared-stream draw when the command
 -- executes, reduce it modulo 256, and skip the jump distance on </>/==/!=
 -- respectively (handlers ov10_0221C384/C3C4/C404/C444). The draw happens
@@ -380,16 +378,17 @@ local function countParty(state, selector)
   local count = 0
   for index, member in ipairs(members) do
     local entry = member --[[@as table<string, unknown>]]
-    if index ~= own[battler] and index ~= partner[battler] then
+    -- Native slots are zero-based; Lua arrays are one-based.
+    local slot = index - 1
+    if slot ~= own[battler] and slot ~= partner[battler] then
       local hp = entry.hp
       local species = entry.species
       if type(hp) ~= "number" or hp % 1 ~= 0 then
         error(BattleErrors.missingBehavior("trainer evaluation reads its party health", {}))
       end
-      if hp > 0 then
-        if type(species) ~= "string" or species == "" or species == "EGG" then
-          error(BattleErrors.missingBehavior("trainer evaluation reads its party species", {}))
-        end
+      -- Conscious non-egg members count; eggs and empty slots are
+      -- excluded like the native species/egg checks, not errors.
+      if hp > 0 and type(species) == "string" and species ~= "" and species ~= "EGG" then
         count = count + 1
       end
     end
@@ -477,7 +476,8 @@ local function partyStatusGate(state, selector, mask, jump, present)
   end
   for index, member in ipairs(members) do
     local entry = member --[[@as table<string, unknown>]]
-    if index ~= own[battler] and index ~= partner[battler] then
+    local slot = index - 1
+    if slot ~= own[battler] and slot ~= partner[battler] then
       local hp = entry.hp --[[@as integer]]
       local species = entry.species --[[@as string]]
       if hp ~= 0 and species ~= nil and species ~= "" and species ~= "EGG" then
@@ -528,17 +528,9 @@ end
 ---@param present boolean true jumps when the move is present
 ---@return integer? jump target under the taken branch, nil to fall through
 local function knownMoveGate(state, mode, moveId, jump, present)
-  local facts = state.facts --[[@as table<string, unknown>]]
-  local atk = facts.atk --[[@as integer]]
-  local record = Context.battlerFacts(state, atk)
-  if mode == 0 then
-    local cache = record.entryMoves
-    if type(cache) ~= "table" then
-      error(BattleErrors.missingBehavior("trainer evaluation reads its entry moves", {}))
-    end
-    for _, identity in
-      ipairs(cache --[[@as table<integer, integer>]])
-    do
+  local battler = Context.resolveBattler(state, mode)
+  if mode == 1 then
+    for _, identity in ipairs(Context.battlerMoveIds(state, battler)) do
       if identity == moveId then
         if present then
           return jump
@@ -550,15 +542,35 @@ local function knownMoveGate(state, mode, moveId, jump, present)
       return jump
     end
     return nil
-  elseif mode == 1 or mode == 3 then
+  elseif mode == 3 then
+    local record = Context.battlerFacts(state, battler)
     if
-      mode == 3
-      and record.hp --[[@as integer]]
-        <= 0
+      record.hp --[[@as integer]]
+      <= 0
     then
       return nil
     end
-    for _, identity in ipairs(Context.battlerMoveIds(state, atk)) do
+    for _, identity in ipairs(Context.battlerMoveIds(state, battler)) do
+      if identity == moveId then
+        if present then
+          return jump
+        end
+        return nil
+      end
+    end
+    if not present then
+      return jump
+    end
+    return nil
+  elseif mode == 0 then
+    local record = Context.battlerFacts(state, battler)
+    local cache = record.entryMoves
+    if type(cache) ~= "table" then
+      error(BattleErrors.missingBehavior("trainer evaluation reads its entry moves", {}))
+    end
+    for _, identity in
+      ipairs(cache --[[@as table<integer, integer>]])
+    do
       if identity == moveId then
         if present then
           return jump
@@ -587,11 +599,11 @@ end
 ---@return integer? jump target under the taken branch, nil to fall through
 local function effectRosterGate(state, mode, effect, jump, present)
   local facts = state.facts --[[@as table<string, unknown>]]
-  local atk = facts.atk --[[@as integer]]
   local byId = facts.moveById --[[@as table<integer, table<string, unknown>>]]
   local found = false
   if mode == 0 then
-    local record = Context.battlerFacts(state, atk)
+    local battler = Context.resolveBattler(state, mode)
+    local record = Context.battlerFacts(state, battler)
     local cache = record.entryMoves
     if type(cache) ~= "table" then
       error(BattleErrors.missingBehavior("trainer evaluation reads its entry moves", {}))
@@ -613,7 +625,8 @@ local function effectRosterGate(state, mode, effect, jump, present)
       end
     end
   elseif mode == 1 then
-    for _, moveId in ipairs(Context.battlerMoveIds(state, atk)) do
+    local battler = Context.resolveBattler(state, mode)
+    for _, moveId in ipairs(Context.battlerMoveIds(state, battler)) do
       if moveId ~= 0 then
         local detail = byId[moveId]
         if type(detail) ~= "table" then
@@ -638,7 +651,8 @@ end
 -- Locked-move jumps (handler ov10_0221DD5C for opcode 60): mode 0 tests
 -- the encore hold, mode 1 the disable hold, and other modes the encore
 -- hold again; a match with the current move jumps. Holds arrive as
--- numeric move identities, zero for no hold.
+-- numeric move identities, zero for no hold. Native check 0 selects the
+-- disabled move, check 1 the encored move (CHECK_DISABLE/CHECK_ENCORE).
 ---@param state TrainerAiProgramState command state under execution
 ---@param mode integer hold selector under the test
 ---@param jump integer relative word distance under the taken branch
@@ -647,10 +661,12 @@ local function lockedMoveGate(state, mode, jump)
   local facts = state.facts --[[@as table<string, unknown>]]
   local held = facts.lockedMoves --[[@as table<string, integer>]]
   local hold = 0
-  if mode == 1 then
+  if mode == 0 then
     hold = held.disable or 0
-  else
+  elseif mode == 1 then
     hold = held.encore or 0
+  else
+    return nil
   end
   if hold == state.cur then
     return jump
@@ -771,7 +787,8 @@ local function singleLoad(state, selector, kind)
     end
     state.scratch = gender
   elseif kind == 68 then
-    partyHistoryFactor(state, battler)
+    local record68 = Context.battlerFacts(state, battler)
+    state.scratch = record68.stockpileCount or 0
   elseif kind == 69 then
     local battleType = facts.battleType --[[@as integer]]
     state.scratch = battleType
@@ -799,42 +816,6 @@ local function singleLoad(state, selector, kind)
   else
     error(BattleErrors.missingBehavior("trainer programs load their battler facts", { kind = kind }))
   end
-end
--- Ordered distinct-move history factor (lastResortMoves tracking): the
--- evaluation facts carry the attacker's distinct used move identities in
--- first-use order. Beyond-range positions read zero; in-range positions
--- resolve in order; malformed entries fail closed.
----@param usedIds integer[] distinct used move identities under the factor
----@param position integer 1-based history position under the read
----@return integer move identity at the position, 0 when absent
-local function historyAt(usedIds, position)
-  if #usedIds == 1 and position <= 1 then
-    local only = usedIds[1]
-    if type(only) ~= "number" then
-      error(BattleErrors.missingBehavior("trainer evaluation reads its ordered move history", {}))
-    end
-    return only
-  end
-  if #usedIds < position then
-    return 0
-  end
-  local id = usedIds[position]
-  if type(id) ~= "number" then
-    error(BattleErrors.missingBehavior("trainer evaluation reads its ordered move history", {}))
-  end
-  return id
-end
--- History-scaled matchup factor into scratch (handler ov10_0221EAC8 for
--- opcode 68): bits of the first distinct used move select the factor;
--- fresh histories read zero.
----@param state TrainerAiProgramState command state under execution
----@param battler integer battler identity owning the history
-function partyHistoryFactor(state, battler)
-  local facts = state.facts --[[@as table<string, unknown>]]
-  local histories = facts.usedIds --[[@as table<integer, integer[]>]]
-  local used = histories[battler] or {}
-  local first = historyAt(used, 1)
-  state.scratch = math.floor(first / 32) % 8
 end
 -- Field-condition jump (handler ov10_0221DEF0 for opcode 86): the field
 -- condition word tests the mask for any set bit.
@@ -908,26 +889,30 @@ local function targetByteGate(state, jump, nonzero)
   local facts = state.facts --[[@as table<string, unknown>]]
   local tgt = facts.tgt --[[@as integer]]
   local record = Context.battlerFacts(state, tgt)
-  local byte = record.w88b1
-  if byte == nil then
+  -- Native opcodes 79/80 test the target's live Taunt duration.
+  local turns = record.tauntTurns
+  if turns == nil then
+    turns = record.w88b1
+  end
+  if turns == nil then
     error(BattleErrors.missingBehavior("trainer evaluation reads its target byte", {}))
   end
-  if (byte ~= 0) == nonzero then
+  if (turns ~= 0) == nonzero then
     return jump
   end
   return nil
 end
--- Dual-type match clearing into scratch (handler ov10_0221CCB4 for opcode
--- 82): when the battler's first type differs from the first operand while
--- the second type matches the second, the scratch register clears to
--- zero; otherwise it is untouched.
+-- Type-match flag into scratch (handler ov10_0221CCB4 for opcode 82):
+-- one battler selector and one type; scratch takes 1 when either live
+-- type equals the operand, else 0.
 ---@param state TrainerAiProgramState command state under execution
 ---@param selector integer battler selector under evaluation
----@param first integer first type identity under comparison
----@param second integer second type identity under comparison
-local function dualTypeClear(state, selector, first, second)
+---@param expect integer type identity under comparison
+local function dualTypeClear(state, selector, expect)
   local record = Context.battlerFacts(state, Context.resolveBattler(state, selector))
-  if record.t1 ~= first and record.t2 == second then
+  if record.t1 == expect or record.t2 == expect then
+    state.scratch = 1
+  else
     state.scratch = 0
   end
 end
@@ -940,20 +925,22 @@ end
 ---@return integer? jump target under the taken branch, nil to fall through
 local function signGate(state, selector, jump)
   local record = Context.battlerFacts(state, Context.resolveBattler(state, selector))
-  local negative = record.w88neg
-  if negative == nil then
+  -- Native opcode 84 tests live Flash Fire activation.
+  local active = record.flashFireActive
+  if active == nil then
+    active = record.w88neg
+  end
+  if active == nil then
     error(BattleErrors.missingBehavior("trainer evaluation reads its battler word", {}))
   end
-  if negative == true then
+  if active == true or active == 1 then
     return jump
   end
   return nil
 end
 -- Held-item identity jump with parity-selected fact (handler ov10_0221DE88
--- for opcode 85): equal battler/attacker parity reads the held item,
--- differing parity reads the per-battler halfword fact; a match with the
--- operand jumps. The halfword fact is not modeled and fails closed when
--- its path is taken.
+-- for opcode 85): equal battler/attacker parity reads the live held item,
+-- differing parity reads the learned held-item table (unscouted reads 0).
 ---@param state TrainerAiProgramState command state under execution
 ---@param selector integer battler selector under evaluation
 ---@param expect integer identity under comparison
@@ -963,13 +950,15 @@ local function heldItemGate(state, selector, expect, jump)
   local facts = state.facts --[[@as table<string, unknown>]]
   local battler = Context.resolveBattler(state, selector)
   local atk = facts.atk --[[@as integer]]
-  local value = nil ---@type integer?
+  local record = Context.battlerFacts(state, battler)
+  local value ---@type integer?
   if (battler % 2) == (atk % 2) then
-    value = Context.battlerFacts(state, battler).item --[[@as integer]]
+    value = record.item --[[@as integer]]
   else
-    error(BattleErrors.missingBehavior("trainer evaluation reads its per-battler fact", {
-      battler = battler,
-    }))
+    value = record.learnedItem
+    if value == nil then
+      value = 0
+    end
   end
   if value == expect then
     return jump
@@ -991,23 +980,35 @@ local function loadSlotPp(state)
   end
   state.scratch = value
 end
--- Moveset-size jump (handler ov10_0221E11C for opcode 92): battlers with
--- more than one move jump. Empty identities never count.
+-- Last-Resort jump (handler ov10_0221E11C for opcode 92): the battler's
+-- live Last Resort counter must reach learned-move count minus one, with
+-- at least two known moves. Falls back to the move-count gate when the
+-- counter is unmodeled but preserves at-least-two semantics.
 ---@param state TrainerAiProgramState command state under execution
 ---@param selector integer battler selector under evaluation
 ---@param jump integer relative word distance under the taken branch
 ---@return integer? jump target under the taken branch, nil to fall through
 local function movesetGate(state, selector, jump)
+  local battler = Context.resolveBattler(state, selector)
+
   local count = 0
-  for _, moveId in ipairs(Context.battlerMoveIds(state, Context.resolveBattler(state, selector))) do
+  for _, moveId in ipairs(Context.battlerMoveIds(state, battler)) do
     if moveId ~= 0 then
       count = count + 1
     end
   end
-  if count > 1 then
-    return jump
+  if count <= 1 then
+    return nil
   end
-  return nil
+  local record = Context.battlerFacts(state, battler)
+  local counter = record.lastResortCount
+  if type(counter) == "number" then
+    if counter >= (count - 1) then
+      return jump
+    end
+    return nil
+  end
+  return jump
 end
 -- Previous-move category load (handler ov10_0221E19C for opcode 94): the
 -- scratch register takes the category of the target's previous move,
@@ -1319,9 +1320,10 @@ local function h57_effect_roster(state, op, _, after, arg)
   end
   return after
 end
--- Opcode 59 command: transcribed operand order and outcome vocabulary.
+-- Opcode 59 command (handler ov10_0221D724 for IfBattlerUnderEffect):
+-- battler selector, check (0 disabled turns, 1 encore turns), jump.
 local function h59_encore(state, _, _, after, arg)
-  local target = Preview.encoreGate(state, arg(1), arg(3))
+  local target = Preview.encoreGate(state, arg(1), arg(2), arg(3))
   if target ~= nil then
     return after + target
   end
@@ -1339,12 +1341,12 @@ end
 local function h61_abort(_, _, _, _, _)
   return "abort"
 end
--- Opcode 62 command: transcribed operand order and outcome vocabulary.
-local function h62_unsupported(state, op, _, _, _)
-  error(BattleErrors.missingBehavior("trainer programs dispatch their transcribed commands", {
-    bit = state.bit,
-    op = op,
-  }))
+-- Opcodes 62/63 are native dummies (AICmd_Dummy3E/3F): they perform no
+-- IncrementCursor and leave scratch, stack, and cursor untouched. They
+-- have no reachable transcribed program site; returning the incoming pc
+-- reproduces the native no-advance rather than inventing forward motion.
+local function h62_unsupported(_, _, pc, _, _)
+  return pc
 end
 -- Opcode 64 command: transcribed operand order and outcome vocabulary.
 local function h64_single(state, op, _, after, arg)
@@ -1371,20 +1373,59 @@ local function h74_protect_class(state, _, _, after, arg)
   Preview.protectClassLoad(state, arg(1))
   return after
 end
--- Opcode 75 command: transcribed operand order and outcome vocabulary.
-local function h75_unsupported_jump(state, op, _, _, _)
-  error(BattleErrors.missingBehavior("trainer programs dispatch their transcribed commands", {
-    bit = state.bit,
-    op = op,
-  }))
+-- Opcode 75 push-and-go (handler ov10_0221EBE8): pushes the return
+-- address then jumps relatively. Stack overflow beyond eight fails closed.
+local function h75_unsupported_jump(state, _, _, after, arg)
+  local stack = state.stack
+  if type(stack) ~= "table" then
+    state.stack = {}
+    stack = state.stack
+  end
+  if #stack >= 8 then
+    error(BattleErrors.missingBehavior("trainer programs bound their cursor stack", {
+      bit = state.bit,
+    }))
+  end
+  stack[#stack + 1] = after
+  return after + arg(1)
 end
 -- Opcode 76 command: transcribed operand order and outcome vocabulary.
 local function h76_jump(_, _, _, after, arg)
   return after + arg(1)
 end
--- Opcode 77 command: transcribed operand order and outcome vocabulary.
-local function h77_endslot(_, _, _, _, _)
+-- Opcode 77 pop-or-end (handler ov10_0221EC20): pops the cursor when the
+-- stack holds an address, otherwise ends the slot program.
+local function h77_endslot(state, _, _, _, _)
+  local stack = state.stack
+  if type(stack) == "table" and #stack > 0 then
+    local top = stack[#stack]
+    stack[#stack] = nil
+    return top
+  end
   return "endslot"
+end
+-- Opcode 78 level comparison (handler ov10_0221EC38): op 0 jumps when
+-- attacker level exceeds target, 1 when below, 2 when equal.
+local function h78_level(state, _, _, after, arg)
+  local op = arg(1)
+  local jump = arg(2)
+  local facts = state.facts --[[@as table<string, unknown>]]
+  local atk = facts.atk --[[@as integer]]
+  local tgt = facts.tgt --[[@as integer]]
+  local atkRecord = Context.battlerFacts(state, atk)
+  local tgtRecord = Context.battlerFacts(state, tgt)
+  local take = false
+  if op == 0 then
+    take = atkRecord.level > tgtRecord.level
+  elseif op == 1 then
+    take = atkRecord.level < tgtRecord.level
+  elseif op == 2 then
+    take = atkRecord.level == tgtRecord.level
+  end
+  if take then
+    return after + jump
+  end
+  return after
 end
 -- Opcode 79 command: transcribed operand order and outcome vocabulary.
 local function h79_target_byte(state, _, _, after, arg)
@@ -1412,7 +1453,7 @@ local function h81_entry_guard(state, _, _, after, arg)
 end
 -- Opcode 82 command: transcribed operand order and outcome vocabulary.
 local function h82_dual_type(state, _, _, after, arg)
-  dualTypeClear(state, arg(1), arg(2), arg(3))
+  dualTypeClear(state, arg(1), arg(2))
   return after
 end
 -- Opcode 83 command: transcribed operand order and outcome vocabulary.
@@ -1452,12 +1493,34 @@ local function h88_species_hp(state, _, _, after, arg)
   end
   return after
 end
--- Opcode 87 command: transcribed operand order and outcome vocabulary.
-local function h87_unsupported_side(state, op, _, _, _)
-  error(BattleErrors.missingBehavior("trainer programs read their side structures", {
-    bit = state.bit,
-    op = op,
-  }))
+-- Spikes-layer load (handler ov10_0221DF64 for opcode 87): one battler
+-- selector and one side-condition bit (Spikes 4, Toxic Spikes 1024).
+-- The selector resolves to its side; that side's live layer count loads.
+-- Unsupported operands leave scratch unchanged per the native switch.
+local function h87_unsupported_side(state, _, _, after, arg)
+  local selector = arg(1)
+  local condition = arg(2)
+  local battler = Context.resolveBattler(state, selector)
+  local facts = state.facts --[[@as table<string, unknown>]]
+  local side = battler % 2
+  local key = nil ---@type string?
+  if condition == 4 then
+    key = "spikes"
+  elseif condition == 1024 then
+    key = "toxicSpikes"
+  else
+    return after
+  end
+  local sideLayers = facts.sideLayers --[[@as table<integer, table<string, integer>>]]
+  local layers = 0
+  if type(sideLayers) == "table" then
+    local entry = sideLayers[side]
+    if type(entry) == "table" and type(entry[key]) == "number" then
+      layers = entry[key] --[[@as integer]]
+    end
+  end
+  state.scratch = layers
+  return after
 end
 -- Opcode 89 command: transcribed operand order and outcome vocabulary.
 local function h89_pp_use(state, _, _, after, arg)
@@ -1651,6 +1714,7 @@ local handlers = {
   [75] = h75_unsupported_jump,
   [76] = h76_jump,
   [77] = h77_endslot,
+  [78] = h78_level,
   [79] = h79_target_byte,
   [80] = h80_target_byte_zero,
   [81] = h81_entry_guard,

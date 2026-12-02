@@ -123,6 +123,7 @@ function ItemCatalogCompiler.decodeItemData(member, context)
   return {
     price = reader:u16le(0),
     holdEffect = string.byte(member, ItemSources.ITEM_DATA_HOLD_EFFECT_OFFSET + 1),
+    holdParam = string.byte(member, ItemSources.ITEM_DATA_HOLD_EFFECT_OFFSET + 2),
     -- Throw facts follow the struct ItemData field order directly: the
     -- four bytes after the hold-effect parameter (1-based string positions
     -- 6-8 for the 0-based offsets 5-7), then the low five bitfield bits.
@@ -543,23 +544,44 @@ local function resolveHeldBehavior(nativeId, key, pocketKey, isHm, decoded)
     error(Errors.new("ITEM_HELD_UNBOUND", "item " .. key .. " has no held behavior binding", { item = key }), 0)
   end
   if binding.key ~= "held" then
-    return { key = binding.key, params = { nativeId = nativeId } }
+    -- Special semantic bindings (plates, Griseous Orb, balls, mail)
+    -- carry the native hold bytes so the runtime can resolve identity,
+    -- typing, and modifiers without a second lookup. Form semantics ride
+    -- `key`; the hold bytes ride `params`. Valid source decoding always
+    -- yields the bytes; a missing byte is a corrupt decode, never a
+    -- nativeId-only record.
+    local holdEffect = assert(decoded.holdEffect, "item decode carries no hold effect")
+    assert(type(holdEffect) == "number", "item hold effect must be numeric")
+    local holdParam = assert(decoded.holdParam, "item decode carries no hold-effect param")
+    assert(type(holdParam) == "number", "item hold-effect param must be numeric")
+    return {
+      key = binding.key,
+      params = { nativeId = nativeId, holdEffect = holdEffect, modifier = holdParam },
+    }
   end
   if pocketKey == "key_items" or isHm then
     return { key = "no_hold", params = { nativeId = nativeId } }
   end
   local holdEffect = assert(decoded.holdEffect, "item decode carries no hold effect")
   assert(type(holdEffect) == "number", "item hold effect must be numeric")
+  local holdParam = assert(decoded.holdParam, "item decode carries no hold-effect param")
+  assert(type(holdParam) == "number", "item hold-effect param must be numeric")
   if holdEffect == 0 then
-    return { key = "no_hold_effect", params = { nativeId = nativeId, holdEffect = holdEffect } }
+    return { key = "no_hold_effect", params = { nativeId = nativeId, holdEffect = holdEffect, modifier = holdParam } }
   elseif holdEffect == ItemSources.HOLD_EFFECT_FRIENDSHIP_UP then
-    return { key = "friendship_up", params = { nativeId = nativeId, holdEffect = holdEffect } }
+    return { key = "friendship_up", params = { nativeId = nativeId, holdEffect = holdEffect, modifier = holdParam } }
   elseif holdEffect == ItemSources.HOLD_EFFECT_MONEY_UP then
-    return { key = "money_up", params = { nativeId = nativeId, holdEffect = holdEffect } }
+    return { key = "money_up", params = { nativeId = nativeId, holdEffect = holdEffect, modifier = holdParam } }
   elseif holdEffect == ItemSources.HOLD_EFFECT_NO_EVOLVE then
-    return { key = "prevents_evolution", params = { nativeId = nativeId, holdEffect = holdEffect } }
+    return {
+      key = "prevents_evolution",
+      params = { nativeId = nativeId, holdEffect = holdEffect, modifier = holdParam },
+    }
   end
-  return { key = "unmapped_hold_effect", params = { nativeId = nativeId, holdEffect = holdEffect } }
+  return {
+    key = "unmapped_hold_effect",
+    params = { nativeId = nativeId, holdEffect = holdEffect, modifier = holdParam },
+  }
 end
 
 -- Project one item's Fling/Natural Gift throw facts from its decoded

@@ -52,6 +52,7 @@ ItemUse.CONSUMPTION_CHECKPOINT = "item_use"
 ---@field consumptionCheckpoint string checkpoint stamping the later consumption
 ---@field failureReason string? refusal code, nil for executable plans
 ---@field executed boolean? exactly-once stamp written by execution
+---@field noEffect boolean? admitted native trainer no-effect serving, consumed without stat change
 
 ---@param target unknown candidate holder target under inspection
 ---@return BattleItemTarget detached copy of the holder target
@@ -683,6 +684,39 @@ function ItemUse.plan(choice, view, itemFacts, moveFacts)
   }
 end
 
+--- Admits an explicitly requested native trainer no-effect serving: the
+--- choice already validated stock, target, and move-slot ownership through
+--- plan (failureReason no_effect with a clean refusal reason), so the
+--- admitted plan carries empty effect operations with no failure and reuses
+--- the single execute consumption transaction. Malformed stock, target, or
+--- ledger state still fails in execute before any partial mutation. Player
+--- no-effect refusals never pass through here.
+---@param plan table<string, unknown> no-effect plan under admission
+---@return table<string, unknown> executable admitted plan with empty effects and noEffect set
+function ItemUse.admitTrainerNoEffect(plan)
+  assert(type(plan) == "table", "trainer no-effect admission requires its plan")
+  local admitted = plan --[[@as table<string, unknown>]]
+  if admitted.failureReason ~= "no_effect" then
+    error(refusal("invalid_plan"))
+  end
+  if type(admitted.item) ~= "string" or type(admitted.inventoryId) ~= "string" then
+    error(refusal("invalid_plan"))
+  end
+  if type(admitted.target) ~= "table" then
+    error(refusal("invalid_target"))
+  end
+  return {
+    item = admitted.item,
+    inventoryId = admitted.inventoryId,
+    target = copyTarget(admitted.target --[[@as BattleItemTarget]]),
+    moveSlot = admitted.moveSlot,
+    effectOperations = {},
+    consumptionCheckpoint = ItemUse.CONSUMPTION_CHECKPOINT,
+    failureReason = nil,
+    noEffect = true,
+  }
+end
+
 ---@param plan unknown candidate plan under execution
 ---@param battle unknown candidate battle-owned execution state
 ---@return table<string, unknown> battle inventory stock record under execution
@@ -913,6 +947,16 @@ function ItemUse.execute(plan, battle, rng)
     delta = -1,
     checkpoint = executable.consumptionCheckpoint,
   }
+  -- Admitted native trainer no-effect servings consume one unit through
+  -- the same transaction with no stat change: empty effect operations are
+  -- valid only under explicit admission, never for player refusals.
+  if executable.noEffect == true then
+    if #executable.effectOperations ~= 0 then
+      error(refusal("invalid_plan"))
+    end
+    executable.executed = true
+    return { consumed = true, noEffect = true, target = copyTarget(target) }
+  end
   if CaptureContext.isBall(executable.item) then
     executable.executed = true
     return { consumed = true, result = { ball = executable.item, target = target.combatant } }

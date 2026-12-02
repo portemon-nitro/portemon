@@ -507,4 +507,33 @@ function T.battle_only_items_carry_their_decoded_battle_use()
   Assert.isNil(catalogPotion.items.POTION.battleUse, "ordinary medicine carries no battle use")
 end
 
+-- Special semantic bindings keep their native hold bytes beside the
+-- semantic key: plates, the Griseous Orb, balls, and mail still resolve
+-- identity, typing, and modifiers without a second lookup. A missing
+-- byte is a corrupt decode, never a nativeId-only record.
+function T.special_bindings_carry_their_hold_bytes()
+  local function memberWithBytes(holdEffect, holdParam, flingEffect, flingPower)
+    local bytes = { 100 % 256, math.floor(100 / 256), holdEffect, holdParam, 0, flingEffect, flingPower, 0, 0, 0 }
+    for _ = 1, 24 do
+      bytes[#bytes + 1] = 0
+    end
+    return string.char(unpack(bytes))
+  end
+  local rom = stubCatalogRom({
+    [ItemSources.FIRST_PLATE] = memberWithBytes(126, 20, 1, 90),
+    [ItemSources.GRISEOUS_ORB_ID] = memberWithBytes(2, 10, 1, 90),
+  })
+  local catalog = assert(compiler().compileCatalog(rom, { versionId = "heartgold" }))
+  local plate = assert(catalog.items.FLAME_PLATE, "FLAME_PLATE must compile")
+  Assert.equal(plate.heldBehavior.key, "arceus_plate")
+  Assert.equal(plate.heldBehavior.params.holdEffect, 126, "plates keep their hold effect")
+  Assert.equal(plate.heldBehavior.params.modifier, 20, "plates keep their hold modifier")
+  Assert.equal(plate.heldBehavior.params.nativeId, ItemSources.FIRST_PLATE)
+  Assert.equal(plate.fling.power, 90, "plates keep their fling power")
+  local orb = assert(catalog.items.GRISEOUS_ORB, "GRISEOUS_ORB must compile")
+  Assert.equal(orb.heldBehavior.key, "griseous_orb")
+  Assert.equal(orb.heldBehavior.params.holdEffect, 2, "the orb keeps its hold effect")
+  Assert.equal(orb.heldBehavior.params.modifier, 10, "the orb keeps its hold modifier")
+end
+
 return { tests = T }
