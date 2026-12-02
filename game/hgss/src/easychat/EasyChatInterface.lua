@@ -8,7 +8,6 @@
 -- the identical plan. Pure geometry: no love, no input capture.
 
 local ApplicationLayout = require("libs.ui.src.ApplicationLayout")
-local LayoutGeometry = require("libs.ui.src.LayoutGeometry")
 
 ---@class EasyChatInterface
 local EasyChatInterface = {}
@@ -197,49 +196,34 @@ function EasyChatInterface.render(resources, view, plan)
   renderer:drawPair(graphics, view, plan)
 end
 
--- Inverts one pointer event into native editor coordinates. Only the
--- controls pane is interactive: information-pane touches observe without
--- activating, so a down, move, or up at information coordinates maps to
--- nil and never starts a touch. Pointer geometry follows the drawn target
--- exactly.
----@param event table<string, unknown>
----@param _ table<string, unknown> unused committed status
----@param plan table<string, unknown>
+-- Maps one session-inverted pointer event into native editor coordinates.
+-- The application session already selected the topmost interactive pane
+-- and inverted host units into native logical coordinates exactly once:
+-- this leaf only honors events the session tagged with the controls pane
+-- identity and forwards their native coordinates untouched. Any other
+-- pane (including the never-interactive information pane), an outside
+-- press, or an event without a pane identity maps to nil and never
+-- starts a touch. Pointer-cancel bypasses this leaf in the session, so
+-- no stale release can activate here.
+---@param event table<string, unknown> session-inverted logical input
 ---@return table<string, unknown>? logical touch event, or nil when consumed
-function EasyChatInterface.mapInput(event, _, plan)
-  if event.type == "pointer_down" and event.outside == true then
+function EasyChatInterface.mapInput(event, _, _)
+  if event.outside == true then
+    return nil
+  end
+  if event.paneId ~= EasyChatInterface.CONTROLS_NATIVE.id then
     return nil
   end
   if type(event.x) ~= "number" or type(event.y) ~= "number" then
-    return event
+    return nil
   end
-  local panes = plan.panes or {}
-  local controls, information = nil, nil
-  for _, pane in ipairs(panes) do
-    if pane.id == EasyChatInterface.CONTROLS_NATIVE.id then
-      controls = pane
-    elseif pane.id == EasyChatInterface.INFORMATION_NATIVE.id then
-      information = pane
-    end
-  end
-  if controls ~= nil then
-    local x, y = LayoutGeometry.hostToLogical(controls.placement, event.x, event.y)
-    if x ~= nil and y ~= nil then
-      if event.type == "pointer_down" then
-        return { type = "touch", phase = "down", x = x, y = y, pane = "controls", pointerId = event.pointerId }
-      elseif event.type == "pointer_move" then
-        return { type = "touch", phase = "move", x = x, y = y, pane = "controls", pointerId = event.pointerId }
-      elseif event.type == "pointer_up" then
-        return { type = "touch", phase = "up", x = x, y = y, pane = "controls", pointerId = event.pointerId }
-      end
-      return event
-    end
-  end
-  if information ~= nil then
-    local x, y = LayoutGeometry.hostToLogical(information.placement, event.x, event.y)
-    if x ~= nil and y ~= nil then
-      return nil
-    end
+  local x, y = event.x, event.y
+  if event.type == "pointer_down" then
+    return { type = "touch", phase = "down", x = x, y = y, pane = "controls", pointerId = event.pointerId }
+  elseif event.type == "pointer_move" then
+    return { type = "touch", phase = "move", x = x, y = y, pane = "controls", pointerId = event.pointerId }
+  elseif event.type == "pointer_up" then
+    return { type = "touch", phase = "up", x = x, y = y, pane = "controls", pointerId = event.pointerId }
   end
   return nil
 end

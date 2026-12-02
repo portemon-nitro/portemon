@@ -752,7 +752,15 @@ local function checkSequences(manifest)
     if type(sequence) ~= "table" then
       return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " is not a record", {})
     end
-    if type(sequence.playMode) ~= "string" or sequence.playMode == "" then
+    -- The closed decoded playback enum (G2dDecoder PLAY_MODE table): no
+    -- other mode string survives compilation, so silent fallthrough
+    -- through an unknown mode is a schema failure, never a draw guess.
+    if
+      sequence.playMode ~= "forward"
+      and sequence.playMode ~= "forward_loop"
+      and sequence.playMode ~= "reverse"
+      and sequence.playMode ~= "reverse_loop"
+    then
       return fail(EasyChatAssetSchema.ERROR.SHAPE_INVALID, "sequence " .. role .. " names no playback mode", {})
     end
     if not isDenseList(sequence.frames) or #sequence.frames == 0 then

@@ -53,41 +53,93 @@ local function scriptedCacheFs(manifest)
   }
 end
 
----@param manifest table staged manifest for the pool closure
+-- Scripts the real ImageAssetPool lease protocol: request returns an
+-- opaque single-use token, poll reports readiness, acquire consumes the
+-- token into a borrow the pool alone releases, and cancel drops
+-- outstanding interest. Borrows expose no handle.release method by
+-- design; only pool:release returns them (F06).
 ---@param behavior table? failAcquirePath string? or failPollPath string?
 ---@return table pool double with release/cancel counters
 local function scriptedPool(behavior)
   behavior = behavior or {}
   local cancels, releases = 0, 0
-  local pool = { _tokens = {} }
+  local nextToken, live = 0, {}
+  local pool = { _paths = {} }
   function pool:request(path)
-    local token = { path = path }
-    self._tokens[path] = token
-    return token
+    nextToken = nextToken + 1
+    live[nextToken] = { path = path }
+    self._paths[path] = nextToken
+    return nextToken
   end
   function pool:poll(token)
-    if behavior.failPollPath == token.path then
+    local record = live[token]
+    assert(record ~= nil, "unknown image request token")
+    if behavior.failPollPath == record.path then
       return "failed", "injected image pool failure"
     end
     return "ready"
   end
   function pool:acquire(token)
-    if behavior.failAcquirePath == token.path then
+    local record = live[token]
+    assert(record ~= nil, "unknown image request token")
+    if behavior.failAcquirePath == record.path then
       error("injected image acquire failure", 0)
     end
-    local handle = {}
-    function handle.release()
-      releases = releases + 1
-    end
+    live[token] = nil
+    local image = {
+      setFilter = function() end,
+      getWidth = function()
+        return 48
+      end,
+      getHeight = function()
+        return 32
+      end,
+    }
+    local handle = { _pool = pool, _released = false, path = record.path, image = image }
     return handle
   end
-  function pool:cancel(_)
+  function pool:release(lease)
+    assert(lease ~= nil and lease._pool == pool, "image lease belongs to another pool")
+    if lease._released then
+      return false
+    end
+    lease._released = true
+    releases = releases + 1
+    return true
+  end
+  function pool:cancel(token)
+    if live[token] == nil then
+      return false
+    end
+    live[token] = nil
     cancels = cancels + 1
+    return true
   end
   function pool._counts()
     return { cancels = cancels, releases = releases }
   end
   return pool
+end
+
+-- Builds the mandatory compact prompt section of the field UI manifest:
+-- one shared button atlas behind all four choice visuals.
+---@return table field UI manifest carrying the prompt section
+local function promptUiManifest()
+  local assetId, path = "test-prompt-atlas", "test/prompt-atlas.g4im"
+  local function visual()
+    return { asset = assetId, rect = { x = 0, y = 0, width = 48, height = 32 } }
+  end
+  return {
+    assets = { [assetId] = { image = path, width = 48, height = 32 } },
+    yesNoPrompt = {
+      shapes = {
+        compact = {
+          yes = { normal = visual(), selected = visual() },
+          no = { normal = visual(), selected = visual() },
+        },
+      },
+    },
+  }
 end
 
 ---@return table manifest with two referenced images shared across the six variants
@@ -182,7 +234,7 @@ local function openOwner(pool, demand, manifest, graphics)
     graphics = graphics or love.graphics,
     imagePool = pool,
     derivedAssets = demand,
-    uiManifest = {},
+    uiManifest = promptUiManifest(),
     text0 = {},
     text1 = {},
     text4 = {},
@@ -210,11 +262,19 @@ function T.tests.ready_commits_a_single_renderer_port_and_releases_exactly_once(
   end, "a second concurrent acquire fails")
   lease:release()
   local counts = pool._counts()
-  Assert.equal(counts.releases, 2, "release returns every acquired image exactly once")
+  Assert.equal(
+    counts.releases,
+    3,
+    "release returns every acquired image exactly once: two editor images plus the prompt borrow"
+  )
   lease:release()
   local repeated = pool._counts()
-  Assert.equal(repeated.releases, 2, "repeated release never releases twice")
-  Assert.equal(repeated.cancels, 0, "settled tokens need no cancellation")
+  Assert.equal(repeated.releases, 3, "repeated release never releases twice")
+  Assert.equal(
+    repeated.cancels,
+    1,
+    "the temporary prompt interest cancels once the prompt owns its borrow"
+  )
   owner:release()
 end
 
@@ -277,6 +337,36 @@ function T.tests.release_during_preparation_cancels_once_and_never_commits()
   owner:release()
 end
 
+-- A field UI manifest without the prompt section fails instead of
+-- committing a renderer that cannot draw choice rows: nothing commits
+-- and every acquired image returns exactly once.
+function T.tests.missing_prompt_section_fails_instead_of_committing_without_it()
+  local pool = scriptedPool()
+  local demand = scriptedDemand({ true })
+  local owner = EasyChatPresentationResources.new({
+    cacheFs = scriptedCacheFs(twoImageManifest()),
+    graphics = love.graphics,
+    imagePool = pool,
+    derivedAssets = demand,
+    uiManifest = {},
+    text0 = {},
+    text1 = {},
+    text4 = {},
+    window = {},
+  })
+  local lease = owner:acquire()
+  local outcome = lease:prepare()
+  Assert.equal(outcome.kind, "failed", "the missing prompt never commits")
+  Assert.isTrue(
+    tostring(outcome.error):find("prompt section is missing", 1, true) ~= nil,
+    "the failure names the missing prompt section: " .. tostring(outcome.error)
+  )
+  local counts = pool._counts()
+  Assert.equal(counts.releases, 2, "the acquired editor images release exactly once")
+  lease:release()
+  owner:release()
+end
+
 -- A renderer construction failure reports its cause and returns every
 -- acquired image exactly once: the scratch surface failure rolls the
 -- whole preparation back, nothing commits, and the failed token
@@ -299,7 +389,7 @@ function T.tests.renderer_construction_failure_reports_cause_and_returns_everyth
   )
   Assert.equal(#graphics.canvases, 0, "the failed construction owns no surface")
   local counts = pool._counts()
-  Assert.equal(counts.releases, 2, "every acquired image releases exactly once")
+  Assert.equal(counts.releases, 3, "every acquired image releases exactly once: images plus prompt borrow")
   lease:release()
   owner:release()
 end

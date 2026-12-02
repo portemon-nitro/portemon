@@ -93,7 +93,7 @@ local function manifestDouble()
     sequences[role] = { playMode = "forward_loop", loopStartFrameIdx = 0, frames = { frameFor(role) } }
   end
   for _, role in ipairs(STATIC_ROLES) do
-    sequences[role] = { playMode = "forward", frames = { frameFor(role) } }
+    sequences[role] = { playMode = "forward", loopStartFrameIdx = 0, frames = { frameFor(role) } }
   end
   sequences.mainButtonCursorInactive = sequences.wordSlotCursorInactive
   sequences.sentenceCursorInactive = sequences.wordSlotCursorInactive
@@ -288,7 +288,15 @@ local function statusFor(records, catalog, viewPanels)
       mode = 0,
       menuFocus = "edit",
       time = 0,
-      spriteTicks = {},
+      spriteTicks = {
+        wordSlotCursorActive = 0,
+        mainButtonCursorActive = 0,
+        categoryCursorActive = 0,
+        initialCursorActive = 0,
+        listWordCursorActive = 0,
+        sentenceCursorActive = 0,
+        backCursor = 0,
+      },
       sentenceLayout = {
         window = { x = 24, y = 8, width = 216, height = 32 },
         runs = {},
@@ -298,15 +306,13 @@ local function statusFor(records, catalog, viewPanels)
       words = {},
       panels = viewPanels,
     },
-    catalog = catalog,
-    assets = {
-      menu = menuDouble(),
-      interface = {
+    catalog = setmetatable({ interface = {
         tabs = {},
         buttons = { { { kind = "glyph", code = 1 } }, { { kind = "glyph", code = 2 } } },
         ordinary = { { kind = "glyph", code = 3 } },
-      },
-    },
+      } }, { __index = catalog }),
+    menu = menuDouble(),
+    assets = {},
     brightness = 0,
   }
 end
@@ -326,6 +332,7 @@ local function rendererFor(manifest, graphics, records)
     window = {
       drawWindow = function() end,
     },
+    prompt = { draw = function() end },
   })
 end
 
@@ -365,7 +372,7 @@ function T.tests.category_alpha_projects_to_the_composited_plane()
     )
     -- The composition chrome draws the full instruction through the
     -- sentence owner; the category plane carries no words here.
-    status.assets.interface.ordinary = { { kind = "glyph", code = 3 } }
+    status.catalog.interface.ordinary = { { kind = "glyph", code = 3 } }
     drawPair(renderer, graphics, status)
     local composited = compositeDraws(graphics.draws)
     Assert.equal(#composited, 1, "the visible category plane composites exactly once")
@@ -418,8 +425,18 @@ function T.tests.category_offset_moves_the_sampled_plane()
     renderer:dispose()
   end
   Assert.equal(#seen[1], #seen[2], "the offset moves labels without adding any")
-  for index, x in ipairs(seen[1]) do
-    Assert.equal(seen[2][index] - x, 104, "every label rides the sampling offset")
+  Assert.isTrue(#seen[1] % 2 == 0, "every label draws its main and wrapped copies")
+  local half = math.floor(#seen[1] / 2)
+  for index = 1, half do
+    -- Screen translation is the negated bg scroll, so main labels slide
+    -- the opposite way from the raw offset delta (-4 to 100 steps -104).
+    Assert.equal(seen[2][index] - seen[1][index], -104, "every main label rides the sampling offset")
+  end
+  for index = half + 1, #seen[1] do
+    -- The 512-wrapped copies sample the opposite edge (508..511 for the
+    -- -4 origin), so they step the complementary +920 while still
+    -- covering the wrapped screen columns.
+    Assert.equal(seen[2][index] - seen[1][index], 920, "every wrapped label covers the wrapped edge")
   end
 end
 
@@ -487,6 +504,32 @@ function T.tests.sentence_window_mask_clips_the_top_strip()
   end
   Assert.isFalse(intersections[1], "the home mask draws the strip unclipped")
   Assert.isTrue(intersections[2], "the browse mask clips the strip below the top strip")
+  -- The settled browse mask additionally splits BG0 sampling: the top
+  -- 48px ride the animated scroll while the lower strip samples Y=0.
+  do
+    local graphics = FakeGraphics.new()
+    local records = {}
+    local renderer = rendererFor(manifest, graphics, records)
+    local status = statusFor(
+      records,
+      {},
+      panels(homeSentence({ mainOffsetY = 24, windowMask = "browse" }), hiddenCategory(), hiddenList(), compositionChrome())
+    )
+    drawPair(renderer, graphics, status)
+    local top, bottom = false, false
+    for _, entry in ipairs(graphics.scissorIntersections) do
+      local requested = entry.requested
+      if requested[1] == 0 and requested[2] == 0 and requested[3] == 256 and requested[4] == 48 then
+        top = true
+      end
+      if requested[1] == 0 and requested[2] == 48 and requested[3] == 256 and requested[4] == 144 then
+        bottom = true
+      end
+    end
+    Assert.isTrue(top, "the browse mask draws the scrolling top band")
+    Assert.isTrue(bottom, "the browse mask draws the unscrolled lower band")
+    renderer:dispose()
+  end
 end
 
 function T.tests.sentence_words_select_the_displayed_pair()
@@ -546,6 +589,7 @@ function T.tests.missing_plane_handle_fails_its_named_role()
     window = {
       drawWindow = function() end,
     },
+    prompt = { draw = function() end },
   })
   local status = statusFor(records, {}, panels(homeSentence(), groupsCategory(), hiddenList(), compositionChrome()))
   local err = Assert.throws(function()
@@ -596,6 +640,7 @@ function T.tests.renderer_construction_failure_allocates_nothing()
       window = {
         drawWindow = function() end,
       },
+      prompt = { draw = function() end },
     })
   end, "a scratch allocation failure fails construction")
   Assert.isTrue(

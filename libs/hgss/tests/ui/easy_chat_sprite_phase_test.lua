@@ -99,6 +99,7 @@ local function manifestDouble()
   for _, role in ipairs(STATIC_ROLES) do
     sequences[role] = {
       playMode = "forward",
+      loopStartFrameIdx = 0,
       frames = {
         {
           image = "assets/generated/easy-chat/test-" .. role .. ".g4im",
@@ -179,6 +180,7 @@ local function rendererWithRecorder(calls)
     window = {
       drawWindow = function() end,
     },
+    prompt = { draw = function() end },
   })
   local original = EasyChatRenderer._drawSequenceFrame
   renderer._drawSequenceFrame = function(self, graphics, role, ticks, x, y)
@@ -289,32 +291,92 @@ local function callsFor(calls, role)
   return matching
 end
 
+-- Records the staged image path each blink draw resolves to, so frame
+-- selection is asserted through the decoded sequence instead of a
+-- second clock: the single per-role timeline is the only blink gate.
+---@param renderer table
+---@return table imagePaths
+local function recordDrawnImages(renderer)
+  local paths = {}
+  local original = EasyChatRenderer._drawImage
+  renderer._drawImage = function(_, _, role, path, _, _)
+    paths[#paths + 1] = { role = role, path = path }
+    return original
+  end
+  return paths
+end
+
+---@param manifest table
+---@param role string
+---@return string on-phase image path
+local function onImageFor(manifest, role)
+  return assert(manifest.sequences[role].frames[1].image, "blink sequences carry their visible frame")
+end
+
+---@param manifest table
+---@param role string
+---@return string off-phase image path
+local function offImageFor(manifest, role)
+  return assert(manifest.sequences[role].frames[2].image, "blink sequences carry their transparent frame")
+end
+
 function T.tests.blink_shape_is_16_on_16_off_per_role_elapsed()
+  local graphics = FakeGraphics.new()
+  local manifest = manifestDouble()
   local calls = {}
   local renderer = rendererWithRecorder(calls)
+  renderer._manifest = manifest
+  local paths = recordDrawnImages(renderer)
   for _, role in ipairs(BLINK_ROLES) do
-    Assert.isTrue(renderer:_blinkVisible({ time = 0, spriteTicks = spriteTicksAt(0) }, role), role .. " shows at 0")
-    Assert.isTrue(renderer:_blinkVisible({ time = 0, spriteTicks = spriteTicksAt(15) }, role), role .. " shows at 15")
-    Assert.isFalse(renderer:_blinkVisible({ time = 0, spriteTicks = spriteTicksAt(16) }, role), role .. " hides at 16")
-    Assert.isFalse(renderer:_blinkVisible({ time = 0, spriteTicks = spriteTicksAt(31) }, role), role .. " hides at 31")
-    Assert.isTrue(renderer:_blinkVisible({ time = 0, spriteTicks = spriteTicksAt(32) }, role), role .. " wraps at 32")
+    local function drawnAt(ticks)
+      for index = #paths, 1, -1 do
+        paths[index] = nil
+      end
+      renderer:_drawBlinkFrame(graphics, { time = 0, spriteTicks = spriteTicksAt(ticks) }, role, 0, 0)
+      Assert.equal(#paths, 1, role .. " draws exactly once at " .. ticks)
+      return paths[1].path
+    end
+    Assert.equal(drawnAt(0), onImageFor(manifest, role), role .. " shows its visible frame at 0")
+    Assert.equal(drawnAt(15), onImageFor(manifest, role), role .. " shows its visible frame at 15")
+    Assert.equal(drawnAt(16), offImageFor(manifest, role), role .. " shows its transparent frame at 16")
+    Assert.equal(drawnAt(31), offImageFor(manifest, role), role .. " shows its transparent frame at 31")
+    Assert.equal(drawnAt(32), onImageFor(manifest, role), role .. " wraps to its visible frame at 32")
   end
   renderer:dispose()
 end
 
 function T.tests.blink_phase_ignores_the_lifetime_clock()
+  local graphics = FakeGraphics.new()
+  local manifest = manifestDouble()
   local calls = {}
   local renderer = rendererWithRecorder(calls)
-  Assert.isFalse(
-    renderer:_blinkVisible({ time = 0, spriteTicks = spriteTicksAt(20) }, "wordSlotCursorActive"),
-    "an off-phase role hides while the lifetime clock is on-phase"
+  renderer._manifest = manifest
+  local paths = recordDrawnImages(renderer)
+  local function drawnAt(view)
+    for index = #paths, 1, -1 do
+      paths[index] = nil
+    end
+    renderer:_drawBlinkFrame(graphics, view, "wordSlotCursorActive", 0, 0)
+    Assert.equal(#paths, 1, "the role draws exactly once")
+    return paths[1].path
+  end
+  Assert.equal(
+    drawnAt({ time = 0, spriteTicks = spriteTicksAt(20) }),
+    offImageFor(manifest, "wordSlotCursorActive"),
+    "an off-phase role draws its transparent frame while the lifetime clock is on-phase"
   )
-  Assert.isTrue(
-    renderer:_blinkVisible({ time = 20, spriteTicks = spriteTicksAt(5) }, "wordSlotCursorActive"),
-    "an on-phase role shows while the lifetime clock is off-phase"
+  Assert.equal(
+    drawnAt({ time = 20, spriteTicks = spriteTicksAt(5) }),
+    onImageFor(manifest, "wordSlotCursorActive"),
+    "an on-phase role draws its visible frame while the lifetime clock is off-phase"
   )
-  Assert.isTrue(renderer:_blinkVisible({ time = 0 }, "wordSlotCursorActive"), "legacy views keep time shape on")
-  Assert.isFalse(renderer:_blinkVisible({ time = 16 }, "wordSlotCursorActive"), "legacy views keep time shape off")
+  -- Views without a per-role clock fail loudly instead of falling back to
+  -- the lifetime clock: every drawn blink role carries its own ticks.
+  local err = nil
+  local ok = pcall(function()
+    drawnAt({ time = 0 })
+  end)
+  Assert.isFalse(ok, "a view without sprite ticks fails its blink role")
   renderer:dispose()
 end
 
@@ -322,27 +384,44 @@ function T.tests.sentence_slot_cursors_draw_only_on_phase()
   local calls = {}
   local renderer = rendererWithRecorder(calls)
   local graphics = FakeGraphics.new()
-  local layout = { slots = { { rect = { x = 0, y = 0, width = 8, height = 8 }, cursor = { x = 10, y = 20 } } } }
+  local layout = {
+    slots = {
+      { rect = { x = 0, y = 0, width = 8, height = 8 }, cursor = { x = 10, y = 20 } },
+      { rect = { x = 40, y = 0, width = 8, height = 8 }, cursor = { x = 50, y = 20 } },
+    },
+  }
+  local sentence = { cursorVisible = true, cursorActive = true }
   local view = { menuFocus = "edit", slot = 1, sentenceLayout = layout, time = 0, spriteTicks = spriteTicksAt(5) }
-  renderer:_drawSlotCursors(graphics, view, 0, true)
+  renderer:_drawSlotCursors(graphics, view, sentence, 0)
   local drawn = callsFor(calls, "wordSlotCursorActive")
-  Assert.equal(#drawn, 1, "the on-phase slot cursor draws once")
+  Assert.equal(#drawn, 1, "the on-phase selected cursor draws once")
   Assert.equal(drawn[1].ticks, 5, "the slot cursor resolves its own elapsed ticks")
   for index = #calls, 1, -1 do
     calls[index] = nil
   end
   view.spriteTicks = spriteTicksAt(20)
   view.time = 0
-  renderer:_drawSlotCursors(graphics, view, 0, true)
-  Assert.equal(#callsFor(calls, "wordSlotCursorActive"), 0, "the off-phase slot cursor draws nothing")
-  local inactive = callsFor(calls, "wordSlotCursorInactive")
-  Assert.equal(#inactive, 0, "the focused slot draws no inactive cursor")
-  view.slot = 2
-  view.spriteTicks = spriteTicksAt(5)
-  renderer:_drawSlotCursors(graphics, view, 0, true)
-  local sibling = callsFor(calls, "wordSlotCursorInactive")
-  Assert.isTrue(#sibling >= 1, "the sibling field keeps its steady cursor")
-  Assert.equal(sibling[#sibling].ticks, 0, "the steady cursor carries no clock")
+  renderer:_drawSlotCursors(graphics, view, sentence, 0)
+  Assert.equal(
+    #callsFor(calls, "wordSlotCursorActive"),
+    1,
+    "the off-phase selected cursor still draws its transparent frame once"
+  )
+  Assert.equal(#callsFor(calls, "wordSlotCursorInactive"), 0, "the selected slot draws no sibling inactive cursor")
+  -- Deactivated selections use the inactive sequence instead of marking
+  -- an unselected field.
+  for index = #calls, 1, -1 do
+    calls[index] = nil
+  end
+  renderer:_drawSlotCursors(graphics, view, { cursorVisible = true, cursorActive = false }, 0)
+  Assert.equal(#callsFor(calls, "wordSlotCursorActive"), 0, "the deactivated cursor draws no active frame")
+  Assert.equal(#callsFor(calls, "wordSlotCursorInactive"), 1, "the deactivated selection draws its inactive frame")
+  -- Hidden cursors draw nothing at all.
+  for index = #calls, 1, -1 do
+    calls[index] = nil
+  end
+  renderer:_drawSlotCursors(graphics, view, { cursorVisible = false, cursorActive = true }, 0)
+  Assert.equal(#calls, 0, "a hidden cursor draws no sprite")
   renderer:dispose()
 end
 
@@ -351,16 +430,90 @@ function T.tests.empty_sentence_cursor_draws_only_on_phase()
   local renderer = rendererWithRecorder(calls)
   local graphics = FakeGraphics.new()
   local layout = { slots = {}, emptyCursor = { x = 128, y = 24 } }
+  local sentence = { cursorVisible = true, cursorActive = true }
   local view = { menuFocus = "edit", sentenceLayout = layout, time = 16, spriteTicks = spriteTicksAt(5) }
-  renderer:_drawSlotCursors(graphics, view, 0, true)
+  renderer:_drawSlotCursors(graphics, view, sentence, 0)
   Assert.equal(#callsFor(calls, "sentenceCursorActive"), 1, "the on-phase empty cursor draws despite time")
   for index = #calls, 1, -1 do
     calls[index] = nil
   end
   view.spriteTicks = spriteTicksAt(16)
   view.time = 0
-  renderer:_drawSlotCursors(graphics, view, 0, true)
-  Assert.equal(#callsFor(calls, "sentenceCursorActive"), 0, "the off-phase empty cursor draws nothing")
+  renderer:_drawSlotCursors(graphics, view, sentence, 0)
+  Assert.equal(
+    #callsFor(calls, "sentenceCursorActive"),
+    1,
+    "the off-phase empty cursor still draws its transparent frame once"
+  )
+  -- The SUB counterpart draws the single static inactive frame.
+  for index = #calls, 1, -1 do
+    calls[index] = nil
+  end
+  renderer:_drawSubSlotCursor(graphics, view, sentence, 0)
+  Assert.equal(#callsFor(calls, "sentenceCursorInactive"), 1, "the SUB empty cursor draws its static frame")
+  renderer:dispose()
+end
+
+function T.tests.reverse_loop_selects_the_frame_index_defined_suffix()
+  -- Unequal durations with a nonzero loop start: forward_loop and
+  -- reverse_loop must both loop over frames loopStart..end only. A
+  -- forward time prefix applied to a reversed walk would admit frame 1
+  -- into the post-cycle interval; the suffix walk must not.
+  local graphics = FakeGraphics.new()
+  local manifest = manifestDouble()
+  manifest.sequences.loopProbe = {
+    playMode = "reverse_loop",
+    loopStartFrameIdx = 1,
+    frames = {
+      { image = "assets/generated/easy-chat/test-loop-1.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 2 },
+      { image = "assets/generated/easy-chat/test-loop-2.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 3 },
+      { image = "assets/generated/easy-chat/test-loop-3.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 5 },
+    },
+  }
+  manifest.sequences.loopProbeForward = {
+    playMode = "forward_loop",
+    loopStartFrameIdx = 1,
+    frames = {
+      { image = "assets/generated/easy-chat/test-loop-1.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 2 },
+      { image = "assets/generated/easy-chat/test-loop-2.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 3 },
+      { image = "assets/generated/easy-chat/test-loop-3.g4im", width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 5 },
+    },
+  }
+  local calls = {}
+  local renderer = rendererWithRecorder(calls)
+  renderer._manifest = manifest
+  local paths = recordDrawnImages(renderer)
+  local function drawnAt(role, ticks)
+    for index = #paths, 1, -1 do
+      paths[index] = nil
+    end
+    renderer:_drawSequenceFrame(graphics, role, ticks, 0, 0)
+    Assert.equal(#paths, 1, role .. " draws once at " .. ticks)
+    return paths[1].path
+  end
+  -- Total 10 ticks: reversed first pass visits frame 3 (5), frame 2 (3), frame 1 (2).
+  Assert.equal(
+    drawnAt("loopProbe", 9),
+    "assets/generated/easy-chat/test-loop-1.g4im",
+    "the reversed first pass ends on frame 1"
+  )
+  -- Post-cycle offset 2 lands inside the reversed suffix (frame 3 then
+  -- frame 2): ticks=12 -> offset 2 -> frame 3, never frame 1.
+  Assert.equal(
+    drawnAt("loopProbe", 12),
+    "assets/generated/easy-chat/test-loop-3.g4im",
+    "the reversed loop re-enters from the suffix end"
+  )
+  Assert.equal(
+    drawnAt("loopProbe", 15),
+    "assets/generated/easy-chat/test-loop-2.g4im",
+    "the reversed loop continues into the suffix start"
+  )
+  Assert.equal(
+    drawnAt("loopProbeForward", 12),
+    "assets/generated/easy-chat/test-loop-2.g4im",
+    "the forward loop enters the suffix from its start"
+  )
   renderer:dispose()
 end
 
@@ -395,7 +548,7 @@ function T.tests.browser_cursors_draw_only_on_phase()
   local status = {
     view = view,
     catalog = {},
-    assets = { menu = { groups = groups, initials = {}, grid = {} }, interface = { tabs = {} } },
+    assets = { menu = { groups = groups, initials = {}, grid = {} }, interface = { tabs = {}, ordinary = { { kind = "glyph", code = 3 } } } },
     brightness = 0,
   }
   local plan = { panes = panes() }
@@ -407,7 +560,11 @@ function T.tests.browser_cursors_draw_only_on_phase()
   view.spriteTicks = spriteTicksAt(16)
   view.time = 0
   renderer:drawPair(graphics, status, plan)
-  Assert.equal(#callsFor(calls, "categoryCursorActive"), 0, "the off-phase category cursor draws nothing")
+  Assert.equal(
+    #callsFor(calls, "categoryCursorActive"),
+    1,
+    "the off-phase category cursor still draws its transparent frame once"
+  )
   view.panels.category.selection = 0xFE
   view.spriteTicks = spriteTicksAt(5)
   renderer:drawPair(graphics, status, plan)
@@ -446,7 +603,7 @@ function T.tests.initial_cursor_draws_only_on_phase()
   local status = {
     view = view,
     catalog = {},
-    assets = { menu = { groups = {}, initials = {}, grid = grid }, interface = { tabs = {} } },
+    assets = { menu = { groups = {}, initials = {}, grid = grid }, interface = { tabs = {}, ordinary = { { kind = "glyph", code = 3 } } } },
     brightness = 0,
   }
   local plan = { panes = panes() }
@@ -457,7 +614,11 @@ function T.tests.initial_cursor_draws_only_on_phase()
   end
   view.spriteTicks = spriteTicksAt(31)
   renderer:drawPair(graphics, status, plan)
-  Assert.equal(#callsFor(calls, "initialCursorActive"), 0, "the off-phase initial cursor draws nothing")
+  Assert.equal(
+    #callsFor(calls, "initialCursorActive"),
+    1,
+    "the off-phase initial cursor still draws its transparent frame once"
+  )
   renderer:dispose()
 end
 
@@ -498,7 +659,7 @@ function T.tests.list_cursor_draws_only_on_phase()
         return { { kind = "glyph", code = 1 } }
       end,
     },
-    assets = { menu = { groups = groups, initials = {} }, interface = { tabs = {} } },
+    assets = { menu = { groups = groups, initials = {} }, interface = { tabs = {}, ordinary = { { kind = "glyph", code = 3 } } } },
     brightness = 0,
   }
   local plan = { panes = panes() }
@@ -512,7 +673,11 @@ function T.tests.list_cursor_draws_only_on_phase()
   view.spriteTicks = spriteTicksAt(16)
   view.time = 0
   renderer:drawPair(graphics, status, plan)
-  Assert.equal(#callsFor(calls, "listWordCursorActive"), 0, "the off-phase list cursor draws nothing")
+  Assert.equal(
+    #callsFor(calls, "listWordCursorActive"),
+    1,
+    "the off-phase list cursor still draws its transparent frame once"
+  )
   view.panels.list.onCancel = true
   view.spriteTicks = spriteTicksAt(5)
   renderer:drawPair(graphics, status, plan)
@@ -558,7 +723,11 @@ function T.tests.main_button_cursor_draws_only_on_phase()
   view.spriteTicks = spriteTicksAt(16)
   view.time = 0
   renderer:drawPair(graphics, status, plan)
-  Assert.equal(#callsFor(calls, "mainButtonCursorActive"), 0, "the off-phase button cursor draws nothing")
+  Assert.equal(
+    #callsFor(calls, "mainButtonCursorActive"),
+    1,
+    "the off-phase button cursor still draws its transparent frame once"
+  )
   renderer:dispose()
 end
 

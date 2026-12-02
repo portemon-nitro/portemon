@@ -142,26 +142,15 @@ function EasyChatScreenState:_commitBundle(assets)
   assert(type(assets) == "table", "the committed bundle stays a record")
   -- A ready bundle is committable only through its renderer port: a
   -- renderer-less bundle fails instead of drawing a blank presentation.
+  -- Screen-owned semantic state (menu, catalog, frame) stays on the
+  -- screen status and never mutates the resource-owned bundle, so the
+  -- ready port has exactly one authority.
   local renderer = assets.renderer
   assert(
     type(renderer) == "table" and type(renderer.drawPair) == "function",
     "the ready bundle carries no renderer port: status.assets.renderer must draw the native pair"
   )
-  local bundle = assets
-  if bundle.menu == nil then
-    bundle.menu = self._menu
-  end
-  local catalog = self._catalog
-  if bundle.interface == nil and type(catalog) == "table" and type(catalog.interface) == "table" then
-    bundle.interface = catalog.interface
-  end
-  if bundle.catalog == nil then
-    bundle.catalog = catalog
-  end
-  if bundle.frameIndex == nil then
-    bundle.frameIndex = self._frameIndex
-  end
-  return bundle
+  return assets
 end
 
 ---@param self EasyChatScreenState
@@ -219,6 +208,7 @@ function EasyChatScreenState:_stepEditor(events)
     self._phase = "failed"
     self._preparationError = tostring(failure)
     if self._controller ~= nil then
+      pcall(self._controller.dispose, self._controller)
       self._controller = nil
     end
     error(failure, 0)
@@ -239,12 +229,17 @@ function EasyChatScreenState:_stepExit()
     if not ok then
       self._phase = "failed"
       self._preparationError = tostring(failure)
+      pcall(controller.dispose, controller)
       self._controller = nil
       error(failure, 0)
     end
   end
   self._exitTick = self._exitTick + 1
-  self._view = self:_projectView()
+  if self._controller == nil then
+    self._view = { mode = 0, level = "composition", time = 0, inputMode = "buttons" }
+  else
+    self._view = self:_projectView()
+  end
   if self._exitTick >= 7 then
     self._phase = "done"
     if controller ~= nil then

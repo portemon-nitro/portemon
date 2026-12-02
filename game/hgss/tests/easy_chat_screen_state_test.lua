@@ -37,10 +37,11 @@ end
 -- its disposal.
 ---@return table controller
 local function scriptedController()
-  local calls = { updateFixed = 0, disposed = false }
+  local calls = { updateFixed = 0, disposed = false, batches = {} }
   local controller = {
-    updateFixed = function()
+    updateFixed = function(_, events)
       calls.updateFixed = calls.updateFixed + 1
+      calls.batches[#calls.batches + 1] = events
     end,
     view = function()
       return { level = "composition" }
@@ -181,33 +182,258 @@ function T.tests.failed_prepare_propagates_the_original_error_and_releases()
   Assert.equal(lease._releases(), 1, "disposal after failure never releases twice")
 end
 
--- Pointer input on the information pane never activates the editor: a
--- down, move, or up at information coordinates maps to no activation,
--- while the same logical point on the controls pane starts a touch.
--- Touching the wrong pane must not open the browser or move any focus.
+-- Pointer input travels through the real presentation session exactly
+-- once: a host press over the information pane never reaches the editor
+-- as a touch, while a host press over the controls pane arrives once in
+-- native controls coordinates. The session owns the inverse transform;
+-- the leaf only honors the tagged controls pane (F01).
 function T.tests.information_pane_pointer_never_activates_controls()
-  local Interface = require("game.hgss.src.easychat.EasyChatInterface")
-  local function placement(originX, originY)
-    return {
-      frame = { x = originX, y = originY, width = 256, height = 192 },
-      origin = { x = originX, y = originY },
-      scale = 1,
+  local controller = scriptedController()
+  local port = {}
+  function port.drawPair() end
+  local lease = scriptedLease({ "ready" }, port)
+  local screen = openScreen(controller, lease)
+  screen:updateFixed({})
+  Assert.isFalse(screen:status().preparing, "the editor admits input once ready")
+  controller._calls.batches = {}
+  -- Host (128,96) sits on the information pane at (0,0); the session
+  -- consumes it with no leaf event and no capture.
+  screen:updateFixed({ { type = "pointer_down", x = 128, y = 96, pointerId = 7 } })
+  screen:updateFixed({ { type = "pointer_move", x = 128, y = 96, pointerId = 7 } })
+  screen:updateFixed({ { type = "pointer_up", x = 128, y = 96, pointerId = 7 } })
+  for _, batch in ipairs(controller._calls.batches) do
+    for _, event in ipairs(batch) do
+      Assert.isTrue(
+        type(event) ~= "table" or event.type ~= "touch",
+        "an information-pane press never activates the editor"
+      )
+    end
+  end
+  -- Host (128,288) sits on the controls pane at (0,192): the session
+  -- inverts it once to native (128,96) with the controls pane tag.
+  controller._calls.batches = {}
+  screen:updateFixed({ { type = "pointer_down", x = 128, y = 288, pointerId = 7 } })
+  local delivered = false
+  for _, batch in ipairs(controller._calls.batches) do
+    for _, event in ipairs(batch) do
+      if type(event) == "table" and event.type == "touch" and event.phase == "down" then
+        delivered = true
+        Assert.equal(event.x, 128, "controls touches arrive in native coordinates")
+        Assert.equal(event.y, 96, "controls touches arrive in native coordinates")
+        Assert.equal(event.pane, "controls", "controls touches keep their pane")
+      end
+    end
+  end
+  Assert.isTrue(delivered, "the same logical point on controls stays interactive")
+  screen:cancelPointerCapture()
+  screen:updateFixed({ { type = "pointer_up", x = 128, y = 288, pointerId = 7 } })
+  screen:dispose()
+end
+
+-- A production bundle opens, steps, and releases balanced: the real
+-- controller, the real preparation leaf with its mandatory prompt, and
+-- the real session compose through host pointer events at a nonzero
+-- origin, and every pool borrow returns exactly once on disposal.
+function T.tests.production_bundle_opens_steps_and_releases_balanced()
+  local EasyChatCache = require("libs.assets.src.EasyChatCache")
+  local EasyChatPresentationResources = require("game.hgss.src.easychat.EasyChatPresentationResources")
+  local EasyChatController = require("game.hgss.src.easychat.EasyChatController")
+  -- Two referenced images shared across the six variants, mirroring the
+  -- resource suite's closure shape.
+  local first, second = "test/easy-chat-first.g4im", "test/easy-chat-second.g4im"
+  local layers = {}
+  for _, role in ipairs({
+    "controlsBackdrop",
+    "categoryPlane",
+    "controlsSentence",
+    "informationPage",
+    "informationSentence",
+  }) do
+    layers[role] = { image = first, width = 256, height = 192 }
+  end
+  layers.categoryPlane.image = second
+  local patches = {}
+  for _, role in ipairs({
+    "mainButtons",
+    "mainButtonsClear",
+    "listButton",
+    "listButtonClear",
+    "groupSelected",
+    "groupNormal",
+    "abcSelected",
+    "abcNormal",
+  }) do
+    patches[role] = { image = first, width = 8, height = 8, x = 0, y = 0 }
+  end
+  local function rgb()
+    return { r = 1, g = 2, b = 3 }
+  end
+  local function triple()
+    return { foreground = rgb(), shadow = rgb(), background = { r = 4, g = 5, b = 6, a = 1 } }
+  end
+  local colors = {
+    controlsBackdrop = rgb(),
+    informationBackdrop = rgb(),
+    sentenceFill = rgb(),
+    slotFill = rgb(),
+    literal = triple(),
+    word = triple(),
+    instruction = triple(),
+    buttons = triple(),
+    categoryEnabled = triple(),
+    categoryDisabled = triple(),
+    listWord = triple(),
+    tab = triple(),
+  }
+  local sequences = {}
+  for _, role in ipairs({
+    "wordSlotCursorActive",
+    "wordSlotCursorInactive",
+    "mainButtonCursorActive",
+    "mainButtonCursorInactive",
+    "categoryCursorActive",
+    "initialCursorActive",
+    "listWordCursorActive",
+    "sentenceCursorActive",
+    "sentenceCursorInactive",
+    "backCursor",
+    "sliderThumb",
+    "templateArrowLeft",
+    "templateArrowRight",
+    "sliderBar",
+    "listArrowUp",
+    "listArrowDown",
+  }) do
+    sequences[role] = {
+      playMode = "forward_loop",
+      loopStartFrameIdx = 0,
+      frames = { { image = second, width = 8, height = 8, offsetX = 0, offsetY = 0, duration = 4 } },
     }
   end
-  local plan = {
-    panes = {
-      { id = "information", placement = placement(0, 0), interactive = false },
-      { id = "controls", placement = placement(0, 192), interactive = true },
+  local variants = {}
+  for _ = 1, 6 do
+    variants[#variants + 1] = { layers = layers, patches = patches, colors = colors }
+  end
+  local manifest = { schema = EasyChatCache.SCHEMA, versionId = "heartgold", variants = variants, sequences = sequences }
+  local assetId, promptPath = "test-prompt-atlas", "test/prompt-atlas.g4im"
+  local function visual()
+    return { asset = assetId, rect = { x = 0, y = 0, width = 48, height = 32 } }
+  end
+  local uiManifest = {
+    assets = { [assetId] = { image = promptPath, width = 48, height = 32 } },
+    yesNoPrompt = {
+      shapes = {
+        compact = {
+          yes = { normal = visual(), selected = visual() },
+          no = { normal = visual(), selected = visual() },
+        },
+      },
     },
   }
-  for _, phase in ipairs({ "down", "move", "up" }) do
-    local event = { type = "pointer_" .. phase, x = 128, y = 96, pointerId = 7 }
-    Assert.isNil(Interface.mapInput(event, nil, plan), "an information-pane " .. phase .. " never activates the editor")
+  local nextToken, live = 0, {}
+  local releases = 0
+  local pool = {}
+  function pool:request(path)
+    nextToken = nextToken + 1
+    live[nextToken] = { path = path }
+    return nextToken
   end
-  local touch = Interface.mapInput({ type = "pointer_down", x = 128, y = 288, pointerId = 7 }, nil, plan)
-  Assert.notNil(touch, "the same logical point on controls stays interactive")
-  assert(touch ~= nil, "controls touch asserted above")
-  Assert.equal(touch.pane, "controls", "controls touches keep their pane")
+  function pool:poll(token)
+    assert(live[token] ~= nil, "unknown image request token")
+    return "ready"
+  end
+  function pool:acquire(token)
+    local record = live[token]
+    assert(record ~= nil, "unknown image request token")
+    live[token] = nil
+    local image = {
+      setFilter = function() end,
+      getWidth = function()
+        return 48
+      end,
+      getHeight = function()
+        return 32
+      end,
+    }
+    return { _pool = pool, _released = false, path = record.path, image = image }
+  end
+  function pool:release(lease)
+    assert(lease ~= nil and lease._pool == pool, "image lease belongs to another pool")
+    if lease._released then
+      return false
+    end
+    lease._released = true
+    releases = releases + 1
+    return true
+  end
+  function pool:cancel(token)
+    if live[token] == nil then
+      return false
+    end
+    live[token] = nil
+    return true
+  end
+  local owner = EasyChatPresentationResources.new({
+    cacheFs = {
+      read = function()
+        return ""
+      end,
+      loadLua = function()
+        return manifest
+      end,
+    },
+    graphics = love.graphics,
+    imagePool = pool,
+    derivedAssets = {
+      requestEasyChat = function()
+        return true
+      end,
+    },
+    uiManifest = uiManifest,
+    text0 = {},
+    text1 = {},
+    text4 = {},
+    window = {},
+  })
+  local lease = owner:acquire()
+  local catalog = {
+    template = function()
+      return nil
+    end,
+    messageStatus = function()
+      return "complete"
+    end,
+    wordTokens = function()
+      return {}
+    end,
+  }
+  local row = { normal = {}, selected = {} }
+  local controller = EasyChatController.new({
+    catalog = catalog,
+    request = { mode = 0, words = { 0xFFFF, 0xFFFF }, promptId = 0, alwaysConfirm = false, inputMode = "buttons" },
+    menu = { groups = {}, initials = {} },
+    promptShape = { width = 48, height = 32, yes = row, no = row },
+    effect = function() end,
+  })
+  local screen = openScreen(controller, lease)
+  screen:updateFixed({})
+  Assert.isFalse(screen:status().preparing, "the production bundle commits")
+  Assert.equal(screen:status().view.level, "composition", "the editor opens in composition")
+  -- Host (128,216) sits on the controls pane at (0,192): the session
+  -- inverts it once to the native word slot and the real controller
+  -- opens the browser.
+  screen:updateFixed({ { type = "pointer_down", x = 128, y = 216, pointerId = 3 } })
+  for _ = 1, 30 do
+    if screen:status().view.level == "categories" then
+      break
+    end
+    screen:updateFixed({})
+  end
+  Assert.equal(screen:status().view.level, "categories", "the production touch opens the browser")
+  Assert.equal(screen:status().view.inputMode, "touch", "the pointer journey reports touch modality")
+  screen:dispose()
+  Assert.equal(releases, 3, "disposal returns every borrow: two images plus the prompt")
+  owner:release()
 end
 
 -- A ready bundle without a renderer port never commits: the screen

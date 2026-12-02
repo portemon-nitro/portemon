@@ -24,7 +24,7 @@ local EasyChatLayout = require("libs.hgss.src.ui.EasyChatLayout")
 ---@field _ticks integer fixed-tick lifetime clock
 ---@field _spriteTicks table<string, integer> per-role elapsed blink ticks
 ---@field _level string visible editor level
----@field _focus integer composition focus index
+---@field _menuCursor string composition menu cursor: edit, confirm, cancel
 ---@field _slot integer edited word field
 ---@field _sentenceLayout table<string, unknown> immutable shared sentence geometry
 ---@field _tab string browser tab
@@ -146,11 +146,10 @@ local function checkRequest(request, catalog)
   return { mode = mode, words = { words[1], words[2] } }
 end
 
----@param catalog table<string, unknown>
 ---@param payload table<string, unknown>
 ---@param other table<string, unknown> compared payload
 ---@return boolean changed
-local function payloadChanged(catalog, payload, other)
+local function payloadChanged(payload, other)
   if payload.mode ~= other.mode then
     return true
   end
@@ -159,13 +158,12 @@ local function payloadChanged(catalog, payload, other)
     if a.bank ~= b.bank or a.number ~= b.number then
       return true
     end
-    local arity = 2
-    local template = catalog:template(a.bank, a.number)
-    if template ~= nil then
-      arity = template.wordCount
-    end
+    -- Retail MailMsg_Compare compares the raw stored sentence identity:
+    -- the bank, the number, and both u16 word fields, including trailing
+    -- fields the current template leaves unused. Completeness and display
+    -- arity are separate concerns owned by _isComplete/normalizeMessage.
     for slot = 1, 2 do
-      if slot <= arity and a.words[slot] ~= b.words[slot] then
+      if a.words[slot] ~= b.words[slot] then
         return true
       end
     end
@@ -245,7 +243,7 @@ function EasyChatController.new(opts)
     _ticks = 0,
     _spriteTicks = {},
     _level = "composition",
-    _focus = 1,
+    _menuCursor = "edit",
     _slot = 1,
     _tab = "groups",
     _group = 0,
@@ -268,7 +266,6 @@ function EasyChatController.new(opts)
     _disposed = false,
   }, EasyChatController)
   self:_resetSprites(BLINK_ROLES)
-  self:_clampFocus()
   self:_rebuildLayout()
   return self
 end
@@ -343,50 +340,45 @@ function EasyChatController:_advanceSprites()
   end
 end
 
--- Ordered composition focus entries for the current draft: word fields,
--- then CONFIRM, then CANCEL. A zero-slot sentence keeps one inert edit
--- entry so the menu focus stays on the sentence.
+-- Composition selection is two independent source facts: the menu cursor
+-- (edit/finish/quit, exposed as edit/confirm/cancel) and the selected
+-- word slot. Word modes navigate the three menu states with Up/Down and
+-- toggle the pair slot with Left/Right; sentence mode additionally moves
+-- within its slots on Up/Down while editing (easy_chat_app.c
+-- WordMenuHandleKeys/MessageMenuHandleKeys). The legacy flat fieldN
+-- entry survives only as a derived view projection below.
 ---@param self EasyChatController
----@return string[] entries
-function EasyChatController:_compositionEntries()
-  local entries = {}
+---@return integer sentence arity
+function EasyChatController:_arity()
   if self._mode == 2 then
     local template = self._catalog:template(self._draft.bank, self._draft.number)
-    local arity = template ~= nil and template.wordCount or 0
-    if arity == 0 then
-      entries[#entries + 1] = "field0"
-    else
-      for slot = 1, arity do
-        entries[#entries + 1] = "field" .. slot
-      end
+    if template ~= nil and type(template.wordCount) == "number" then
+      return template.wordCount
     end
-  else
-    entries[#entries + 1] = "field1"
-    if self._mode == 1 then
-      entries[#entries + 1] = "field2"
-    end
+    return 0
   end
-  entries[#entries + 1] = "confirm"
-  entries[#entries + 1] = "cancel"
-  return entries
+  if self._mode == 1 then
+    return 2
+  end
+  return 1
 end
 
+-- Derives the legacy flat focus entry from the menu cursor and slot for
+-- current consumers: word fields while editing, CONFIRM/CANCEL on the
+-- menu buttons. Pure projection; never written back into state.
 ---@param self EasyChatController
-function EasyChatController:_clampFocus()
-  local entries = self:_compositionEntries()
-  if self._focus < 1 then
-    self._focus = 1
-  end
-  if self._focus > #entries then
-    self._focus = #entries
-  end
-end
-
----@param self EasyChatController
----@return string? focused entry
+---@return string focused entry
 function EasyChatController:_focusedEntry()
-  local entries = self:_compositionEntries()
-  return entries[self._focus]
+  if self._menuCursor == "confirm" then
+    return "confirm"
+  end
+  if self._menuCursor == "cancel" then
+    return "cancel"
+  end
+  if self:_arity() == 0 then
+    return "field0"
+  end
+  return "field" .. self._slot
 end
 
 -- Recomputes the shared sentence geometry from the current template.
@@ -406,7 +398,9 @@ function EasyChatController:_rebuildLayout()
 end
 
 -- Applies one template change atomically: new identity, first slot, and
--- a rebuilt layout so the old arity never addresses the new draft.
+-- a rebuilt layout so the old arity never addresses the new draft. The
+-- menu cursor is untouched (source CHANGE_MESSAGE keeps it); slot
+-- resets to the first field.
 ---@param self EasyChatController
 ---@param bank integer
 ---@param number integer
@@ -415,25 +409,17 @@ function EasyChatController:_setTemplate(bank, number)
   self._draft.bank = bank
   self._draft.number = number
   self._slot = 1
-  self:_clampFocus()
   self:_rebuildLayout()
   self:_resetSprites(SENTENCE_ROLES)
   self:_play(SELECT_SOUND)
 end
 
--- Projects the focused entry onto the source menu focus: word fields
--- edit the sentence, CONFIRM/CANCEL arm the matching button.
+-- Projects the composition menu cursor: edit arms the sentence slots,
+-- confirm/cancel arm the matching button. Independent of the slot.
 ---@param self EasyChatController
 ---@return string menuFocus
 function EasyChatController:_menuFocus()
-  local entry = self:_focusedEntry()
-  if entry == "confirm" then
-    return "confirm"
-  end
-  if entry == "cancel" then
-    return "cancel"
-  end
-  return "edit"
+  return self._menuCursor
 end
 
 -- Pre-confirmation change test over the unnormalized draft: mode-aware
@@ -442,13 +428,9 @@ end
 ---@return boolean changed
 function EasyChatController:_hasChanged()
   if self._mode == 2 then
-    return payloadChanged(self._catalog, { mode = 2, message = self._draft }, { mode = 2, message = self._original })
+    return payloadChanged({ mode = 2, message = self._draft }, { mode = 2, message = self._original })
   end
-  return payloadChanged(
-    self._catalog,
-    { mode = self._mode, words = self._draft },
-    { mode = self._mode, words = self._original }
-  )
+  return payloadChanged({ mode = self._mode, words = self._draft }, { mode = self._mode, words = self._original })
 end
 
 -- Completeness over required fields only; unused fields may stay set in
@@ -554,9 +536,9 @@ function EasyChatController:_applyPrompt(verdict)
       local accepted = self:_acceptedPayload()
       local changed
       if accepted.mode == 2 then
-        changed = payloadChanged(self._catalog, accepted, { mode = 2, message = self._original })
+        changed = payloadChanged(accepted, { mode = 2, message = self._original })
       else
-        changed = payloadChanged(self._catalog, accepted, { mode = accepted.mode, words = self._original })
+        changed = payloadChanged(accepted, { mode = accepted.mode, words = self._original })
       end
       accepted.cancelled = false
       accepted.changed = changed
@@ -924,8 +906,11 @@ end
 
 -- Switches the browser tab from the categories or the word list. The
 -- destination selection resets to the first entry; from the list the
--- active page detaches at exit start. One staged mode-scroll command
--- carries both entry kinds, matching the source SwitchListMode order.
+-- active page detaches at exit start. Category-origin switches stage the
+-- source horizontal mode scroll; list-origin switches route through the
+-- source word-list-to-categories command (hide list cursor/page buttons,
+-- fade out the outgoing list, reset category X, fade in the destination
+-- categories, expose the destination cursor).
 ---@param self EasyChatController
 ---@param fromList boolean true detaches the active list page
 function EasyChatController:_switchTabCommand(fromList)
@@ -939,34 +924,62 @@ function EasyChatController:_switchTabCommand(fromList)
   self._prevGroup = 0
   self:_resetSprites(CATEGORY_PLANE_ROLES)
   self:_play(TAB_SOUND)
+  if fromList then
+    self:_startCommand("wordListToCategories", {
+      outgoing = outgoing,
+      fromTab = fromTab,
+      toTab = self._tab,
+    })
+    return
+  end
   self:_startCommand("switchListMode", {
     fromTab = fromTab,
     toTab = self._tab,
-    outgoing = outgoing,
-    fromList = fromList,
+    outgoing = nil,
   })
 end
 
+-- Source menu navigation (WordMenuHandleKeys/MessageMenuHandleKeys):
+-- Up/Down walk edit/finish/quit with inert edges; sentence mode moves
+-- within its two slots while editing instead of leaving the menu; pair
+-- Left/Right toggles the slot without moving the menu cursor; sentence
+-- Left/Right changes the template and resets to the first slot.
 ---@param self EasyChatController
 ---@param direction string
 function EasyChatController:_moveComposition(direction)
-  local entries = self:_compositionEntries()
   if direction == "up" then
-    if self._focus > 1 then
-      self._focus = self._focus - 1
+    if self._menuCursor == "cancel" then
+      self._menuCursor = "confirm"
       self:_resetSprites(COMPOSITION_ROLES)
+      self:_play(SELECT_SOUND)
+    elseif self._menuCursor == "confirm" then
+      self._menuCursor = "edit"
+      self:_resetSprites(COMPOSITION_ROLES)
+      self:_play(SELECT_SOUND)
+    elseif self._mode == 2 and self._slot > 1 and self:_arity() > 0 then
+      self._slot = self._slot - 1
+      self:_resetSprites(SENTENCE_ROLES)
       self:_play(SELECT_SOUND)
     end
   elseif direction == "down" then
-    if self._focus < #entries then
-      self._focus = self._focus + 1
+    if self._menuCursor == "edit" then
+      if self._mode == 2 and self:_arity() == 2 and self._slot == 1 then
+        self._slot = 2
+        self:_resetSprites(SENTENCE_ROLES)
+        self:_play(SELECT_SOUND)
+      else
+        self._menuCursor = "confirm"
+        self:_resetSprites(COMPOSITION_ROLES)
+        self:_play(SELECT_SOUND)
+      end
+    elseif self._menuCursor == "confirm" then
+      self._menuCursor = "cancel"
       self:_resetSprites(COMPOSITION_ROLES)
       self:_play(SELECT_SOUND)
     end
   elseif direction == "left" or direction == "right" then
     if self._mode == 1 then
       self._slot = self._slot == 1 and 2 or 1
-      self._focus = self._slot
       self:_resetSprites(COMPOSITION_ROLES)
       self:_play(SELECT_SOUND)
     elseif self._mode == 2 then
@@ -977,25 +990,22 @@ end
 
 ---@param self EasyChatController
 function EasyChatController:_activateComposition()
-  local entry = self:_focusedEntry()
-  if entry == "confirm" then
+  if self._menuCursor == "confirm" then
     self:_confirmComposition()
     return
   end
-  if entry == "cancel" then
+  if self._menuCursor == "cancel" then
     self:_openPrompt("quit", "no")
     return
   end
-  assert(type(entry) == "string", "composition commands resolve their focused entry")
-  if entry == "field0" then
+  -- Editing with no slots is inert (source MessageMenuAction EDIT with
+  -- zero slots returns to input without opening the browser).
+  if self:_arity() == 0 then
     return
   end
-  local slot = assert(tonumber(entry:match("field(%d)")) --[[@as integer]], "word fields carry their slot")
-  if slot ~= nil then
-    self._slot = slot
-    self:_resetSprites(SENTENCE_ROLES)
-    self:_openBrowser()
-  end
+  assert(self._slot >= 1 and self._slot <= self:_arity(), "word fields carry their slot")
+  self:_resetSprites(SENTENCE_ROLES)
+  self:_openBrowser()
 end
 
 ---@param self EasyChatController
@@ -1125,18 +1135,15 @@ function EasyChatController:_advanceCommand()
     return
   end
   self._command = nil
-  -- The list-exit switch lands the generic categories level first and
-  -- the tab sync places the cursor on the next tick; the in-category
-  -- switch completes with the destination cursor already placed.
+  -- List-origin tab switches land the generic categories level first
+  -- and the tab sync places the cursor on the next tick; the
+  -- in-category switch completes with the destination cursor already
+  -- placed.
   if command.kind == "openCategories" then
     self._level = self:_tabLevel()
     self:_resetSprites(CATEGORY_PLANE_ROLES)
   elseif command.kind == "switchListMode" then
-    if command.fromList then
-      self._level = "categories"
-    else
-      self._level = self:_tabLevel()
-    end
+    self._level = self:_tabLevel()
     self:_resetSprites(CATEGORY_PLANE_ROLES)
   elseif command.kind == "closeCategories" or command.kind == "closeWordList" then
     self._level = "composition"
@@ -1225,33 +1232,47 @@ end
 ---@param self EasyChatController
 ---@param messageWindow string full or narrow instruction window
 ---@param mainButtons boolean main confirm/cancel buttons visible
+---@param cursorVisible boolean? menu button cursor visible (command-owned)
 ---@return table<string, unknown> chrome facts
-function EasyChatController:_chromeFor(messageWindow, mainButtons)
+function EasyChatController:_chromeFor(messageWindow, mainButtons, cursorVisible)
   return {
     tab = self._tab,
     mainButtons = mainButtons,
     listButton = not mainButtons,
     messageWindow = messageWindow,
+    cursorVisible = cursorVisible ~= false,
   }
 end
 
 -- Projects the stable sentence facts: transferred while the browser is
--- open, home in composition. Words are always a detached pair.
+-- open, home in composition. Words are always a detached pair. The
+-- slider and the active/inactive cursor sequence are explicit
+-- command-owned facts: the slider shows only in settled composition
+-- and the cursor deactivates while the browser transfer is in flight.
 ---@param self EasyChatController
 ---@param mainOffsetY integer
 ---@param subOffsetY integer
 ---@param windowMask string
 ---@param cursorVisible boolean
+---@param cursorActive boolean? selected cursor active sequence
+---@param sliderVisible boolean? sentence-mode slider visible
 ---@return table<string, unknown> sentence facts
-function EasyChatController:_sentenceFor(mainOffsetY, subOffsetY, windowMask, cursorVisible)
+function EasyChatController:_sentenceFor(
+  mainOffsetY,
+  subOffsetY,
+  windowMask,
+  cursorVisible,
+  cursorActive,
+  sliderVisible
+)
   return {
     mainOffsetY = mainOffsetY,
     subOffsetY = subOffsetY,
     windowMask = windowMask,
     words = self:_displayedWords(),
     cursorVisible = cursorVisible,
-    cursorActive = true,
-    sliderVisible = self._mode == 2,
+    cursorActive = cursorActive ~= false,
+    sliderVisible = sliderVisible == true,
   }
 end
 
@@ -1346,31 +1367,33 @@ function EasyChatController:_commandPanels(command)
   if kind == "openCategories" then
     local bright = lagged(elapsed, 16)
     local scroll = lagged(elapsed, 6)
-    local sentence = self:_sentenceFor(scroll * 8, -192 + scroll * 8, elapsed < 6 and "none" or "browse", false)
+    local sentence =
+      self:_sentenceFor(scroll * 8, -192 + scroll * 8, elapsed < 6 and "none" or "browse", false, false, false)
     local category = self:_categoryFor(true, categoryBaseX(self._tab), -10 + 10 * bright / 16, 16, false)
     local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
-    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("narrow", false) }
+    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("narrow", false, false) }
   elseif kind == "switchListMode" then
     local fromX = categoryBaseX(command.fromTab or self._tab)
     local toX = categoryBaseX(command.toTab or self._tab)
     local step = lagged(elapsed, 16)
     local offsetX = fromX + (toX - fromX) * step / 16
-    local sentence = self:_sentenceFor(48, -144, "browse", false)
+    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
     local category = self:_categoryFor(true, offsetX, 0, 16, false)
     category.tab = self._tab
     category.selection = 0
     local list = self:_listFor({ visible = false, tab = self._tab, selection = 0 })
-    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("narrow", false) }
+    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("narrow", false, false) }
   elseif kind == "closeCategories" then
     local scroll = lagged(elapsed, 6)
     local dim = chained(elapsed, 6, 16)
-    local sentence = self:_sentenceFor(48 - scroll * 8, -144 - scroll * 8, elapsed < 6 and "browse" or "closing", false)
+    local sentence =
+      self:_sentenceFor(48 - scroll * 8, -144 - scroll * 8, elapsed < 6 and "browse" or "closing", false, false, false)
     local category = self:_categoryFor(true, categoryBaseX(self._tab), -10 * dim / 16, 16, false)
     local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
-    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true) }
+    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true, false) }
   elseif kind == "openWordList" then
-    local sentence = self:_sentenceFor(48, -144, "browse", false)
-    local chrome = self:_chromeFor("narrow", false)
+    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
+    local chrome = self:_chromeFor("narrow", false, false)
     if elapsed < 12 then
       local category = self:_categoryFor(true, categoryBaseX(self._tab), 0, alphaOutAt(lagged(elapsed, 12), 12), false)
       category.tab = command.outTab or self._tab
@@ -1379,6 +1402,8 @@ function EasyChatController:_commandPanels(command)
       return { sentence = sentence, category = category, list = list, chrome = chrome }
     end
     local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 0, false)
+    -- Source OpenWordList hides the word cursor and disables the page
+    -- buttons until the fade completes; arrows appear with the cursor.
     local list = self:_listFor({
       visible = true,
       alpha = alphaInAt(chained(elapsed, 12, 12), 12),
@@ -1386,7 +1411,7 @@ function EasyChatController:_commandPanels(command)
       firstRow = 0,
       lastRow = 4,
       cursorVisible = false,
-      arrowsVisible = self:_arrowsFor(),
+      arrowsVisible = { up = false, down = false },
       row = 0,
       col = 0,
       onCancel = false,
@@ -1405,10 +1430,13 @@ function EasyChatController:_commandPanels(command)
       outCol = outgoing.col or 0
       outCancel = outgoing.onCancel == true
     end
-    local sentence = self:_sentenceFor(48, -144, "browse", false)
-    local chrome = self:_chromeFor("narrow", false)
+    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
+    local chrome = self:_chromeFor("narrow", false, false)
     if elapsed < 12 then
       local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 0, false)
+      -- Source WordListToCategories hides the list cursor and disables
+      -- the page buttons for the whole command; arrows return only with
+      -- the destination category cursor at completion.
       local list = self:_listFor({
         visible = true,
         alpha = alphaOutAt(lagged(elapsed, 12), 12),
@@ -1416,7 +1444,7 @@ function EasyChatController:_commandPanels(command)
         firstRow = outTop,
         lastRow = outTop + 4,
         cursorVisible = false,
-        arrowsVisible = { up = outTop > 0, down = false },
+        arrowsVisible = { up = false, down = false },
         row = outRow,
         col = outCol,
         onCancel = outCancel,
@@ -1439,13 +1467,15 @@ function EasyChatController:_commandPanels(command)
       outRow = outgoing.row or 0
       outCol = outgoing.col or 0
     end
-    local sentence = self:_sentenceFor(0, -192, "closing", false)
-    local chrome = self:_chromeFor("full", true)
+    local sentence = self:_sentenceFor(0, -192, "closing", false, false, false)
+    local chrome = self:_chromeFor("full", true, false)
     if elapsed < 12 then
       local scroll = lagged(elapsed, 6)
-      sentence = self:_sentenceFor(48 - scroll * 8, -144 - scroll * 8, "closing", false)
+      sentence = self:_sentenceFor(48 - scroll * 8, -144 - scroll * 8, "closing", false, false, false)
       sentence.words = command.outWords or sentence.words
       local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 0, false)
+      -- Source CloseWordList hides the list cursor and disables the page
+      -- buttons at start; the outgoing fade draws no arrows.
       local list = self:_listFor({
         visible = true,
         alpha = alphaOutAt(lagged(elapsed, 12), 12),
@@ -1453,7 +1483,7 @@ function EasyChatController:_commandPanels(command)
         firstRow = outTop,
         lastRow = outTop + 4,
         cursorVisible = false,
-        arrowsVisible = { up = outTop > 0, down = false },
+        arrowsVisible = { up = false, down = false },
         row = outRow,
         col = outCol,
         onCancel = false,
@@ -1489,7 +1519,7 @@ function EasyChatController:_commandPanels(command)
     if firstRow < 0 then
       firstRow = 0
     end
-    local sentence = self:_sentenceFor(48, -144, "browse", false)
+    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
     local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 0, false)
     local scrolled = self:_listFor({
       visible = true,
@@ -1506,7 +1536,12 @@ function EasyChatController:_commandPanels(command)
       tab = self._tab,
       selection = self._group,
     })
-    return { sentence = sentence, category = category, list = scrolled, chrome = self:_chromeFor("narrow", false) }
+    return {
+      sentence = sentence,
+      category = category,
+      list = scrolled,
+      chrome = self:_chromeFor("narrow", false, false),
+    }
   end
   error("browser commands project their panel facts", 0)
 end
@@ -1518,15 +1553,17 @@ end
 function EasyChatController:_stablePanels()
   if self._level == "composition" then
     local menuFocus = self:_menuFocus()
-    local sentence = self:_sentenceFor(0, -192, "none", menuFocus == "edit")
-    local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 16, false)
+    local sentence = self:_sentenceFor(0, -192, "none", menuFocus == "edit", true, self._mode == 2)
+    -- The closed browser stays on the layer dimmed to -10 behind the
+    -- sentence (StartDim/UpdateDim), never hidden.
+    local category = self:_categoryFor(true, categoryBaseX(self._tab), -10, 16, false)
     local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
-    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true) }
+    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true, true) }
   elseif self._level == "categories" or self._level == "abc" then
-    local sentence = self:_sentenceFor(48, -144, "browse", false)
+    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
     local category = self:_categoryFor(true, categoryBaseX(self._tab), 0, 16, true)
     local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
-    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("narrow", false) }
+    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("narrow", false, false) }
   elseif self._level == "list" then
     local list = assert(self._list, "stable lists resolve their page")
     local count = #self:_browserOffered()
@@ -1538,7 +1575,7 @@ function EasyChatController:_stablePanels()
     if lastRow > maxRow then
       lastRow = maxRow
     end
-    local sentence = self:_sentenceFor(48, -144, "browse", false)
+    local sentence = self:_sentenceFor(48, -144, "browse", false, false, false)
     local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 0, false)
     local listed = self:_listFor({
       visible = true,
@@ -1555,12 +1592,23 @@ function EasyChatController:_stablePanels()
       tab = self._tab,
       selection = self._group,
     })
-    return { sentence = sentence, category = category, list = listed, chrome = self:_chromeFor("narrow", false) }
+    return { sentence = sentence, category = category, list = listed, chrome = self:_chromeFor("narrow", false, false) }
+  elseif self._level == "notice" or self._level == "prompt" then
+    -- An incomplete notice performs only PrintMessage: the ordinary
+    -- composition background, dimmed category plane, buttons, slider
+    -- and cursor persist unchanged. A live choice draws over the same
+    -- preserved background; the renderer hides the cleared buttons and
+    -- cursors through its choiceActive gates.
+    local menuFocus = self:_menuFocus()
+    local sentence = self:_sentenceFor(0, -192, "none", menuFocus == "edit", true, self._mode == 2)
+    local category = self:_categoryFor(true, categoryBaseX(self._tab), -10, 16, false)
+    local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
+    return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true, true) }
   end
-  local sentence = self:_sentenceFor(0, -192, "none", false)
+  local sentence = self:_sentenceFor(0, -192, "none", false, false, false)
   local category = self:_categoryFor(false, categoryBaseX(self._tab), 0, 16, false)
   local list = self:_listFor({ visible = false, tab = self._tab, selection = self._group })
-  return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true) }
+  return { sentence = sentence, category = category, list = list, chrome = self:_chromeFor("full", true, false) }
 end
 
 ---@param self EasyChatController
@@ -1614,6 +1662,12 @@ function EasyChatController:_stepComposition(events, observation)
         self:_activateComposition()
         return
       elseif kind == "cancel" then
+        -- Source WordMenuHandleKeys/MessageMenuHandleKeys assign
+        -- menuCursor = QUIT before starting the quit action, so declining
+        -- the quit prompt returns to the Quit focus. The touch Quit path
+        -- already assigns cancel; the button path uses the same action.
+        self._menuCursor = "cancel"
+        self:_resetSprites(COMPOSITION_ROLES)
         self:_openPrompt("quit", "no")
         return
       elseif kind == "navigate" and observation == nil then
@@ -1637,9 +1691,26 @@ function EasyChatController:_stepComposition(events, observation)
     end
   end
   if observation ~= nil then
-    self:_stepHeldDirections(observation, function(direction)
-      self:_moveComposition(direction)
-    end)
+    -- Source edge-only actions (word-menu Up/Down, pair Left/Right,
+    -- message Up/Down) use newKeys; only sentence Left/Right template
+    -- steps use repeatedKeys. Held repeats therefore apply solely to
+    -- sentence-mode template moves; every other composition step fires
+    -- once per pressed edge.
+    if observation.pressedDirection ~= nil then
+      self._repeatDirection = observation.pressedDirection
+      self._repeatStart = self._ticks
+      self._repeatLast = self._ticks
+      self:_moveComposition(observation.pressedDirection)
+      return
+    end
+    local held = observation.heldDirection
+    if held ~= nil and (held == "left" or held == "right") and self._mode == 2 then
+      self:_stepHeldDirections(observation, function(direction)
+        self:_moveComposition(direction)
+      end)
+    else
+      self._repeatDirection = nil
+    end
   end
 end
 
@@ -1671,19 +1742,12 @@ end
 ---@param button string
 function EasyChatController:_pressButton(button)
   if self._level == "composition" then
-    if self._mode == 1 and (button == "l" or button == "r") then
-      self._slot = self._slot == 1 and 2 or 1
-      self._focus = self._slot
-      self:_resetSprites(COMPOSITION_ROLES)
-      self:_play(SELECT_SOUND)
-    elseif button == "start" and (self._mode == 0 or self._mode == 1) then
-      local entries = self:_compositionEntries()
-      for index, entry in ipairs(entries) do
-        if entry == "confirm" then
-          self._focus = index
-          break
-        end
-      end
+    -- Retail WordMenuHandleKeys has no L/R action: only Left/Right
+    -- toggle the pair slot, and MessageMenu Left/Right change the
+    -- template. Shoulder inputs never change slots; they are reserved
+    -- for the list page keys below.
+    if button == "start" and (self._mode == 0 or self._mode == 1) then
+      self._menuCursor = "confirm"
       self:_resetSprites(COMPOSITION_ROLES)
       self:_play(SELECT_SOUND)
     end
@@ -1777,17 +1841,12 @@ end
 ---@return boolean consumed
 function EasyChatController:_pressCompositionTouch(x, y)
   if inBox(x, y, { 192, 256, 112, 128 }) then
-    local entries = self:_compositionEntries()
-    for index, entry in ipairs(entries) do
-      if entry == "confirm" then
-        self._focus = index
-        break
-      end
-    end
+    self._menuCursor = "confirm"
     self:_confirmComposition()
     return true
   end
   if inBox(x, y, { 192, 256, 136, 152 }) then
+    self._menuCursor = "cancel"
     self:_openPrompt("quit", "no")
     return true
   end
@@ -1797,7 +1856,7 @@ function EasyChatController:_pressCompositionTouch(x, y)
   if self._mode == 0 then
     if inBox(x, y, { 80, 176, 16, 32 }) then
       self._slot = 1
-      self._focus = 1
+      self._menuCursor = "edit"
       self:_resetSprites(SENTENCE_ROLES)
       self:_openBrowser()
       return true
@@ -1807,55 +1866,48 @@ function EasyChatController:_pressCompositionTouch(x, y)
   if self._mode == 1 then
     if inBox(x, y, { 24, 120, 16, 32 }) then
       self._slot = 1
-      self._focus = 1
+      self._menuCursor = "edit"
       self:_resetSprites(SENTENCE_ROLES)
       self:_openBrowser()
       return true
     end
     if inBox(x, y, { 136, 232, 16, 32 }) then
       self._slot = 2
-      self._focus = 2
+      self._menuCursor = "edit"
       self:_resetSprites(SENTENCE_ROLES)
       self:_openBrowser()
       return true
     end
     return false
   end
-  -- Sentence mode: template arrows, slider-thumb drag start, then the
-  -- sentence strip halves for the one or two word slots.
-  if inBox(x, y, { 8, 40, 52, 76 }) then
-    self:_moveTemplate(-1)
-    return true
-  end
-  if inBox(x, y, { 216, 248, 52, 76 }) then
-    self:_moveTemplate(1)
-    return true
-  end
+  -- Sentence mode follows the source touch order: the slider thumb grab
+  -- first, then the template arrows, then each parsed slot's actual
+  -- hitbox. Literal text between slots never opens the browser.
   local thumbX = self:_templateIndex() * 2 + 28
   if x >= thumbX - 10 and x < thumbX + 10 and y >= 64 - 12 and y < 64 + 12 then
+    self._menuCursor = "edit"
     self._sliderHeld = true
     self._sliderDragX = x
     self:_play(SELECT_SOUND)
     return true
   end
-  local template = self._catalog:template(self._draft.bank, self._draft.number)
-  local arity = template ~= nil and template.wordCount or 0
-  if arity == 1 then
-    if inBox(x, y, { 24, 232, 8, 48 }) then
-      self._slot = 1
-      self:_resetSprites(SENTENCE_ROLES)
-      self:_openBrowser()
-      return true
-    end
-  elseif arity == 2 then
-    if inBox(x, y, { 24, 136, 8, 48 }) then
-      self._slot = 1
-      self:_resetSprites(SENTENCE_ROLES)
-      self:_openBrowser()
-      return true
-    end
-    if inBox(x, y, { 136, 232, 8, 48 }) then
-      self._slot = 2
+  if inBox(x, y, { 8, 40, 52, 76 }) then
+    self._menuCursor = "edit"
+    self:_moveTemplate(-1)
+    return true
+  end
+  if inBox(x, y, { 216, 248, 52, 76 }) then
+    self._menuCursor = "edit"
+    self:_moveTemplate(1)
+    return true
+  end
+  local layout = self._sentenceLayout
+  local slots = (type(layout) == "table" and layout.slots) or {}
+  for index, slot in ipairs(slots) do
+    local rect = slot.rect
+    if rect ~= nil and inBox(x, y, { rect.x, rect.x + rect.width, rect.y, rect.y + rect.height }) then
+      self._slot = index
+      self._menuCursor = "edit"
       self:_resetSprites(SENTENCE_ROLES)
       self:_openBrowser()
       return true
@@ -2052,10 +2104,13 @@ function EasyChatController:_stepBrowser(events, observation)
       end
     end
   end
-  if observation ~= nil then
-    self:_stepHeldDirections(observation, function(direction)
-      self:_moveCategories(direction)
-    end)
+  -- Source CategoryMenuHandleKeys consumes newKeys only: the browser
+  -- grid never auto-repeats, unlike the word list below.
+  if observation ~= nil and observation.pressedDirection ~= nil then
+    self._repeatDirection = nil
+    self:_moveCategories(observation.pressedDirection)
+  else
+    self._repeatDirection = nil
   end
 end
 
@@ -2121,19 +2176,47 @@ function EasyChatController:_stepListCursor(direction)
   return false
 end
 
+---@param self EasyChatController
 ---@param buttonsHeld boolean
----@param touchDown boolean
-function EasyChatController:_arbitrateModality(buttonsHeld, touchDown)
-  if touchDown then
-    self._touchHeld = true
-    if not buttonsHeld then
-      self._inputMode = "touch"
+function EasyChatController:_arbitrateModality(buttonsHeld)
+  -- Source UpdateMenuInputState: touch mode stays on touch while touch
+  -- is held and drops to buttons the moment any key is held; button
+  -- mode stays on buttons while any key is held and rises to touch the
+  -- moment touch is held with no keys held.
+  if self._inputMode == "touch" then
+    if self._touchHeld then
+      return
+    end
+    if buttonsHeld then
+      self._touchButton = 4
+      self._inputMode = "buttons"
     end
     return
   end
-  if buttonsHeld and self._touchHeld then
-    self._inputMode = "buttons"
+  if buttonsHeld then
+    return
   end
+  if self._touchHeld then
+    self._inputMode = "touch"
+  end
+end
+
+---@param self EasyChatController
+---@param events table[]
+---@param buttonsHeld boolean
+function EasyChatController:_trackTouchHeld(events, buttonsHeld)
+  for _, event in ipairs(events) do
+    if type(event) == "table" and event.type == "touch" then
+      if event.phase == "down" then
+        self._touchHeld = true
+      elseif event.phase == "up" or event.phase == "cancel" then
+        self._touchHeld = false
+      end
+    elseif type(event) == "table" and event.type == "pointer_cancel" then
+      self._touchHeld = false
+    end
+  end
+  self:_arbitrateModality(buttonsHeld)
 end
 
 ---@param events table[]
@@ -2145,24 +2228,6 @@ function EasyChatController:updateFixed(events)
   if self._terminal ~= nil then
     return
   end
-  if self._command ~= nil then
-    -- A busy frame drops normal input edges without replay while the
-    -- clock still advances once: release/cancel capture cleanup runs
-    -- first so no held pointer leaks across the command.
-    for _, event in ipairs(events) do
-      if type(event) == "table" and type(event.type) == "string" then
-        if event.type == "pointer_cancel" then
-          self:cancelPointerCapture()
-        elseif event.type == "touch" and (event.phase == "up" or event.phase == "cancel") then
-          if self._touchHeld then
-            self._touchHeld = false
-          end
-        end
-      end
-    end
-    self:_advanceCommand()
-    return
-  end
   local observation = nil
   if self._observe ~= nil then
     local ok, sample = pcall(self._observe)
@@ -2171,6 +2236,24 @@ function EasyChatController:updateFixed(events)
     end
   end
   local buttonsHeld = observation ~= nil and observation.buttonsHeld == true
+  -- The source reconciles the active input device on every tick,
+  -- including prompt, notice, and busy command frames, from the held
+  -- touch and held key facts.
+  self:_trackTouchHeld(events, buttonsHeld)
+  if self._command ~= nil then
+    -- A busy frame drops normal input edges without replay while the
+    -- clock still advances once: release/cancel capture cleanup runs
+    -- first so no held pointer leaks across the command.
+    for _, event in ipairs(events) do
+      if type(event) == "table" and type(event.type) == "string" then
+        if event.type == "pointer_cancel" then
+          self:cancelPointerCapture()
+        end
+      end
+    end
+    self:_advanceCommand()
+    return
+  end
   if self._level == "prompt" then
     self:_stepPrompt(events)
     return
@@ -2191,18 +2274,6 @@ function EasyChatController:updateFixed(events)
       end
     end
     return
-  end
-  for _, event in ipairs(events) do
-    if type(event) == "table" and event.type == "touch" then
-      if event.phase == "down" then
-        self:_arbitrateModality(buttonsHeld, true)
-      elseif event.phase == "up" or event.phase == "cancel" then
-        self._touchHeld = false
-        if buttonsHeld then
-          self._inputMode = "buttons"
-        end
-      end
-    end
   end
   if self._level == "composition" then
     self:_stepComposition(events, observation)

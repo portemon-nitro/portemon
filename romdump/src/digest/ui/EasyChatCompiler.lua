@@ -453,6 +453,14 @@ local function _compilePresentation(romFs, versionId, data)
     screens[memberId] = decode("decodeScreen", memberId, "screen-" .. memberId)
   end
   local cells = decode("decodeCell", 7, "cells")
+  -- The cell bank's OBJ VRAM mapping mode selects the tile indexing the
+  -- rasterizer must use (retail sets explicit MAIN/SUB mapping modes and
+  -- loads the image mapping); resolve it from the decoded cell header
+  -- once and reuse it for every sprite frame.
+  local cellMapping, mappingErr = G2dDecoder.decodeCellMapping(members[7][1], { label = "word-editor:cells-mapping" })
+  if cellMapping == nil then
+    error(mappingErr or "word editor cell bank carries no OBJ mapping mode", 0)
+  end
   local animation = decode("decodeAnimation", 8, "animation")
   if #animation.anims == 0 then
     error("word editor cursor animation carries no source sequence", 0)
@@ -615,12 +623,17 @@ local function _compilePresentation(romFs, versionId, data)
       if layer.role == "informationSentence" then
         key = key .. "-sub"
       end
+      -- Independently staged layers stay transparent where no tile pixel
+      -- is drawn (pixel value 0 is the reserved transparency slot): only
+      -- the display backdrop is opaque. The renderer clears each display
+      -- to its active backdrop color once, then composites the planes in
+      -- source priority order, so lower layers show through.
       local rendered = G2dRasterizer.renderScreen(
         mustDecode(chars[layer.charMember], "chars"),
         enginePalette,
         { width = source.width, height = source.height, entries = layerEntries },
         { role = "word-editor.layer." .. layer.role },
-        { backdrop = true }
+        {}
       )
       local staged = stageLayer(key, rendered.width, rendered.height, rendered.pixels)
       layers[layer.role] = staged
@@ -734,7 +747,9 @@ local function _compilePresentation(romFs, versionId, data)
             cells,
             sourceSequence,
             frameIndex,
-            { role = "word-editor.sequence." .. role, frame = frameIndex - 1 }
+            { role = "word-editor.sequence." .. role, frame = frameIndex - 1 },
+            nil,
+            cellMapping
           )
           width, height, pixels = rendered.width, rendered.height, rendered.pixels
           offsetX, offsetY = rendered.offset.x, rendered.offset.y

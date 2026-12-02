@@ -475,6 +475,9 @@ function T.tests.incomplete_drafts_show_their_notice_and_dismiss_on_new_input()
 end
 
 function T.tests.held_directions_repeat_at_eight_then_every_four()
+  -- Source word-menu Up/Down and pair Left/Right consume newKeys only:
+  -- holding Down never auto-repeats in composition. Only sentence-mode
+  -- template Left/Right (repeatedKeys) repeats at 8 then every 4.
   local catalog = realCatalog()
   local sample = { active = true }
   local controller = openEditor(catalog, {
@@ -495,17 +498,171 @@ function T.tests.held_directions_repeat_at_eight_then_every_four()
   local first = view(controller)
   Assert.isTrue(first.focus ~= before.focus, "a fresh press moves focus")
   sample = { active = true, heldDirection = "down" }
-  for _ = 1, 7 do
+  for _ = 1, 12 do
     send(controller, {})
   end
-  Assert.equal(view(controller).focus, first.focus, "held directions wait out the initial delay")
-  send(controller, {})
-  Assert.equal(view(controller).focus, "cancel", "the initial repeat fires on the eighth update")
-  sample = { active = true }
-  send(controller, {})
-  sample = { active = true, pressedDirection = "up" }
-  send(controller, {})
-  Assert.equal(view(controller).focus, "confirm", "a fresh press after release moves again")
+  Assert.equal(view(controller).focus, first.focus, "held Down never auto-repeats in composition")
+  -- Sentence-mode template steps repeat through repeatedKeys.
+  local sentence = openEditor(catalog, {
+    mode = 2,
+    message = { bank = 0, number = 1, words = { NULL_WORD, NULL_WORD } },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, function()
+    return sample
+  end)
+  for _ = 1, 10 do
+    send(sentence, {})
+  end
+  sample = { active = true, pressedDirection = "right" }
+  send(sentence, {})
+  local moved = view(sentence)
+  sample = { active = true, heldDirection = "right" }
+  for _ = 1, 7 do
+    send(sentence, {})
+  end
+  Assert.deepEqual(view(sentence).template, moved.template, "template holds wait out the initial delay")
+  send(sentence, {})
+  Assert.isTrue(
+    view(sentence).template.number ~= moved.template.number or view(sentence).template.bank ~= moved.template.bank,
+    "the template repeat fires on the eighth update"
+  )
+  sentence:dispose()
+end
+
+function T.tests.declining_quit_returns_to_quit_focus()
+  -- Source B assigns menuCursor = QUIT before the quit action: from edit,
+  -- B then No must land on Quit so A re-opens Quit instead of the word
+  -- browser. The touch Quit path already assigns cancel; the button path
+  -- shares the same semantic action.
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { 42, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).focus, "field1", "setup starts on the edit field")
+  send(controller, { { type = "cancel" } })
+  Assert.equal(view(controller).level, "prompt", "B opens the quit choice")
+  Assert.equal(view(controller).menuFocus, "cancel", "B moves the menu cursor to Quit first")
+  -- The quit choice starts on NO, so confirming declines immediately.
+  send(controller, { { type = "confirm" } })
+  for _ = 1, 12 do
+    send(controller, {})
+  end
+  Assert.equal(view(controller).level, "composition", "declining Quit resumes composition")
+  Assert.equal(view(controller).menuFocus, "cancel", "declining Quit returns to the Quit focus")
+  send(controller, { { type = "confirm" } })
+  Assert.equal(view(controller).level, "prompt", "A from Quit re-opens the quit choice")
+  Assert.equal(view(controller).prompt.kind, "quit", "A from Quit does not open the browser")
+end
+
+function T.tests.pair_shoulders_never_change_slots()
+  -- Retail WordMenuHandleKeys has no L/R action: shoulders never toggle
+  -- the pair slot in composition. Only Left/Right navigate the pair.
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 1,
+    words = { 42, 7 },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  local before = view(controller).slot
+  send(controller, { { type = "button", button = "l" } })
+  send(controller, { { type = "button", button = "r" } })
+  Assert.equal(view(controller).slot, before, "shoulders leave the pair slot untouched")
+  Assert.equal(view(controller).level, "composition", "shoulders never leave composition")
+end
+
+function T.tests.tap_release_then_buttons_reports_button_modality()
+  -- A normal tap, release, then controller navigation reports buttons:
+  -- the stale touch mode must not leak into the terminal result.
+  local buttonsHeld = false
+  local controller = openEditor(realCatalog(), {
+    mode = 0,
+    words = { 42, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "touch",
+  }, function()
+    return { active = true, buttonsHeld = buttonsHeld }
+  end)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "touch", phase = "down", x = 10, y = 10, pane = "controls" } })
+  Assert.equal(view(controller).inputMode, "touch", "touch down selects touch")
+  send(controller, { { type = "touch", phase = "up", x = 10, y = 10, pane = "controls" } })
+  Assert.equal(view(controller).inputMode, "touch", "release alone keeps touch until a key is held")
+  buttonsHeld = true
+  send(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(view(controller).inputMode, "buttons", "a held key reclaims buttons after release")
+end
+
+function T.tests.notice_preserves_the_dimmed_composition_background()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 0,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = true,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  focusConfirm(controller)
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "prompt")
+  Assert.equal(view(controller).prompt.kind, "incomplete", "the empty draft raises the notice")
+  local panels = assert(view(controller).panels, "the notice projects its panels")
+  Assert.isTrue(panels.category.visible, "the notice keeps the dimmed category plane")
+  Assert.isTrue(panels.chrome.mainButtons, "the notice keeps the main button chrome")
+  Assert.equal(panels.sentence.windowMask, "none", "the notice keeps the home sentence plane")
+end
+
+function T.tests.slider_hides_until_close_commands_complete()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 2,
+    message = { bank = 0, number = 1, words = { NULL_WORD, NULL_WORD } },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  Assert.isTrue(view(controller).panels.sentence.sliderVisible, "settled composition shows the slider")
+  send(controller, { { type = "confirm" } })
+  Assert.equal(view(controller).level, "transition", "opening the browser starts a command")
+  Assert.isFalse(
+    view(controller).panels.sentence.sliderVisible,
+    "the slider hides for the whole open transition"
+  )
+  waitLevel(controller, "categories")
+  Assert.isFalse(
+    view(controller).panels.sentence.sliderVisible,
+    "the settled browser keeps the slider hidden"
+  )
+  send(controller, { { type = "cancel" } })
+  Assert.equal(view(controller).level, "transition", "closing the browser starts a command")
+  Assert.isFalse(
+    view(controller).panels.sentence.sliderVisible,
+    "the slider stays hidden until the close command completes"
+  )
+  waitLevel(controller, "composition", 60)
+  Assert.isTrue(view(controller).panels.sentence.sliderVisible, "the close end restores the slider")
 end
 
 function T.tests.touch_and_held_buttons_arbitrate_the_returned_modality()
@@ -745,12 +902,17 @@ function T.tests.switching_sentence_templates_resets_the_slot_and_rebuilds_layou
   for _ = 1, 10 do
     send(controller, {})
   end
-  tap(controller, 184, 24)
+  do
+    local slots = assert(view(controller).sentenceLayout, "composition projects its layout").slots
+    local second = assert(slots[2], "the two-slot template resolves its second field")
+    local rect = assert(second.rect, "slots carry their hitbox")
+    tap(controller, rect.x + rect.width / 2, rect.y + rect.height / 2)
+  end
   waitLevel(controller, "categories")
   send(controller, { { type = "cancel" } })
   waitLevel(controller, "composition")
   Assert.equal(view(controller).slot, 2, "touching the second field selects it")
-  tap(controller, 24, 64)
+  tap(controller, 12, 64)
   local status = view(controller)
   Assert.equal(status.template.bank, 0, "the left arrow steps the template bank")
   Assert.equal(status.template.number, 0, "the left arrow steps the template number")
@@ -782,6 +944,161 @@ function T.tests.pair_left_and_right_toggle_the_word_field_without_leaving_edit(
   local restored = view(controller)
   Assert.equal(restored.slot, 1, "pair Right selects the first field")
   Assert.equal(restored.menuFocus, "edit", "toggling back keeps the sentence focused")
+end
+
+-- Pair Down walks the menu cursor to Finish without touching the slot:
+-- the second word answers Left/Right, never Up/Down (WordMenuHandleKeys).
+function T.tests.pair_down_from_edit_reaches_finish_with_slot_kept()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 1,
+    words = { NULL_WORD, NULL_WORD },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "navigate", direction = "left" } })
+  Assert.equal(view(controller).slot, 2, "setup selects the second field")
+  send(controller, { { type = "navigate", direction = "down" } })
+  local finished = view(controller)
+  Assert.equal(finished.menuFocus, "confirm", "Down from edit arms Finish, not the next field")
+  Assert.equal(finished.slot, 2, "Down keeps the selected slot")
+  Assert.equal(finished.level, "composition", "Down opens no browser")
+  send(controller, { { type = "navigate", direction = "left" } })
+  local toggled = view(controller)
+  Assert.equal(toggled.slot, 1, "Left on Finish still toggles the pair slot")
+  Assert.equal(toggled.menuFocus, "confirm", "Left on Finish never moves the menu cursor")
+  send(controller, { { type = "navigate", direction = "up" } })
+  local editing = view(controller)
+  Assert.equal(editing.menuFocus, "edit", "Up from Finish returns to edit")
+  Assert.equal(editing.slot, 1, "Up keeps the toggled slot")
+end
+
+-- Sentence Up/Down moves within the two slots while editing, then walks
+-- the menu; template keys reset to the first slot (MessageMenuHandleKeys).
+function T.tests.sentence_navigation_moves_within_slots_before_leaving_edit()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 2,
+    message = { bank = 0, number = 1, words = { NULL_WORD, NULL_WORD } },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "buttons",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  send(controller, { { type = "navigate", direction = "down" } })
+  local second = view(controller)
+  Assert.equal(second.slot, 2, "Down in edit selects the second slot")
+  Assert.equal(second.menuFocus, "edit", "Down in edit stays on the sentence")
+  send(controller, { { type = "navigate", direction = "down" } })
+  local finished = view(controller)
+  Assert.equal(finished.menuFocus, "confirm", "Down past the last slot arms Finish")
+  send(controller, { { type = "navigate", direction = "up" } })
+  local editing = view(controller)
+  Assert.equal(editing.menuFocus, "edit", "Up from Finish returns to edit")
+  send(controller, { { type = "navigate", direction = "up" } })
+  local first = view(controller)
+  Assert.equal(first.slot, 1, "Up in edit returns to the first slot")
+  send(controller, { { type = "navigate", direction = "right" } })
+  local moved = view(controller)
+  Assert.equal(moved.template.number, 2, "Right steps the template")
+  Assert.equal(moved.slot, 1, "a template change resets the edited field")
+  Assert.equal(moved.menuFocus, "edit", "a template key keeps the menu cursor")
+end
+
+-- Tapping literal text between sentence slots never opens the browser:
+-- only a parsed slot hitbox starts an edit.
+function T.tests.sentence_touch_on_literal_text_never_opens_the_browser()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 2,
+    message = { bank = 0, number = 1, words = { NULL_WORD, NULL_WORD } },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "touch",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  tap(controller, 8, 40)
+  Assert.equal(view(controller).level, "composition", "literal text between slots opens nothing")
+  Assert.equal(view(controller).menuFocus, "edit", "literal text moves no menu cursor")
+end
+
+-- A retained unused word counts for identity: visiting a two-slot
+-- template, changing the second word, and returning to the one-slot
+-- template with the same first word still asks the changed-answer
+-- prompt instead of the quit prompt (MailMsg_Compare semantics).
+function T.tests.retained_unused_words_count_for_change_identity()
+  local catalog = realCatalog()
+  local controller = openEditor(catalog, {
+    mode = 2,
+    message = { bank = 0, number = 0, words = { 42, NULL_WORD } },
+    promptId = 0,
+    alwaysConfirm = false,
+    inputMode = "touch",
+  }, nil)
+  for _ = 1, 10 do
+    send(controller, {})
+  end
+  -- Step to the two-slot template, edit the second field through the
+  -- real browser, then step back to the one-slot template.
+  send(controller, { { type = "navigate", direction = "right" } })
+  Assert.equal(view(controller).template.number, 1, "setup reaches the two-slot template")
+  local slots = assert(view(controller).sentenceLayout, "composition projects its layout").slots
+  local second = assert(slots[2], "the two-slot template resolves its second field").rect
+  tap(controller, second.x + second.width / 2, second.y + second.height / 2)
+  waitLevel(controller, "categories")
+  tap(controller, 48, 64)
+  waitLevel(controller, "list", 30)
+  tap(controller, 68, 56)
+  waitLevel(controller, "composition", 60)
+  Assert.equal(view(controller).words[2], 42, "the browser choice fills the second field")
+  send(controller, { { type = "navigate", direction = "left" } })
+  Assert.equal(view(controller).template.number, 0, "setup returns to the one-slot template")
+  send(controller, { { type = "navigate", direction = "down" } })
+  Assert.equal(view(controller).menuFocus, "confirm", "Down arms Finish")
+  send(controller, { { type = "confirm" } })
+  waitLevel(controller, "prompt", 20)
+  Assert.equal(
+    view(controller).prompt.kind,
+    "answer",
+    "the retained second word asks the changed-answer prompt, never quit"
+  )
+end
+
+-- Tab switches struck from the word list route through the source
+-- word-list-to-categories command and hide the list arrows until the
+-- destination cursor lands.
+function T.tests.tab_switch_from_the_word_list_uses_the_list_exit_command()
+  local controller = openTouchComposition()
+  tapWordSlot(controller)
+  tap(controller, 48, 64)
+  waitLevel(controller, "list", 30)
+  send(controller, { { type = "button", button = "select" } })
+  Assert.equal(view(controller).level, "transition", "Select from the list starts a command")
+  Assert.equal(
+    view(controller).command.kind,
+    "wordListToCategories",
+    "a list-origin tab switch exits through the list, never a mode scroll"
+  )
+  local mid = view(controller).panels
+  Assert.isFalse(
+    mid.list.cursorVisible,
+    "the exiting list hides its cursor for the whole command"
+  )
+  Assert.isFalse(
+    mid.list.arrowsVisible.up or mid.list.arrowsVisible.down,
+    "the exiting list hides its page buttons for the whole command"
+  )
+  waitLevel(controller, "abc", 40)
+  Assert.equal(view(controller).browser.tab, "abc", "the destination tab lands")
+  Assert.equal(view(controller).browser.group, 0, "the destination selection resets")
 end
 
 -- Shoulder buttons never cycle sentence templates: template navigation
@@ -1021,7 +1338,7 @@ function T.tests.touch_template_arrows_and_slider_drag()
     send(controller, {})
   end
   local before = view(controller).template
-  tap(controller, 24, 64)
+  tap(controller, 12, 64)
   local afterArrow = view(controller).template
   Assert.isTrue(
     afterArrow.bank ~= before.bank or afterArrow.number ~= before.number,

@@ -671,12 +671,14 @@ function T.committed_bundle_tokens_reach_draw_calls(scope, context)
       })
       waitReady(rig)
       settleEntry(rig)
-      local assets = assert(rig.screen:status().assets, versionId .. " commits its bundle before drawing")
+      local status = rig.screen:status()
+      local assets = assert(status.assets, versionId .. " commits its bundle before drawing")
       local text0 = assert(assets.text0, versionId .. " commits its list text owner")
       local text1 = assert(assets.text1, versionId .. " commits its sentence text owner")
       local text4 = assert(assets.text4, versionId .. " commits its button text owner")
-      Assert.notNil(assets.menu, versionId .. " commits its per-open menu slice")
-      Assert.notNil(assets.interface, versionId .. " commits its interface text")
+      Assert.notNil(status.menu, versionId .. " commits its per-open menu slice")
+      local statusCatalog = assert(status.catalog, versionId .. " commits its word catalog")
+      Assert.notNil(statusCatalog.interface, versionId .. " commits its interface text")
       local counts = {}
       recordDraws(text0, counts, "text0")
       recordDraws(text1, counts, "text1")
@@ -817,14 +819,16 @@ function T.initial_frames_carry_native_backdrops_sentence_fields_and_instruction
   end
 end
 
--- The confirmation prompt hides the composition buttons while it answers:
--- no button label reaches draw calls under the prompt, and declining
--- the prompt restores the button row.
+-- The confirmation prompt hides the composition buttons while it answers
+-- a complete draft: button-row labels stop while the tab plates persist,
+-- the Yes/No choice reports a live selection that toggles, and declining
+-- restores the button row. An incomplete draft instead raises the notice,
+-- which keeps every persistent control and only swaps the message.
 function T.prompt_hides_its_main_buttons_and_restores_them_on_decline(scope, context)
   for _, versionId in ipairs(readyVersionIds(context)) do
     local rig = openScreen(scope, versionId, "dual", {
       mode = 0,
-      words = { NULL_WORD, NULL_WORD },
+      words = { 42, NULL_WORD },
       promptId = 0,
       alwaysConfirm = true,
       inputMode = "buttons",
@@ -833,23 +837,95 @@ function T.prompt_hides_its_main_buttons_and_restores_them_on_decline(scope, con
     settleEntry(rig)
     local assets = assert(rig.screen:status().assets, versionId .. " commits its bundle before drawing")
     local text4 = assert(assets.text4, versionId .. " commits its button text owner")
-    local counts = {}
-    recordDraws(text4, counts, "text4")
+    local draws = {}
+    local original4 = text4.drawLineWithPalette
+    text4.drawLineWithPalette = function(self, tokens, x, y, palette)
+      if type(tokens) == "table" and #tokens > 0 then
+        draws[#draws + 1] = { x = x, y = y }
+      end
+      return original4(self, tokens, x, y, palette)
+    end
     draw(scope, rig)
-    Assert.isTrue((counts.text4 or 0) > 0, versionId .. " composition draws its button labels")
+    local function drawsAt(y)
+      local found = 0
+      for _, entry in ipairs(draws) do
+        if entry.y == y then
+          found = found + 1
+        end
+      end
+      return found
+    end
+    Assert.isTrue(drawsAt(112) > 0, versionId .. " composition draws its CONFIRM label")
+    Assert.isTrue(drawsAt(136) > 0, versionId .. " composition draws its CANCEL label")
     focusConfirmButton(rig)
     rig.screen:updateFixed({ { type = "confirm" } })
     waitLevel(rig, "prompt", 20)
-    counts.text4 = nil
+    local prompt = assert(rig.screen:status().view.prompt, versionId .. " confirming reaches a prompt")
+    Assert.equal(prompt.kind, "answer", versionId .. " the complete draft asks its Yes/No choice")
+    Assert.equal(prompt.selected, "yes", versionId .. " the choice starts on YES")
+    Assert.isTrue(
+      prompt.status ~= nil and prompt.status.active == true,
+      versionId .. " the choice reports a live prompt status"
+    )
+    for index = #draws, 1, -1 do
+      draws[index] = nil
+    end
     draw(scope, rig)
-    Assert.isNil(counts.text4, versionId .. " the prompt draws no composition button labels")
+    Assert.equal(drawsAt(112), 0, versionId .. " the choice draws no CONFIRM label")
+    Assert.equal(drawsAt(136), 0, versionId .. " the choice draws no CANCEL label")
+    Assert.isTrue(#draws > 0, versionId .. " the tab plates persist under the choice")
+    rig.screen:updateFixed({ { type = "navigate", direction = "down" } })
+    local toggled = assert(rig.screen:status().view.prompt, versionId .. " the choice stays open")
+    Assert.equal(toggled.selected, "no", versionId .. " the choice selection toggles")
     rig.screen:updateFixed({ { type = "cancel" } })
     waitLevel(rig, "composition", 30)
+    for index = #draws, 1, -1 do
+      draws[index] = nil
+    end
     draw(scope, rig)
-    Assert.isTrue((counts.text4 or 0) > 0, versionId .. " declining restores the button labels")
+    Assert.isTrue(drawsAt(112) > 0, versionId .. " declining restores the CONFIRM label")
+    text4.drawLineWithPalette = original4
     rig.screen:dispose()
     Assert.equal(rig.releases(), 1, versionId .. " the prompt screen releases its lease exactly once")
     rig.closeBundles()
+    -- The incomplete draft raises the inert notice, never a modal
+    -- choice: tabs and buttons stay drawn and only the message swaps.
+    local notice = openScreen(scope, versionId, "dual", {
+      mode = 0,
+      words = { NULL_WORD, NULL_WORD },
+      promptId = 0,
+      alwaysConfirm = true,
+      inputMode = "buttons",
+    })
+    waitReady(notice)
+    settleEntry(notice)
+    focusConfirmButton(notice)
+    notice.screen:updateFixed({ { type = "confirm" } })
+    waitLevel(notice, "prompt", 20)
+    local incomplete = assert(notice.screen:status().view.prompt, versionId .. " the empty draft reaches a prompt")
+    Assert.equal(incomplete.kind, "incomplete", versionId .. " the empty draft raises the notice")
+    local noticeAssets = assert(notice.screen:status().assets, versionId .. " the notice commits its bundle")
+    local noticeText4 = assert(noticeAssets.text4, versionId .. " the notice commits its button text owner")
+    local noticeButtons, noticeTabs = 0, 0
+    local noticeOriginal = noticeText4.drawLineWithPalette
+    noticeText4.drawLineWithPalette = function(self, tokens, x, y, palette)
+      if type(tokens) == "table" and #tokens > 0 then
+        -- Composition button rows live in the CONFIRM/CANCEL boxes
+        -- (x192..248/y112..152); tab labels live in the 72x32 tab plates.
+        if x >= 192 and x < 256 and (y == 112 or y == 136) then
+          noticeButtons = noticeButtons + 1
+        else
+          noticeTabs = noticeTabs + 1
+        end
+      end
+      return noticeOriginal(self, tokens, x, y, palette)
+    end
+    draw(scope, notice)
+    Assert.isTrue(noticeTabs > 0, versionId .. " the notice keeps its persistent tab labels")
+    Assert.isTrue(noticeButtons > 0, versionId .. " the notice keeps its Finish/Cancel button rows")
+    noticeText4.drawLineWithPalette = noticeOriginal
+    notice.screen:dispose()
+    notice.closeBundles()
   end
 end
 
@@ -953,7 +1029,7 @@ function T.browser_commands_keep_outgoing_content_visible_and_gate_arrows_by_scr
     end
     local status = rig.screen:status()
     local browser = assert(status.view.browser, versionId .. " the settled list names its browser")
-    local offered = #(assert(status.assets.menu, versionId .. " commits its menu").groups)[browser.group + 1].wordIds
+    local offered = #(assert(status.menu, versionId .. " commits its menu").groups)[browser.group + 1].wordIds
     Assert.isFalse(seenUp, versionId .. " the first list page draws no up arrow")
     Assert.equal(seenDown, offered > 10, versionId .. " the down arrow follows page availability")
     -- Choosing a word still draws the outgoing list words
@@ -1006,14 +1082,17 @@ function T.category_plane_fade_composites_as_a_unit(scope, context)
       rig.screen:updateFixed({})
     end
     local midFade = draw(scope, rig)
-    local topDiff = regionDiff(settled:getString(), midFade:getString(), rig.width, 0, 192, 256, 48)
+    -- The label band carries the fading plane content; the top strip
+    -- holds only tab plates (identical either side of the fade), so the
+    -- unit-composite assertion measures where the plane actually draws.
+    local topDiff = regionDiff(settled:getString(), midFade:getString(), rig.width, 0, 192 + 48, 256, 96)
     Assert.isTrue(
       topDiff >= 1000,
-      versionId .. " the fading plane moves the top strip (" .. topDiff .. " pixels)"
+      versionId .. " the fading plane moves the label band (" .. topDiff .. " pixels)"
     )
     Assert.isTrue(
-      regionPixels(midFade, rig.width, 0, 192, 256, 48) >= 1000,
-      versionId .. " the mid-transition strip stays lit"
+      regionPixels(midFade, rig.width, 0, 192 + 48, 256, 96) >= 1000,
+      versionId .. " the mid-transition band stays lit"
     )
     local repeated = draw(scope, rig)
     Assert.equal(

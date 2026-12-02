@@ -44,7 +44,6 @@ local SUB_SCROLL = { x = 0, y = -192 }
 -- sits a constant 16 pixels above the plane origin.
 local SCRATCH_WIDTH = 256
 local SCRATCH_HEIGHT = 192
-local CATEGORY_TILE_PERIOD = 256
 local CATEGORY_IMAGE_Y = -16
 -- Compact prompt rows (source yes_no_prompt.c compact geometry) live in
 -- the shared prompt renderer; the editor only forwards its status.
@@ -58,6 +57,12 @@ local MESSAGE_BOX_NARROW = { x = 16, y = 168, width = 152, height = 16 }
 local CONFIRM_BOX = { x = 192, y = 112, width = 56, height = 16 }
 local CANCEL_BOX = { x = 192, y = 136, width = 56, height = 16 }
 local BACK_BOX = { x = 200, y = 168, width = 48, height = 16 }
+-- Source sprite anchors (panels CreateCursor/MoveCursor, word-list arrow
+-- creation): the Back cursor at (224,176) and the list arrows at
+-- (240,80)/(240,128). Touch hitboxes already cover these anchors.
+local BACK_CURSOR = { x = 224, y = 176 }
+local LIST_ARROW_UP = { x = 240, y = 80 }
+local LIST_ARROW_DOWN = { x = 240, y = 128 }
 local TAB_BOXES = {
   { x = 24, y = 6, width = 72, height = 32 },
   { x = 160, y = 6, width = 72, height = 32 },
@@ -148,6 +153,7 @@ function EasyChatRenderer.new(opts)
   assert(type(opts.text1) == "table", "the editor renderer borrows its Font1 renderer")
   assert(type(opts.text4) == "table", "the editor renderer borrows its Font4 renderer")
   assert(type(opts.window) == "table", "the editor renderer borrows its window renderer")
+  assert(type(opts.prompt) == "table", "the editor renderer borrows its required choice prompt")
   local manifest = checkManifest(opts.manifest)
   -- The scratch surface is ready before the lease publishes the renderer,
   -- so a construction failure rolls the whole preparation back: nothing
@@ -247,10 +253,22 @@ function EasyChatRenderer:_drawPatch(graphics, variant, role)
   self:_drawImage(graphics, role, patch.image, patch.x, patch.y)
 end
 
+-- The closed decoded playback enum (G2dDecoder PLAY_MODE table).
+local PLAY_MODES = {
+  forward = true,
+  forward_loop = true,
+  reverse = true,
+  reverse_loop = true,
+}
+
 -- Selects one sprite frame from its role elapsed ticks through the
--- decoded playback mode: looping sequences wrap over their total period,
--- one-shot sequences clamp at their terminal frame, reversed modes walk
--- from the end.
+-- decoded playback mode: looping sequences wrap over their loop region
+-- (loopStartFrameIdx to the end), one-shot sequences clamp at their
+-- terminal frame, reversed modes walk from the end. The per-role
+-- timeline is the single clock: authored transparent frames blank the
+-- sprite, so no second blink gate exists. The manifest schema guarantees
+-- every frame carries a positive integral duration and a valid loop
+-- index, so the selector consumes them strictly with no defaults.
 ---@param sequence table<string, unknown>
 ---@param ticks integer
 ---@return integer selected frame index
@@ -258,34 +276,70 @@ local function selectFrame(sequence, ticks)
   local frames = assert(sequence.frames, "sprite sequences carry their frames")
   local count = #frames
   assert(count > 0, "sprite sequences carry frames")
-  local playMode = sequence.playMode or "forward_loop"
-  local looping = playMode:find("loop", 1, true) ~= nil
-  local reversed = playMode:sub(1, 7) == "reverse"
+  local playMode = assert(sequence.playMode, "sprite sequences carry a decoded playback mode")
+  assert(PLAY_MODES[playMode], "sprite sequences carry a decoded playback mode")
+  local looping = playMode == "forward_loop" or playMode == "reverse_loop"
+  local reversed = playMode == "reverse" or playMode == "reverse_loop"
   local total = 0
-  for _, frame in ipairs(frames) do
-    total = total + (frame.duration or 1)
+  for index = 1, count do
+    local duration = frames[index].duration
+    assert(type(duration) == "number" and duration > 0, "sprite frames carry positive timing")
+    total = total + duration
   end
-  if total <= 0 then
-    return reversed and count or 1
+  local loopStart = assert(sequence.loopStartFrameIdx, "sprite sequences carry their loop index")
+  assert(
+    type(loopStart) == "number" and loopStart >= 0 and loopStart < count,
+    "sprite sequences carry a valid loop index"
+  )
+  local loopStartTime = 0
+  for index = 1, loopStart do
+    loopStartTime = loopStartTime + frames[index].duration
   end
-  local elapsed = looping and (ticks % total) or math.min(ticks, total - 1)
-  local order = {}
-  if reversed then
-    for index = count, 1, -1 do
-      order[#order + 1] = index
+  local loopDur = total - loopStartTime
+  -- The loop region is the frame-index-defined suffix loopStart..end:
+  -- forward modes enter it at loopStartTime, reversed modes enter the
+  -- same suffix from its end. A forward time prefix must never offset
+  -- a reversed walk.
+  if looping and ticks >= total then
+    local offset = (ticks - total) % loopDur
+    if not reversed then
+      local elapsed = loopStartTime + offset
+      for index = 1, count do
+        elapsed = elapsed - frames[index].duration
+        if elapsed < 0 then
+          return index
+        end
+      end
+      return count
+    else
+      local elapsed = offset
+      for index = count, loopStart + 1, -1 do
+        elapsed = elapsed - frames[index].duration
+        if elapsed < 0 then
+          return index
+        end
+      end
+      return loopStart + 1
     end
-  else
+  end
+  local elapsed = math.min(ticks, total - 1)
+  if not reversed then
     for index = 1, count do
-      order[#order + 1] = index
+      elapsed = elapsed - frames[index].duration
+      if elapsed < 0 then
+        return index
+      end
     end
-  end
-  for _, index in ipairs(order) do
-    elapsed = elapsed - (frames[index].duration or 1)
-    if elapsed < 0 then
-      return index
+    return count
+  else
+    for index = count, 1, -1 do
+      elapsed = elapsed - frames[index].duration
+      if elapsed < 0 then
+        return index
+      end
     end
+    return 1
   end
-  return order[#order]
 end
 
 ---@param self EasyChatRenderer
@@ -340,30 +394,15 @@ end
 ---@param role string blinking sprite role
 ---@return integer role elapsed ticks
 function EasyChatRenderer:_roleTicks(view, role)
-  local spriteTicks = view.spriteTicks
-  if type(spriteTicks) == "table" then
-    local elapsed = spriteTicks[role]
-    if type(elapsed) == "number" then
-      return math.floor(elapsed)
-    end
-  end
-  return math.floor(view.time or 0)
+  local spriteTicks = assert(view.spriteTicks, "editor views carry their per-role sprite clocks")
+  local elapsed = assert(spriteTicks[role], "editor views clock every drawn blink role")
+  assert(type(elapsed) == "number", "sprite clocks carry numeric ticks")
+  return math.floor(elapsed)
 end
 
--- Per-role blink phase from the controller sprite clock: 16 ticks on
--- then 16 off (a/0/7/6 m8). Views without a sprite clock fall back to
--- the lifetime clock so legacy doubles keep their shape.
----@param self EasyChatRenderer
----@param view table<string, unknown>
----@param role string blinking sprite role
----@return boolean cursorVisible
-function EasyChatRenderer:_blinkVisible(view, role)
-  return (self:_roleTicks(view, role) % 32) < 16
-end
-
--- Draws one blinking cursor frame for its on-phase only: the off-phase
--- skips the draw, identical pixels to the retail empty cell. The
--- on-phase resolves through the decoded playback modes.
+-- Draws one cursor frame from the single per-role timeline: the decoded
+-- sequence (including its authored transparent frames) decides
+-- visibility, so the controller sprite clock is the only blink clock.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
 ---@param view table<string, unknown>
@@ -371,9 +410,6 @@ end
 ---@param x number
 ---@param y number
 function EasyChatRenderer:_drawBlinkFrame(graphics, view, role, x, y)
-  if not self:_blinkVisible(view, role) then
-    return
-  end
   self:_drawSequenceFrame(graphics, role, self:_roleTicks(view, role), x, y)
 end
 
@@ -423,17 +459,60 @@ function EasyChatRenderer:_drawSentenceStrip(graphics, view, catalog, colors, ox
   )
 end
 
--- Draws the slot cursors for the focused field: the active sequence
--- blinks through its source frames, sibling fields keep the steady
--- inactive cursor. Cursors ride their sentence plane offset while the
--- browser transfer is in flight.
+-- Draws the single selected MAIN slot cursor: retail creates precisely
+-- one MAIN cursor and one SUB counterpart and moves that pair when slot
+-- selection changes. The inactive sequence denotes the selected cursor
+-- when deactivated, never a marker on an unselected field. The caller
+-- draws the SUB counterpart separately on the information pane.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
 ---@param view table<string, unknown>
+---@param sentence table<string, unknown> projected sentence facts
 ---@param oy number native sentence plane offset
----@param visible boolean source cursor visibility
-function EasyChatRenderer:_drawSlotCursors(graphics, view, oy, visible)
-  if not visible then
+function EasyChatRenderer:_drawSlotCursors(graphics, view, sentence, oy)
+  if sentence.cursorVisible ~= true then
+    return
+  end
+  local layout = view.sentenceLayout
+  if layout == nil then
+    return
+  end
+  local active = sentence.cursorActive ~= false
+  local slots = layout.slots or {}
+  if #slots == 0 then
+    local cursor = layout.emptyCursor or { x = 128, y = 24 }
+    local role = active and "sentenceCursorActive" or "sentenceCursorInactive"
+    if active then
+      self:_drawBlinkFrame(graphics, view, role, cursor.x, cursor.y + oy)
+    else
+      self:_drawSequenceFrame(graphics, role, 0, cursor.x, cursor.y + oy)
+    end
+    return
+  end
+  local slot = view.slot or 1
+  local entry = slots[slot]
+  if entry == nil then
+    return
+  end
+  local cursor = assert(entry.cursor, "sentence slots carry their cursor anchor")
+  local role = active and "wordSlotCursorActive" or "wordSlotCursorInactive"
+  if active then
+    self:_drawBlinkFrame(graphics, view, role, cursor.x, cursor.y + oy)
+  else
+    self:_drawSequenceFrame(graphics, role, 0, cursor.x, cursor.y + oy)
+  end
+end
+
+-- Draws the single SUB counterpart cursor at its transferred plane
+-- offset: source keeps the SUB sprite on sequence 1 while the MAIN
+-- cursor blinks through its active/inactive sequence.
+---@param self EasyChatRenderer
+---@param graphics love.graphics
+---@param view table<string, unknown>
+---@param sentence table<string, unknown> projected sentence facts
+---@param oy number native SUB plane offset
+function EasyChatRenderer:_drawSubSlotCursor(graphics, view, sentence, oy)
+  if sentence.cursorVisible ~= true then
     return
   end
   local layout = view.sentenceLayout
@@ -442,21 +521,16 @@ function EasyChatRenderer:_drawSlotCursors(graphics, view, oy, visible)
   end
   local slots = layout.slots or {}
   if #slots == 0 then
-    if view.menuFocus == "edit" then
-      local cursor = layout.emptyCursor or { x = 128, y = 24 }
-      self:_drawBlinkFrame(graphics, view, "sentenceCursorActive", cursor.x, cursor.y + oy)
-    end
+    local cursor = layout.emptyCursor or { x = 128, y = 24 }
+    self:_drawSequenceFrame(graphics, "sentenceCursorInactive", 0, cursor.x, cursor.y + oy)
     return
   end
-  local slot = view.slot or 1
-  for index, entry in ipairs(slots) do
-    local cursor = assert(entry.cursor, "sentence slots carry their cursor anchor")
-    if index == slot then
-      self:_drawBlinkFrame(graphics, view, "wordSlotCursorActive", cursor.x, cursor.y + oy)
-    else
-      self:_drawSequenceFrame(graphics, "wordSlotCursorInactive", 0, cursor.x, cursor.y + oy)
-    end
+  local entry = slots[view.slot or 1]
+  if entry == nil then
+    return
   end
+  local cursor = assert(entry.cursor, "sentence slots carry their cursor anchor")
+  self:_drawSequenceFrame(graphics, "wordSlotCursorInactive", 0, cursor.x, cursor.y + oy)
 end
 
 ---@param text table<string, unknown>
@@ -510,8 +584,9 @@ function EasyChatRenderer:_drawTabs(variant, interface)
   end
 end
 
--- The framed instruction window with its ordinary text at the content
--- origin, through the committed user frame.
+-- The framed instruction window with its ordinary text at the window
+-- content origin (source prints at (0,0) inside the authored window),
+-- through the committed user frame.
 ---@param self EasyChatRenderer
 ---@param status table<string, unknown>
 ---@param variant table<string, unknown>
@@ -526,7 +601,7 @@ function EasyChatRenderer:_drawMessageWindow(status, variant, tokens, narrow)
     status.frameIndex or 0,
     { background.r / 255, background.g / 255, background.b / 255, 1 }
   )
-  drawTriple(self._text1, tokens, box.x + 8, box.y + 4, colors.instruction)
+  drawTriple(self._text1, tokens, box.x, box.y, colors.instruction)
 end
 
 -- Renders one native plane into the cleared transparent scratch target,
@@ -610,41 +685,57 @@ local function projectedOffered(menu, tab, selection)
   return (entry ~= nil and entry.wordIds) or {}
 end
 
--- Draws the authored group labels shifted by the projected category
--- plane offset: the wide source BG1 holds both tab panels, so the
--- inactive tab rests one screen away while a mode scroll crosses.
+-- Draws the authored group labels at their source BG1 map positions.
+-- Empty groups print the dedicated bank-282 message 12 in the disabled
+-- color instead of their normal category name (DrawCategories). Source
+-- fills every 72x16 window with palette-11 index 15 before printing;
+-- the renderer fills the same extents with the generated slot fill so
+-- the window overwrite is explicit even though the ROM artwork beneath
+-- is unmeasured.
 ---@param self EasyChatRenderer
+---@param graphics love.graphics
 ---@param menu table<string, unknown>
+---@param interface table<string, unknown> committed interface text
 ---@param colors table<string, unknown>
----@param shiftX number native horizontal plane shift
-function EasyChatRenderer:_drawGroupLabels(menu, colors, shiftX)
+---@param drawX number native horizontal plane translation (negated bg scroll)
+function EasyChatRenderer:_drawGroupLabels(graphics, menu, interface, colors, drawX)
   local groups = menu.groups or {}
+  local emptyTokens = type(interface) == "table" and interface.categoryEmpty or nil
   for index, entry in ipairs(groups) do
     local column = (index - 1) % 3
     local row = math.floor((index - 1) / 3)
-    local label = entry.labelTokens or {}
-    local triple = #(entry.wordIds or {}) == 0 and colors.categoryDisabled or colors.categoryEnabled
+    local rect = { x = drawX + 8 + column * 80, y = 56 + row * 24, width = 72, height = 16 }
+    self:_fillRect(graphics, rect, colors.slotFill)
+    local empty = #(entry.wordIds or {}) == 0
+    local label = (empty and emptyTokens) or entry.labelTokens or {}
+    local triple = empty and colors.categoryDisabled or colors.categoryEnabled
     local width = #label > 0 and self._text0:lineWidth(label) or 0
-    drawTriple(self._text0, label, shiftX + 12 + column * 80 + (72 - width) / 2, 56 + row * 24, triple)
+    drawTriple(self._text0, label, rect.x + (72 - width) / 2, rect.y, triple)
   end
 end
 
+-- Draws the ABC initial letters at their source BG1 map positions: the
+-- runtime window opens at tile (34,10) and each letter prints at the grid
+-- (x+3,y) in the source enabled/disabled color (DrawInitials). Disabled
+-- initials keep focus but never open a list. Source fills the complete
+-- 200x64 initial window before printing; the renderer fills the same
+-- extent with the generated slot fill.
 ---@param self EasyChatRenderer
+---@param graphics love.graphics
 ---@param menu table<string, unknown>
 ---@param colors table<string, unknown>
----@param shiftX number native horizontal plane shift
-function EasyChatRenderer:_drawInitialLabels(menu, colors, shiftX)
+---@param drawX number native horizontal plane translation (negated bg scroll)
+function EasyChatRenderer:_drawInitialLabels(graphics, menu, colors, drawX)
+  self:_fillRect(graphics, { x = drawX + 272, y = 64, width = 200, height = 64 }, colors.slotFill)
   local grid = menu.grid or {}
   local initials = menu.initials or {}
   for index, entry in ipairs(initials) do
     local cell = grid[index]
-    local baseX, baseY = 20 + ((index - 1) % 10) * TAB_LINE_HEIGHT, 64
     if type(cell) == "table" and type(cell.x) == "number" and type(cell.y) == "number" then
-      baseX, baseY = cell.x + 20, cell.y + 64
+      local label = entry.labelTokens or {}
+      local triple = #(entry.candidates or {}) == 0 and colors.categoryDisabled or colors.categoryEnabled
+      drawTriple(self._text0, label, drawX + 272 + cell.x + 3, cell.y + 64, triple)
     end
-    local label = entry.labelTokens or {}
-    local width = #label > 0 and self._text0:lineWidth(label) or 0
-    drawTriple(self._text0, label, shiftX + baseX + (16 - width) / 2, baseY, colors.categoryEnabled)
   end
 end
 
@@ -661,7 +752,7 @@ function EasyChatRenderer:_drawProjectedCategoryCursor(graphics, view, menu, tab
     return
   end
   if group == EasyChatRenderer.BACK then
-    self:_drawBlinkFrame(graphics, view, "backCursor", BACK_BOX.x - 8, BACK_BOX.y + 4)
+    self:_drawBlinkFrame(graphics, view, "backCursor", BACK_CURSOR.x, BACK_CURSOR.y)
     return
   end
   if tab == "abc" then
@@ -719,7 +810,7 @@ end
 function EasyChatRenderer:_drawProjectedListChrome(graphics, view, listFacts)
   if listFacts.cursorVisible == true then
     if listFacts.onCancel then
-      self:_drawBlinkFrame(graphics, view, "backCursor", BACK_BOX.x - 8, BACK_BOX.y + 4)
+      self:_drawBlinkFrame(graphics, view, "backCursor", BACK_CURSOR.x, BACK_CURSOR.y)
     else
       self:_drawBlinkFrame(
         graphics,
@@ -733,51 +824,66 @@ function EasyChatRenderer:_drawProjectedListChrome(graphics, view, listFacts)
   local arrows = listFacts.arrowsVisible
   if type(arrows) == "table" then
     if arrows.up then
-      self:_drawSequenceFrame(graphics, "listArrowUp", 0, 228, 48)
+      self:_drawSequenceFrame(graphics, "listArrowUp", 0, LIST_ARROW_UP.x, LIST_ARROW_UP.y)
     end
     if arrows.down then
-      self:_drawSequenceFrame(graphics, "listArrowDown", 0, 228, 104)
+      self:_drawSequenceFrame(graphics, "listArrowDown", 0, LIST_ARROW_DOWN.x, LIST_ARROW_DOWN.y)
     end
   end
 end
 
--- Draws the sampled category plane content in native space: the staged
--- tile repeats across the 512-wide source wrap window at the projected
--- sampling offset, and both authored tab label sets ride the same plane
--- with it. The composite caller owns the scratch clip and the unit
+-- Draws the sampled category plane content in native space: the decoded
+-- 512-wide source BG1 extent is sampled at the negated bg scroll
+-- (groups +4, ABC -252, Y -16), and both authored tab label sets ride
+-- the same plane transform so steady and sliding views share one
+-- mapping. The second copy 512px away samples the wrapped source
+-- columns (for example screen x=0..3 from source 508..511 at the -4
+-- origin). The composite caller owns the scratch clip and the unit
 -- coefficient; this helper draws the plane pixels only.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
 ---@param variant table<string, unknown>
 ---@param menu table<string, unknown> committed menu slice
+---@param interface table<string, unknown> committed interface text
 ---@param colors table<string, unknown>
----@param offsetX number native sampling offset, fractional mid-transition
-function EasyChatRenderer:_drawCategoryPlane(graphics, variant, menu, colors, offsetX)
+---@param offsetX number projected bg scroll, fractional mid-transition
+function EasyChatRenderer:_drawCategoryPlane(graphics, variant, menu, interface, colors, offsetX)
   local layers = assert(variant.layers, "the editor variant carries its layer planes")
   local plane = assert(layers.categoryPlane, "the editor variant carries its categoryPlane plane")
-  self:_drawImage(graphics, "categoryPlane", plane.image, offsetX + 4, CATEGORY_IMAGE_Y)
-  self:_drawImage(graphics, "categoryPlane", plane.image, offsetX + 4 - CATEGORY_TILE_PERIOD, CATEGORY_IMAGE_Y)
-  self:_drawGroupLabels(menu, colors, offsetX + 4)
-  self:_drawInitialLabels(menu, colors, offsetX - 252)
+  local drawX = -offsetX
+  local wrapX = drawX < 0 and drawX + 512 or drawX - 512
+  self:_drawImage(graphics, "categoryPlane", plane.image, drawX, CATEGORY_IMAGE_Y)
+  self:_drawImage(graphics, "categoryPlane", plane.image, wrapX, CATEGORY_IMAGE_Y)
+  self:_drawGroupLabels(graphics, menu, interface, colors, drawX)
+  self:_drawGroupLabels(graphics, menu, interface, colors, wrapX)
+  self:_drawInitialLabels(graphics, menu, colors, drawX)
+  self:_drawInitialLabels(graphics, menu, colors, wrapX)
 end
 
 -- Draws the word list plane content in native space: the frozen visible
--- rows with the signed in-flight scroll offset. The composite caller owns
--- the scratch clip and the unit coefficient; this helper draws the rows.
+-- rows with the signed in-flight scroll offset, clipped to the source
+-- BG2 window bands (y48..160) so outgoing/incoming rows never appear in
+-- the top/bottom bands that exclude BG2. The composite caller owns the
+-- scratch clip and the unit coefficient; this helper draws the rows.
 ---@param self EasyChatRenderer
+---@param graphics love.graphics
 ---@param catalog table<string, unknown>? borrowed word catalog
 ---@param menu table<string, unknown> committed menu slice
 ---@param colors table<string, unknown>
 ---@param listed table<string, unknown> projected list facts
-function EasyChatRenderer:_drawListPlane(catalog, menu, colors, listed)
-  self:_drawProjectedListRows(catalog, colors, projectedOffered(menu, listed.tab, listed.selection), listed)
+function EasyChatRenderer:_drawListPlane(graphics, catalog, menu, colors, listed)
+  LogicalSurface.clip(graphics, { x = 0, y = 48, width = 256, height = 112 }, function()
+    self:_drawProjectedListRows(catalog, colors, projectedOffered(menu, listed.tab, listed.selection), listed)
+  end)
 end
 
--- Draws every ready editor surface from the controller panels: the sentence
--- strip honors its source window mask, the category and list planes composite
--- as units with their projected coefficients, and the prompt, chrome, and
--- sentence-mode controls follow the same projection. No level-only branch
--- selects a flat surface or hides dynamic content.
+-- Draws every ready editor surface from the controller panels in source
+-- priority order (BG3 plates, BG1 categories, BG2 word list, BG0
+-- sentence): transparent independent planes composite back-to-front over
+-- the display backdrop fill. BG0 uses the source two-band sampling while
+-- the browser is settled: scanlines below 48 sample the animated scroll
+-- and scanlines 48 onward sample Y=0. Text windows carry their source
+-- fills; OBJ cursors draw at their proper priority after the BG planes.
 ---@param self EasyChatRenderer
 ---@param graphics love.graphics
 ---@param status table<string, unknown>
@@ -786,10 +892,16 @@ end
 ---@param panels table<string, unknown> projected panel facts
 function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
   local colors = assert(variant.colors, "the editor variant carries its palette roles")
-  local catalog = status.catalog
-  local assets = assert(status.assets, "editor drawing requires its committed bundle")
-  local menu = assert(assets.menu, "editor drawing requires its menu slice")
-  local interface = assert(assets.interface, "editor drawing requires its interface text")
+  -- Screen-owned semantic state stays on the status: the resource bundle
+  -- owns only the ready port (renderer/images/fonts), never the menu,
+  -- catalog, or frame choice. Legacy test bundles may still carry the
+  -- menu/interface inside assets; prefer the status authorities.
+  local catalog = assert(status.catalog, "editor drawing requires its word catalog")
+  local assets = type(status.assets) == "table" and status.assets or {}
+  local menu = status.menu or assets.menu
+  assert(type(menu) == "table", "editor drawing requires its menu slice")
+  local interface = catalog.interface or assets.interface
+  assert(type(interface) == "table", "editor drawing requires its interface text")
   local sentence = assert(panels.sentence, "editor drawing requires its sentence facts")
   local category = assert(panels.category, "editor drawing requires its category facts")
   local listed = assert(panels.list, "editor drawing requires its word list facts")
@@ -797,18 +909,19 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
   local mainOffsetY = assert(sentence.mainOffsetY, "editor drawing requires its sentence offset")
   local mask = assert(sentence.windowMask, "editor drawing requires its sentence window mask")
   assert(mask == "none" or mask == "browse" or mask == "closing", "editor drawing names its sentence window mask")
-  -- Sentence strip rides its plane offset with the displayed (possibly
-  -- outgoing) words and source cursor visibility. Under the browse mask
-  -- the top strip shows the category plane only, so the strip clips to
-  -- the middle and bottom strips there.
-  if mask == "browse" then
-    LogicalSurface.clip(graphics, { x = 0, y = 48, width = 256, height = 144 }, function()
-      self:_drawSentenceStrip(graphics, view, catalog, colors, 0, -mainOffsetY, sentence.words)
-    end)
-  else
-    self:_drawSentenceStrip(graphics, view, catalog, colors, 0, -mainOffsetY, sentence.words)
-  end
-  self:_drawSlotCursors(graphics, view, -mainOffsetY, sentence.cursorVisible == true)
+  -- The prompt kind selects the chrome treatment: an incomplete notice
+  -- changes the message only and keeps every persistent control; a live
+  -- Yes/No choice clears the main buttons, hides the menu cursors and
+  -- the slider, and draws the prompt over the preserved background.
+  local prompt = view.prompt
+  local choiceActive = prompt ~= nil and (prompt.kind == "answer" or prompt.kind == "quit")
+  local noticeActive = prompt ~= nil and prompt.kind == "incomplete"
+  -- BG3 mode plates first: source DrawModeButton writes MAIN3 before
+  -- higher layers composite.
+  local chromeTab = assert(chrome.tab, "editor drawing requires its displayed tab")
+  self:_drawPatch(graphics, variant, chromeTab == "groups" and "groupSelected" or "groupNormal")
+  self:_drawPatch(graphics, variant, chromeTab == "abc" and "abcSelected" or "abcNormal")
+  self:_drawTabs(variant, interface)
   -- Category plane sampled at the projected offset with its brightness
   -- and alpha applied as a unit on the composited plane.
   if category.visible == true then
@@ -818,9 +931,9 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
     local categoryAlpha = assert(category.alpha, "editor drawing requires its category alpha")
     assert(categoryAlpha >= 0 and categoryAlpha <= 16, "editor drawing bounds its category alpha")
     self:_compositePlane(graphics, categoryAlpha, brightness, function()
-      self:_drawCategoryPlane(graphics, variant, menu, colors, offsetX)
+      self:_drawCategoryPlane(graphics, variant, menu, interface, colors, offsetX)
     end)
-    if category.cursorVisible == true then
+    if category.cursorVisible == true and not choiceActive then
       self:_drawProjectedCategoryCursor(graphics, view, menu, category.tab, category.selection)
     end
   end
@@ -837,28 +950,59 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
     assert(type(listed.col) == "number", "editor drawing requires its list column")
     assert(type(listed.arrowsVisible) == "table", "editor drawing requires its arrow availability")
     self:_compositePlane(graphics, listAlpha, 0, function()
-      self:_drawListPlane(catalog, menu, colors, listed)
+      self:_drawListPlane(graphics, catalog, menu, colors, listed)
     end)
-    self:_drawProjectedListChrome(graphics, view, listed)
+    if not choiceActive then
+      self:_drawProjectedListChrome(graphics, view, listed)
+    end
   end
-  -- A prompt hides the chrome and deactivates the cursors; the framed
-  -- prompt message replaces the instruction.
-  local prompt = view.prompt
+  -- BG0 sentence plane with source two-band sampling. While the browse
+  -- mask is settled, scanlines 0..47 sample the animated scroll and
+  -- scanlines 48..191 sample Y=0 (HBlankCallback); the strip and its
+  -- cursor ride the matching offset per band. Other masks draw the
+  -- whole plane once at the projected offset.
+  local function drawSentenceAt(offsetY)
+    self:_drawPlane(graphics, variant, "controlsSentence", 0, offsetY)
+    self:_drawSentenceStrip(graphics, view, catalog, colors, 0, offsetY, sentence.words)
+    if sentence.cursorVisible == true and not choiceActive then
+      self:_drawSlotCursors(graphics, view, sentence, offsetY)
+    end
+  end
+  if mask == "browse" then
+    LogicalSurface.clip(graphics, { x = 0, y = 0, width = 256, height = 48 }, function()
+      drawSentenceAt(-mainOffsetY)
+    end)
+    LogicalSurface.clip(graphics, { x = 0, y = 48, width = 256, height = 144 }, function()
+      drawSentenceAt(0)
+    end)
+  elseif mask == "closing" then
+    drawSentenceAt(-mainOffsetY)
+  else
+    drawSentenceAt(-mainOffsetY)
+  end
   if prompt ~= nil then
     local prompts = interface.prompts
     local promptTokens = type(prompts) == "table" and prompts[prompt.kind] or nil
     self:_drawMessageWindow(status, variant, promptTokens, false)
-    if prompt.status ~= nil and prompt.status.active == true and self._prompt ~= nil then
-      self._prompt:draw(prompt.status)
+    if choiceActive then
+      -- A live choice clears the button art (the prompt renderer draws
+      -- over the preserved tabs and dimmed background); cursors and the
+      -- slider stay hidden through the choiceActive gates above.
+      local promptRenderer = assert(self._prompt, "editor drawing requires its prompt renderer")
+      if prompt.status ~= nil and prompt.status.active == true then
+        promptRenderer:draw(prompt.status)
+      end
+    else
+      assert(noticeActive, "non-choice prompts are incomplete notices")
+      -- An incomplete notice keeps the ordinary composition chrome
+      -- below; fall through to the normal button/slider/message draw so
+      -- the persistent controls never disappear for the notice.
     end
-    return
+    if choiceActive then
+      return
+    end
   end
-  -- Persistent tab patches with their source labels.
-  local chromeTab = assert(chrome.tab, "editor drawing requires its displayed tab")
-  self:_drawPatch(graphics, variant, chromeTab == "groups" and "groupSelected" or "groupNormal")
-  self:_drawPatch(graphics, variant, chromeTab == "abc" and "abcSelected" or "abcNormal")
-  self:_drawTabs(variant, interface)
-  if chrome.mainButtons == true then
+  if chrome.mainButtons == true and not choiceActive then
     -- Main button art with its centered labels.
     self:_drawPatch(graphics, variant, "mainButtons")
     local buttons = interface.buttons
@@ -866,12 +1010,18 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
       drawCenteredLine(self._text4, buttons[1], CONFIRM_BOX, colors.buttons)
       drawCenteredLine(self._text4, buttons[2], CANCEL_BOX, colors.buttons)
     end
-    -- Focus cursors and sentence-mode controls.
-    if view.menuFocus == "confirm" then
-      self:_drawBlinkFrame(graphics, view, "mainButtonCursorActive", BUTTON_CURSOR.confirm.x, BUTTON_CURSOR.confirm.y)
-    elseif view.menuFocus == "cancel" then
-      self:_drawBlinkFrame(graphics, view, "mainButtonCursorActive", BUTTON_CURSOR.cancel.x, BUTTON_CURSOR.cancel.y)
-    elseif view.mode == 2 then
+    -- Focus cursor beside the sentence-mode template controls, gated by
+    -- the command-owned chrome visibility so the cursor cannot reappear
+    -- at the start of a close transition.
+    local chromeCursorVisible = chrome.cursorVisible ~= false
+    if chromeCursorVisible then
+      if view.menuFocus == "confirm" then
+        self:_drawBlinkFrame(graphics, view, "mainButtonCursorActive", BUTTON_CURSOR.confirm.x, BUTTON_CURSOR.confirm.y)
+      elseif view.menuFocus == "cancel" then
+        self:_drawBlinkFrame(graphics, view, "mainButtonCursorActive", BUTTON_CURSOR.cancel.x, BUTTON_CURSOR.cancel.y)
+      end
+    end
+    if sentence.sliderVisible == true and chromeCursorVisible then
       self:_drawSequenceFrame(graphics, "templateArrowLeft", 0, TEMPLATE_ARROW_LEFT.x, TEMPLATE_ARROW_LEFT.y)
       self:_drawSequenceFrame(graphics, "templateArrowRight", 0, TEMPLATE_ARROW_RIGHT.x, TEMPLATE_ARROW_RIGHT.y)
       self:_drawSequenceFrame(graphics, "sliderBar", 0, SLIDER_BAR.x, SLIDER_BAR.y)
@@ -882,20 +1032,27 @@ function EasyChatRenderer:_drawPanels(graphics, status, view, variant, panels)
       end
     end
   else
+    -- Browser list affordance: source DrawListButton replaces the main
+    -- buttons with the list button patch. No transparent clear patch
+    -- erases already-drawn pixels; the composition simply draws the
+    -- active chrome for the phase.
     local buttons = interface.buttons
     if buttons ~= nil then
       self:_drawPatch(graphics, variant, "listButton")
       drawCenteredLine(self._text4, buttons[3], BACK_BOX, colors.buttons)
     end
   end
-  -- Framed instruction: full in composition, narrow across the browser.
+  -- Framed instruction: the source browser selects the narrow window
+  -- and still prints the instruction (OpenCategories); composition uses
+  -- the full window with the same text.
   local messageWindow = assert(chrome.messageWindow, "editor drawing requires its message window")
   assert(messageWindow == "full" or messageWindow == "narrow", "editor drawing names its message window")
-  local tokens = nil
-  if messageWindow == "full" then
-    tokens = assert(interface.ordinary, "editor drawing requires its ordinary instruction")
-  end
-  self:_drawMessageWindow(status, variant, tokens, messageWindow == "narrow")
+  self:_drawMessageWindow(
+    status,
+    variant,
+    assert(interface.ordinary, "editor drawing requires its ordinary instruction"),
+    messageWindow == "narrow"
+  )
 end
 
 ---@param self EasyChatRenderer
@@ -904,9 +1061,12 @@ end
 ---@param view table<string, unknown>
 ---@param variant table<string, unknown>
 function EasyChatRenderer:_drawControlsPane(graphics, status, view, variant)
-  -- Persistent base planes below the projected content.
+  -- The display backdrop fill comes first; the transparent staged base
+  -- plane composites over it, then the projected planes follow in
+  -- source priority order inside _drawPanels.
+  local colors = assert(variant.colors, "the editor variant carries its palette roles")
+  self:_fillRect(graphics, { x = 0, y = 0, width = 256, height = 192 }, colors.controlsBackdrop)
   self:_drawPlane(graphics, variant, "controlsBackdrop", 0, 0)
-  self:_drawPlane(graphics, variant, "controlsSentence", 0, 0)
   -- Every ready draw consumes the controller projection: no level-only
   -- branch selects a flat surface or hides dynamic content.
   local panels = assert(view.panels, "editor drawing requires its projected panels")
@@ -938,23 +1098,25 @@ function EasyChatRenderer:drawPair(graphics, status, plan)
   end
   if information ~= nil then
     LogicalSurface.draw(graphics, information.placement, function()
+      self:_fillRect(graphics, { x = 0, y = 0, width = 256, height = 192 }, colors.informationBackdrop)
       self:_drawPlane(graphics, variant, "informationPage", 0, 0)
-      -- The SUB sentence rides the transferred plane offset with the
-      -- displayed (possibly outgoing) words; home is off-screen below.
+      -- The SUB sentence plane and strip ride the transferred plane
+      -- offset with the displayed (possibly outgoing) words; home is
+      -- off-screen below. The single SUB cursor rides the same plane.
       local panels = view.panels
       local sentence = type(panels) == "table" and panels.sentence or nil
+      local subOy = SUB_SCROLL.y
+      local subWords = nil
       if type(sentence) == "table" then
-        self:_drawSentenceStrip(
-          graphics,
-          view,
-          catalog,
-          colors,
-          SUB_SCROLL.x,
-          -(sentence.subOffsetY or -192),
-          sentence.words
-        )
-      else
-        self:_drawSentenceStrip(graphics, view, catalog, colors, SUB_SCROLL.x, SUB_SCROLL.y)
+        subOy = -(sentence.subOffsetY or -192)
+        subWords = sentence.words
+      end
+      self:_drawPlane(graphics, variant, "informationSentence", SUB_SCROLL.x, subOy)
+      self:_drawSentenceStrip(graphics, view, catalog, colors, SUB_SCROLL.x, subOy, subWords)
+      local prompt = view.prompt
+      local choiceActive = prompt ~= nil and (prompt.kind == "answer" or prompt.kind == "quit")
+      if type(sentence) == "table" and not choiceActive then
+        self:_drawSubSlotCursor(graphics, view, sentence, subOy)
       end
     end)
   end

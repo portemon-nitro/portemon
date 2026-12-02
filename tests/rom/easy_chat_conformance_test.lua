@@ -330,6 +330,46 @@ function T.real_dump_compiles_the_versioned_native_variant_closure(romFs, versio
   )
 end
 
+-- The native graphics facts the presentation fix relies on: the category
+-- BG1 source map spans the 512-wide wrap extent, the cell bank selects
+-- OBJ mapping mode 1, and every cursor animation names a closed decoded
+-- playback mode with a valid loop start.
+function T.source_graphics_geometry_matches_the_native_contract(romFs, versionId)
+  local G2dDecoder = require("romdump.src.digest.ui.G2dDecoder")
+  local Lz10 = require("romdump.src.digest.Lz10")
+  local archive = openArchive(romFs, GRAPHICS_PATH)
+  local compressed = { [0] = true, [2] = true, [4] = true, [11] = true }
+  local function screenOf(memberId)
+    local raw = assert(archive:readMember(memberId), versionId .. " member " .. memberId .. " exists")
+    if compressed[memberId] then
+      raw = assert(Lz10.decode(raw), versionId .. " member " .. memberId .. " decompresses")
+    end
+    return assert(G2dDecoder.decodeScreen(raw, {}), versionId .. " member " .. memberId .. " decodes")
+  end
+  local category = screenOf(2)
+  Assert.equal(category.width, 512, versionId .. " the category source map spans the 512-wide wrap extent")
+  local mapping =
+    assert(G2dDecoder.decodeCellMapping(assert(Lz10.decode(assert(archive:readMember(7)))), {}))
+  Assert.equal(mapping, 1, versionId .. " the cell bank selects OBJ mapping mode 1")
+  local rawAnimation = assert(archive:readMember(8), versionId .. " the animation member exists")
+  local decoded =
+    assert(G2dDecoder.decodeAnimation(assert(Lz10.decode(rawAnimation)), {}))
+  Assert.equal(#decoded.anims, 28, versionId .. " the cursor bank carries its 28 source sequences")
+  local modes = { forward = true, forward_loop = true, reverse = true, reverse_loop = true }
+  for index, sequence in ipairs(decoded.anims) do
+    Assert.isTrue(
+      modes[sequence.playMode] == true,
+      versionId .. " sequence " .. (index - 1) .. " names a closed playback mode"
+    )
+    Assert.isTrue(
+      type(sequence.loopStartFrameIdx) == "number"
+        and sequence.loopStartFrameIdx >= 0
+        and sequence.loopStartFrameIdx < #sequence.frames,
+      versionId .. " sequence " .. (index - 1) .. " carries a valid loop start"
+    )
+  end
+end
+
 local suite = RomSuite.fromFacts(T)
 suite.metadata.tags = { "easychat" }
 return suite

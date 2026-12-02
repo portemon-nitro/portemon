@@ -172,6 +172,7 @@ function T.tests.abc_initials_draw_once_each_on_distinct_grid_rows()
     text1 = textOwner({}),
     text4 = textOwner({}),
     window = windowDouble(),
+    prompt = { draw = function() end },
   })
   local initials, grid = {}, {}
   for index = 1, 27 do
@@ -182,6 +183,15 @@ function T.tests.abc_initials_draw_once_each_on_distinct_grid_rows()
     view = {
       mode = 0,
       time = 0,
+      spriteTicks = {
+        wordSlotCursorActive = 0,
+        mainButtonCursorActive = 0,
+        categoryCursorActive = 0,
+        initialCursorActive = 0,
+        listWordCursorActive = 0,
+        sentenceCursorActive = 0,
+        backCursor = 0,
+      },
       sentenceLayout = {
         window = { x = 24, y = 8, width = 216, height = 32 },
         runs = {},
@@ -227,7 +237,16 @@ function T.tests.abc_initials_draw_once_each_on_distinct_grid_rows()
       },
     },
     catalog = {},
-    assets = { menu = { groups = {}, initials = initials, grid = grid }, interface = { tabs = {} } },
+    assets = {
+      menu = { groups = {}, initials = initials, grid = grid },
+      interface = {
+        tabs = {},
+        buttons = {},
+        ordinary = { { kind = "glyph", code = 3 } },
+        categoryEmpty = {},
+        prompts = {},
+      },
+    },
     brightness = 0,
   }
   local plan = {
@@ -237,11 +256,14 @@ function T.tests.abc_initials_draw_once_each_on_distinct_grid_rows()
     },
   }
   renderer:drawPair(graphics, status, plan)
-  Assert.equal(#positions, 27, "all 27 initials draw exactly once")
+  Assert.equal(#positions, 54, "all 27 initials draw their main and wrapped copies")
   local rows, cells = {}, {}
   for _, pos in ipairs(positions) do
     rows[pos.y] = true
-    cells[pos.x .. "," .. pos.y] = true
+    -- The 512-wide wrap draws every label twice; normalize the wrapped
+    -- copy so distinct grid anchors stay 27.
+    local nx = ((pos.x % 512) + 512) % 512
+    cells[nx .. "," .. pos.y] = true
   end
   local rowCount, pairCount = 0, 0
   for _ in pairs(rows) do
@@ -252,9 +274,10 @@ function T.tests.abc_initials_draw_once_each_on_distinct_grid_rows()
   end
   Assert.isTrue(rowCount >= 3, "the authored grid spreads initials across rows (" .. rowCount .. ")")
   Assert.equal(pairCount, 27, "every initial owns a distinct grid anchor")
-  -- The first cell anchors its label at the authored origin (20,64):
-  -- cell (0,0) centers a zero-width label at x=28, y=64.
-  Assert.equal(positions[1].x, 28, "the first initial anchors at its grid cell")
+  -- The first cell anchors its label at the source map position: window
+  -- tile (34,10) plus the grid (x+3,y), negated by the ABC bg scroll.
+  -- Cell (0,0) prints at 272+0+3-252=23, y=64.
+  Assert.equal(positions[1].x, 23, "the first initial anchors at its grid cell")
   Assert.equal(positions[1].y, 64, "the first initial anchors at its grid row")
   renderer:dispose()
 end
