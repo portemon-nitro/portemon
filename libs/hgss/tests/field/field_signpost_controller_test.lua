@@ -823,4 +823,105 @@ function T.typed_print_of_an_empty_message_is_instantly_complete_and_harmless()
   Assert.isTrue(c:status().printDone, "a fill on the empty print stays harmless")
 end
 
+-- A paginated layout helper for the multi-page trainer-tips contract: the
+-- layout returns pages verbatim instead of the legacy single lines shape.
+---@param pages DialogueLayout.Page[]
+---@return FieldSignpostController
+local function pagedController(pages)
+  return FieldSignpostController.new({
+    layout = function()
+      return { pages = pages }
+    end,
+    policy = { interGlyphDelay = 1, glyphBudget = 1, abAcceleration = false },
+  })
+end
+
+local function pagedMessage()
+  return { bankId = 543, messageId = 5, text = "", tokens = {}, hadUnresolvedSubstitutions = false }
+end
+
+-- Trainer tips paginate: the title page reveals first and stays presented;
+-- an A/B edge advances to the tip page instead of completing the print,
+-- so the tip is never lost to the dismissal the single-page shape caused.
+function T.typed_print_advances_pages_on_confirm_instead_of_completing()
+  local pages = {
+    { lines = { line({ glyph("T", 1) }) }, breakKind = "prompt" },
+    { lines = { line({ glyph("A", 2) }), line({ glyph("B", 3) }) }, breakKind = "eos" },
+  }
+  local c = pagedController(pages)
+  c:printTyped(pagedMessage())
+  for _ = 1, 3 do
+    c:updateFixed()
+  end
+  Assert.equal(revealedGlyphs(c:status()), 1, "the title page reveals first")
+  Assert.isFalse(c:isPrintDone(), "a fully revealed intermediate page still waits for confirmation")
+  Assert.isFalse(c:status().printDone)
+
+  -- The confirmation edge that finished the reveal never advances on the
+  -- same tick; the advance needs its own press.
+  c:updateFixed({ pressedAction = true })
+  Assert.equal(revealedGlyphs(c:status()), 0, "the confirmation advances to a fresh tip page")
+  Assert.isFalse(c:isPrintDone(), "the fresh tip page is not complete")
+  for _ = 1, 5 do
+    c:updateFixed()
+  end
+  Assert.equal(revealedGlyphs(c:status()), 2, "the tip page reveals after the advance")
+  Assert.isTrue(c:isPrintDone(), "the final page completes the print")
+  Assert.isTrue(c:status().printDone)
+end
+
+-- A confirmation edge while the page is still revealing never skips the
+-- page: the shared printer policy consumes it as speed-up through the
+-- fixed-tick path, and only a later edge advances.
+function T.confirm_during_a_live_page_does_not_skip_the_page()
+  local pages = {
+    { lines = { line({ glyph("A", 1), glyph("B", 2), glyph("C", 3), glyph("D", 4) }) }, breakKind = "prompt" },
+    { lines = { line({ glyph("Z", 26) }) }, breakKind = "eos" },
+  }
+  local c = FieldSignpostController.new({
+    layout = function()
+      return { pages = pages }
+    end,
+    policy = TextSpeedPolicy.forSpeed("mid"),
+  })
+  c:printTyped(pagedMessage())
+  c:updateFixed()
+  c:updateFixed({ pressedAction = true })
+  Assert.equal(revealedGlyphs(c:status()), 1, "the confirmation speeds up instead of advancing")
+  Assert.isFalse(c:isPrintDone())
+end
+
+-- The instant fill completes the current page only: a later confirmation
+-- still advances to the remaining pages instead of reporting done.
+function T.finish_print_fills_only_the_current_page()
+  local pages = {
+    { lines = { line({ glyph("A", 1), glyph("B", 2) }) }, breakKind = "prompt" },
+    { lines = { line({ glyph("C", 3) }) }, breakKind = "eos" },
+  }
+  local c = pagedController(pages)
+  c:printTyped(pagedMessage())
+  c:updateFixed()
+  c:finishPrint()
+  Assert.equal(revealedGlyphs(c:status()), 2, "the fill completes the title page")
+  Assert.isFalse(c:isPrintDone(), "the fill must not complete later pages")
+  c:updateFixed({ pressedAction = true })
+  Assert.equal(revealedGlyphs(c:status()), 0, "the confirmation advances past the filled page")
+end
+
+-- Instant prints paginate the same way: the first page is done at once,
+-- and a confirmation advances through the remaining instant pages.
+function T.instant_print_advances_pages_on_confirm()
+  local pages = {
+    { lines = { line({ glyph("A", 1) }) }, breakKind = "prompt" },
+    { lines = { line({ glyph("B", 2) }) }, breakKind = "eos" },
+  }
+  local c = pagedController(pages)
+  c:printInstant(pagedMessage())
+  Assert.isFalse(c:isPrintDone(), "an instant first page still waits for confirmation")
+  Assert.equal(revealedGlyphs(c:status()), 1)
+  c:updateFixed({ pressedAction = true })
+  Assert.isTrue(c:isPrintDone(), "the confirmation reaches the final instant page")
+  Assert.equal(revealedGlyphs(c:status()), 1)
+end
+
 return { tests = T }

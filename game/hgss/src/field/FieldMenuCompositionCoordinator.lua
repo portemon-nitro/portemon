@@ -1145,17 +1145,17 @@ local function composeDialogueLayout(boot)
 end
 
 -- The fixed-tick dialogue and signpost controllers over the shared layout.
--- The signpost window presents one 27x4-tile window: the single-window
--- lines shape the signpost controller captures is the first page of the
--- same paginated dialogue layout. The text-speed cadence is captured from
+-- Both controllers paginate the same dialogue layout: the signpost window
+-- presents one page at a time and advances on A/B, so multi-page trainer
+-- tips survive the title screen instead of dismissing on the first
+-- confirmation. The text-speed cadence is captured from
 -- the player options at construction, so an open request never queries
 -- options afterwards.
 ---@param runtime FieldRuntime
 ---@param boot table<string, unknown>
 local function composeDialogueHosts(runtime, boot)
   local function signpostLayout(formatted)
-    local result = boot.layoutMessage(formatted)
-    return { lines = (result.pages[1] or { lines = {} }).lines }
+    return boot.layoutMessage(formatted)
   end
   runtime.dialogue = FieldDialogueController.new({
     layout = boot.layoutMessage,
