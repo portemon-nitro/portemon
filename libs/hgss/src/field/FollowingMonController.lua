@@ -1984,25 +1984,52 @@ end
 
 -- Traversal preludes can be canceled after the retail recall but before the
 -- first tile commits. Preserve that exact actor placement for this owner.
+-- Retail FollowMon_StartRecall shrinks the follower into its pokeball while
+-- the surf mount stages concurrently; the logical hide here carries a
+-- transient recall ball so the follower visibly boards its ball instead of
+-- popping out of existence. The ball auto-retires; cancellation clears it.
 function FollowingMonController:recallToPlayerForTraversal()
   local actorId = self:partnerActorId()
   if actorId == nil or not self:isVisible() then
     return nil
   end
   local position = assert(self._actors:getPosition(actorId), "the traversal follower has a position")
+  local facing = self._actors:getFacing(actorId)
   local lease = {
     actorId = actorId,
     position = { fieldX = position.fieldX, fieldZ = position.fieldZ, worldY = position.worldY },
-    facing = self._actors:getFacing(actorId),
+    facing = facing,
     previousVisible = self:isPartnerVisible(),
     previousLatch = self._rejoinHidden,
+    ballId = nil,
   }
+  local transition = self._transition
+  if transition ~= nil and type(transition.spawnBall) == "function" then
+    local ok, ballId = pcall(transition.spawnBall, transition, {
+      fieldX = position.fieldX,
+      fieldZ = position.fieldZ,
+      worldY = position.worldY,
+      offset = { x = 0, y = 0, z = 0 },
+      large = self:partnerSourceState() ~= 0,
+      facing = facing,
+    })
+    if ok and type(ballId) == "number" then
+      lease.ballId = ballId
+    end
+  end
   self:recallToPlayer()
   return lease
 end
 
 function FollowingMonController:restoreTraversalRecall(lease)
   assert(type(lease) == "table", "traversal recall lease is required")
+  if lease.ballId ~= nil then
+    local transition = self._transition
+    if transition ~= nil and type(transition.clearBall) == "function" then
+      pcall(transition.clearBall, transition, lease.ballId)
+    end
+    lease.ballId = nil
+  end
   if self:partnerActorId() ~= lease.actorId or self._actors:getById(lease.actorId) == nil then
     return false
   end

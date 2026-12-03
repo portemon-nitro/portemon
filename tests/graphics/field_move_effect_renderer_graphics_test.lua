@@ -587,7 +587,15 @@ function T.retail_move_cutin_draws_portrait_trainer_and_scrolling_art(scope, con
     monX = 192,
     mon = mon,
   }
-  Assert.equal(resources:prepareFieldMoveCutIn(status), status.id, "generated cut-in receipt identifies its request")
+  Assert.equal(
+    resources:prepareFieldMoveCutIn(status, {
+      requestMonPortraitPage = function()
+        return true
+      end,
+    }),
+    status.id,
+    "generated cut-in receipt identifies its request"
+  )
   local canvas = scope:own(love.graphics.newCanvas(256, 192))
   local function frame(tick)
     status.scrollTick = tick
@@ -703,7 +711,15 @@ function T.move_cutin_banner_repeats_across_the_live_screen(scope, context)
     monX = 192,
     mon = mon,
   }
-  Assert.equal(resources:prepareFieldMoveCutIn(status), status.id, "generated cut-in receipt identifies its request")
+  Assert.equal(
+    resources:prepareFieldMoveCutIn(status, {
+      requestMonPortraitPage = function()
+        return true
+      end,
+    }),
+    status.id,
+    "generated cut-in receipt identifies its request"
+  )
   local narrow = scope:own(love.graphics.newCanvas(256, 192))
   love.graphics.setCanvas(narrow)
   love.graphics.clear(0, 0, 0, 0)

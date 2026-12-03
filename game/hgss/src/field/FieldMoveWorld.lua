@@ -538,6 +538,10 @@ function FieldMoveWorld:startRockClimbEffects(plan)
   plan.debrisRequests = {}
   plan.debrisTicks = 0
   plan.debrisEmissionActive = true
+  assert(
+    type(self._player.renderPositionInto) == "function",
+    "Rock Climb debris requires the player render-position port"
+  )
   plan.lastDebrisPosition = self._player:renderPositionInto({}, 1)
   self:playEffect(SE_ROCK_CLIMB_DEBRIS)
   self:spawnRockClimbDebris(plan)
@@ -2003,6 +2007,16 @@ local function planClimb(self, runtimeMap, mapId, position, facing, delta)
   end
   local segments = {}
   local currentY = position.worldY
+  -- Seed surface tracking from the standing tile so wall faces with no
+  -- walkable plate (a terrain hole between ramp plates) can still be
+  -- traversed on the previous surface at its current height.
+  local currentSurfaceId = nil
+  do
+    local standing = selectTraversalSurface(runtimeMap, position.fieldX, position.fieldZ, currentY, nil)
+    if standing ~= nil then
+      currentSurfaceId = standing.surfaceId
+    end
+  end
   local x, z = tileX, tileZ
   for _ = 1, MAX_TRAVERSAL_SEGMENTS do
     local cell = readTraversalTile(runtimeMap, x, z)
@@ -2071,7 +2085,17 @@ local function planClimb(self, runtimeMap, mapId, position, facing, delta)
     end
     local sample = selectTraversalSurface(runtimeMap, x, z, currentY, nil)
     if sample == nil then
-      return { kind = "not_here" }
+      -- A vertical wall face may have collision behavior but no walkable
+      -- plate covering its center (a hole between ramp plates). Keep
+      -- climbing on the previous surface at the current height instead of
+      -- refusing: the scripted traverse resolves its destination through
+      -- that surface and the landing still selects above/below.
+      if currentSurfaceId == nil then
+        return { kind = "not_here" }
+      end
+      sample = { worldY = currentY, surfaceId = currentSurfaceId }
+    else
+      currentSurfaceId = sample.surfaceId
     end
     if traversalTileOccupied(self, mapId, x, z, sample.surfaceId) then
       return { kind = "not_here", reason = "traversal_blocked" }

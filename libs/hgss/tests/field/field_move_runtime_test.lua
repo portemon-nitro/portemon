@@ -669,4 +669,61 @@ function T.surf_without_a_request_context_admits_without_eligibility_policy()
   runtime:discardPending()
 end
 
+-- A faulted plan abandons the taken operation like a refused one: the
+-- runtime releases instead of leaking busy, so the next admission can
+-- proceed (a faulted Surf mount must not refuse every later Fly).
+function T.faulted_plan_releases_the_taken_operation()
+  local world = worldDouble({
+    planTraversal = function(_)
+      error({ code = "boom" }, 0)
+    end,
+  })
+  local runtime = open(world)
+  Assert.equal(runtime:queue({ move = "surf", slot = 0 }).kind, "accepted")
+  local taken = runtime:takePending()
+  local ok, err = pcall(runtime.plan, runtime, taken)
+  Assert.isFalse(ok, "a faulted plan must raise")
+  Assert.isFalse(runtime:isBusy(), "a faulted plan releases the runtime")
+  Assert.equal(runtime:queue({ move = "cut", slot = 0, context = context() }).kind, "accepted")
+  runtime:discardPending()
+end
+
+-- A blocked Strength validation abandons its synchronous pre-plan: the
+-- validation runs after planning but before queueing, so a refusal must
+-- release the registered plan instead of leaving it behind an idle gate.
+function T.blocked_push_releases_its_synchronous_pre_plan()
+  local world = worldDouble({
+    strengthActive = true,
+    validatePush = function(_)
+      return { kind = "not_here" }
+    end,
+  })
+  local runtime = open(world)
+  local outcome = runtime:tryStrengthPush({ boulderActorId = "map:61:boulder:1", direction = "north", mapId = 61 })
+  Assert.equal(outcome.kind, "not_here", "setup must refuse the push, got " .. tostring(outcome.kind))
+  Assert.isFalse(runtime:isBusy(), "a refused pre-plan holds nothing")
+  runtime:dispose()
+  Assert.equal(world.cancels, 0, "an abandoned pre-plan needs no physical cleanup")
+  Assert.isFalse(runtime:isBusy(), "disposal stays released")
+end
+
+-- Physical cleanup faults stay loud, but the markers still release: a
+-- faulting cancel must never wedge the queue behind the original failure.
+function T.faulted_cancel_releases_the_markers()
+  local world = worldDouble({
+    cancelMotion = function(_)
+      error({ code = "boom" }, 0)
+    end,
+  })
+  local runtime = open(world)
+  Assert.equal(runtime:queue({ move = "cut", slot = 0, partyRevision = 4, context = context() }).kind, "accepted")
+  local plan = runtime:plan(runtime:takePending())
+  Assert.equal(plan.kind, "cut", "setup must plan")
+  local ok, _ = pcall(runtime.cancel, runtime, plan)
+  Assert.isFalse(ok, "a faulting cancel must raise")
+  Assert.isFalse(runtime:isBusy(), "a faulted cancel releases the runtime")
+  Assert.equal(runtime:queue({ move = "cut", slot = 0, context = context() }).kind, "accepted")
+  runtime:discardPending()
+end
+
 return { tests = T }

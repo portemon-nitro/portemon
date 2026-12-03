@@ -815,6 +815,31 @@ function T.climb_descends_to_a_lower_landing()
   Assert.equal(plan.segments[2].worldY, 0)
 end
 
+function T.climb_traverses_a_wall_face_with_no_walkable_plate()
+  -- A vertical wall face may have collision behavior but no walkable plate
+  -- covering its center (a hole between ramp plates, as in Mt Mortar's
+  -- climb faces). The climb keeps the previous surface at its height
+  -- through the hole instead of refusing.
+  local behaviorAt = { ["5:3"] = 76, ["6:3"] = 76 }
+  local map = rigMap(behaviorAt, {
+    flatPlate(0, 0, 0, 6, 32, 0),
+    flatPlate(1, 7, 3, 8, 4, 2),
+  })
+  local player = FieldPlayer.new({ currentMap = map, fieldX = 4, fieldZ = 3, surfaceId = 0, facing = "east" })
+  local rig = setup(map, player, rigAvatar("walking"))
+  local plan = rig.world:planTraversal({ move = "rock_climb" })
+  Assert.equal(plan.kind, "rock_climb")
+  Assert.equal(#plan.segments, 3)
+  Assert.equal(plan.segments[2].fieldX, 6)
+  Assert.equal(plan.segments[2].surfaceId, 0)
+  Assert.equal(plan.segments[2].worldY, 0)
+  Assert.equal(plan.segments[3].fieldX, 7)
+  Assert.equal(plan.segments[3].worldY, 2)
+  Assert.equal(segmentTicks(rig, plan, 1), 8)
+  Assert.equal(segmentTicks(rig, plan, 2), 4)
+  Assert.equal(segmentTicks(rig, plan, 3), 8)
+end
+
 function T.climb_refuses_mismatched_orientation()
   local behaviorAt = { ["4:2"] = 75 }
   local map = rigMap(behaviorAt, { flatPlate(0, 0, 0, 32, 32, 0) })

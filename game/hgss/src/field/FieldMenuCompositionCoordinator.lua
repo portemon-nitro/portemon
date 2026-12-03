@@ -950,9 +950,15 @@ function FieldMenuCompositionCoordinator:menuPlayerPort()
       assert(runtime.playerVisual, "Surf dismount cleanup requires the live player visual"):setAvatar(spriteId)
     end
   end
+  -- Rock Climb debris tracks the interpolated render position while the
+  -- traverse motion is in flight, not the committed tile.
+  local function renderPlayerPosition(_, out, alpha)
+    return live():renderPositionInto(out, alpha)
+  end
   return {
     position = readPosition,
     facing = readFacing,
+    renderPositionInto = renderPlayerPosition,
     avatarMode = readPlayerAvatarMode,
     beginScriptedAction = beginPlayerAction,
     advanceScriptedAction = advancePlayerAction,

@@ -563,11 +563,13 @@ function FieldState:update(dt)
   local pendingCutIn = cue and cue:cutInAdmissionRequest() or nil
   if pendingCutIn ~= nil and self.presentationResources ~= nil then
     pendingCutIn.playerGender = self.runtime.playerData.profile.gender == 1 and "female" or "male"
-    local receipt = assert(
-      self.presentationResources:prepareFieldMoveCutIn(pendingCutIn),
-      "active cut-in preparation returns its request receipt"
-    )
-    assert(cue.admitCutIn, "field-move cue owns presentation admission receipt")(cue, receipt)
+    -- A cold portrait page holds admission for a later update: the cue
+    -- timeline waits for its receipt, so the cut-in simply starts once the
+    -- demanded page is staged.
+    local receipt = self.presentationResources:prepareFieldMoveCutIn(pendingCutIn, self.runtime.derivedAssets)
+    if receipt ~= nil then
+      assert(cue.admitCutIn, "field-move cue owns presentation admission receipt")(cue, receipt)
+    end
   end
   local landing = cue and cue:landingPresentation() or nil
   if landing ~= nil and self.presentationResources ~= nil then

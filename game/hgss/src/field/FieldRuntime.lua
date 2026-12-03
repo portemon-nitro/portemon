@@ -3044,8 +3044,9 @@ function FieldRuntime:update(dt)
       if actorMapId == logicalMapId then
         local FieldTransition = require("libs.hgss.src.transition.FieldTransition")
         if self.transition.phase ~= FieldTransition.PHASES.preview then
-          -- Retail keeps the follower hidden for the whole bike ride.
-          self.followingMon:setStowed(self.playerAvatar:durableState() == "cycling")
+          -- Retail keeps the follower hidden for the whole bike and surf rides.
+          local avatarState = self.playerAvatar:durableState()
+          self.followingMon:setStowed(avatarState == "cycling" or avatarState == "surfing")
           self.followingMon:update()
           -- The follower commits its own step after the session tick; publish
           -- it in this same tick so its grass lands with its feet.

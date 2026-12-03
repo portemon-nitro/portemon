@@ -237,9 +237,17 @@ function FieldMoveRuntime:takePending()
 end
 
 -- Drop a still-unclaimed queued request, e.g. after failed scheduler
--- admission. Never touches an active operation.
+-- admission. Never touches an active operation. Arbitration pre-plans
+-- (push/disembark/waterfall descent) synchronously plan before queueing,
+-- registering a plan with no taken request; a blocked scheduler admission
+-- abandons that pre-plan through this same path, so an untaken pre-plan
+-- (no active request) drops with the queue. A taken operation's plan is
+-- left alone.
 function FieldMoveRuntime:discardPending()
   self._pending = nil
+  if self._activeRequest == nil then
+    self._activePlan = nil
+  end
 end
 
 -- Stage the Fly destination choice: re-check eligibility, then carry the
@@ -527,7 +535,15 @@ local PLAN_PHASES = {
 ---@param request table<string, unknown>
 ---@return table<string, unknown> plan or Decision
 function FieldMoveRuntime:plan(request)
-  local result = buildPlan(self, request)
+  local ok, result = pcall(buildPlan, self, request)
+  if not ok then
+    -- A faulted plan abandons the taken operation like a refused one:
+    -- nothing executable remains, so the runtime releases instead of
+    -- leaking busy (which would refuse every later admission).
+    self._activePlan = nil
+    self._activeRequest = nil
+    error(result, 0)
+  end
   if isRecord(result) and PLAN_PHASES[result.phase] then
     self._activePlan = result
     return result
@@ -793,26 +809,34 @@ end
 
 -- Release active motion and the active marker. Idempotent per plan: motion
 -- already settled or absent is a no-op, and only the matching active plan
--- clears the marker. A committed plan releases nothing live.
+-- clears the marker. A committed plan releases nothing live. The markers
+-- release even when physical cleanup faults: the fault stays loud, but the
+-- queue must never wedge behind it.
 ---@param plan table<string, unknown>
 function FieldMoveRuntime:cancel(plan)
   assert(isRecord(plan), "cancel requires a plan")
-  if not plan.cancelled then
-    plan.cancelled = true
-    if not plan.committed then
-      if TRAVERSAL_PLANS[plan.kind] then
-        self._world:resolveTraversalCancellation(plan)
-      end
-      self._world:cancelMotion(plan)
-      if (plan.kind == SURF_ENTER or plan.kind == DISEMBARK) and plan.segmentIndex > 0 then
-        self._world:commitTraversalMode(plan)
-        plan.committed = true
-      elseif TRAVERSAL_PLANS[plan.kind] then
-        self._world:cancelTraversalPrelude(plan)
+  local function cleanup()
+    if not plan.cancelled then
+      plan.cancelled = true
+      if not plan.committed then
+        if TRAVERSAL_PLANS[plan.kind] then
+          self._world:resolveTraversalCancellation(plan)
+        end
+        self._world:cancelMotion(plan)
+        if (plan.kind == SURF_ENTER or plan.kind == DISEMBARK) and plan.segmentIndex > 0 then
+          self._world:commitTraversalMode(plan)
+          plan.committed = true
+        elseif TRAVERSAL_PLANS[plan.kind] then
+          self._world:cancelTraversalPrelude(plan)
+        end
       end
     end
   end
+  local ok, err = pcall(cleanup)
   settle(self, plan)
+  if not ok then
+    error(err, 0)
+  end
 end
 
 -- Deliver the selector's one terminal choice back to the live Fly
@@ -953,6 +977,10 @@ function FieldMoveRuntime:tryStrengthPush(snapshot)
   assert(plan.kind == PUSH_STRENGTH, "push planning must produce a push plan")
   local blocked = self._world:validatePush(plan)
   if blocked ~= nil then
+    -- The validated push never queues: its synchronous pre-plan is
+    -- unclaimed by definition, so release it instead of leaving it
+    -- registered behind an idle gate.
+    self._activePlan = nil
     return blocked
   end
   self._pending = copyValue(request)

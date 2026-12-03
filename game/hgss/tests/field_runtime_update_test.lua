@@ -527,6 +527,65 @@ function T.tests.follower_update_carries_no_presentation_policy()
   Assert.isNil(missingOptions.last, "a missing dialogue controller adds no presentation option")
 end
 
+local function stowedForAvatarState(state)
+  local stowed = {}
+  local runtime = FieldRuntimeFixture.withApricornDateOwner(runtimeWithNoBattle({
+    session = {
+      accumulator = 0,
+      currentMap = { mapId = 61 },
+      setBattleActive = function() end,
+      mapEntryController = {
+        isActive = function()
+          return false
+        end,
+      },
+      updateFixed = function() end,
+      emitCommittedActorSteps = function() end,
+    },
+    actors = { currentMapId = 61 },
+    transition = {
+      beginHostUpdate = function() end,
+      phase = "idle",
+      error = nil,
+      updateSourceFrame = function() end,
+      consumeCompleted = function() end,
+    },
+    scentTint = { updateSourceFrame = function() end },
+    fishingHost = { updateFixed = function() end, notice = function() end },
+    screenFade = {
+      fadeDone = function()
+        return true
+      end,
+      updateSourceFrame = function() end,
+    },
+    scripts = {},
+    applicationHost = {
+      error = function()
+        return nil
+      end,
+    },
+    playerAvatar = {
+      durableState = function()
+        return state
+      end,
+    },
+    followingMon = {
+      setStowed = function(_, value)
+        stowed[#stowed + 1] = value
+      end,
+      update = function() end,
+    },
+  }))
+  runtime:update(FieldSession.FIXED_DT)
+  return stowed
+end
+
+function T.tests.follower_stays_stowed_while_surfing_like_cycling()
+  Assert.deepEqual(stowedForAvatarState("walking"), { false }, "walking leaves the follower out")
+  Assert.deepEqual(stowedForAvatarState("cycling"), { true }, "cycling stows the follower for the ride")
+  Assert.deepEqual(stowedForAvatarState("surfing"), { true }, "surfing stows the follower so it never trails into water")
+end
+
 function T.tests.follower_update_requires_actor_manager()
   local calls = { count = 0 }
   local runtime = runtimeForFollowerCoherence(61, 61, false, calls)

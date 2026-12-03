@@ -973,9 +973,9 @@ function FieldMoveCue:_updateCutInFixed()
       cutIn.phase = "mon_slow_down"
     end
   elseif phase == "mon_slow_down" then
-    cutIn.monSpeed = math.max(-2, cutIn.monSpeed / 2)
-    cutIn.monX = cutIn.monX + cutIn.monSpeed
-    if cutIn.monSpeed == -2 then
+    cutIn.monSpeed = cutIn.monSpeed / 2
+    if cutIn.monSpeed > -2 then
+      cutIn.monSpeed = -2
       if cutIn.variant ~= "fly_with_follower" and self._audio ~= nil then
         local mons = assert(self._mons, "a presented move cut-in requires the selected party mon")
         assert(type(self._audio.playCry) == "function", "field audio owns move cut-in cries")
@@ -985,6 +985,7 @@ function FieldMoveCue:_updateCutInFixed()
       cutIn.phase = "wait_before_exit"
       cutIn.tick = 0
     end
+    cutIn.monX = cutIn.monX + cutIn.monSpeed
   elseif phase == "wait_before_exit" then
     cutIn.tick = cutIn.tick + 1
     if cutIn.tick == 8 then
@@ -1251,7 +1252,7 @@ local function cutInPresentation(self)
     phase = cutIn.phase,
     playerGender = cutIn.playerGender,
     trainerSequence = cutIn.trainerSequence,
-    trainerTick = cutIn.phase:match("^fly_") and cutIn.flyTick or cutIn.tick,
+    trainerTick = cutIn.phase:match("^fly_") and cutIn.flyTick or cutIn.sourceTick,
     scrollTick = cutIn.sourceTick,
     flyTick = cutIn.flyTick,
     showFlySprites = cutIn.variant == "fly" and cutIn.phase:match("^fly_") ~= nil and cutIn.phase ~= "fly_fade"
