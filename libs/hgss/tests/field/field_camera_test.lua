@@ -793,4 +793,30 @@ function T.a_translation_path_is_abandoned_where_it_stands()
   Assert.isTrue(reached > 0, "the abandoned path kept the step it applied")
 end
 
+-- Retail battle transitions drive the live distance through zero and below:
+-- the cave routes close 1000 world units from a 666-unit field distance and
+-- the plain routes close 500 units from small field distances, while the
+-- source Camera_SetDistance validates nothing. The camera must accept any
+-- finite transition target like the source instead of faulting the launch,
+-- and the degenerate zero-distance frame must keep a readable view.
+function T.transition_distance_targets_pass_through_zero_without_faulting()
+  local camera = FieldCamera.new(newBarkProfile(), { initialTarget = { x = 0, y = 0, z = 0 } })
+  camera:view(1)
+  camera:setDistanceTiles(10.432)
+  Assert.near(camera:distanceTiles(), 10.432, 1e-9, "a positive transition target lands")
+  camera:setDistanceTiles(0)
+  Assert.equal(camera:distanceTiles(), 0, "the zero crossing itself is a valid transition target")
+  local zeroView = camera:view(1)
+  Assert.equal(#zeroView, 16, "the zero-distance frame keeps a readable view")
+  camera:setDistanceTiles(-20.8203125)
+  Assert.near(camera:distanceTiles(), -20.8203125, 1e-9, "a cave close from a field distance lands past zero")
+  camera:setTransitionPose({
+    distanceFx32 = -100,
+    angleXRaw = 0,
+    angleYRaw = 0,
+    perspectiveRaw = camera:rawPerspective(),
+  })
+  Assert.near(camera:distanceTiles(), -100 / 65536, 1e-12, "a computed camera pose lands past zero")
+end
+
 return { tests = T }
