@@ -98,7 +98,7 @@ uniform vec3 u_matEmission;
 uniform bool u_presentationSprite;
 uniform vec2 u_presentationScale;
 uniform vec2 u_presentationOffset;
-uniform vec2 u_stateSize;
+uniform highp vec2 u_stateSize;
 #endif
 
 // 1.0.9 domain scale shared by normals and the transformed light-direction
@@ -315,23 +315,36 @@ uniform bool u_polygonFogEnabled;
 #endif
 #ifdef EXACT_SOURCE
 uniform Image u_activeTranslucentState;
-uniform vec2 u_stateSize;
+uniform highp vec2 u_stateSize;
 #endif
 #ifdef WORLD_MRT
-const float DS_DEPTH_MAX = 16777215.0;
+const highp float DS_DEPTH_MAX = 16777215.0;
 
-float dsZbufferDepth(float windowDepth)
+highp float dsZbufferDepth(highp float windowDepth)
 {
-  float ndc = windowDepth * 2.0 - 1.0;
-  int ndc14 = int(ndc * 16384.0);
+  highp float ndc = windowDepth * 2.0 - 1.0;
+  highp int ndc14 = int(ndc * 16384.0);
   return clamp(float(ndc14 + 16383) * 512.0, 0.0, DS_DEPTH_MAX);
 }
+
+#ifdef RENDER_STATE_RGBA8
+highp vec4 encodeRenderState(float polyId, highp float depth, bool fogEnabled)
+{
+  float id6 = floor(clamp(polyId, 0.0, 1.0) * 63.0 + 0.5);
+  float r = (id6 + (fogEnabled ? 128.0 : 0.0)) / 255.0;
+  highp float d = floor(clamp(depth, 0.0, DS_DEPTH_MAX) + 0.5);
+  highp float g = floor(d / 65536.0) / 255.0;
+  highp float b = floor(mod(d, 65536.0) / 256.0) / 255.0;
+  highp float a = mod(d, 256.0) / 255.0;
+  return vec4(r, g, b, a);
+}
+#endif
 #endif
 #ifdef PRESENTATION_SPRITE
 uniform bool u_presentationSprite;
 uniform bool u_spriteFogEnabled;
 uniform Image u_renderState;
-uniform vec2 u_stateSize;
+uniform highp vec2 u_stateSize;
 uniform bool u_fogEnabled;
 uniform vec3 u_fogColor;
 uniform vec4 u_fogTable0;
@@ -342,23 +355,23 @@ uniform vec4 u_fogTable4;
 uniform vec4 u_fogTable5;
 uniform vec4 u_fogTable6;
 uniform vec4 u_fogTable7;
-uniform float u_fogOffsetDepth;
+uniform highp float u_fogOffsetDepth;
 uniform float u_fogShift;
 uniform float u_fogAlpha;
 #endif
 
 #ifdef PRESENTATION_SPRITE
-const float SPRITE_DEPTH_MAX = 16777215.0;
+const highp float SPRITE_DEPTH_MAX = 16777215.0;
 
 float spriteExpand5(float value)
 {
   return value <= 0.0 ? 0.0 : value * 2.0 + 1.0;
 }
 
-float spriteDepth(float windowDepth)
+highp float spriteDepth(highp float windowDepth)
 {
-  float ndc = windowDepth * 2.0 - 1.0;
-  int ndc14 = int(ndc * 16384.0);
+  highp float ndc = windowDepth * 2.0 - 1.0;
+  highp int ndc14 = int(ndc * 16384.0);
   return clamp(float(ndc14 + 16383) * 512.0, 0.0, SPRITE_DEPTH_MAX);
 }
 
@@ -383,23 +396,23 @@ float spriteFogTable(int index)
   return value.w;
 }
 
-float spriteFogDensity(float depth)
+float spriteFogDensity(highp float depth)
 {
   if (depth < u_fogOffsetDepth) return spriteFogTable(0);
-  float shifted = floor((depth - u_fogOffsetDepth) / 4.0) * pow(2.0, u_fogShift);
-  float index = floor(shifted / 131072.0);
+  highp float shifted = floor((depth - u_fogOffsetDepth) / 4.0) * pow(2.0, u_fogShift);
+  highp float index = floor(shifted / 131072.0);
   if (index >= 32.0) {
     index = 32.0;
     shifted = 32.0 * 131072.0;
   }
-  float fraction = shifted - index * 131072.0;
+  highp float fraction = shifted - index * 131072.0;
   float lo = spriteFogTable(int(index));
   float hi = spriteFogTable(int(index) + 1);
   float density = floor((lo * (131072.0 - fraction) + hi * fraction) / 131072.0);
   return density >= 127.0 ? 128.0 : density;
 }
 
-vec4 fogSprite(vec4 source, float depth)
+vec4 fogSprite(vec4 source, highp float depth)
 {
   if (!u_fogEnabled || !u_spriteFogEnabled) return source;
   float density = spriteFogDensity(depth);
@@ -540,8 +553,15 @@ void effect()
     vec2 stateUv = vec2(v_spriteUv.x, 1.0 - v_spriteUv.y);
 #endif
     stateUv = clamp(stateUv, vec2(0.0), vec2(1.0) - 0.5 / u_stateSize);
-    float worldDepth = Texel(u_renderState, stateUv).g;
-    float spriteDepthValue = spriteDepth(gl_FragCoord.z);
+#ifdef RENDER_STATE_RGBA8
+    highp vec4 encodedState = Texel(u_renderState, stateUv);
+    highp float worldDepth = floor(encodedState.g * 255.0 + 0.5) * 65536.0
+                           + floor(encodedState.b * 255.0 + 0.5) * 256.0
+                           + floor(encodedState.a * 255.0 + 0.5);
+#else
+    highp float worldDepth = Texel(u_renderState, stateUv).g;
+#endif
+    highp float spriteDepthValue = spriteDepth(gl_FragCoord.z);
     // Exact alpha5 discard happened above. Sampled world DS depth and host
     // sprite depth are the presentation visibility gates; host depth also
     // orders presentation sprites against one another.
@@ -566,7 +586,11 @@ void effect()
   love_Canvases[1] = vec4(1.0, 0.0, u_polygonFogEnabled ? 1.0 : 0.0, (sourceId + 1.0) / 64.0);
 #elif defined(WORLD_MRT)
   love_Canvases[0] = vec4(outRgb, alpha);
+#ifdef RENDER_STATE_RGBA8
+  love_Canvases[1] = encodeRenderState(u_polygonId, dsZbufferDepth(gl_FragCoord.z), u_polygonFogEnabled);
+#else
   love_Canvases[1] = vec4(u_polygonId, dsZbufferDepth(gl_FragCoord.z), u_polygonFogEnabled ? 1.0 : 0.0, 0.0);
+#endif
 #ifdef WORLD_MRT_EXACT_RESET
   love_Canvases[2] = vec4(0.0);
 #endif
