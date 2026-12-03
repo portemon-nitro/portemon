@@ -111,6 +111,7 @@ local MAX_STRADDLE_VERTICES = 3
 ---@field _resolvedColor GxRenderer.Canvas?
 ---@field colorDepth GxRenderer.Canvas?
 ---@field renderState GxRenderer.Canvas?
+---@field _renderStateFormat string?
 ---@field _spareColor GxRenderer.Canvas?
 ---@field _translucentState GxRenderer.Canvas?
 ---@field _spareTranslucentState GxRenderer.Canvas?
@@ -217,6 +218,7 @@ local FOG_OFFSET_TO_DEPTH_SCALE = 0x200
 -- constant, hand-mirrored there (GLSL has no cross-source include). The alpha
 -- channel stays zero: opaque state never owns the mutable translucent ID.
 local DS_STATE_CLEAR = { 1, DS_DEPTH_MAX, 0, 0 }
+local DS_STATE_CLEAR_RGBA8 = { 63 / 255, 1, 1, 1 }
 
 -- Polygon-ID domain (GBATEK POLYGON_ATTR polygon ID, 6-bit 0..63). HGSS
 -- initializes the rear/clear plane's polygon ID to 0x3F (63) -- a real,
@@ -536,16 +538,21 @@ function GxRenderer.new(opts)
     -- carries APPROXIMATE_DS_BLEND so its RGB coefficient is the DS
     -- (alpha5 + 1) / 32 blending weight. Every other variant (world MRT,
     -- exact source, presentation sprites) keeps the semantic five-bit alpha.
+    local formats = type(graphics.getCanvasFormats) == "function" and graphics.getCanvasFormats() or nil
+    local supportsRgba32f = formats == nil or formats.rgba32f == true
+    renderer._renderStateFormat = supportsRgba32f and "rgba32f" or "rgba8"
+    local stateDefines = supportsRgba32f and "" or "#define RENDER_STATE_RGBA8\n"
     ---@param defines string
     ---@return string
     local function colorSource(defines)
-      return "#pragma language glsl3\n" .. defines .. mapSource
+      return "#pragma language glsl3\n" .. stateDefines .. defines .. mapSource
     end
     renderer.shader = graphics.newShader(colorSource("#define APPROXIMATE_DS_BLEND\n"))
     renderer._spriteShaderSource = colorSource("#define PRESENTATION_SPRITE\n#define PRESENTATION_SPRITE_LAYER\n")
     local exact = translucencyMode == GxRenderer.TRANSLUCENCY_EXACT
-    renderer.edgeShader =
-      graphics.newShader((exact and "#define EXACT_FOG_STATE\n" or "") .. readSource(SHADER_SOURCE_PATHS.resolve))
+    renderer.edgeShader = graphics.newShader(
+      (exact and "#define EXACT_FOG_STATE\n" or "") .. stateDefines .. readSource(SHADER_SOURCE_PATHS.resolve)
+    )
     renderer.worldShader = graphics.newShader(colorSource("#define WORLD_MRT\n"))
     if exact then
       renderer.wireframeResetShader =
@@ -717,7 +724,7 @@ function GxRenderer:_ensureTargets(colorW, colorH)
     -- probes this same-resolution state at a sampling distance of one integer
     -- edge radius. The format must be 32-bit float: the quantized depth spans
     -- the full 24-bit domain, which 16-bit floats cannot resolve exactly.
-    renderState = lg.newCanvas(colorW, colorH, { format = "rgba32f" })
+    renderState = lg.newCanvas(colorW, colorH, { format = self._renderStateFormat or "rgba32f" })
     renderState:setFilter("nearest", "nearest")
     colorTargets = { sceneColor, renderState, depthstencil = colorDepth }
     stateClearTargets = { renderState, depthstencil = colorDepth }
@@ -1301,7 +1308,7 @@ local function drawFrame(
   -- additional fullscreen draw, and the color clear below preserves it.
   local stateClearTargets = assert(self._stateClearTargets)
   lg.setCanvas(stateClearTargets)
-  lg.clear(DS_STATE_CLEAR, 0, true)
+  lg.clear(self._renderStateFormat == "rgba8" and DS_STATE_CLEAR_RGBA8 or DS_STATE_CLEAR, 0, true)
   stats.worldFullSurfaceClears = stats.worldFullSurfaceClears + 1
   local colorClearTargets = assert(self._colorClearTargets)
   lg.setCanvas(colorClearTargets)

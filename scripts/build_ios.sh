@@ -107,7 +107,10 @@ with zipfile.ZipFile(payload) as archive:
     print(hashlib.sha256(payload.read_bytes()).hexdigest())
 PY
 )"
-mapfile -t payload_fields <<< "$payload_info"
+payload_fields=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] && payload_fields+=("$line")
+done <<< "$payload_info"
 [[ ${#payload_fields[@]} -eq 2 ]] || { echo "build_ios: invalid payload metadata" >&2; exit 1; }
 payload_version="${payload_fields[0]}"
 payload_sha="${payload_fields[1]}"
@@ -141,7 +144,10 @@ print(pins["love"]["commit"])
 print(pins["love_apple_dependencies"]["commit"])
 PY
 )"
-mapfile -t pin_fields <<< "$pin_info"
+pin_fields=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] && pin_fields+=("$line")
+done <<< "$pin_info"
 [[ ${#pin_fields[@]} -eq 2 ]] || { echo "build_ios: invalid Apple source pins" >&2; exit 1; }
 love_commit="${pin_fields[0]}"
 apple_commit="${pin_fields[1]}"
@@ -260,6 +266,17 @@ info["MinimumOSVersion"] = "15.0"
 info["LSMinimumSystemVersion"] = "15.0"
 info["UIDeviceFamily"] = [1, 2]
 info["CFBundlePackageType"] = "APPL"
+info["UIApplicationSceneManifest"] = {
+    "UIApplicationSupportsMultipleScenes": False,
+    "UISceneConfigurations": {
+        "UIWindowSceneSessionRoleApplication": [
+            {
+                "UISceneConfigurationName": "Default Configuration",
+                "UISceneDelegateClassName": "PortemonSceneDelegate",
+            }
+        ]
+    },
+}
 documents = info.get("CFBundleDocumentTypes")
 if isinstance(documents, list):
     kept = []
@@ -393,6 +410,15 @@ for name in declared:
         if pixels not in generated:
             raise SystemExit(f"build_ios: compiled bundle icon {source.name} differs from the generated artwork")
         matched_sizes.add(actual.size[0])
+assets_car = app_dir / "Assets.car"
+if assets_car.is_file():
+    car_info = json.loads(subprocess.check_output(["xcrun", "assetutil", "--info", str(assets_car)], text=True))
+    for entry in car_info:
+        if not isinstance(entry, dict):
+            continue
+        w, h = entry.get("PixelWidth"), entry.get("PixelHeight")
+        if isinstance(w, int) and w == h and ("AppIcon" in str(entry.get("Name", "")) or "Icon" in str(entry.get("AssetType", ""))):
+            matched_sizes.add(w)
 for required in (120, 180):
     if required not in matched_sizes:
         raise SystemExit(f"build_ios: compiled bundle is missing the {required}px device icon")
@@ -414,7 +440,7 @@ else
   mkdir -p "$payload_stage/Payload"
   cp -R "$built_app" "$payload_stage/Payload/Portemon Nitro.app"
   chmod -R u+w "$payload_stage/Payload/Portemon Nitro.app"
-  (cd "$payload_stage" && ditto -c -k --sequesterRsrc --keepParent "Payload" "$temporary_ipa")
+  (cd "$payload_stage" && ditto -c -k --norsrc --keepParent "Payload" "$temporary_ipa")
   python3 - "$temporary_ipa" "$love_payload" "$payload_sha" <<'PY'
 import hashlib
 import sys

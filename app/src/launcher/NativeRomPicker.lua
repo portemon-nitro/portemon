@@ -190,6 +190,9 @@ function NativeRomPicker.openSingle()
     if bridge == nil then
       return { kind = "error", message = MOBILE_UNAVAILABLE }
     end
+    if love.filesystem ~= nil and type(love.filesystem.createDirectory) == "function" then
+      love.filesystem.createDirectory("imports")
+    end
     local requestId, message = bridge.open()
     if requestId == nil then
       return { kind = "error", message = tostring(message or "the previous picker operation is still finishing") }
