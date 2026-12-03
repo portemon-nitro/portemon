@@ -1,18 +1,19 @@
 -- Warm first entry after a production fresh import: raw ROM import drives
 -- the mandatory first-play preparation before the Main Menu, and the
 -- first New Game after that preparation is the measured warm pass. The
--- Oak-handoff to usable-bedroom interval is timed from the ownership
--- transfer into FieldPreparationState (before any planning/runtime/location
--- wait) and must complete in under 2.0 seconds with no whole-corpus
--- milestone demand and no whole-family map enumeration. A deterministic
--- regression proves the timer includes pre-runtime readiness delay. Boots
+-- Oak-handoff to usable-bedroom interval is timed from the Oak -> FieldState
+-- ownership transfer (before the first final handoff work) and ends only at
+-- an acknowledged, unlocked, controllable bedroom. It must complete in
+-- under 2.0 seconds with no whole-corpus milestone demand and no
+-- whole-family map enumeration. A deterministic regression proves the timer
+-- includes pre-runtime readiness delay. Boots
 -- the real application with the real cache service and records demand
 -- through pass-through recorders.
 
 local Assert = require("tests.support.Assert")
 local App = require("app.src.App")
 local FieldState = require("game.hgss.src.field.FieldState")
-local FieldPreparationState = require("game.hgss.src.field.FieldPreparationState")
+local PreparedFieldEntry = require("game.hgss.src.field.PreparedFieldEntry")
 local FakeAudioOutput = require("tests.acceptance.support.FakeAudioOutput")
 local GameSaveStore = require("libs.hgss.src.save.GameSaveStore")
 local SaveFs = require("libs.storage.src.SaveFs")
@@ -125,7 +126,7 @@ end
 -- Demand-timing boundary used by the later-New-Game ordering tests: every
 -- provisioner demand and every loader location demand carries the test
 -- clock timestamp taken at the call, so assertions can split the trace at
--- the Oak -> FieldPreparationState ownership-transfer timestamp.
+-- the Oak -> FieldState ownership-transfer timestamp.
 local function callsBefore(calls, handoffTime)
   local earlier = {}
   for _, call in ipairs(calls) do
@@ -156,28 +157,28 @@ local handoffPhases = {
   handoff_black = true,
 }
 
--- Observes the Oak -> field-preparation ownership transfer without
--- answering readiness differently: wraps FieldPreparationState.new,
--- latches the first New Game construction with a testClock timestamp taken
--- inside the installing update (before any planning/runtime/location
--- wait), then delegates to production. The latch must fire exactly once
--- per entry; later field states never retrigger it.
+-- Observes the Oak -> FieldState ownership transfer without answering
+-- readiness differently: wraps FieldState.new, latches the first field
+-- construction with a testClock timestamp taken before the constructor does
+-- any handoff work, then delegates to production. The latch must fire
+-- exactly once per entry; production no longer routes the Oak handoff
+-- through FieldPreparationState, so watching that state would observe a
+-- route the game never takes.
 local function watchHandoff(onHandoff)
-  local originalNew = FieldPreparationState.new
+  local originalNew = FieldState.new
   local handoff = { count = 0, ts = nil }
-  FieldPreparationState.new = function(options)
-    local preparation = originalNew(options)
-    if options ~= nil and options.kind == "newgame" then
-      handoff.count = handoff.count + 1
+  FieldState.new = function(game, fieldOptions)
+    if handoff.count == 0 then
+      handoff.count = 1
       handoff.ts = testClock.now()
       if onHandoff ~= nil then
         onHandoff(handoff.count)
       end
     end
-    return preparation
+    return originalNew(game, fieldOptions)
   end
   handoff.restore = function()
-    FieldPreparationState.new = originalNew
+    FieldState.new = originalNew
   end
   return handoff
 end
@@ -267,9 +268,11 @@ local function waitForRuntime()
   error("New Game must enter the real field")
 end
 
--- Settles the transferred field to the existing usable-bedroom end
--- condition: House 2F active, no runtime error, destination presentation
--- acknowledged, map-entry initialization done, explicit lock released.
+-- Settles the transferred field to the usable-bedroom end condition:
+-- House 2F active, no runtime error, destination presentation acknowledged,
+-- map-entry initialization done, explicit lock released. Each stage asserts
+-- it was actually reached instead of merely exhausting its loop: the end
+-- timestamp alone never proves usable presentation.
 -- Returns the testClock end timestamp.
 local function settleBedroom()
   local runtime = waitForRuntime()
@@ -281,19 +284,25 @@ local function settleBedroom()
   end
   Assert.equal(runtime.runtimeMap.mapSymbol, HOUSE_2F, "the opening must land in Player's House 2F")
   Assert.isNil(runtime.errorText)
+  local acknowledged = false
   for _ = 1, 240 do
     tick(1)
     if runtime:destinationWorldPresentable() then
       runtime:acknowledgeDestinationPresentation()
+      acknowledged = true
       break
     end
   end
+  Assert.isTrue(acknowledged, "the bedroom destination presentation must be acknowledged")
+  local unlocked = false
   for _ = 1, 240 do
     if runtime.session.mapEntryStage == nil and not runtime.scripts.scheduler:explicitPlayerLocked() then
+      unlocked = true
       break
     end
     tick(1)
   end
+  Assert.isTrue(unlocked, "the bedroom must reach controllable state with map entry done and no explicit lock")
   Assert.isNil(runtime.errorText, "the bedroom entry must complete without a readiness failure")
   return testClock.now()
 end
@@ -360,21 +369,6 @@ local function installCommonStubs(context, original)
   end)
   rawset(DerivedAssetProvisioner, "gameHost", function(self)
     local host = recordingHost(original.gameHost(self), context.trace)
-    -- Delayed-planning simulation for the fallback ordering test: while
-    -- the gate is armed, field-planning demand is logged as expressed but
-    -- answered pending without forwarding interest, modelling planning
-    -- metadata that only becomes ready at the Oak handoff. Nothing outside
-    -- the gate consults planning before the handoff, so arming it never
-    -- stalls Oak or the intro on its own.
-    local realRequestMilestone = host.requestMilestone
-    if type(realRequestMilestone) == "function" then
-      host.requestMilestone = function(name, urgency)
-        if name == "field-planning" and context.gatePlanning and not context.planningReleased then
-          return false
-        end
-        return realRequestMilestone(name, urgency)
-      end
-    end
     return host
   end)
   -- Location-demand tracing for the ordering tests: every metadata-loader
@@ -391,6 +385,24 @@ local function installCommonStubs(context, original)
     }
     return original.locationRequest(loader, idOrSymbol, fieldX, fieldZ, urgency)
   end
+  -- Deterministic delayed scene-preparation simulation for the handoff
+  -- fallback test: while the gate is armed, the prepared entry answers
+  -- its first required-urgency polls pending without advancing the staged
+  -- scene task. Required polls only happen at the final black handoff (the
+  -- intro polls with near urgency), so the intro and the staged load keep
+  -- progressing while the handoff cover stays presented, then the transfer
+  -- completes once the injected delay drains. Withholding mandatory
+  -- pre-Oak planning metadata instead would describe an unreachable route:
+  -- NewGamePreparationState requires planning before Oak can be composed.
+  local innerEntryPoll = PreparedFieldEntry.poll
+  local innerFieldNew = FieldState.new
+  PreparedFieldEntry.poll = function(entry, urgency)
+    if context.gateScene and urgency == "required" and (context.requiredPollsHeld or 0) < 3 then
+      context.requiredPollsHeld = (context.requiredPollsHeld or 0) + 1
+      return false
+    end
+    return innerEntryPoll(entry, urgency)
+  end
   FieldState.new = function(game, fieldOptions)
     context.fieldConstructions = context.fieldConstructions + 1
     local input = {}
@@ -398,7 +410,10 @@ local function installCommonStubs(context, original)
       input[key] = value
     end
     input.audioOutput = { audio = context.audio.audio, sound = context.audio.sound }
-    return original.fieldNew(game, input)
+    -- Chain onto the installing wrapper (the handoff latch when armed)
+    -- instead of the bare original, so readiness observation survives the
+    -- audio injection.
+    return innerFieldNew(game, input)
   end
   App.opts = {
     test = false,
@@ -415,7 +430,7 @@ local function captureOriginals()
     opts = App.opts,
     state = App.state,
     fieldNew = FieldState.new,
-    preparationNew = FieldPreparationState.new,
+    entryPoll = PreparedFieldEntry.poll,
     storeNew = GameSaveStore.new,
     oakCompose = OakIntroComposition.compose,
     appBackend = ProducerFingerprint.appBackend,
@@ -431,11 +446,11 @@ local function restoreOriginals(original)
   rawset(DerivedAssetProvisioner, "gameHost", original.gameHost)
   rawset(DerivedAssetProvisioner, "new", original.provisionerNew)
   FieldMapLoader.requestLocation = original.locationRequest
+  PreparedFieldEntry.poll = original.entryPoll
   App.setState(nil)
   App.opts = original.opts
   App.state = original.state
   FieldState.new = original.fieldNew
-  FieldPreparationState.new = original.preparationNew
   ProducerFingerprint.appBackend = original.appBackend
   testClock.now = wallNow
 end
@@ -564,7 +579,7 @@ end
 
 -- Deterministic timing-boundary regression: a test-local manual clock and
 -- an injected readiness delay D prove the measured interval starts at the
--- Oak -> FieldPreparationState ownership transfer. The manual clock only
+-- Oak -> FieldState ownership transfer. The manual clock only
 -- advances by the injected D at the handoff latch, so a timer that begins
 -- after the runtime exists measures ~0 while the corrected timer measures
 -- D. No real sleeping, no production API.
@@ -615,8 +630,8 @@ function T.tests.handoff_timer_includes_pre_runtime_readiness_delay()
     local handoffTime = assert(handoff.ts, "the handoff timestamp must be captured at the ownership transfer")
     local oldStyleTime = testClock.now()
     local endTime = settleBedroom()
-    -- Corrected measurement boundary (timestamp at the Oak ->
-    -- FieldPreparationState ownership transfer): it includes the injected
+    -- Corrected measurement boundary (timestamp at the Oak -> FieldState
+    -- ownership transfer): it includes the injected
     -- pre-runtime delay by construction.
     local newDuration = endTime - handoffTime
     Assert.isTrue(
@@ -712,13 +727,15 @@ function T.tests.later_new_game_enrolls_opening_closure_during_oak_before_handof
   end
 end
 
--- Fallback ordering guard: when planning metadata stays pending for the
--- whole Oak intro, Oak still completes without waiting on speculative
--- work and the handoff transfers through the required preparation
--- demands. The planning gate answers field-planning demand pending until
--- the handoff latch releases it, modelling metadata that only becomes
--- ready at the transfer.
-function T.tests.pending_planning_during_oak_still_transfers_through_required_preparation()
+-- Handoff fallback guard: when the staged bedroom scene stays pending
+-- through the final black handoff, Oak keeps presenting its cover and the
+-- handoff transfers once the scene preparation completes. The gate holds
+-- the prepared entry's first required-urgency polls pending -- a legal
+-- during-handoff dependency, since the intro only polls at required
+-- urgency from the black handoff -- instead of withholding mandatory
+-- pre-Oak planning metadata, which NewGamePreparationState requires before
+-- Oak can even be composed and would describe an unreachable route.
+function T.tests.pending_scene_preparation_during_handoff_still_transfers_without_freezing()
   local namespace = "acceptance/warm-field-entry-prewarm-delayed"
   local audio = FakeAudioOutput.new()
   local saveStore = GameSaveStore.new(SaveFs.global(isolatedBackend(namespace)))
@@ -732,32 +749,26 @@ function T.tests.pending_planning_during_oak_still_transfers_through_required_pr
     locationCalls = {},
   }
   local original = captureOriginals()
-  local handoff = watchHandoff(function()
-    context.planningReleased = true
-  end)
+  local handoff = watchHandoff(nil)
   local ok, err = xpcall(function()
     installCommonStubs(context, original)
     local versionId = AcceptanceHarness.defaultVersion()
     driveImportToMenu(context, versionId)
     context.trace.calls = {}
     context.locationCalls = {}
-    context.gatePlanning = true
-    context.planningReleased = false
+    context.gateScene = true
+    context.requiredPollsHeld = 0
     waitForMenu()
     press("a")
     driveOak(handoff, true)
-    Assert.equal(handoff.count, 1, "Oak must complete without waiting on speculative field work")
+    Assert.equal(handoff.count, 1, "Oak must complete and transfer despite the held scene preparation")
+    Assert.equal(context.requiredPollsHeld, 3, "the injected handoff delay must have engaged before the transfer")
     local handoffTime = assert(handoff.ts, "the handoff timestamp must be captured at the ownership transfer")
-    Assert.equal(
-      #nearBedroomEnrollments(context.locationCalls, handoffTime),
-      0,
-      "pending planning must leave no speculative bedroom enrollment before the handoff"
-    )
     local endTime = settleBedroom()
     local entrySeconds = endTime - handoffTime
     Assert.isTrue(
       entrySeconds < WARM_ENTRY_BUDGET_SECONDS,
-      "the delayed-planning pass must still reach the usable bedroom frame in under 2.0 seconds, measured "
+      "the delayed-scene pass must still reach the usable bedroom frame in under 2.0 seconds, measured "
         .. string.format("%.2f", entrySeconds)
     )
     for _, call in ipairs(context.trace.calls) do

@@ -19,6 +19,45 @@ local OakIntroState = require("game.hgss.src.newgame.OakIntroState")
 
 local T = {}
 
+-- A ready staged entry for the direct FieldPreparationState scenarios
+-- below: the real staging behavior is covered in prepared_field_entry_test,
+-- so these scenarios stub the collaborator with save/restore scoping and
+-- assert on the transfer contract instead of the scene build.
+local function withReadyEntry(fn)
+  local PreparedFieldEntry = require("game.hgss.src.field.PreparedFieldEntry")
+  local originalNew = PreparedFieldEntry.new
+  rawset(PreparedFieldEntry, "new", function(options)
+    local entry = { polls = 0, takes = 0, disposals = 0, options = options }
+    function entry:poll(urgency)
+      self.polls = self.polls + 1
+      self.lastUrgency = urgency
+      return true
+    end
+    function entry:take()
+      self.takes = self.takes + 1
+      local transfer = { claims = 0, disposals = 0, savedTarget = options.savedTarget, location = options.location }
+      function transfer:claim(_)
+        self.claims = self.claims + 1
+        return { mapLoader = {}, assetPreparation = {}, decoded = {}, imageAssets = {}, coverage = nil }
+      end
+      function transfer:dispose()
+        self.disposals = self.disposals + 1
+      end
+      entry.transfer = transfer
+      return transfer
+    end
+    function entry:dispose()
+      self.disposals = self.disposals + 1
+    end
+    return entry
+  end)
+  local ok, err = pcall(fn)
+  rawset(PreparedFieldEntry, "new", originalNew)
+  if not ok then
+    error(err, 0)
+  end
+end
+
 -- The selected epoch's shared CPU runtime every route borrows. The composition
 -- spies stub the field/title consumers, so one resident reader plus one
 -- kernel/queue pair answers every construction in this suite.
@@ -76,8 +115,8 @@ local function controllerFor(candidate)
   return controller
 end
 
-local function readyPreparedEntry(location)
-  local entry = { polls = 0, disposals = 0, takes = 0, location = location }
+local function readyPreparedEntry(location, savedTarget)
+  local entry = { polls = 0, disposals = 0, takes = 0, location = location, savedTarget = savedTarget }
   function entry:poll()
     self.polls = self.polls + 1
     return true
@@ -90,7 +129,7 @@ local function readyPreparedEntry(location)
   end
   function entry:take()
     self.takes = self.takes + 1
-    local transfer = { claims = 0, disposals = 0, location = self.location }
+    local transfer = { claims = 0, disposals = 0, location = self.location, savedTarget = self.savedTarget }
     function transfer:claim(_)
       self.claims = self.claims + 1
       return { mapLoader = {}, assetPreparation = {} }
@@ -109,7 +148,7 @@ local function withSpies(fn)
   local originalPreparedNew = PreparedFieldEntry.new
   local preparedEntries = {}
   rawset(PreparedFieldEntry, "new", function(options)
-    local entry = readyPreparedEntry(options.location)
+    local entry = readyPreparedEntry(options.location, options.savedTarget)
     preparedEntries[#preparedEntries + 1] = entry
     return entry
   end)
@@ -821,271 +860,277 @@ end
 -- art demand must be recorded once while the saved game still enters its
 -- field exactly once with the original record and the cover released once.
 function T.continue_enters_field_when_optional_loading_art_throws()
-  local artRequests = 0
-  local requiredReady = false
-  local transfers = {}
-  local state = FieldPreparationState.new({
-    kind = "continue",
-    saveId = "save-00000002",
-    versionId = "heartgold",
-    startupPairIndex = 1,
-    -- The decorative cover adopts the epoch's installed pair art; these
-    -- scenarios stub or complete that adoption, so an empty resident view is
-    -- the whole generated surface they read.
-    cacheFs = residentCacheFs(),
-    assetRuntime = residentAssetRuntime(),
-    derivedAssets = {
-      requestStartupWalker = function(urgency)
-        artRequests = artRequests + 1
-        Assert.equal(urgency, "near", "the decorative demand stays nonblocking")
-        error("synthetic loader art failure", 0)
+  withReadyEntry(function()
+    local artRequests = 0
+    local requiredReady = false
+    local transfers = {}
+    local state = FieldPreparationState.new({
+      kind = "continue",
+      saveId = "save-00000002",
+      versionId = "heartgold",
+      startupPairIndex = 1,
+      -- The decorative cover adopts the epoch's installed pair art; these
+      -- scenarios stub or complete that adoption, so an empty resident view is
+      -- the whole generated surface they read.
+      cacheFs = residentCacheFs(),
+      assetRuntime = residentAssetRuntime(),
+      derivedAssets = {
+        requestStartupWalker = function(urgency)
+          artRequests = artRequests + 1
+          Assert.equal(urgency, "near", "the decorative demand stays nonblocking")
+          error("synthetic loader art failure", 0)
+        end,
+        requestMilestone = function(_, urgency)
+          Assert.equal(urgency, "required")
+          return requiredReady
+        end,
+      },
+      saveStore = {
+        load = function(_, saveId)
+          Assert.equal(saveId, "save-00000002")
+          return { mapId = 60, fieldX = 684, fieldZ = 393 }
+        end,
+      },
+      createLoader = function()
+        local loader = {}
+        function loader:globalPosition(_, fieldX, fieldZ)
+          return { x = fieldX, z = fieldZ }
+        end
+        function loader:requestLocation(_, _, _, _)
+          return true
+        end
+        return loader
       end,
-      requestMilestone = function(_, urgency)
-        Assert.equal(urgency, "required")
-        return requiredReady
+      enterField = function(record)
+        transfers[#transfers + 1] = record
       end,
-    },
-    saveStore = {
-      load = function(_, saveId)
-        Assert.equal(saveId, "save-00000002")
-        return { mapId = 60, fieldX = 684, fieldZ = 393 }
-      end,
-    },
-    createLoader = function()
-      local loader = {}
-      function loader:globalPosition(_, fieldX, fieldZ)
-        return { x = fieldX, z = fieldZ }
-      end
-      function loader:requestLocation(_, _, _, _)
-        return true
-      end
-      return loader
-    end,
-    enterField = function(record)
-      transfers[#transfers + 1] = record
-    end,
-    onCancel = function() end,
-  })
-  Assert.equal(state.loading.versionId, "heartgold", "the loading cover uses the selected edition")
-  Assert.equal(state.loading.pairIndex, 1, "the loading cover names the selected pair")
-  local view = assert(state.loading, "the decorative cover is present while required work is pending")
-  local releaseCount = 0
-  local releaseView = view.dispose
-  function view:dispose()
-    releaseCount = releaseCount + 1
-    return releaseView(self)
-  end
-  state:update(1 / 60)
-  Assert.isTrue(state.loaderArtObserved, "the cosmetic failure latches instead of blocking required work")
-  Assert.isTrue(
-    string.find(tostring(state.loaderArtFailure), "synthetic loader art failure", 1, true) ~= nil,
-    "the cosmetic diagnostic is recorded"
-  )
-  Assert.notNil(state.loading, "the fallback cover stays live while required work is pending")
-  Assert.equal(#transfers, 0, "pending required closures never transfer early")
-  requiredReady = true
-  state:update(1 / 60)
-  Assert.equal(#transfers, 0, "an otherwise-ready entry never transfers before its first loader draw")
-  state:draw()
-  for _ = 1, 10 do
+      onCancel = function() end,
+    })
+    Assert.equal(state.loading.versionId, "heartgold", "the loading cover uses the selected edition")
+    Assert.equal(state.loading.pairIndex, 1, "the loading cover names the selected pair")
+    local view = assert(state.loading, "the decorative cover is present while required work is pending")
+    local releaseCount = 0
+    local releaseView = view.dispose
+    function view:dispose()
+      releaseCount = releaseCount + 1
+      return releaseView(self)
+    end
     state:update(1 / 60)
-  end
-  Assert.equal(#transfers, 1, "a failed decorative cover never blocks Continue field entry")
-  Assert.equal(transfers[1].mapId, 60, "the transfer carries the original saved record")
-  Assert.equal(transfers[1].fieldX, 684)
-  Assert.equal(transfers[1].fieldZ, 393)
-  Assert.equal(artRequests, 2, "initialization plus the latching update enroll the demand; never rerequested after")
-  Assert.isNil(state.loading, "the temporary cover is released on transfer")
-  Assert.equal(releaseCount, 1, "the temporary cover is released exactly once")
-  state:dispose()
+    Assert.isTrue(state.loaderArtObserved, "the cosmetic failure latches instead of blocking required work")
+    Assert.isTrue(
+      string.find(tostring(state.loaderArtFailure), "synthetic loader art failure", 1, true) ~= nil,
+      "the cosmetic diagnostic is recorded"
+    )
+    Assert.notNil(state.loading, "the fallback cover stays live while required work is pending")
+    Assert.equal(#transfers, 0, "pending required closures never transfer early")
+    requiredReady = true
+    state:update(1 / 60)
+    Assert.equal(#transfers, 0, "an otherwise-ready entry never transfers before its first loader draw")
+    state:draw()
+    for _ = 1, 10 do
+      state:update(1 / 60)
+    end
+    Assert.equal(#transfers, 1, "a failed decorative cover never blocks Continue field entry")
+    Assert.equal(transfers[1].mapId, 60, "the transfer carries the original saved record")
+    Assert.equal(transfers[1].fieldX, 684)
+    Assert.equal(transfers[1].fieldZ, 393)
+    Assert.equal(artRequests, 2, "initialization plus the latching update enroll the demand; never rerequested after")
+    Assert.isNil(state.loading, "the temporary cover is released on transfer")
+    Assert.equal(releaseCount, 1, "the temporary cover is released exactly once")
+    state:dispose()
+  end)
 end
 
 -- A pending decorative demand stays retryable and never blocks the required
 -- path: the field transfers while art is still pending, and art that only
 -- becomes ready after the transfer is never adopted late.
 function T.continue_pending_loader_art_never_blocks_transfer_and_is_never_adopted_late()
-  local artRequests = 0
-  local loaderReady = false
-  local transfers = {}
-  local state = FieldPreparationState.new({
-    kind = "continue",
-    saveId = "save-00000002",
-    versionId = "heartgold",
-    startupPairIndex = 1,
-    -- The decorative cover adopts the epoch's installed pair art; these
-    -- scenarios stub or complete that adoption, so an empty resident view is
-    -- the whole generated surface they read.
-    cacheFs = residentCacheFs(),
-    assetRuntime = residentAssetRuntime(),
-    derivedAssets = {
+  withReadyEntry(function()
+    local artRequests = 0
+    local loaderReady = false
+    local transfers = {}
+    local state = FieldPreparationState.new({
+      kind = "continue",
+      saveId = "save-00000002",
+      versionId = "heartgold",
+      startupPairIndex = 1,
+      -- The decorative cover adopts the epoch's installed pair art; these
+      -- scenarios stub or complete that adoption, so an empty resident view is
+      -- the whole generated surface they read.
+      cacheFs = residentCacheFs(),
+      assetRuntime = residentAssetRuntime(),
+      derivedAssets = {
+        requestStartupWalker = function(urgency)
+          artRequests = artRequests + 1
+          Assert.equal(urgency, "near", "the decorative demand stays nonblocking")
+          if loaderReady then
+            return true
+          end
+          return false
+        end,
+        requestMilestone = function(_, urgency)
+          Assert.equal(urgency, "required")
+          return false
+        end,
+      },
+      saveStore = {
+        load = function(_, saveId)
+          Assert.equal(saveId, "save-00000002")
+          return { mapId = 60, fieldX = 684, fieldZ = 393 }
+        end,
+      },
+      createLoader = function()
+        local loader = {}
+        function loader:globalPosition(_, fieldX, fieldZ)
+          return { x = fieldX, z = fieldZ }
+        end
+        function loader:requestLocation(_, _, _, _)
+          return true
+        end
+        return loader
+      end,
+      enterField = function(record)
+        transfers[#transfers + 1] = record
+      end,
+      onCancel = function() end,
+    })
+    local view = assert(state.loading, "the decorative cover is present while required work is pending")
+    local releaseCount = 0
+    local releaseView = view.dispose
+    function view:dispose()
+      releaseCount = releaseCount + 1
+      return releaseView(self)
+    end
+    state:update(1 / 60)
+    state:update(1 / 60)
+    Assert.equal(artRequests, 3, "initialization plus one rerequest per update enroll the pending demand")
+    Assert.isFalse(state.loaderArtObserved, "pending art never latches")
+    Assert.isNil(state.loaderArtFailure, "pending art records no diagnostic")
+    Assert.notNil(state.loading, "the fallback cover stays live while required work is pending")
+    Assert.equal(#transfers, 0, "a pending runtime never transfers early")
+    local adoptCalls = 0
+    function view:adoptGeneratedAssets(_)
+      adoptCalls = adoptCalls + 1
+      return true
+    end
+    loaderReady = true
+    state.derivedAssets = {
       requestStartupWalker = function(urgency)
         artRequests = artRequests + 1
         Assert.equal(urgency, "near", "the decorative demand stays nonblocking")
-        if loaderReady then
-          return true
-        end
-        return false
+        return true
       end,
       requestMilestone = function(_, urgency)
         Assert.equal(urgency, "required")
-        return false
-      end,
-    },
-    saveStore = {
-      load = function(_, saveId)
-        Assert.equal(saveId, "save-00000002")
-        return { mapId = 60, fieldX = 684, fieldZ = 393 }
-      end,
-    },
-    createLoader = function()
-      local loader = {}
-      function loader:globalPosition(_, fieldX, fieldZ)
-        return { x = fieldX, z = fieldZ }
-      end
-      function loader:requestLocation(_, _, _, _)
         return true
-      end
-      return loader
-    end,
-    enterField = function(record)
-      transfers[#transfers + 1] = record
-    end,
-    onCancel = function() end,
-  })
-  local view = assert(state.loading, "the decorative cover is present while required work is pending")
-  local releaseCount = 0
-  local releaseView = view.dispose
-  function view:dispose()
-    releaseCount = releaseCount + 1
-    return releaseView(self)
-  end
-  state:update(1 / 60)
-  state:update(1 / 60)
-  Assert.equal(artRequests, 3, "initialization plus one rerequest per update enroll the pending demand")
-  Assert.isFalse(state.loaderArtObserved, "pending art never latches")
-  Assert.isNil(state.loaderArtFailure, "pending art records no diagnostic")
-  Assert.notNil(state.loading, "the fallback cover stays live while required work is pending")
-  Assert.equal(#transfers, 0, "a pending runtime never transfers early")
-  local adoptCalls = 0
-  function view:adoptGeneratedAssets(_)
-    adoptCalls = adoptCalls + 1
-    return true
-  end
-  loaderReady = true
-  state.derivedAssets = {
-    requestStartupWalker = function(urgency)
-      artRequests = artRequests + 1
-      Assert.equal(urgency, "near", "the decorative demand stays nonblocking")
-      return true
-    end,
-    requestMilestone = function(_, urgency)
-      Assert.equal(urgency, "required")
-      return true
-    end,
-  }
-  state:update(1 / 60)
-  Assert.equal(#transfers, 0, "an otherwise-ready entry never transfers before its first loader draw")
-  state:draw()
-  for _ = 1, 10 do
+      end,
+    }
     state:update(1 / 60)
-  end
-  Assert.equal(#transfers, 1, "pending art never blocks Continue field entry")
-  Assert.isNil(state.loading, "the temporary cover is released on transfer")
-  Assert.equal(releaseCount, 1, "the temporary cover is released exactly once")
-  Assert.isTrue(state.loaderArtObserved, "the ready demand is observed exactly once")
-  Assert.equal(adoptCalls, 1, "the ready demand is adopted exactly once")
-  Assert.isNil(state.loaderArtFailure, "a clean adoption records no diagnostic")
-  local frozenRequests = artRequests
-  for _ = 1, 4 do
-    state:update(1 / 60)
-  end
-  Assert.equal(artRequests, frozenRequests, "art that arrives after the transfer is never adopted late")
-  state:dispose()
+    Assert.equal(#transfers, 0, "an otherwise-ready entry never transfers before its first loader draw")
+    state:draw()
+    for _ = 1, 10 do
+      state:update(1 / 60)
+    end
+    Assert.equal(#transfers, 1, "pending art never blocks Continue field entry")
+    Assert.isNil(state.loading, "the temporary cover is released on transfer")
+    Assert.equal(releaseCount, 1, "the temporary cover is released exactly once")
+    Assert.isTrue(state.loaderArtObserved, "the ready demand is observed exactly once")
+    Assert.equal(adoptCalls, 1, "the ready demand is adopted exactly once")
+    Assert.isNil(state.loaderArtFailure, "a clean adoption records no diagnostic")
+    local frozenRequests = artRequests
+    for _ = 1, 4 do
+      state:update(1 / 60)
+    end
+    Assert.equal(artRequests, frozenRequests, "art that arrives after the transfer is never adopted late")
+    state:dispose()
+  end)
 end
 
 -- A malformed decorative image latches once without blocking cancellation:
 -- escape still releases the fallback cover exactly once and no late field
 -- entry can follow the cancelled preparation.
 function T.continue_malformed_loader_art_latches_once_and_cancel_releases_cover_once()
-  local artRequests = 0
-  local adoptCalls = 0
-  local requiredReady = false
-  local transfers = {}
-  local cancelled = 0
-  local state = FieldPreparationState.new({
-    kind = "continue",
-    saveId = "save-00000002",
-    versionId = "heartgold",
-    startupPairIndex = 1,
-    -- The decorative cover adopts the epoch's installed pair art; these
-    -- scenarios stub or complete that adoption, so an empty resident view is
-    -- the whole generated surface they read.
-    cacheFs = residentCacheFs(),
-    assetRuntime = residentAssetRuntime(),
-    derivedAssets = {
-      requestStartupWalker = function(urgency)
-        artRequests = artRequests + 1
-        Assert.equal(urgency, "near", "the decorative demand stays nonblocking")
-        return true
+  withReadyEntry(function()
+    local artRequests = 0
+    local adoptCalls = 0
+    local requiredReady = false
+    local transfers = {}
+    local cancelled = 0
+    local state = FieldPreparationState.new({
+      kind = "continue",
+      saveId = "save-00000002",
+      versionId = "heartgold",
+      startupPairIndex = 1,
+      -- The decorative cover adopts the epoch's installed pair art; these
+      -- scenarios stub or complete that adoption, so an empty resident view is
+      -- the whole generated surface they read.
+      cacheFs = residentCacheFs(),
+      assetRuntime = residentAssetRuntime(),
+      derivedAssets = {
+        requestStartupWalker = function(urgency)
+          artRequests = artRequests + 1
+          Assert.equal(urgency, "near", "the decorative demand stays nonblocking")
+          return true
+        end,
+        requestMilestone = function(_, urgency)
+          Assert.equal(urgency, "required")
+          return requiredReady
+        end,
+      },
+      saveStore = {
+        load = function(_, saveId)
+          Assert.equal(saveId, "save-00000002")
+          return { mapId = 60, fieldX = 684, fieldZ = 393 }
+        end,
+      },
+      createLoader = function()
+        local loader = {}
+        function loader:globalPosition(_, fieldX, fieldZ)
+          return { x = fieldX, z = fieldZ }
+        end
+        function loader:requestLocation(_, _, _, _)
+          return true
+        end
+        return loader
       end,
-      requestMilestone = function(_, urgency)
-        Assert.equal(urgency, "required")
-        return requiredReady
+      enterField = function(record)
+        transfers[#transfers + 1] = record
       end,
-    },
-    saveStore = {
-      load = function(_, saveId)
-        Assert.equal(saveId, "save-00000002")
-        return { mapId = 60, fieldX = 684, fieldZ = 393 }
+      onCancel = function()
+        cancelled = cancelled + 1
       end,
-    },
-    createLoader = function()
-      local loader = {}
-      function loader:globalPosition(_, fieldX, fieldZ)
-        return { x = fieldX, z = fieldZ }
-      end
-      function loader:requestLocation(_, _, _, _)
-        return true
-      end
-      return loader
-    end,
-    enterField = function(record)
-      transfers[#transfers + 1] = record
-    end,
-    onCancel = function()
-      cancelled = cancelled + 1
-    end,
-  })
-  local view = assert(state.loading, "the decorative cover is present while required work is pending")
-  function view:adoptGeneratedAssets(_)
-    adoptCalls = adoptCalls + 1
-    return false, "synthetic malformed art"
-  end
-  local releaseCount = 0
-  local releaseView = view.dispose
-  function view:dispose()
-    releaseCount = releaseCount + 1
-    return releaseView(self)
-  end
-  state:update(1 / 60)
-  Assert.isTrue(state.loaderArtObserved, "the malformed image latches instead of blocking required work")
-  Assert.equal(state.loaderArtFailure, "synthetic malformed art", "the cosmetic diagnostic is recorded")
-  Assert.equal(adoptCalls, 1, "the decorative adoption runs once before latching")
-  state:keypressed("escape")
-  Assert.equal(cancelled, 1, "cancellation still returns to the menu")
-  Assert.equal(releaseCount, 1, "cancellation releases the fallback cover exactly once")
-  Assert.isNil(state.loading, "the cancelled preparation keeps no cover")
-  requiredReady = true
-  for _ = 1, 10 do
+    })
+    local view = assert(state.loading, "the decorative cover is present while required work is pending")
+    function view:adoptGeneratedAssets(_)
+      adoptCalls = adoptCalls + 1
+      return false, "synthetic malformed art"
+    end
+    local releaseCount = 0
+    local releaseView = view.dispose
+    function view:dispose()
+      releaseCount = releaseCount + 1
+      return releaseView(self)
+    end
     state:update(1 / 60)
-  end
-  Assert.equal(#transfers, 0, "a cancelled preparation never transfers on late readiness")
-  Assert.equal(artRequests, 2, "initialization plus the latching update enroll the demand; never rerequested after")
-  Assert.equal(adoptCalls, 1, "a latched cosmetic failure is never readopted")
-  state:keypressed("escape")
-  Assert.equal(cancelled, 1, "a second escape never cancels twice")
-  Assert.equal(releaseCount, 1, "a second escape never rereleases the cover")
-  state:dispose()
+    Assert.isTrue(state.loaderArtObserved, "the malformed image latches instead of blocking required work")
+    Assert.equal(state.loaderArtFailure, "synthetic malformed art", "the cosmetic diagnostic is recorded")
+    Assert.equal(adoptCalls, 1, "the decorative adoption runs once before latching")
+    state:keypressed("escape")
+    Assert.equal(cancelled, 1, "cancellation still returns to the menu")
+    Assert.equal(releaseCount, 1, "cancellation releases the fallback cover exactly once")
+    Assert.isNil(state.loading, "the cancelled preparation keeps no cover")
+    requiredReady = true
+    for _ = 1, 10 do
+      state:update(1 / 60)
+    end
+    Assert.equal(#transfers, 0, "a cancelled preparation never transfers on late readiness")
+    Assert.equal(artRequests, 2, "initialization plus the latching update enroll the demand; never rerequested after")
+    Assert.equal(adoptCalls, 1, "a latched cosmetic failure is never readopted")
+    state:keypressed("escape")
+    Assert.equal(cancelled, 1, "a second escape never cancels twice")
+    Assert.equal(releaseCount, 1, "a second escape never rereleases the cover")
+    state:dispose()
+  end)
 end
 
 return { tests = T }

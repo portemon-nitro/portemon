@@ -8,6 +8,7 @@ local ModelInstance = require("libs.hgss.src.presentation.ModelInstance")
 local SceneDescriptor = require("libs.hgss.src.presentation.SceneDescriptor")
 
 ---@class FieldMoveEffectRenderer
+---@field definition table<string, unknown> immutable generated script-move family, realized per model on first use
 ---@field resources table<string, table<string, unknown>>?
 ---@field pool table<string, unknown>?
 ---@field instances table<integer, table<string, unknown>>?
@@ -27,32 +28,54 @@ function FieldMoveEffectRenderer.new(definition, pool)
     pool == nil or pool.meshFor and pool.sharedImage and pool.build,
     "field effect asset pool must provide the complete GPU resource contract"
   )
-  local resources = {}
-  local function loadModels()
-    for _, descriptor in ipairs(definition.models) do
+  -- Construction stores the immutable generated family only: each
+  -- script-move model realizes its meshes on first actual request, so a
+  -- bedroom that runs no script move materializes no move art.
+  return setmetatable(
+    { definition = definition, resources = {}, pool = pool, instances = {}, _emptyItems = {} },
+    FieldMoveEffectRenderer
+  )
+end
+
+-- Realize one script-move model on first request. The headless (pool-less)
+-- composition still converts the model so simulation-only consumers keep
+-- working; only GPU mesh realization is skipped without a pool.
+---@param self FieldMoveEffectRenderer
+---@param modelKey string
+---@return table<string, unknown> resource
+local function ensureModel(self, modelKey)
+  local resources = assert(self.resources, "field-move effect renderer is disposed")
+  local resource = resources[modelKey]
+  if resource ~= nil then
+    return resource
+  end
+  local definition = assert(self.definition, "field-move effect renderer is disposed")
+  local pool = self.pool
+  for _, descriptor in ipairs(assert(definition.models, "script-move effect assets are required")) do
+    if descriptor.key == modelKey then
       local model = ModelDefinition.fromNitroDescriptor(descriptor, { key = descriptor.key })
-      local meshesById = {}
+      local meshesById
       if pool ~= nil then
-        for _, mesh in ipairs(model.meshes) do
-          local resource = pool:meshFor(mesh.geometry)
-          meshesById[mesh.id] = resource.mesh
-          mesh.center = resource.center
-        end
+        meshesById = {}
+        pool:build(function()
+          for _, mesh in ipairs(model.meshes) do
+            local realized = pool:meshFor(mesh.geometry)
+            meshesById[mesh.id] = realized.mesh
+            mesh.center = realized.center
+          end
+          return meshesById
+        end)
       end
-      resources[descriptor.key] = {
+      resource = {
         model = model,
         meshesById = pool ~= nil and meshesById or nil,
         wraps = SceneDescriptor.wrapByMaterial(descriptor.materials),
       }
+      resources[modelKey] = resource
+      return resource
     end
-    return resources
   end
-  if pool ~= nil then
-    pool:build(loadModels)
-  else
-    loadModels()
-  end
-  return setmetatable({ resources = resources, pool = pool, instances = {}, _emptyItems = {} }, FieldMoveEffectRenderer)
+  error("field-move effect model is not prepared: " .. tostring(modelKey), 0)
 end
 
 local function instanceFor(self, request)
@@ -61,7 +84,7 @@ local function instanceFor(self, request)
     assert(current.modelKey == request.modelKey, "field-move effect identity changed model")
     return current
   end
-  local resource = assert(self.resources[request.modelKey], "field-move effect model is not prepared")
+  local resource = ensureModel(self, request.modelKey)
   local function resolveImage(path, materialId)
     local wrap = assert(resource.wraps[materialId], "field-move material wrap is missing")
     return self.pool:sharedImage(path, wrap.x, wrap.y)
@@ -134,7 +157,7 @@ function FieldMoveEffectRenderer:drawItems(requests, runtimeMap, items)
       "field-move effect has a supported actor anchor mode"
     )
     live[request.id] = true
-    local resource = assert(self.resources[request.modelKey], "field-move effect model is not prepared")
+    local resource = ensureModel(self, request.modelKey)
     local current = instanceFor(self, request)
     advance(current, request.sourceFrame)
     local meshesById = assert(resource.meshesById, "field-move draw resources are not prepared")
@@ -187,6 +210,7 @@ function FieldMoveEffectRenderer:drawItems(requests, runtimeMap, items)
 end
 
 function FieldMoveEffectRenderer:dispose()
+  self.definition = nil
   self.resources = nil
   self.pool = nil
   self.instances = nil

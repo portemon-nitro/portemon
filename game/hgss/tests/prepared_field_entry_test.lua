@@ -55,7 +55,7 @@ local function bedroomField(mapId, symbol)
   }
 end
 
-local function bedroomFixture()
+local function bedroomFixture(outdoor)
   local files = {}
   local world = {
     schema = MapAssetCache.WORLD_SCHEMA,
@@ -71,6 +71,7 @@ local function bedroomFixture()
     mapId = mapId,
     mapSymbol = symbol,
     cameraType = 3,
+    type = outdoor and "outdoor" or "indoor",
     neighbors = {},
     buildingInstances = {},
     terrainAnimations = { textureSrt = false },
@@ -213,6 +214,16 @@ local function stagedSceneLoader(log)
     end
     return task
   end
+  -- Outdoor destinations load the environment shell instead of beginning a
+  -- staged scene task; physical geometry defers to the coverage window.
+  function loader.loadEnvironment(scene)
+    return {
+      scene = scene,
+      release = function()
+        log[#log + 1] = "environment"
+      end,
+    }
+  end
   return loader, builds
 end
 
@@ -245,16 +256,16 @@ local function fakeDecoded()
   return decoded
 end
 
-local function stagedEntry(log, hostScript, extra)
+local function stagedEntry(log, hostScript, extra, savedTarget)
   local sceneLoader, builds = stagedSceneLoader(log)
   local host = derivedHost(hostScript)
   local queue = fakeQueue(log)
-  local cacheFs = bedroomFixture()
+  local outdoor = savedTarget ~= nil and savedTarget.outdoor == true
+  local cacheFs = bedroomFixture(outdoor)
   local assetRuntime = { cacheFs = cacheFs, decoded = fakeDecoded(), preparationQueue = queue }
   local options = {
     versionId = "heartgold",
     derivedAssets = host,
-    location = OPENING,
     cacheFs = cacheFs,
     assetRuntime = assetRuntime,
     sceneLoader = sceneLoader,
@@ -270,6 +281,12 @@ local function stagedEntry(log, hostScript, extra)
       }
     end,
   }
+  if savedTarget ~= nil then
+    local target = { mapId = savedTarget.mapId, fieldX = savedTarget.fieldX, fieldZ = savedTarget.fieldZ }
+    options.savedTarget = target
+  else
+    options.location = OPENING
+  end
   if extra ~= nil then
     for key, value in pairs(extra) do
       options[key] = value
@@ -429,6 +446,169 @@ function T.prepared_transfer_moves_the_shared_image_owner_exactly_once()
   Assert.isFalse(okClaim, "a second claim is a programmer error")
   transfer:dispose()
   pool:dispose()
+end
+
+local SAVED_TARGET = { mapId = BEDROOM_ID, fieldX = 96, fieldZ = 192 }
+
+function T.saved_target_requires_exactly_one_entry_target()
+  local log = {}
+  local sceneLoader = stagedSceneLoader(log)
+  local cacheFs = bedroomFixture(false)
+  local assetRuntime = { cacheFs = cacheFs, decoded = fakeDecoded(), preparationQueue = fakeQueue(log) }
+  Assert.throws(function()
+    PreparedFieldEntry.new({
+      versionId = "heartgold",
+      cacheFs = cacheFs,
+      derivedAssets = derivedHost(),
+      assetRuntime = assetRuntime,
+      sceneLoader = sceneLoader,
+    })
+  end, "neither target is a programmer error")
+  Assert.throws(function()
+    PreparedFieldEntry.new({
+      versionId = "heartgold",
+      cacheFs = cacheFs,
+      derivedAssets = derivedHost(),
+      location = OPENING,
+      savedTarget = SAVED_TARGET,
+      assetRuntime = assetRuntime,
+      sceneLoader = sceneLoader,
+    })
+  end, "both targets is a programmer error")
+end
+
+function T.saved_target_stages_by_map_id_and_transfers_without_coverage_indoors()
+  local log = {}
+  local entry, builds, host = stagedEntry(log, nil, nil, SAVED_TARGET)
+  Assert.isFalse(entry:isReady(), "a fresh saved entry is not ready")
+  local ready, failure = entry:poll()
+  Assert.isNil(failure, "the first poll must not fail: " .. tostring(failure))
+  Assert.isFalse(ready, "the staged scene stays pending until it completes")
+  Assert.equal(#builds, 1, "the first poll starts exactly one staged scene build")
+  Assert.isTrue(pollUntilReady(entry, builds, 20), "repeated polls complete the staged destination")
+  local demanded = false
+  for _, call in ipairs(host.calls) do
+    if call.kind == "field" and call.id == BEDROOM_ID then
+      demanded = true
+    end
+  end
+  Assert.isTrue(demanded, "the saved entry demands its destination closure")
+  local transfer = entry:take()
+  Assert.notNil(transfer.savedTarget, "the transfer carries the saved target")
+  Assert.equal(transfer.savedTarget.mapId, BEDROOM_ID, "the transfer carries the saved map identity")
+  Assert.isNil(transfer.location, "a saved transfer carries no opening location")
+  local claimed = transfer:claim({ versionId = "heartgold", mapId = BEDROOM_ID, fieldX = 96, fieldZ = 192 })
+  Assert.isNil(claimed.coverage, "an indoor destination stages no physical coverage")
+  local resident = claimed.mapLoader:get(BEDROOM_ID)
+  Assert.notNil(resident, "the claimed loader already holds the staged destination")
+  transfer:dispose()
+end
+
+function T.saved_claim_rejects_map_and_position_mismatch()
+  local log = {}
+  local entry, builds = stagedEntry(log, nil, nil, SAVED_TARGET)
+  Assert.isTrue(pollUntilReady(entry, builds, 20), "the destination must stage to ready")
+  local transfer = entry:take()
+  Assert.isFalse(
+    pcall(function()
+      return transfer:claim({ versionId = "soulsilver", mapId = BEDROOM_ID, fieldX = 96, fieldZ = 192 })
+    end),
+    "a version mismatch is rejected, never rebuilt"
+  )
+  Assert.isFalse(
+    pcall(function()
+      return transfer:claim({ versionId = "heartgold", mapId = BEDROOM_ID + 1, fieldX = 96, fieldZ = 192 })
+    end),
+    "a saved map mismatch is rejected, never rebuilt"
+  )
+  Assert.isFalse(
+    pcall(function()
+      return transfer:claim({ versionId = "heartgold", mapId = BEDROOM_ID, fieldX = 97, fieldZ = 192 })
+    end),
+    "a saved position mismatch is rejected, never rebuilt"
+  )
+  Assert.isFalse(
+    pcall(function()
+      return transfer:claim({ versionId = "heartgold", mapSymbol = BEDROOM_SYMBOL })
+    end),
+    "an opening identity never claims a saved transfer"
+  )
+  transfer:dispose()
+end
+
+function T.saved_outdoor_destination_stages_physical_coverage()
+  -- The coverage engine itself is a tested collaborator; here it is a
+  -- controllable staged task so the test proves the entry's staging and
+  -- transfer plumbing: beginPhysicalCoverage is driven in bounded units
+  -- and its result moves into the transfer exactly once.
+  local FieldCoverage = require("libs.hgss.src.world.FieldCoverage")
+  local originalBegin = FieldCoverage.begin
+  local coverageCalls = {}
+  local stagedCoverage = { released = false }
+  function stagedCoverage:release()
+    self.released = true
+  end
+  local coverageTask = { advances = 0, ready = false }
+  function coverageTask:advance(workUnits)
+    self.advances = self.advances + (workUnits or 0)
+    self.ready = true
+    return 0
+  end
+  function coverageTask:isReady()
+    return self.ready
+  end
+  function coverageTask:takeResult()
+    assert(self.ready, "staged coverage result is not ready")
+    return stagedCoverage
+  end
+  function coverageTask:release() end
+  rawset(FieldCoverage, "begin", function(options)
+    coverageCalls[#coverageCalls + 1] = options
+    return coverageTask
+  end)
+  local ok, err = pcall(function()
+    local log = {}
+    local target = { mapId = BEDROOM_ID, fieldX = 96, fieldZ = 192, outdoor = true }
+    local entry, builds = stagedEntry(log, nil, nil, target)
+    Assert.isTrue(pollUntilReady(entry, builds, 40), "the outdoor destination must stage scene and coverage")
+    Assert.isTrue(#coverageCalls == 1, "exactly one physical coverage stages for the outdoor destination")
+    Assert.equal(coverageCalls[1].anchorX, 3, "the coverage anchors at the saved position")
+    Assert.equal(coverageCalls[1].anchorZ, 6, "the coverage anchors at the saved position")
+    Assert.isTrue(coverageTask.advances > 0, "coverage staging advances in bounded work units")
+    local transfer = entry:take()
+    local claimed = transfer:claim({ versionId = "heartgold", mapId = BEDROOM_ID, fieldX = 96, fieldZ = 192 })
+    Assert.isTrue(claimed.coverage == stagedCoverage, "the transfer moves the staged coverage, never a copy")
+    Assert.isTrue(
+      claimed.mapLoader:get(BEDROOM_ID) ~= nil,
+      "the claimed loader already holds the staged outdoor destination"
+    )
+    transfer:dispose()
+    claimed.coverage:release()
+    Assert.isTrue(stagedCoverage.released, "the runtime-owned coverage releases exactly once")
+  end)
+  rawset(FieldCoverage, "begin", originalBegin)
+  if not ok then
+    error(err, 0)
+  end
+end
+
+function T.saved_demand_failure_is_terminal()
+  local log = {}
+  local entry, builds = stagedEntry(log, { field = "saved bank missing" }, nil, SAVED_TARGET)
+  local ready, failure = entry:poll()
+  Assert.isFalse(ready, "a failed saved demand never reports ready")
+  Assert.equal(failure, "saved bank missing", "the derived cause surfaces")
+  Assert.equal(#builds, 0, "a failed demand starts no scene build")
+  local readyAgain, failureAgain = entry:poll()
+  Assert.isFalse(readyAgain, "the failure is sticky")
+  Assert.equal(failureAgain, "saved bank missing", "the same cause surfaces again")
+  Assert.isFalse(
+    pcall(function()
+      return entry:take()
+    end),
+    "a failed entry is never taken"
+  )
+  entry:dispose()
 end
 
 return { tests = T }

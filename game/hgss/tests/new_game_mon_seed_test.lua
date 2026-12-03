@@ -80,9 +80,14 @@ function T.derived_seed_is_stable_nonzero_and_identity_scoped()
   Assert.isTrue(other.mons.rng.state ~= first.mons.rng.state, "the save identity scopes the derived seed")
 end
 
-function T.candidates_without_a_catalog_keep_the_legacy_shape()
-  local fresh = candidate()
-  Assert.isNil(fresh.mons, "no catalog means no mons bucket")
+function T.candidates_without_a_catalog_still_carry_the_empty_bucket()
+  local fresh = candidate({ nowSeconds = 1720000000 })
+  Assert.notNil(fresh.mons, "candidate creation needs no catalog to seed the empty bucket")
+  Assert.isNil(fresh.mons.catalogFingerprint, "the empty bucket carries no catalog fingerprint")
+  Assert.isTrue(
+    MonsSave.validate(fresh.mons, CatalogFixture.domainContext(CatalogFixture.makeCatalog())),
+    "the catalog-free bucket validates as empty"
+  )
 end
 
 return { tests = T }

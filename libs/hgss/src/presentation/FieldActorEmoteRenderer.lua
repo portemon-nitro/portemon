@@ -29,6 +29,7 @@ local IDENTITY_MODEL_NORMAL = Matrix3.identity()
 local EFFECT_TAG = "movement_emote"
 
 ---@class FieldActorEmoteRenderer
+---@field modelsByKind table<string, table<string, unknown>> immutable compiled emote models by kind, realized per kind on first use
 ---@field prepared table<string, table<string, unknown>> emote kind -> prepared static or animated art
 ---@field pool table<string, unknown>
 ---@field instances table<string, { kind: string, instance: ModelInstance, player: table<string, unknown> }> actor id -> animated emote instance
@@ -124,21 +125,48 @@ end
 function FieldActorEmoteRenderer.new(modelsByKind, pool)
   assert(type(modelsByKind) == "table", "field emote renderer requires its compiled models by kind")
   assert(pool and pool.meshFor and pool.sharedImage and pool.build, "field emote renderer requires an asset pool")
-  local prepared = pool:build(function()
-    local out = {}
-    for kind, model in pairs(modelsByKind) do
-      assert(type(model) == "table", "field emote model for " .. tostring(kind) .. " is invalid")
-      if model.kind == "static" then
-        out[kind] = prepareStatic(model, pool)
-      elseif model.kind == "nitro-dynamic" then
-        out[kind] = prepareAnimated(kind, model, pool)
-      else
-        error("field emote model for " .. tostring(kind) .. " has unsupported kind " .. tostring(model.kind))
-      end
-    end
-    return out
-  end)
-  return setmetatable({ prepared = prepared, pool = pool, instances = {} }, FieldActorEmoteRenderer)
+  -- Construction stores the immutable compiled models only: each emote kind
+  -- realizes its GPU resources on first actual draw, so a bedroom that
+  -- shows no emote materializes no emote art.
+  return setmetatable(
+    { modelsByKind = modelsByKind, prepared = {}, pool = pool, instances = {} },
+    FieldActorEmoteRenderer
+  )
+end
+
+-- Realize one emote kind on first use: static art prepares its batches,
+-- animated art its model and clip. A kind with no compiled model keeps the
+-- historical skip (decoded emote kinds draw nothing until a proven source
+-- model is compiled); a present model with an unsupported shape still fails
+-- loudly instead of drawing half-built art.
+---@param self FieldActorEmoteRenderer
+---@param kind string
+---@return table<string, unknown>? prepared, nil when the kind has no compiled model
+local function ensureKind(self, kind)
+  local ready = self.prepared[kind]
+  if ready ~= nil then
+    return ready
+  end
+  local modelsByKind = assert(self.modelsByKind, "field emote renderer is disposed")
+  local model = modelsByKind[kind]
+  if model == nil then
+    return nil
+  end
+  assert(type(model) == "table", "field emote model for " .. tostring(kind) .. " is invalid")
+  local pool = assert(self.pool, "field emote renderer is disposed")
+  if model.kind == "static" then
+    ready = pool:build(function()
+      return prepareStatic(model, pool)
+    end)
+  elseif model.kind == "nitro-dynamic" then
+    ready = pool:build(function()
+      return prepareAnimated(kind, model, pool)
+    end)
+  else
+    error("field emote model for " .. tostring(kind) .. " has unsupported kind " .. tostring(model.kind))
+  end
+  self.prepared[kind] = ready
+  return ready
 end
 
 local function drawStatic(prepared, anchorTransform, actorId, items)
@@ -222,21 +250,23 @@ function FieldActorEmoteRenderer:drawItems(records)
   local drawn = {}
   for _, record in ipairs(records) do
     local kind = record.activeEmoteKind
-    local prepared = kind and self.prepared[kind]
-    if prepared and record.world then
-      local tick = record.activeEmoteTick
-      local anchor = FieldActorEmote.ANCHOR_OFFSET
-      local anchorTransform = Matrix4.translate(
-        record.world.x + anchor.x,
-        record.world.y + anchor.y + FieldActorEmote.bounceOffsetY(tick),
-        record.world.z + anchor.z
-      )
-      if prepared.batches then
-        drawStatic(prepared, anchorTransform, record.actorId, items)
-      else
-        local entry = animatedInstance(self, record.actorId, kind, prepared)
-        drawAnimated(entry, prepared, tick, anchorTransform, record.actorId, items)
-        drawn[record.actorId] = true
+    if kind ~= nil and record.world then
+      local prepared = ensureKind(self, kind)
+      if prepared ~= nil then
+        local tick = record.activeEmoteTick
+        local anchor = FieldActorEmote.ANCHOR_OFFSET
+        local anchorTransform = Matrix4.translate(
+          record.world.x + anchor.x,
+          record.world.y + anchor.y + FieldActorEmote.bounceOffsetY(tick),
+          record.world.z + anchor.z
+        )
+        if prepared.batches then
+          drawStatic(prepared, anchorTransform, record.actorId, items)
+        else
+          local entry = animatedInstance(self, record.actorId, kind, prepared)
+          drawAnimated(entry, prepared, tick, anchorTransform, record.actorId, items)
+          drawn[record.actorId] = true
+        end
       end
     end
   end
@@ -249,8 +279,10 @@ function FieldActorEmoteRenderer:drawItems(records)
 end
 
 function FieldActorEmoteRenderer:dispose()
+  self.modelsByKind = nil
   self.prepared = nil
   self.instances = nil
+  self.pool = nil
 end
 
 return FieldActorEmoteRenderer

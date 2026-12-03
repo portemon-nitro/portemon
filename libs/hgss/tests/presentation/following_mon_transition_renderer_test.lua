@@ -307,4 +307,15 @@ T.tests["visible follower ball draws the companion model at its jumped offset"] 
   cleanup()
 end
 
+T.tests["construction realizes no GPU resources before the first claim"] = function()
+  local poolCalls = {}
+  local renderer, cleanup = newRenderer(poolCalls)
+  Assert.isNil(poolCalls.builds, "construction performs no pooled builds")
+  Assert.isNil(poolCalls.meshes, "construction realizes no meshes")
+  Assert.isNil(poolCalls.images, "construction realizes no images")
+  renderer:newInstance("initial")
+  Assert.equal(poolCalls.meshes, 1, "the first claim realizes only its own part")
+  cleanup()
+end
+
 return T

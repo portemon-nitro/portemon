@@ -17,10 +17,6 @@ local OakIntroComposition = require("game.hgss.src.newgame.OakIntroComposition")
 local DisplayContext = require("libs.ui.src.DisplayContext")
 local FieldMapLoader = require("libs.hgss.src.world.FieldMapLoader")
 local MapAssetCache = require("libs.assets.src.MapAssetCache")
-local MonCache = require("libs.assets.src.MonCache")
-local MonCatalog = require("libs.mons.src.MonCatalog")
-local ItemCache = require("libs.assets.src.ItemCache")
-local ItemCatalog = require("libs.items.src.ItemCatalog")
 local StartupAssetCache = require("libs.assets.src.StartupAssetCache")
 
 ---@class HgssGameOptions
@@ -78,20 +74,12 @@ local function fieldStateOptions(options, saveStore, extra, shared)
 end
 
 local function newGameCandidate(saveStore, versionId, cacheFs)
-  -- The domain catalog behind the unpublished mons bucket resolves lazily
-  -- inside candidate construction, so application routing never touches
-  -- cache IO: the catalog gates bucket creation while the bucket itself
-  -- carries no catalog identity.
-  local function loadMonCatalog()
-    return MonCatalog.new(MonCache.loadCatalog(cacheFs), ItemCatalog.new(ItemCache.loadCatalog(cacheFs)))
-  end
   return NewGame.createCandidate({
     saveService = saveStore,
     versionId = versionId,
     eventState = FieldEventState.new(),
     scriptSymbols = FieldScriptSymbols,
     mapIdentity = NewGameInitialization.initialLocation(cacheFs),
-    catalogLoader = loadMonCatalog,
     nowSeconds = os.time(),
   })
 end
@@ -190,6 +178,7 @@ local function installRoutes(options, game, saveStore, versionId)
       candidate = preparationOptions.candidate,
       versionId = versionId,
       cacheFs = cacheFs,
+      assetRuntime = assetRuntime,
       startupPairIndex = startupPairIndex,
       derivedAssets = derivedAssets,
       saveStore = saveStore,

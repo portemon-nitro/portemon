@@ -9,6 +9,81 @@ local FieldPreparationState = require("game.hgss.src.field.FieldPreparationState
 
 local T = {}
 
+-- The staged destination is a collaborator owned by the entry module: the
+-- preparation state's contract is to build it once the saved record loads,
+-- poll it across updates, and transfer it exactly once. The stub records
+-- every build/poll/take and answers readiness on the test's script while
+-- the real staging behavior stays in prepared_field_entry_test. The swap
+-- is scoped to one test with save/restore because suite modules share
+-- their loader cache with the files discovery already required.
+local entryStub = { entries = {}, readyAfter = 0, failure = nil }
+local function stubEntryModule()
+  local Stub = {}
+  function Stub.new(options)
+    local entry = {
+      options = options,
+      polls = 0,
+      takes = 0,
+      disposals = 0,
+      readyAfter = entryStub.readyAfter,
+      failure = entryStub.failure,
+      lastUrgency = nil,
+    }
+    function entry:poll(urgency)
+      self.polls = self.polls + 1
+      self.lastUrgency = urgency
+      if self.failure ~= nil then
+        return false, self.failure
+      end
+      return self.polls > self.readyAfter
+    end
+    function entry:isReady()
+      return self.polls > self.readyAfter and self.failure == nil
+    end
+    function entry:take()
+      self.takes = self.takes + 1
+      assert(self.polls > self.readyAfter, "staged entry is taken only once ready")
+      local transfer = { claims = 0, disposals = 0, savedTarget = options.savedTarget, location = options.location }
+      function transfer:claim(_)
+        self.claims = self.claims + 1
+        return { mapLoader = {}, assetPreparation = {}, decoded = {}, imageAssets = {}, coverage = nil }
+      end
+      function transfer:dispose()
+        self.disposals = self.disposals + 1
+      end
+      entry.transfer = transfer
+      return transfer
+    end
+    function entry:dispose()
+      self.disposals = self.disposals + 1
+    end
+    entryStub.entries[#entryStub.entries + 1] = entry
+    return entry
+  end
+  return Stub
+end
+---@param fn fun(State: table) test body receiving the stub-bound preparation state
+local function withStagedEntry(fn)
+  local entryName = "game.hgss.src.field.PreparedFieldEntry"
+  local stateName = "game.hgss.src.field.FieldPreparationState"
+  local savedEntry = package.loaded[entryName]
+  local savedState = package.loaded[stateName]
+  entryStub.entries = {}
+  entryStub.readyAfter = 0
+  entryStub.failure = nil
+  package.loaded[entryName] = stubEntryModule()
+  package.loaded[stateName] = nil
+  local FreshState = require(stateName)
+  local ok, err = pcall(fn, FreshState)
+  package.loaded[entryName] = savedEntry
+  package.loaded[stateName] = savedState
+  if not ok then
+    error(err, 0)
+  end
+end
+
+local T = {}
+
 local function readyGeometryLoader(calls)
   local loader = {}
   function loader:globalPosition(_, fieldX, fieldZ)
@@ -26,6 +101,8 @@ local function continueOptions(overrides)
     kind = "continue",
     saveId = "save-00000002",
     versionId = "heartgold",
+    cacheFs = {},
+    assetRuntime = { cacheFs = {}, decoded = {}, preparationQueue = {} },
     startupPairIndex = 1,
     derivedAssets = {
       requestStartupWalker = function()
@@ -144,86 +221,92 @@ local function newGameOptions(gates, log, calls, behavior, overrides)
 end
 
 function T.construction_builds_no_loader_while_readiness_is_pending()
-  local builds = 0
-  local pending = true
-  local state = FieldPreparationState.new(continueOptions({
-    derivedAssets = {
-      requestMilestone = function()
-        return not pending
+  withStagedEntry(function(FieldPreparationState)
+    local builds = 0
+    local pending = true
+    local state = FieldPreparationState.new(continueOptions({
+      derivedAssets = {
+        requestMilestone = function()
+          return not pending
+        end,
+        requestLogicalField = function()
+          return true
+        end,
+      },
+      createLoader = function()
+        builds = builds + 1
+        return readyGeometryLoader({})
       end,
-      requestLogicalField = function()
-        return true
-      end,
-    },
-    createLoader = function()
-      builds = builds + 1
-      return readyGeometryLoader({})
-    end,
-  }))
-  Assert.equal(state.phase, "assets")
-  settle(state)
-  Assert.equal(builds, 0, "pending core never builds the planning loader")
-  pending = false
-  settle(state)
-  Assert.equal(builds, 1, "readiness builds the planning loader exactly once")
-  Assert.equal(state.phase, "done")
-  state:dispose()
+    }))
+    Assert.equal(state.phase, "assets")
+    settle(state)
+    Assert.equal(builds, 0, "pending core never builds the planning loader")
+    pending = false
+    settle(state)
+    Assert.equal(builds, 1, "readiness builds the planning loader exactly once")
+    Assert.equal(state.phase, "done")
+    state:dispose()
+  end)
 end
 
 function T.geometry_polling_reuses_the_single_built_loader()
-  local builds = 0
-  local geometryPolls = 0
-  local geometryReady = false
-  local backing = {}
-  local state = FieldPreparationState.new(continueOptions({
-    createLoader = function()
-      builds = builds + 1
-      local loader = readyGeometryLoader(backing)
-      function loader:requestLocation(_, _, _, _)
-        geometryPolls = geometryPolls + 1
-        return geometryReady
-      end
-      return loader
-    end,
-  }))
-  settle(state)
-  Assert.equal(builds, 1, "readiness builds the planning loader exactly once")
-  Assert.equal(state.phase, "location")
-  for _ = 1, 5 do
-    state:update(1 / 60)
-  end
-  Assert.equal(builds, 1, "geometry polling never rebuilds the loader")
-  Assert.isTrue(geometryPolls >= 5, "geometry polling reuses the retained loader")
-  geometryReady = true
-  settle(state)
-  Assert.equal(builds, 1, "transfer still owns exactly one loader")
-  Assert.equal(state.phase, "done")
-  state:dispose()
+  withStagedEntry(function(FieldPreparationState)
+    local builds = 0
+    local geometryPolls = 0
+    local geometryReady = false
+    local backing = {}
+    local state = FieldPreparationState.new(continueOptions({
+      createLoader = function()
+        builds = builds + 1
+        local loader = readyGeometryLoader(backing)
+        function loader:requestLocation(_, _, _, _)
+          geometryPolls = geometryPolls + 1
+          return geometryReady
+        end
+        return loader
+      end,
+    }))
+    settle(state)
+    Assert.equal(builds, 1, "readiness builds the planning loader exactly once")
+    Assert.equal(state.phase, "location")
+    for _ = 1, 5 do
+      state:update(1 / 60)
+    end
+    Assert.equal(builds, 1, "geometry polling never rebuilds the loader")
+    Assert.isTrue(geometryPolls >= 5, "geometry polling reuses the retained loader")
+    geometryReady = true
+    settle(state)
+    Assert.equal(builds, 1, "transfer still owns exactly one loader")
+    Assert.equal(state.phase, "done")
+    state:dispose()
+  end)
 end
 
 function T.geometry_demand_requires_neighbor_cells_for_save_entry()
-  local seenOptions = {}
-  local state = FieldPreparationState.new(continueOptions({
-    createLoader = function()
-      local loader = readyGeometryLoader({})
-      function loader:requestLocation(_, _, _, _, options)
-        seenOptions[#seenOptions + 1] = options
-        return true
-      end
-      return loader
-    end,
-  }))
-  settle(state)
-  Assert.isTrue(#seenOptions >= 1, "geometry polling demands the entry location")
-  for _, options in ipairs(seenOptions) do
-    Assert.equal(
-      type(options) == "table" and options.neighborUrgency or nil,
-      "required",
-      "save entry holds the field until neighbor cells stage"
-    )
-  end
-  Assert.equal(state.phase, "done")
-  state:dispose()
+  withStagedEntry(function(FieldPreparationState)
+    local seenOptions = {}
+    local state = FieldPreparationState.new(continueOptions({
+      createLoader = function()
+        local loader = readyGeometryLoader({})
+        function loader:requestLocation(_, _, _, _, options)
+          seenOptions[#seenOptions + 1] = options
+          return true
+        end
+        return loader
+      end,
+    }))
+    settle(state)
+    Assert.isTrue(#seenOptions >= 1, "geometry polling demands the entry location")
+    for _, options in ipairs(seenOptions) do
+      Assert.equal(
+        type(options) == "table" and options.neighborUrgency or nil,
+        "required",
+        "save entry holds the field until neighbor cells stage"
+      )
+    end
+    Assert.equal(state.phase, "done")
+    state:dispose()
+  end)
 end
 
 function T.escape_before_readiness_never_builds_a_loader()
@@ -436,20 +519,22 @@ function T.continue_rejects_a_save_without_a_field_location()
 end
 
 function T.disposal_drops_references_without_releasing_the_borrowed_loader()
-  local releases = 0
-  local loader = readyGeometryLoader({})
-  function loader:release()
-    releases = releases + 1
-  end
-  local state = FieldPreparationState.new(continueOptions({
-    createLoader = function()
-      return loader
-    end,
-  }))
-  settle(state)
-  Assert.equal(state.phase, "done")
-  state:dispose()
-  Assert.equal(releases, 0, "the borrowed loader is never released by state disposal")
+  withStagedEntry(function(FieldPreparationState)
+    local releases = 0
+    local loader = readyGeometryLoader({})
+    function loader:release()
+      releases = releases + 1
+    end
+    local state = FieldPreparationState.new(continueOptions({
+      createLoader = function()
+        return loader
+      end,
+    }))
+    settle(state)
+    Assert.equal(state.phase, "done")
+    state:dispose()
+    Assert.equal(releases, 0, "the borrowed loader is never released by state disposal")
+  end)
 end
 
 -- The destination closure has exactly one owner: the planning loader's
@@ -580,26 +665,97 @@ function T.continue_loads_the_saved_record_while_both_closures_are_still_pending
 end
 
 function T.continue_demands_its_destination_while_runtime_is_still_pending()
-  local log = {}
-  local storeCalls = {}
-  local loaderCalls = {}
-  local gates = { planning = true, runtime = false }
-  local behavior = { ready = false }
-  local state = FieldPreparationState.new(continueGatedOptions(gates, log, storeCalls, loaderCalls, behavior))
-  settle(state)
-  Assert.equal(storeCalls.loads or 0, 1, "the saved record loads without waiting for the runtime")
-  Assert.isTrue((loaderCalls.requests or 0) >= 1, "entry-closure readiness starts destination demand")
-  Assert.equal(loaderCalls.transfers or 0, 0, "a pending runtime never transfers early")
-  Assert.equal(state.phase, "location", "the state waits on the destination while runtime is pending")
-  behavior.ready = true
-  gates.runtime = true
-  settle(state)
-  Assert.equal(loaderCalls.transfers or 0, 1, "the transfer runs once destination and runtime are ready")
-  Assert.equal(state.phase, "done")
-  settle(state)
-  Assert.equal(loaderCalls.transfers or 0, 1, "settling never transfers twice")
-  Assert.equal(storeCalls.loads, 1, "the transfer path never reloads the saved record")
-  state:dispose()
+  withStagedEntry(function(FieldPreparationState)
+    local log = {}
+    local storeCalls = {}
+    local loaderCalls = {}
+    local gates = { planning = true, runtime = false }
+    local behavior = { ready = false }
+    local state = FieldPreparationState.new(continueGatedOptions(gates, log, storeCalls, loaderCalls, behavior))
+    settle(state)
+    Assert.equal(storeCalls.loads or 0, 1, "the saved record loads without waiting for the runtime")
+    Assert.isTrue((loaderCalls.requests or 0) >= 1, "entry-closure readiness starts destination demand")
+    Assert.equal(loaderCalls.transfers or 0, 0, "a pending runtime never transfers early")
+    Assert.equal(state.phase, "location", "the state waits on the destination while runtime is pending")
+    behavior.ready = true
+    gates.runtime = true
+    settle(state)
+    Assert.equal(loaderCalls.transfers or 0, 1, "the transfer runs once destination and runtime are ready")
+    Assert.equal(state.phase, "done")
+    settle(state)
+    Assert.equal(loaderCalls.transfers or 0, 1, "settling never transfers twice")
+    Assert.equal(storeCalls.loads, 1, "the transfer path never reloads the saved record")
+    state:dispose()
+  end)
+end
+
+function T.continue_stages_the_saved_destination_through_the_prepared_entry()
+  withStagedEntry(function(FieldPreparationState)
+    local log = {}
+    local storeCalls = {}
+    local loaderCalls = {}
+    local gates = { planning = true, runtime = true }
+    local behavior = { ready = true }
+    local ownedEntries = {}
+    local state = FieldPreparationState.new(continueGatedOptions(gates, log, storeCalls, loaderCalls, behavior))
+    settle(state)
+    Assert.equal(#entryStub.entries, 1, "Continue builds exactly one staged destination")
+    local staged = entryStub.entries[1]
+    Assert.deepEqual(
+      staged.options.savedTarget,
+      { mapId = 60, fieldX = 684, fieldZ = 393 },
+      "the staged entry carries the saved map identity and global position"
+    )
+    Assert.isNil(staged.options.location, "a saved transfer carries no opening location")
+    Assert.isTrue(staged.polls >= 1, "the staged destination is polled across updates")
+    Assert.equal(staged.lastUrgency, "required", "Continue staging demands at required urgency")
+    Assert.equal(staged.takes, 1, "the staged entry is taken exactly once")
+    Assert.notNil(staged.transfer, "the transfer moves into the field")
+    Assert.equal(staged.transfer.claims, 0, "the claim belongs to the field runtime, not the preparation state")
+    Assert.equal(loaderCalls.transfers or 0, 1, "Continue transfers exactly once")
+    state:dispose()
+    ownedEntries = entryStub.entries
+    Assert.equal(#ownedEntries, 1, "no second entry is staged late")
+  end)
+end
+
+function T.continue_entry_failure_raises_and_blocks_transfer()
+  withStagedEntry(function(FieldPreparationState)
+    entryStub.failure = "injected staging failure"
+    local log = {}
+    local storeCalls = {}
+    local loaderCalls = {}
+    local gates = { planning = true, runtime = true }
+    local state = FieldPreparationState.new(continueGatedOptions(gates, log, storeCalls, loaderCalls, { ready = true }))
+    local ok, err = pcall(settle, state)
+    Assert.isFalse(ok, "a staged entry failure raises")
+    Assert.isTrue(
+      string.find(tostring(err), "injected staging failure", 1, true) ~= nil,
+      "the staging cause is preserved"
+    )
+    Assert.equal(loaderCalls.transfers or 0, 0, "a failed stage never transfers")
+    Assert.equal(#entryStub.entries, 1, "the failed entry was built before it failed")
+    state:dispose()
+    Assert.equal(entryStub.entries[1].disposals, 1, "disposal releases the failed staged entry")
+  end)
+end
+
+function T.continue_pending_stage_never_transfers_early()
+  withStagedEntry(function(FieldPreparationState)
+    entryStub.readyAfter = 1000000
+    local log = {}
+    local storeCalls = {}
+    local loaderCalls = {}
+    local gates = { planning = true, runtime = true }
+    local state = FieldPreparationState.new(continueGatedOptions(gates, log, storeCalls, loaderCalls, { ready = true }))
+    settle(state)
+    state:draw()
+    settle(state)
+    Assert.equal(loaderCalls.transfers or 0, 0, "a pending stage never transfers despite ready closures")
+    Assert.equal(state.phase, "location", "the state waits on the staged destination")
+    Assert.equal(entryStub.entries[1].takes, 0, "a pending entry is never taken")
+    state:dispose()
+  end)
 end
 
 function T.continue_save_failure_raises_while_closures_are_still_pending()

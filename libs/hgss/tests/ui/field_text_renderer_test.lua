@@ -581,4 +581,54 @@ function T.draw_line_with_color_variants_rejects_unknown_color_indices()
   text:release()
 end
 
+-- The pooled path borrows its three atlas images from the shared owner, so
+-- it must not re-read the raw rasters: bytes stay unread while the font
+-- definition still loads, and no glyph quad materializes until the first
+-- draw needs it.
+function T.pooled_construction_skips_raw_raster_reads_and_defers_glyph_quads()
+  local cache = FieldDialogueFixture.cacheWithFont()
+  local rasterReads = 0
+  local originalRead = cache.read
+  function cache:read(path)
+    if
+      path == FieldFontCache.atlasPath(0)
+      or path == FieldDialogueFixture.MASK_ATLAS_PATH
+      or path == FieldDialogueFixture.FOCUS_INDICATOR_PATH
+    then
+      rasterReads = rasterReads + 1
+    end
+    return originalRead(self, path)
+  end
+  local function stubImage()
+    return {
+      setFilter = function() end,
+      getWidth = function()
+        return 16
+      end,
+      getHeight = function()
+        return 112
+      end,
+    }
+  end
+  local pool = {
+    request = function(_, path)
+      return { path = path }
+    end,
+    poll = function()
+      return "ready"
+    end,
+    acquire = function(_, token)
+      return { image = stubImage(), path = token.path }
+    end,
+    release = function() end,
+  }
+  -- Any eager glyph quad would raise here; construction must succeed
+  -- without creating geometry.
+  local lg = fakeGraphics({ failOnQuadCall = 1 })
+  local text = FieldTextRenderer.new({ cacheFs = cache, graphics = lg, imagePool = pool })
+  Assert.equal(rasterReads, 0, "the pooled path borrows images without re-reading raw rasters")
+  text:release()
+  cache.read = originalRead
+end
+
 return { tests = T }

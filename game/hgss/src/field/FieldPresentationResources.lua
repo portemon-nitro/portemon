@@ -650,10 +650,18 @@ function FieldPresentationResources.new(runtime)
       graphics = assert(love and love.graphics, "the area preview needs its graphics namespace"),
       imageFor = previewImageFor,
     })
+    -- Battle roles reuse the three pooled field fonts by effective font
+    -- identity instead of constructing duplicate renderers: narration is
+    -- font 1, menu is font 4, HUD is font 0. The pooled renderers hold no
+    -- mutable draw state (glyph colors ride the prepared token stream and
+    -- palette paths set uniforms per draw), so aliasing whole instances is
+    -- safe; disposal stays with the three owners below and only clears
+    -- this table.
     self.battleTextRenderers = {}
-    self.battleTextRenderers.narration = FieldTextRenderer.new({ cacheFs = runtime.cacheFs, fontId = 1 })
-    self.battleTextRenderers.menu = FieldTextRenderer.new({ cacheFs = runtime.cacheFs, fontId = 4 })
-    self.battleTextRenderers.hud = FieldTextRenderer.new({ cacheFs = runtime.cacheFs, fontId = 0 })
+    self.battleTextRenderers.narration =
+      assert(self.pcMessageTextRenderer, "battle narration borrows the pooled font-1 renderer")
+    self.battleTextRenderers.menu = assert(self.labelTextRenderer, "battle menu borrows the pooled font-4 renderer")
+    self.battleTextRenderers.hud = assert(textRenderer, "battle HUD borrows the pooled font-0 renderer")
     -- The phone contact list prints its names with source font 4 while
     -- classes keep font 0: it borrows the battle menu renderer by
     -- reference instead of owning a second font-4 renderer.
@@ -1006,9 +1014,10 @@ function FieldPresentationResources.new(runtime)
       runtime.legendEventScene:setDepartureFactory(function(definition, positions)
         return legendRenderer:newLanceDeparture(definition, positions)
       end)
-      if montageDefinition ~= nil then
-        runtime.legendEventScene:setMontage(legendRenderer:newMontage(montageDefinition))
-      end
+      -- The Arceus montage stays unrealized here: StoryEffectRenderer holds
+      -- the stored definition and realizes its layers and sprite on the
+      -- first cinematic draw, so a bedroom that never runs the montage
+      -- never materializes its images.
     end
     if mechanismRenderer ~= nil and runtime.rocketHideoutEffects ~= nil then
       self.gymMechanismRenderer = self.gymMechanismRenderer or mechanismRenderer
@@ -1018,10 +1027,11 @@ function FieldPresentationResources.new(runtime)
       end
       runtime.rocketHideoutEffects:setModelFactory(next(trapDefinitions) ~= nil and { trap = newTrapModel } or nil)
       if alarmOverlayDefinition ~= nil then
-        -- The alarm's overlay is an already-prepared screen image: claiming it
-        -- only marks the pulse as presented.
+        -- The alarm's overlay realizes on first admission: claiming it
+        -- prepares the tilemap image when the hideout effect starts, never
+        -- at field entry.
         runtime.rocketHideoutEffects:setOverlayFactory(function()
-          return rocketRenderer.overlay
+          return rocketRenderer:ensureAlarmOverlay()
         end)
       end
     end
@@ -3055,8 +3065,10 @@ function FieldPresentationResources:dispose()
     self.textRenderer = nil
   end
   if self.battleTextRenderers then
-    for role, renderer in pairs(self.battleTextRenderers) do
-      renderer:release()
+    -- Battle roles borrow the three owned pooled renderers above; releasing
+    -- them here would double-release shared GPU leases. Only clear the
+    -- borrow table and the phone alias.
+    for role in pairs(self.battleTextRenderers) do
       self.battleTextRenderers[role] = nil
     end
     self.battleTextRenderers = nil

@@ -2,9 +2,11 @@
 -- It tracks three independent readiness interests instead of one global
 -- gate: entry planning, the static field runtime, and the entry target
 -- location. Continue loads its saved record on the first update without
--- waiting for either closure, then demands its target location through
--- the borrowed metadata-only loader as soon as entry planning is ready,
--- even while the static runtime is still pending. New Game derives and
+-- waiting for either closure, stages the saved destination through a
+-- PreparedFieldEntry across updates (scene plus outdoor physical coverage,
+-- without blocking the loading cover), and transfers the staged loader
+-- and coverage into the already-composed field exactly once, only when
+-- the target and the runtime are both ready. New Game derives and
 -- demands its target the same way, and both entries transfer to the
 -- already-composed field exactly once, only when the target and the
 -- runtime are both ready. The loader factory is total-or-throw: a
@@ -14,17 +16,20 @@
 -- Cancellation remains available while pending and publishes nothing.
 
 local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentation")
+local PreparedFieldEntry = require("game.hgss.src.field.PreparedFieldEntry")
 
 ---@class FieldPreparationOptions
 ---@field kind "continue"|"newgame"
 ---@field cacheFs table<string, unknown> selected epoch's installed generated view
 ---@field saveId string? Continue only: the catalog-visible save to load on the first update
+---@field assetRuntime { cacheFs: table<string, unknown>, decoded: table<string, unknown>, preparationQueue: table<string, unknown> }? selected CPU runtime staging the Continue destination
 ---@field candidate table<string, unknown>? New Game only: the finalized Oak candidate
 ---@field versionId string selected game version, carried for diagnostics
 ---@field startupPairIndex integer selected walking pair, decorative only
 ---@field derivedAssets table<string, function> semantic derived-asset host
 ---@field saveStore table<string, unknown>? Continue only: the normalizing save store
 ---@field createLoader fun(): table<string, unknown> loader factory owned by the HGSS composition
+---@field preparedEntry table<string, unknown>? staged Continue destination, built once the saved record loads
 ---@field enterField fun(record: table<string, unknown>, extraOptions: table<string, unknown>?) ownership transfer
 ---@field onCancel fun()? return to the owning menu
 ---@field displayContext DisplayContext? host topology and safe-area provider
@@ -45,6 +50,7 @@ local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentatio
 ---@field startupPairIndex integer
 ---@field derivedAssets table<string, function>
 ---@field saveStore table<string, unknown>?
+---@field assetRuntime table<string, unknown>? selected CPU runtime staging the Continue destination
 ---@field createLoader fun(): table<string, unknown>
 ---@field loader table<string, unknown>? retained planning loader, built once planning is ready
 ---@field enterField fun(record: table<string, unknown>, extraOptions: table<string, unknown>?)
@@ -95,6 +101,8 @@ function FieldPreparationState.new(options)
     derivedAssets = options.derivedAssets,
     saveStore = options.saveStore,
     createLoader = options.createLoader,
+    assetRuntime = options.assetRuntime,
+    preparedEntry = nil,
     loader = nil,
     enterField = options.enterField,
     onCancel = options.onCancel,
@@ -236,7 +244,26 @@ function FieldPreparationState:_planNewGameTarget()
   self.phase = "location"
 end
 
+---@private builds the staged Continue destination once the saved record is loaded
+function FieldPreparationState:_createContinueEntry()
+  if self.preparedEntry ~= nil then
+    return
+  end
+  local record = assert(self.record, "Continue staging requires its loaded record")
+  local assetRuntime = assert(self.assetRuntime, "Continue preparation requires the selected CPU runtime")
+  self.preparedEntry = PreparedFieldEntry.new({
+    versionId = self.versionId,
+    cacheFs = assert(self.cacheFs, "Continue preparation requires its generated view"),
+    derivedAssets = self.derivedAssets,
+    savedTarget = { mapId = record.mapId, fieldX = record.fieldX, fieldZ = record.fieldZ },
+    assetRuntime = assetRuntime,
+  })
+end
+
 function FieldPreparationState:_pollGeometry()
+  if self.kind == "continue" then
+    return self:_pollContinueGeometry()
+  end
   local target = assert(self.target, "geometry demand requires its target")
   local loader = assert(self.loader, "geometry demand requires the retained planning loader")
   -- Save entry holds the field until the neighbor ring stages: an
@@ -264,10 +291,63 @@ function FieldPreparationState:_pollGeometry()
     return
   end
   local record = assert(self.record, "field transfer requires its record")
-  if self.kind == "newgame" then
-    self.enterField(record, { initialFadeIn = true })
-  else
-    self.enterField(record)
+  assert(self.kind == "newgame", "New Game transfer requires the finalized candidate")
+  self.enterField(record, { initialFadeIn = true })
+  self.transferred = true
+  self.phase = "done"
+  if self.loading ~= nil then
+    self.loading:dispose()
+    self.loading = nil
+  end
+end
+
+-- Continue transfer: the destination demand, the staged scene/coverage
+-- entry, the static runtime, and one genuine loader frame must all be
+-- ready. The staged transfer moves the resident loader (and any prepared
+-- outdoor coverage) into the field instead of finishing anything
+-- synchronously at commit; a construction failure releases the unclaimed
+-- transfer exactly once instead of leaking a second resident copy.
+function FieldPreparationState:_pollContinueGeometry()
+  local target = assert(self.target, "geometry demand requires its target")
+  local loader = assert(self.loader, "geometry demand requires the retained planning loader")
+  -- Save entry holds the field until the neighbor ring stages: an
+  -- initial outdoor arrival presents with its first moves already
+  -- compiled. Indoor targets carry no physical ring, so the option is a
+  -- no-op for them.
+  local ready, failure = loader:requestLocation(target.idOrSymbol, target.fieldX, target.fieldZ, "required", {
+    neighborUrgency = "required",
+  })
+  if failure ~= nil then
+    error(failure, 0)
+  end
+  if not ready then
+    return
+  end
+  local entry = assert(self.preparedEntry, "Continue transfer stages its saved destination")
+  local entryReady, entryFailure = entry:poll("required")
+  if entryFailure ~= nil then
+    error(entryFailure, 0)
+  end
+  if not entryReady then
+    return
+  end
+  if not self.runtimeReady then
+    -- Either entry demands its destination while the runtime is still
+    -- pending, but the transfer waits until both closures are ready.
+    return
+  end
+  -- One genuine loader frame precedes the transfer: an otherwise ready
+  -- entry never skips its visible stage. Destination staging above keeps
+  -- advancing while the first frame is still pending.
+  if not self.drawObserved then
+    return
+  end
+  local record = assert(self.record, "field transfer requires its record")
+  local transfer = entry:take()
+  local ok, transferError = pcall(self.enterField, record, { preparedEntry = transfer })
+  if not ok then
+    transfer:dispose()
+    error(transferError, 0)
   end
   self.transferred = true
   self.phase = "done"
@@ -310,6 +390,12 @@ function FieldPreparationState:update(dt)
       return
     end
     self:_ensureLoader()
+  end
+  if self.kind == "continue" and self.preparedEntry == nil and self.record ~= nil and self.planningReady then
+    -- The staged destination needs entry planning (it reads the world
+    -- catalog planning publishes) but never waits for the static runtime:
+    -- scene and coverage staging overlap runtime readiness.
+    self:_createContinueEntry()
   end
   if self.target == nil then
     if self.kind == "continue" then
@@ -362,8 +448,14 @@ function FieldPreparationState:dispose()
   -- Cancellation or replacement never publishes a save or leaks the pending
   -- entry: the candidate stays with its task and the payload with its
   -- store; only this state's references are dropped. The borrowed loader
-  -- stays with its owner; this state acquires no entries through it.
+  -- stays with its owner; this state acquires no entries through it. A
+  -- staged but untransferred Continue destination is released here.
   self.cancelled = true
+  local preparedEntry = self.preparedEntry
+  self.preparedEntry = nil
+  if preparedEntry ~= nil then
+    preparedEntry:dispose()
+  end
   if self.loading ~= nil then
     self.loading:dispose()
     self.loading = nil

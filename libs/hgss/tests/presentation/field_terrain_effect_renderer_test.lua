@@ -33,7 +33,8 @@ local MODEL = {
   },
 }
 
-local function newRenderer()
+local function newRenderer(poolCalls)
+  poolCalls = poolCalls or {}
   local moduleNames = {
     "libs.hgss.src.presentation.FieldTerrainEffectRenderer",
     "libs.hgss.src.presentation.ModelDefinition",
@@ -70,9 +71,11 @@ local function newRenderer()
   local Renderer = require("libs.hgss.src.presentation.FieldTerrainEffectRenderer")
   local pool = {
     build = function(_, fn)
+      poolCalls.builds = (poolCalls.builds or 0) + 1
       return fn()
     end,
     meshFor = function()
+      poolCalls.meshes = (poolCalls.meshes or 0) + 1
       return { mesh = {}, center = { 0, 0, 0 } }
     end,
     sharedImage = function()
@@ -435,6 +438,16 @@ T.tests["reused storage reflects animation-derived motion"] = function()
   Assert.equal(#items, 1, "the reused storage still carries exactly the live effect")
   Assert.isTrue(items[1].transform[13] ~= settled, "the reused entry repaints at the new anchor")
   Assert.equal(items[1].fieldEffect, "tall_grass")
+  cleanup()
+end
+
+T.tests["construction realizes no GPU resources before the first use"] = function()
+  local poolCalls = {}
+  local renderer, cleanup = newRenderer(poolCalls)
+  Assert.isNil(poolCalls.builds, "construction performs no pooled builds")
+  Assert.isNil(poolCalls.meshes, "construction realizes no meshes")
+  renderer:newInstance("tall_grass")
+  Assert.equal(poolCalls.meshes, 1, "the first use realizes only its own kind")
   cleanup()
 end
 

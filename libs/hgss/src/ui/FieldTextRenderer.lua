@@ -70,7 +70,7 @@ end
 ---@field _focusImage love.Image?
 ---@field _pool table<string, unknown>? the borrowed shared image owner; nil keeps eager construction
 ---@field _leases table<integer, table<string, unknown>>? installed atlas leases returned on release
----@field _quads table<integer, table<integer, love.Quad>>? glyph quads per color band, band 0 built eagerly
+---@field _quads table<integer, table<integer, love.Quad>>? glyph quads per color band, built lazily on first draw
 ---@field _maskQuads table<integer, love.Quad>? mask-atlas glyph quads, built lazily
 ---@field _stretchQuads table<string, table<integer, love.Quad[]>> SIZE 200 top/bottom quad pairs by atlas band
 ---@field _focusQuads table<integer, table<integer, love.Quad>>? focus-indicator layer quads, built lazily
@@ -142,7 +142,7 @@ function FieldTextRenderer.new(opts)
     _atlas = nil,
     _maskAtlas = nil,
     _paletteShader = nil,
-    _quads = nil,
+    _quads = {},
     _maskQuads = nil,
     _stretchQuads = {},
     _focusImage = nil,
@@ -151,33 +151,40 @@ function FieldTextRenderer.new(opts)
     _leases = opts.imagePool ~= nil and {} or nil,
   }, FieldTextRenderer)
   local atlasPath = FieldFontCache.atlasPath(fontId)
-  local data = opts.cacheFs:read(atlasPath)
-  if not data then
-    Errors.raise(FieldErrors.FONT_ATLAS_MISSING, "font atlas missing at " .. atlasPath, {
-      fontId = fontId,
-      path = atlasPath,
-    })
-  end
-  data = assert(data)
   local maskAtlasPath = FieldFontCache.maskAtlasPath(fontId)
-  local maskData = opts.cacheFs:read(maskAtlasPath)
-  if not maskData then
-    Errors.raise(FieldErrors.FONT_MASK_ATLAS_MISSING, "font mask atlas missing at " .. maskAtlasPath, {
-      fontId = fontId,
-      path = maskAtlasPath,
-    })
-  end
-  maskData = assert(maskData)
   local focusPath = FieldFontCache.focusIndicatorsPath(fontId)
-  local focusData = opts.cacheFs:read(focusPath)
-  if not focusData then
-    Errors.raise(FieldErrors.FONT_FOCUS_IMAGE_MISSING, "focus indicator strip missing at " .. focusPath, {
-      fontId = fontId,
-      path = focusPath,
-    })
-  end
-  focusData = assert(focusData)
   local pool = opts.imagePool
+  -- Raw raster bytes are only needed to decode private images on the
+  -- non-pooled path. The pooled path borrows all three atlas images from
+  -- the shared owner, so it performs no direct reads here; a missing
+  -- artifact surfaces as a borrow failure at the acquisition boundary.
+  local data, maskData, focusData
+  if pool == nil then
+    data = opts.cacheFs:read(atlasPath)
+    if not data then
+      Errors.raise(FieldErrors.FONT_ATLAS_MISSING, "font atlas missing at " .. atlasPath, {
+        fontId = fontId,
+        path = atlasPath,
+      })
+    end
+    data = assert(data)
+    maskData = opts.cacheFs:read(maskAtlasPath)
+    if not maskData then
+      Errors.raise(FieldErrors.FONT_MASK_ATLAS_MISSING, "font mask atlas missing at " .. maskAtlasPath, {
+        fontId = fontId,
+        path = maskAtlasPath,
+      })
+    end
+    maskData = assert(maskData)
+    focusData = opts.cacheFs:read(focusPath)
+    if not focusData then
+      Errors.raise(FieldErrors.FONT_FOCUS_IMAGE_MISSING, "focus indicator strip missing at " .. focusPath, {
+        fontId = fontId,
+        path = focusPath,
+      })
+    end
+    focusData = assert(focusData)
+  end
   local ok, err = pcall(function()
     if pool ~= nil then
       -- The three font atlases borrow the shared owner as pinned leases;
@@ -195,7 +202,6 @@ function FieldTextRenderer.new(opts)
       self._maskAtlas = assert(maskLease.image, "shared leases carry their resolved image")
       self._maskAtlas:setFilter("nearest", "nearest")
       self._paletteShader = graphics.newShader(ImageSampling.withSharedSampling(readSource(PALETTE_SHADER_PATH)))
-      self:_buildQuads()
       local focusLease = acquirePinned(pool, focusPath, "focus indicator strip")
       leases[#leases + 1] = focusLease
       self._focusLease = focusLease
@@ -208,7 +214,6 @@ function FieldTextRenderer.new(opts)
     self._maskAtlas = ImageDerivative.imageFromBytes(maskData, maskAtlasPath, graphics)
     self._maskAtlas:setFilter("nearest", "nearest")
     self._paletteShader = graphics.newShader(ImageSampling.withSharedSampling(readSource(PALETTE_SHADER_PATH)))
-    self:_buildQuads()
     self._focusImage = ImageDerivative.imageFromBytes(focusData, focusPath, graphics)
     self._focusImage:setFilter("nearest", "nearest")
   end)
@@ -219,19 +224,10 @@ function FieldTextRenderer.new(opts)
   return self
 end
 
--- The base-band glyph quads, built eagerly: every plain drawText and
--- color-0 line starts from this cache, while higher bands stay lazy so
--- ordinary color-0 UI never materializes variant quads.
-function FieldTextRenderer:_buildQuads()
-  local lg = assert(self._graphics)
-  local atlas = assert(self._atlas)
-  local width, height = atlas:getWidth(), atlas:getHeight()
-  local quads = {}
-  for code, glyph in pairs(self.fontDef.glyphs) do
-    quads[code] = lg.newQuad(glyph.x, glyph.y, glyph.w, glyph.h, width, height)
-  end
-  self._quads = { [0] = quads }
-end
+-- Glyph quads materialize lazily per (band, code) pair on first draw: the
+-- base band is just band 0 of the same path, so construction creates no
+-- geometry and a field that only displays a small set never pays for the
+-- full glyph set.
 
 -- The quad of one glyph in one color band: variant y = glyph.y +
 -- colorIndex * colorVariants.strideY, geometry identical across bands.
@@ -256,7 +252,12 @@ function FieldTextRenderer:_quad(colorIndex, code)
       { colorIndex = colorIndex }
     )
   end
-  local byColor = self._quads[colorIndex]
+  local quadsRoot = self._quads
+  if quadsRoot == nil then
+    quadsRoot = {}
+    self._quads = quadsRoot
+  end
+  local byColor = quadsRoot[colorIndex]
   if not byColor then
     byColor = {}
     self._quads[colorIndex] = byColor

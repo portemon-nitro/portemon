@@ -543,7 +543,7 @@ end
 ---@field martStockResolver (fun(descriptor: table<string, unknown>, context: table<string, unknown>, catalog: table<string, unknown>): table<string, unknown>)? game-root mart stock policy
 ---@field overrideFs table<string, unknown>? read-shaped repository filesystem override
 ---@field presentation boolean?
----@field preparedEntry table<string, unknown>? one-shot staged New Game transfer; the runtime claims its loader and queue
+---@field preparedEntry table<string, unknown>? one-shot staged entry transfer; the runtime claims its loader, queue, and the prepared coverage
 ---@field scriptHosts table<string, unknown>? deterministic host boundaries for script effects
 ---@field dayNight (fun(): string)? deterministic day/night source for the field-music policy
 ---@field audioOutput table<string, unknown>? { audio: table<string, unknown>, sound: table<string, unknown> } audio-output host namespaces for the LÖVE sink (defaults to love.audio + love.sound)
@@ -712,6 +712,7 @@ end
 ---@field poisonCure { slots: integer[], index: integer }? pending cure-message chain behind a survive tick
 ---@field pokemonCenterHealDefinition table<string, unknown>? generated healing-ball asset definition
 ---@field physicalCoverage FieldCoverage?
+---@field preparedCoverage FieldCoverage? staged outdoor Continue coverage, adopted once by initial map composition
 ---@field residency FieldResidencyCoordinator?
 ---@field assetPreparation AssetPreparationQueue borrowed selected preparation queue
 ---@field decoded table<string, unknown> borrowed selected decoded CPU owner
@@ -992,34 +993,50 @@ local function loadGameLocation(game, mapLoader, composeMap)
 end
 
 -- Acquires the runtime map loader, its preparation worker, and the session
--- image owner. A prepared New Game entry moves its already-staged loader,
--- queue, and image owner in before the initial map acquisition, so the
--- first load hits the resident bedroom instead of rebuilding it. Without
--- one, presentation mode owns one asset-preparation worker and one image
--- pool for the runtime lifetime (a headless runtime leaves both nil and
--- starts no thread); both are built before the map loader so scene loading
--- can route mesh CPU work and texture ownership through them. Kept outside
--- the asset-loading phase to keep that closure under the upvalue limit.
+-- image owner. A prepared entry moves its already-staged loader, queue,
+-- and image owner in before the initial map acquisition, so the first load
+-- hits the resident destination instead of rebuilding it: the opening
+-- bedroom on the New Game route, the saved map on the Continue route (plus
+-- any prepared outdoor physical coverage, adopted instead of rebuilt).
+-- Without one, presentation mode owns one asset-preparation worker and one
+-- image pool for the runtime lifetime (a headless runtime leaves both nil
+-- and starts no thread); both are built before the map loader so scene
+-- loading can route mesh CPU work and texture ownership through them. Kept
+-- outside the asset-loading phase to keep that closure under the upvalue limit.
 ---@param runtime FieldRuntime
 ---@param cacheFs table<string, unknown>
----@param world table<string, unknown>
+---@param world table<string, unknown>?
 ---@param loadOptions FieldRuntimeOptions?
 ---@return FieldMapLoader mapLoader
 ---@return table<string, unknown> assetPreparation
 ---@return ImageAssetPool? imageAssets
 ---@return table<string, unknown> decoded
+---@return table<string, unknown>? preparedCoverage staged outdoor coverage, adopted once by initial map composition
 local function acquireMapLoader(runtime, cacheFs, world, loadOptions)
   assert(loadOptions and loadOptions.assetRuntime, "the field runtime requires the selected CPU runtime")
   local assetRuntime = loadOptions.assetRuntime
   assert(assetRuntime.cacheFs == cacheFs, "the field runtime requires the selected runtime over its generated view")
   local preparedTransfer = loadOptions.preparedEntry
   if preparedTransfer ~= nil then
-    local opening = assert(runtime.game.location, "a prepared field entry requires a finalized new-game location")
-    local claimed = preparedTransfer:claim({ versionId = runtime.versionId, mapSymbol = opening.mapSymbol })
+    local claimed
+    if preparedTransfer.savedTarget ~= nil then
+      local game = assert(runtime.game, "a prepared continue entry requires its saved game")
+      local mapId = assert(game.mapId, "a prepared continue entry requires the saved map id")
+      claimed = preparedTransfer:claim({
+        versionId = runtime.versionId,
+        mapId = mapId,
+        fieldX = game.fieldX,
+        fieldZ = game.fieldZ,
+      })
+    else
+      local opening = assert(runtime.game.location, "a prepared field entry requires a finalized new-game location")
+      claimed = preparedTransfer:claim({ versionId = runtime.versionId, mapSymbol = opening.mapSymbol })
+    end
     return assert(claimed.mapLoader, "a prepared field entry carries its loader"),
       assert(claimed.assetPreparation, "a prepared field entry carries its queue"),
       claimed.imageAssets,
-      assert(claimed.decoded, "a prepared field entry carries its decoded owner")
+      assert(claimed.decoded, "a prepared field entry carries its decoded owner"),
+      claimed.coverage
   end
   local queue = assetRuntime.preparationQueue
   local decoded = assetRuntime.decoded
@@ -1072,6 +1089,7 @@ function FieldRuntime:_loadRuntimeAssets(boot, loadOptions)
     "field actor index has no runtime configuration"
   )
   self.actorConfig = actorIndex.runtime
+  boot.actorIndex = actorIndex
   validateAvatarConfig(self.actorConfig.avatars)
   -- The player-data validation context: the generated field font charmap
   -- and the imported dialogue frame-index set, loaded once and injected
@@ -1105,8 +1123,16 @@ function FieldRuntime:_loadRuntimeAssets(boot, loadOptions)
     frameIndexes = frameIndexes,
   }
   self.playerDataContext = boot.playerDataContext
-  boot.world =
-    assert(boot.cacheFs:loadLua(MapAssetCache.worldPath()), "world.lua missing -- run `scripts/buildcache.sh` first")
+  -- The world catalog is evaluated once per boot: a prepared entry already
+  -- staged its loader over the same immutable metadata, so the runtime
+  -- borrows the staged loader's world instead of evaluating a second copy.
+  -- Table identity differs from a fresh evaluation but the content is the
+  -- same published artifact, and every consumer below only reads it.
+  local preparedTransfer = loadOptions ~= nil and loadOptions.preparedEntry or nil
+  if preparedTransfer == nil then
+    boot.world =
+      assert(boot.cacheFs:loadLua(MapAssetCache.worldPath()), "world.lua missing -- run `scripts/buildcache.sh` first")
+  end
   local profiles = assert(
     boot.cacheFs:loadLua(CAMERA_PROFILES_PATH),
     "field camera cache is cold -- run `scripts/buildcache.sh` first"
@@ -1166,8 +1192,9 @@ function FieldRuntime:_loadRuntimeAssets(boot, loadOptions)
   -- nil and starts no thread); they are constructed before the map loader
   -- so scene loading can route mesh CPU work and texture ownership
   -- through them.
-  self.mapLoader, self.assetPreparation, self.imageAssets, self.decoded =
+  self.mapLoader, self.assetPreparation, self.imageAssets, self.decoded, self.preparedCoverage =
     acquireMapLoader(self, boot.cacheFs, boot.world, loadOptions)
+  boot.world = assert(self.mapLoader.world, "the field map loader carries the selected world catalog")
   -- The borrowable form of the selected runtime's source boundary: every
   -- compact runtime reader of this field (audio, messages, collision) borrows
   -- resident bytes through it.
@@ -1191,13 +1218,22 @@ function FieldRuntime:_loadRuntimeAssets(boot, loadOptions)
   end
 
   -- Initial boot has no live source owner to protect. It is the only path
-  -- allowed to publish a newly created initial coverage.
+  -- allowed to publish a newly created initial coverage. A Continue entry
+  -- staged its outdoor coverage across the loading screen: adopting the
+  -- prepared owner instead of rebuilding it finishes no synchronous work
+  -- at commit, and the staged position was validated at claim time.
   local function initialMap(logicalMap, position)
     if logicalMap.scene.type ~= "outdoor" then
       return logicalMap
     end
     assert(not self.physicalCoverage, "initial physical coverage already exists")
-    self.physicalCoverage = self.mapLoader:createPhysicalCoverage(logicalMap, position)
+    local prepared = self.preparedCoverage
+    if prepared ~= nil then
+      self.preparedCoverage = nil
+      self.physicalCoverage = prepared
+    else
+      self.physicalCoverage = self.mapLoader:createPhysicalCoverage(logicalMap, position)
+    end
     return composePhysicalMap(logicalMap, self.physicalCoverage)
   end
   boot.composeInitialMap = initialMap
@@ -1337,7 +1373,7 @@ function FieldRuntime:_loadInitialWorld(boot)
   assert(self.eventState and self.eventState.serialize, "finalized game event state is required")
   boot.initialActorRestore = entryGame and restoredWorld.objects or nil
   boot.initialActorRestoreMapId = entryGame and entryGame.mapId or nil
-  self.actorAssets = FieldActorDefinitionProvider.new(boot.cacheFs)
+  self.actorAssets = FieldActorDefinitionProvider.new(boot.cacheFs, boot.actorIndex)
   self.actors = FieldActorManager.new({
     assets = self.actorAssets,
     policy = { variableSprites = self.actorConfig.variableSprites },
@@ -1508,7 +1544,11 @@ function FieldRuntime:_composeFieldUi(boot)
   -- callbacks below keep root-owned audio/menu/field-action policy behind
   -- the root while the coordinator owns the construction algorithm.
   local function buildAudio(cacheFs, restoredAudio)
-    return self:_composeAudio(cacheFs, restoredAudio)
+    return self:_composeAudio(
+      cacheFs,
+      restoredAudio,
+      assert(self.mapLoader, "audio composition borrows the staged map loader").world
+    )
   end
   local function menuFactory(rememberedActionId)
     return self:_composeStartMenu(rememberedActionId)
@@ -3666,9 +3706,10 @@ end
 
 ---@param cacheFs unknown
 ---@param restoredAudio table<string, unknown>? the restored save's audio bucket, when resuming
+---@param world table<string, unknown> the selected world catalog borrowed from the field map loader
 ---@return table<string, unknown> audioService the GameSound instance, or the injected recording adapter
-function FieldRuntime:_composeAudio(cacheFs, restoredAudio)
-  return self.menuComposer:composeAudio(cacheFs, restoredAudio)
+function FieldRuntime:_composeAudio(cacheFs, restoredAudio, world)
+  return self.menuComposer:composeAudio(cacheFs, restoredAudio, world)
 end
 
 -- Materialize pending avatar transitions: apply them in source order through
@@ -4881,7 +4922,7 @@ function FieldRuntime:_staticWildKit()
     return nil
   end
   local WildMonFactory = require("libs.hgss.src.encounters.WildMonFactory")
-  local fontDef = FieldFontLoader.load(cacheFs)
+  local fontDef = assert(self.fontDef, "wild composition borrows the boot font definition")
   local factory = WildMonFactory.new({
     catalog = catalog,
     items = items,
@@ -5347,8 +5388,7 @@ function FieldRuntime:composeEncounters(compiled)
   local WildMonFactory = require("libs.hgss.src.encounters.WildMonFactory")
   local HgssEncounterService = require("libs.hgss.src.encounters.HgssEncounterService")
   local catalog = HgssEncounterCatalog.new(compiled)
-  local encounterCacheFs = assert(self.cacheFs, "encounter composition requires its cache")
-  local fontDef = FieldFontLoader.load(encounterCacheFs)
+  local fontDef = assert(self.fontDef, "encounter composition borrows the boot font definition")
   local monCatalog = assert(self.monCatalog, "encounter composition requires the mon catalog")
   local factory = WildMonFactory.new({
     catalog = monCatalog,
@@ -5384,8 +5424,7 @@ function FieldRuntime:composeTrainers(compiled)
   local HgssTrainerCatalog = require("libs.hgss.src.battle.HgssTrainerCatalog")
   local HgssTrainerFactory = require("libs.hgss.src.battle.HgssTrainerFactory")
   local catalog = HgssTrainerCatalog.new(compiled)
-  local trainerCacheFs = assert(self.cacheFs, "trainer composition requires its cache")
-  local fontDef = FieldFontLoader.load(trainerCacheFs)
+  local fontDef = assert(self.fontDef, "trainer composition borrows the boot font definition")
   self._trainerCatalog = catalog
   self._trainerFactory = HgssTrainerFactory.new({
     catalog = catalog,
@@ -7205,6 +7244,10 @@ function FieldRuntime:_releaseAll()
   if self.physicalCoverage then
     self.physicalCoverage:release()
   end
+  if self.preparedCoverage then
+    self.preparedCoverage:release()
+    self.preparedCoverage = nil
+  end
   -- The field-owned audio composition is disposed as a whole: the sink stops,
   -- the mixer returns every physical voice's sample acquisition, then the
   -- provider's active records are released -- all before the map, GPU and
@@ -7238,6 +7281,7 @@ function FieldRuntime:_releaseAll()
   self._predictionDriver = nil
   self.session, self.saveStore, self.scripts = nil, nil, nil
   self.transition, self.camera, self.player, self.runtimeMap, self.physicalCoverage = nil, nil, nil, nil, nil
+  self.preparedCoverage = nil
   self.fieldTerrainEffectController = nil
   self.fieldReflections = nil
   self.fieldEffectAssets = nil

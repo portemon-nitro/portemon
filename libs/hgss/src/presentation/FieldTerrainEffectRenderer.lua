@@ -9,6 +9,8 @@ local ModelInstance = require("libs.hgss.src.presentation.ModelInstance")
 local SceneDescriptor = require("libs.hgss.src.presentation.SceneDescriptor")
 
 ---@class FieldTerrainEffectRenderer
+---@field assets table<string, unknown> immutable generated terrain-effect family, realized per kind on first use
+---@field resources table<string, table<string, unknown>> terrain kind -> prepared definition and pooled draws
 ---@field _emptyItems table[] stable empty draw storage borrowed for empty transient lists
 local FieldTerrainEffectRenderer = {}
 FieldTerrainEffectRenderer.__index = FieldTerrainEffectRenderer
@@ -19,31 +21,47 @@ FieldTerrainEffectRenderer.__index = FieldTerrainEffectRenderer
 function FieldTerrainEffectRenderer.new(assets, pool)
   assert(type(assets) == "table" and type(assets.effects) == "table", "terrain effect assets are required")
   assert(pool and pool.meshFor and pool.sharedImage and pool.build, "field effect asset pool is required")
-  local resources = {}
+  -- Construction stores the immutable generated family only: each terrain
+  -- kind realizes its meshes on first actual use, so a bedroom that shows
+  -- no grass materializes no terrain art.
+  return setmetatable({ assets = assets, resources = {}, pool = pool, _emptyItems = {} }, FieldTerrainEffectRenderer)
+end
+
+-- Realize one terrain kind on first use.
+---@param self FieldTerrainEffectRenderer
+---@param kind string
+---@return table<string, unknown> resource
+local function ensureKind(self, kind)
+  local resource = self.resources[kind]
+  if resource ~= nil then
+    return resource
+  end
+  local assets = assert(self.assets, "terrain effect renderer is disposed")
+  local pool = assert(self.pool, "terrain effect renderer is disposed")
+  local family = assert(assets.effects[kind], "terrain renderer has no " .. tostring(kind) .. " effect")
+  local descriptor = assert(family.model)
+  local definition = ModelDefinition.fromNitroDescriptor(descriptor, { key = "field-effect:" .. kind })
+  local renderMeshesById = {}
   pool:build(function()
-    for _, kind in ipairs({ "tall_grass", "very_tall_grass", "trainer_reveal" }) do
-      local descriptor = assert(assets.effects[kind].model)
-      local definition = ModelDefinition.fromNitroDescriptor(descriptor, { key = "field-effect:" .. kind })
-      local renderMeshesById = {}
-      for _, mesh in ipairs(definition.meshes) do
-        local resource = pool:meshFor(mesh.geometry)
-        renderMeshesById[mesh.id] = resource.mesh
-        mesh.center = resource.center
-      end
-      resources[kind] = {
-        definition = definition,
-        placementOffset = assert(assets.effects[kind].placementOffset, "terrain effect placement is missing"),
-        renderMeshesById = renderMeshesById,
-        wraps = SceneDescriptor.wrapByMaterial(descriptor.materials),
-      }
+    for _, mesh in ipairs(definition.meshes) do
+      local realized = pool:meshFor(mesh.geometry)
+      renderMeshesById[mesh.id] = realized.mesh
+      mesh.center = realized.center
     end
-    return resources
+    return renderMeshesById
   end)
-  return setmetatable({ resources = resources, pool = pool, _emptyItems = {} }, FieldTerrainEffectRenderer)
+  resource = {
+    definition = definition,
+    placementOffset = assert(family.placementOffset, "terrain effect placement is missing"),
+    renderMeshesById = renderMeshesById,
+    wraps = SceneDescriptor.wrapByMaterial(descriptor.materials),
+  }
+  self.resources[kind] = resource
+  return resource
 end
 
 function FieldTerrainEffectRenderer:newInstance(kind)
-  local resource = assert(self.resources[kind], "terrain renderer is missing " .. kind)
+  local resource = ensureKind(self, kind)
   local function resolveImage(path, materialId)
     local wrap = assert(resource.wraps[materialId], "missing field effect material wrap")
     return self.pool:sharedImage(path, wrap.x, wrap.y)
@@ -100,7 +118,7 @@ function FieldTerrainEffectRenderer:drawItems(status, runtimeMap, items)
       anchorX, anchorY, anchorZ = point.x, point.y, point.z
     end
     local instance = assert(effect.modelInstance, "terrain effect model instance is missing")
-    local resource = assert(self.resources[effect.kind], "terrain renderer is missing " .. effect.kind)
+    local resource = ensureKind(self, effect.kind)
     local placementOffset = resource.placementOffset
     instance.transform =
       Matrix4.translate(anchorX + placementOffset.x, anchorY + placementOffset.y, anchorZ + placementOffset.z)
@@ -115,6 +133,7 @@ function FieldTerrainEffectRenderer:drawItems(status, runtimeMap, items)
 end
 
 function FieldTerrainEffectRenderer:dispose()
+  self.assets = nil
   self.resources = nil
   self.pool = nil
 end

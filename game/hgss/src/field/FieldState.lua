@@ -65,7 +65,7 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field splRandomState table<string, integer>? borrowed boot stream record shared by one boot
 ---@field derivedAssets table<string, function>? semantic derived-asset host
 ---@field martStockResolver (fun(descriptor: table<string, unknown>, context: table<string, unknown>, catalog: table<string, unknown>): table<string, unknown>)? game-root provider for live script mart stock
----@field preparedEntry table<string, unknown>? one-shot staged New Game entry; the runtime claims its loader and queue
+---@field preparedEntry table<string, unknown>? one-shot staged entry; the runtime claims its loader, queue, and the prepared coverage
 
 ---@class FieldState
 ---@field runtime FieldRuntime?
@@ -280,6 +280,11 @@ function FieldState.new(game, options)
     local function currentFieldCamera()
       return runtime.camera
     end
+    local fieldPresentationResources =
+      assert(self.presentationResources, "the presented battle envelope borrows its field presentation resources")
+    local function resolveFieldPokedex()
+      return fieldPresentationResources:pokedex()
+    end
     local summaryManifest =
       assert(self.presentationResources.summaryManifest, "battle evolution summaries borrow the field Summary family")
     local function acquireSummaryPreparation()
@@ -341,7 +346,9 @@ function FieldState.new(game, options)
         },
       },
       summary = summary,
-      pokedex = self.presentationResources:pokedex(),
+      -- Resolved only when a battle launches: field entry never
+      -- materializes the lazily owned pokedex leaf for an idle envelope.
+      pokedex = resolveFieldPokedex,
       itemCatalog = assert(runtime.itemCatalog, "the presented battle envelope borrows its item catalog"),
       monCatalog = assert(runtime.monCatalog, "the presented battle envelope borrows its mon catalog"),
       bagCursor = runtime.bagCursor,

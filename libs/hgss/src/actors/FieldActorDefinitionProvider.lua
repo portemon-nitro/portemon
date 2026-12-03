@@ -14,10 +14,14 @@ local FieldActorDefinitionProvider = {}
 FieldActorDefinitionProvider.__index = FieldActorDefinitionProvider
 
 ---@param cacheFs CacheFs
+---@param preloadedIndex table<string, unknown>? already-loaded actor index borrowed from boot, skips a second load
 ---@return FieldActorDefinitionProvider
-function FieldActorDefinitionProvider.new(cacheFs)
+function FieldActorDefinitionProvider.new(cacheFs, preloadedIndex)
   assert(cacheFs, "FieldActorDefinitionProvider requires a CacheFs")
-  local index = FieldActorCache.loadIndex(cacheFs)
+  local index = preloadedIndex
+  if index == nil then
+    index = FieldActorCache.loadIndex(cacheFs)
+  end
   if type(index) ~= "table" or index.schema ~= FieldActorCache.INDEX_SCHEMA then
     Errors.raise(
       FieldErrors.FIELD_ACTOR_INDEX_UNAVAILABLE,

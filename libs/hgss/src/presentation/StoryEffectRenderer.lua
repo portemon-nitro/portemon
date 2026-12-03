@@ -83,7 +83,7 @@ local LanceDepartureEffect = require("libs.hgss.src.presentation.LanceDepartureE
 ---@field static FieldStaticEffectRenderer the prepared static batches of the platform's footprint
 
 ---@class StoryEffectRenderer
----@field private definitions table<string, unknown>
+---@field definitions table<string, unknown>
 ---@field resources table<string, unknown>
 ---@field pool table<string, unknown>
 ---@field car StoryEffectCarRecord?
@@ -102,10 +102,6 @@ StoryEffectRenderer.__index = StoryEffectRenderer
 StoryEffectRenderer.SPIDER_SLOTS = 4
 StoryEffectRenderer.CANDLE_SLOTS = 4
 StoryEffectRenderer.PLATFORM_SLOTS = 3
-
--- The source props in their fixed construction order. The candle model only
--- joins a composition that publishes it.
-local ROLES = { "car", "spider", "candle" }
 
 -- The Blackthorn platform models in their fixed construction order.
 StoryEffectRenderer.PLATFORM_KINDS = { "wide", "narrow" }
@@ -143,64 +139,88 @@ function StoryEffectRenderer.new(definitions, pool)
     "story effect definitions are required for at least one source prop"
   )
   assert(pool and pool.meshFor and pool.sharedImage and pool.build, "field effect asset pool is required")
-  local resources ---@type table<string, unknown>
-  local traps = {}
-  pool:build(function()
-    resources = {}
-    for _, role in ipairs(ROLES) do
-      -- The candle model joins only a composition that publishes it; the car
-      -- and the Spinarak join only a composition that presents their mechanism.
-      local definition = definitions[role]
-      if definition ~= nil then
-        resources[role] = buildResource(pool, definition, role)
-      end
-    end
-    -- The hideout trap models carry every clip their source anim-list record
-    -- declares; the trap itself starts them all at once.
-    for kind, definition in pairs(definitions.trap or {}) do
-      traps[kind] = buildResource(pool, definition, "trap:" .. kind)
-    end
-    -- The platform models join only a composition that publishes them. A
-    -- platform is a plain placed prop of its area's build config with no
-    -- anim-list record, so its model is static and realizes through the static
-    -- effect adapter instead of a posed instance.
-    local platforms = definitions.platform
-    if platforms ~= nil then
-      local built = {}
-      for _, kind in ipairs(StoryEffectRenderer.PLATFORM_KINDS) do
-        local definition = platforms[kind]
-        if definition ~= nil then
-          built[kind] = FieldStaticEffectRenderer.new(
-            assert(definition.model, "story effect model is missing: platform:" .. kind),
-            pool
-          )
-        end
-      end
-      resources.platform = built
-    end
-    return resources
-  end)
-  local overlay = nil
-  if definitions.overlay ~= nil then
-    local overlayDefinition = definitions.overlay --[[@as table<string, unknown>]]
-    local texture = assert(overlayDefinition.texture, "the alarm overlay carries its prepared texture")
-    overlay = {
-      image = pool:sharedImage(texture, "clamp", "clamp"),
-      width = assert(overlayDefinition.width, "the alarm overlay carries its width"),
-      height = assert(overlayDefinition.height, "the alarm overlay carries its height"),
-    }
-  end
+  -- Construction stores the immutable generated definitions only: no mesh,
+  -- image, or overlay realizes here. Each source prop realizes its GPU
+  -- resources on first claim (car/spider/candle/trap/platform/scene part)
+  -- so a field that never visits a gym, hideout, or legend scene never pays
+  -- for their art. The Arceus montage and alarm overlay realize on first
+  -- actual use behind their own admission boundaries below.
   return setmetatable({
     definitions = definitions,
-    resources = resources,
+    resources = {},
     pool = pool,
     car = nil,
     spiders = {},
     candles = {},
     platforms = {},
-    traps = traps,
-    overlay = overlay,
+    traps = {},
+    overlay = nil,
+    _montageDefinition = definitions.montage,
   }, StoryEffectRenderer)
+end
+
+-- Realize one mechanism role (car/spider/candle) on first claim.
+---@param self StoryEffectRenderer
+---@param role string
+---@return StoryEffectResource
+local function ensureRole(self, role)
+  local resource = self.resources[role]
+  if resource ~= nil then
+    return resource
+  end
+  local definitions = assert(self.definitions, "story effect renderer is disposed")
+  local definition = assert(definitions[role], "story effect renderer has no " .. role)
+  resource = buildResource(self.pool, definition, role)
+  self.resources[role] = resource
+  return resource
+end
+
+-- Realize one hideout trap model on first claim. Trap models carry every
+-- clip their source anim-list record declares; the trap itself starts them
+-- all at once.
+---@param self StoryEffectRenderer
+---@param kind string
+---@return StoryEffectResource
+local function ensureTrap(self, kind)
+  local trap = self.traps[kind]
+  if trap ~= nil then
+    return trap
+  end
+  local definitions = assert(self.definitions, "story effect renderer is disposed")
+  local trapDefinitions = assert(definitions.trap, "story effect renderer has no trap definitions")
+  local definition = assert(trapDefinitions[kind], "the story effect renderer has no " .. kind .. " trap model")
+  trap = buildResource(self.pool, definition, "trap:" .. kind)
+  self.traps[kind] = trap
+  return trap
+end
+
+-- Realize one Blackthorn platform footprint on first claim. A platform is a
+-- plain placed prop of its area's build config with no anim-list record, so
+-- its model stays static and realizes through the static effect adapter
+-- instead of a posed instance.
+---@param self StoryEffectRenderer
+---@param kind string
+---@return FieldStaticEffectRenderer
+local function ensurePlatform(self, kind)
+  local platforms = self.resources.platform
+  if platforms == nil then
+    platforms = {}
+    self.resources.platform = platforms
+  end
+  local static = platforms[kind]
+  if static ~= nil then
+    return static
+  end
+  local definitions = assert(self.definitions, "story effect renderer is disposed")
+  local platformDefinitions = assert(definitions.platform, "story effect renderer has no platform models")
+  local definition =
+    assert(platformDefinitions[kind], "story effect renderer has no " .. tostring(kind) .. " platform model")
+  static = FieldStaticEffectRenderer.new(
+    assert(definition.model, "story effect model is missing: platform:" .. tostring(kind)),
+    self.pool
+  )
+  platforms[kind] = static
+  return static
 end
 
 ---@param self StoryEffectRenderer
@@ -219,7 +239,7 @@ end
 ---@param role string
 ---@return ModelInstance instance
 local function newInstance(self, role)
-  return newInstanceFor(self, assert(self.resources[role], "story effect renderer has no " .. role))
+  return newInstanceFor(self, ensureRole(self, role))
 end
 
 -- Claim the elevator car. The source area loader registers this model's
@@ -228,7 +248,7 @@ end
 ---@return table<string, unknown> handle
 function StoryEffectRenderer:newCar()
   assert(self.car == nil, "the elevator car model is already active")
-  local resource = assert(self.resources.car)
+  local resource = ensureRole(self, "car")
   local instance = newInstance(self, "car")
   instance:play(resource.clip.name, { loopMode = "loop" })
   local record = { instance = instance, resource = resource }
@@ -253,7 +273,7 @@ function StoryEffectRenderer:newSpider(slot)
   assert(type(slot) == "number" and slot % 1 == 0, "a spider slot is required")
   assert(slot >= 1 and slot <= StoryEffectRenderer.SPIDER_SLOTS, "a spider slot is outside the source quartet")
   assert(self.spiders[slot] == nil, "spider slot " .. slot .. " already owns a model")
-  local resource = assert(self.resources.spider)
+  local resource = ensureRole(self, "spider")
   local instance = newInstance(self, "spider")
   local record = { instance = instance, resource = resource, clip = nil }
   self.spiders[slot] = record
@@ -317,7 +337,7 @@ end
 ---@return table<string, unknown> handle
 function StoryEffectRenderer:newTrap(kind)
   assert(type(kind) == "string" and kind ~= "", "a trap kind is required")
-  local resource = assert(self.traps[kind], "the story effect renderer has no " .. kind .. " trap model")
+  local resource = ensureTrap(self, kind)
   assert(self._trap == nil, "the hideout trap model is already active")
   local instance = newInstanceFor(self, resource)
   local record = { instance = instance, resource = resource, plays = {}, kind = kind }
@@ -350,6 +370,25 @@ function StoryEffectRenderer:newTrap(kind)
     renderer._trap = nil
   end
   return handle
+end
+
+-- Realize the hideout alarm overlay on first admission (not at field
+-- entry): the factory below runs when the hideout effect starts, so a
+-- bedroom that never visits the hideout never materializes its tilemap.
+---@return StoryEffectOverlay
+function StoryEffectRenderer:ensureAlarmOverlay()
+  if self.overlay ~= nil then
+    return self.overlay
+  end
+  local definitions = assert(self.definitions, "story effect renderer is disposed")
+  local overlayDefinition = assert(definitions.overlay, "story effect renderer has no alarm overlay")
+  local texture = assert(overlayDefinition.texture, "the alarm overlay carries its prepared texture")
+  self.overlay = {
+    image = self.pool:sharedImage(texture, "clamp", "clamp"),
+    width = assert(overlayDefinition.width, "the alarm overlay carries its width"),
+    height = assert(overlayDefinition.height, "the alarm overlay carries its height"),
+  }
+  return self.overlay
 end
 
 -- Paint the alarm's prepared source overlay under its own alpha pulse. The
@@ -440,7 +479,7 @@ function StoryEffectRenderer:newCandle(index)
   assert(type(index) == "number" and index % 1 == 0, "a candle index is required")
   assert(index >= 1 and index <= StoryEffectRenderer.CANDLE_SLOTS, "a candle index is outside the source quartet")
   assert(self.candles[index] == nil, "candle " .. index .. " already owns a model")
-  local resource = assert(self.resources.candle, "story effect renderer has no candle model")
+  local resource = ensureRole(self, "candle")
   local instance = newInstance(self, "candle")
   self.candles[index] = { instance = instance, resource = resource }
   local renderer = self
@@ -465,8 +504,7 @@ function StoryEffectRenderer:newPlatform(slot, kind)
   assert(type(slot) == "number" and slot % 1 == 0, "a platform slot is required")
   assert(slot >= 1 and slot <= StoryEffectRenderer.PLATFORM_SLOTS, "a platform slot is outside the source triple")
   assert(self.platforms[slot] == nil, "platform " .. slot .. " already owns a model")
-  local platforms = assert(self.resources.platform, "story effect renderer has no platform models")
-  local static = assert(platforms[kind], "story effect renderer has no " .. tostring(kind) .. " platform model")
+  local static = ensurePlatform(self, kind)
   self.platforms[slot] = { static = static }
   local renderer = self
   local handle = {}
@@ -479,8 +517,14 @@ function StoryEffectRenderer:newPlatform(slot, kind)
 end
 
 function StoryEffectRenderer:dispose()
-  for _, static in pairs(self.resources ~= nil and self.resources.platform or {}) do
-    static:dispose()
+  local resources = self.resources
+  if resources ~= nil then
+    local platforms = resources.platform
+    if platforms ~= nil then
+      for _, static in pairs(platforms) do
+        static:dispose()
+      end
+    end
   end
   self.car = nil
   self.spiders = {}
@@ -492,6 +536,7 @@ function StoryEffectRenderer:dispose()
   self._lanceDeparture = nil
   self._sceneResources = nil
   self._montageImages = nil
+  self._montageDefinition = nil
   self.resources = nil
   self.definitions = nil
   self.pool = nil
@@ -735,12 +780,21 @@ end
 
 -- Paint the montage the scene publishes this tick: the visible source layers in
 -- their own priority order under the scene's blend level, then the application's
--- own sprite at its source position. Layer and sprite pixels are prepared; this
--- path only applies the snapshot.
+-- own sprite at its source position. Montage pixels realize on the first
+-- cinematic use from the stored definition -- never at field entry -- so only
+-- the Arceus scene pays for its layers and sprite.
 ---@param status LegendEventScene.CinematicPresentation?
 ---@return boolean whether the montage painted this tick
 function StoryEffectRenderer:drawMontage(status)
   local images = self._montageImages
+  if images == nil then
+    local definition = self._montageDefinition
+    if definition == nil or status == nil or status.layers == nil then
+      return false
+    end
+    self:newMontage(definition)
+    images = self._montageImages
+  end
   if images == nil or status == nil then
     return false
   end

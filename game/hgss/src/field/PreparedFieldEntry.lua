@@ -1,10 +1,13 @@
--- One-shot prepared field-entry owner for the fresh New Game route. While
--- the Oak intro plays it stages the actual initial runtime map through the
+-- One-shot prepared field-entry owner for the fresh New Game route and the
+-- Continue route. While the Oak intro plays (or the Continue loading cover
+-- shows) it stages the actual destination runtime map through the
 -- authoritative FieldMapLoader (same presentation collaborators the field
 -- runtime uses) and retains it without starting field simulation: no
--- session, no actors, no map-entry scripts, no play-time clock. At the Oak
--- handoff the route takes the transfer exactly once and the field runtime
--- claims the identical loader and queue, so the initial load hits the
+-- session, no actors, no map-entry scripts, no play-time clock. For an
+-- outdoor Continue destination it additionally stages the session-owned
+-- physical coverage. At the handoff the route takes the transfer exactly
+-- once and the field runtime claims the identical loader and queue (plus
+-- the prepared coverage, if any), so the initial load hits the
 -- already-resident entry instead of rebuilding the map behind a visible
 -- preparation state.
 
@@ -20,7 +23,8 @@ local POLL_WORK_UNITS = 8
 
 ---@class PreparedFieldEntry
 ---@field versionId string selected game version, carried for transfer validation
----@field location { mapSymbol: string, fieldX: integer, fieldZ: integer, facing: string } immutable opening identity
+---@field location { mapSymbol: string, fieldX: integer, fieldZ: integer, facing: string }? immutable opening identity (opening entries only)
+---@field _savedTarget { mapId: integer, fieldX: integer, fieldZ: integer }? immutable saved identity in global coordinates (Continue entries only)
 ---@field _derivedAssets table<string, function> borrowed semantic derived-asset host
 ---@field _cacheFs table<string, unknown> selected epoch's installed generated view
 ---@field _assetRuntime { cacheFs: table<string, unknown>, decoded: table<string, unknown>, preparationQueue: table<string, unknown> } borrowed selected CPU runtime
@@ -31,6 +35,8 @@ local POLL_WORK_UNITS = 8
 ---@field _queue table<string, unknown>? borrowed selected preparation queue, present until take/dispose
 ---@field _loader FieldMapLoader? owned runtime-map assembler, present until take/dispose
 ---@field _task table<string, unknown>? outstanding staged load, present while preparation advances
+---@field _coverageTask table<string, unknown>? outstanding staged physical coverage (outdoor Continue only)
+---@field _coverage table<string, unknown>? staged session-owned physical coverage, moved exactly once on take
 ---@field _ready boolean
 ---@field _failure unknown?
 ---@field _taken boolean
@@ -38,7 +44,7 @@ local POLL_WORK_UNITS = 8
 local PreparedFieldEntry = {}
 PreparedFieldEntry.__index = PreparedFieldEntry
 
----@param options { versionId: string, cacheFs: table<string, unknown>, derivedAssets: table<string, function>, location: table<string, unknown>, assetRuntime: { cacheFs: table<string, unknown>, decoded: table<string, unknown>, preparationQueue: table<string, unknown> }, sceneLoader?: table<string, unknown>, neighborLoader?: table<string, unknown>, imageAssets?: table<string, unknown> }
+---@param options { versionId: string, cacheFs: table<string, unknown>, derivedAssets: table<string, function>, location: table<string, unknown>?, savedTarget: { mapId: integer, fieldX: integer, fieldZ: integer }?, assetRuntime: { cacheFs: table<string, unknown>, decoded: table<string, unknown>, preparationQueue: table<string, unknown> }, sceneLoader?: table<string, unknown>, neighborLoader?: table<string, unknown>, imageAssets?: table<string, unknown> }
 ---@return PreparedFieldEntry
 function PreparedFieldEntry.new(options)
   assert(type(options) == "table", "prepared field entry requires its composition")
@@ -54,24 +60,51 @@ function PreparedFieldEntry.new(options)
     "prepared field entry requires the selected CPU runtime"
   )
   local location = options.location
-  assert(type(location) == "table", "prepared field entry requires its opening location")
-  assert(type(location.mapSymbol) == "string", "prepared field entry requires a mapped opening location")
+  local savedTarget = options.savedTarget
   assert(
-    type(location.fieldX) == "number" and location.fieldX % 1 == 0,
-    "prepared field entry requires an integer opening field position"
+    (location ~= nil) ~= (savedTarget ~= nil),
+    "prepared field entry requires exactly one entry target: an opening location or a saved target"
   )
-  assert(
-    type(location.fieldZ) == "number" and location.fieldZ % 1 == 0,
-    "prepared field entry requires an integer opening field position"
-  )
-  return setmetatable({
-    versionId = versionId,
-    location = {
+  local opening = nil
+  if location ~= nil then
+    assert(type(location) == "table", "prepared field entry requires its opening location")
+    assert(type(location.mapSymbol) == "string", "prepared field entry requires a mapped opening location")
+    assert(
+      type(location.fieldX) == "number" and location.fieldX % 1 == 0,
+      "prepared field entry requires an integer opening field position"
+    )
+    assert(
+      type(location.fieldZ) == "number" and location.fieldZ % 1 == 0,
+      "prepared field entry requires an integer opening field position"
+    )
+    opening = {
       mapSymbol = location.mapSymbol,
       fieldX = location.fieldX,
       fieldZ = location.fieldZ,
       facing = location.facing,
-    },
+    }
+  end
+  local saved = nil
+  if savedTarget ~= nil then
+    assert(type(savedTarget) == "table", "prepared field entry requires its saved target")
+    assert(
+      type(savedTarget.mapId) == "number" and savedTarget.mapId % 1 == 0,
+      "prepared field entry requires an integer saved map id"
+    )
+    assert(
+      type(savedTarget.fieldX) == "number" and savedTarget.fieldX % 1 == 0,
+      "prepared field entry requires an integer saved field position"
+    )
+    assert(
+      type(savedTarget.fieldZ) == "number" and savedTarget.fieldZ % 1 == 0,
+      "prepared field entry requires an integer saved field position"
+    )
+    saved = { mapId = savedTarget.mapId, fieldX = savedTarget.fieldX, fieldZ = savedTarget.fieldZ }
+  end
+  return setmetatable({
+    versionId = versionId,
+    location = opening,
+    _savedTarget = saved,
     _derivedAssets = derivedAssets,
     _cacheFs = cacheFs,
     _assetRuntime = assetRuntime,
@@ -82,6 +115,8 @@ function PreparedFieldEntry.new(options)
     _queue = nil,
     _loader = nil,
     _task = nil,
+    _coverageTask = nil,
+    _coverage = nil,
     _ready = false,
     _failure = nil,
     _taken = false,
@@ -93,11 +128,21 @@ end
 function PreparedFieldEntry:_releaseOwned()
   local loader = self._loader
   local imageAssets = self._ownsImageAssets and self._imageAssets or nil
+  local coverageTask = self._coverageTask
+  local coverage = self._coverage
   self._loader = nil
   self._queue = nil
   self._imageAssets = nil
   self._ownsImageAssets = false
   self._task = nil
+  self._coverageTask = nil
+  self._coverage = nil
+  if coverageTask ~= nil then
+    coverageTask:release()
+  end
+  if coverage ~= nil then
+    coverage:release()
+  end
   if loader ~= nil then
     loader:release()
   end
@@ -187,7 +232,19 @@ function PreparedFieldEntry:poll(urgency)
     return false, self._failure
   end
   local loader = assert(self._loader)
-  local location = self.location
+  if self._savedTarget ~= nil then
+    return self:_pollSaved(loader, urgency)
+  end
+  return self:_pollOpening(loader, urgency)
+end
+
+---@private stages the opening bedroom: demand, one staged scene task, ready
+---@param loader FieldMapLoader
+---@param urgency string?
+---@return boolean ready
+---@return unknown? failure
+function PreparedFieldEntry:_pollOpening(loader, urgency)
+  local location = assert(self.location, "an opening entry requires its opening location")
   if self._task == nil then
     local position = loader:globalPosition(location.mapSymbol, location.fieldX, location.fieldZ)
     local ready, failure = loader:requestLocation(location.mapSymbol, position.x, position.z, urgency or "near")
@@ -223,6 +280,86 @@ function PreparedFieldEntry:poll(urgency)
   return true
 end
 
+-- Stages a saved Continue destination: the same generated demand the
+-- preparation screen already enrolls (destination plus the required
+-- neighbor closure for safe first movement), then one staged scene task
+-- and, for an outdoor destination, one staged physical coverage task. Every
+-- phase advances in bounded work units across updates; the runtime adopts
+-- the transfer instead of finishing anything synchronously at commit.
+---@private
+---@param loader FieldMapLoader
+---@param urgency string?
+---@return boolean ready
+---@return unknown? failure
+function PreparedFieldEntry:_pollSaved(loader, urgency)
+  local target = assert(self._savedTarget, "a saved entry requires its saved target")
+  if self._coverageTask == nil and self._coverage == nil then
+    if self._task == nil then
+      local ready, failure = loader:requestLocation(
+        target.mapId,
+        target.fieldX,
+        target.fieldZ,
+        urgency or "near",
+        { neighborUrgency = "required" }
+      )
+      if failure ~= nil then
+        self._failure = failure
+        self:_releaseOwned()
+        return false, self._failure
+      end
+      if not ready then
+        return false
+      end
+      local okTask, taskOrError = pcall(loader.beginLoad, loader, target.mapId)
+      if not okTask then
+        self._failure = taskOrError
+        self:_releaseOwned()
+        return false, self._failure
+      end
+      self._task = taskOrError
+    end
+    local task = assert(self._task)
+    local okAdvance, advanceErr = pcall(task.advance, task, POLL_WORK_UNITS)
+    if not okAdvance then
+      self._failure = advanceErr
+      self:_releaseOwned()
+      return false, self._failure
+    end
+    if not task:isReady() then
+      return false
+    end
+    local stagedMap = task:takeResult()
+    self._task = nil
+    local scene = stagedMap.scene
+    if scene == nil or scene.type ~= "outdoor" then
+      self._ready = true
+      return true
+    end
+    local position = { fieldX = target.fieldX, fieldZ = target.fieldZ }
+    local okCoverage, coverageTaskOrError = pcall(loader.beginPhysicalCoverage, loader, stagedMap, position)
+    if not okCoverage then
+      self._failure = coverageTaskOrError
+      self:_releaseOwned()
+      return false, self._failure
+    end
+    self._coverageTask = coverageTaskOrError
+  end
+  local coverageTask = assert(self._coverageTask)
+  local okAdvance, advanceErr = pcall(coverageTask.advance, coverageTask, POLL_WORK_UNITS)
+  if not okAdvance then
+    self._failure = advanceErr
+    self:_releaseOwned()
+    return false, self._failure
+  end
+  if not coverageTask:isReady() then
+    return false
+  end
+  self._coverage = coverageTask:takeResult()
+  self._coverageTask = nil
+  self._ready = true
+  return true
+end
+
 ---@return boolean
 function PreparedFieldEntry:isReady()
   return self._ready == true and self._failure == nil and not self._disposed
@@ -244,24 +381,40 @@ function PreparedFieldEntry:take()
   -- disposition below never touches a scene the runtime already owns.
   local imageAssets = self._imageAssets
   local ownsImageAssets = self._ownsImageAssets
+  local coverage = self._coverage
+  local savedTarget = self._savedTarget
+  local opening = self.location
+  local openingCopy = nil
+  if opening ~= nil then
+    openingCopy = {
+      mapSymbol = opening.mapSymbol,
+      fieldX = opening.fieldX,
+      fieldZ = opening.fieldZ,
+      facing = opening.facing,
+    }
+  end
+  local savedCopy = nil
+  if savedTarget ~= nil then
+    savedCopy = { mapId = savedTarget.mapId, fieldX = savedTarget.fieldX, fieldZ = savedTarget.fieldZ }
+  end
   self._loader = nil
   self._queue = nil
   self._imageAssets = nil
   self._ownsImageAssets = false
   self._task = nil
+  self._coverageTask = nil
+  self._coverage = nil
   local transfer = {
     versionId = self.versionId,
     _decoded = self._assetRuntime.decoded,
-    location = {
-      mapSymbol = self.location.mapSymbol,
-      fieldX = self.location.fieldX,
-      fieldZ = self.location.fieldZ,
-      facing = self.location.facing,
-    },
+    location = openingCopy,
+    savedTarget = savedCopy,
     _mapLoader = loader,
     _assetPreparation = queue,
     _imageAssets = imageAssets,
     _ownsImageAssets = ownsImageAssets,
+    _coverage = coverage,
+    _ownsCoverage = coverage ~= nil,
     _claimed = false,
     _released = false,
   }
@@ -270,36 +423,54 @@ function PreparedFieldEntry:take()
   -- expected version and map identity must match the prepared entry; a
   -- mismatch is a route/data invariant failure, never a silent rebuild. A
   -- failed claim keeps every owned resource with the transfer so disposition
-  -- still releases them.
-  ---@param expected { versionId: string, mapSymbol: string }
-  ---@return { mapLoader: FieldMapLoader, assetPreparation: table<string, unknown>, decoded: table<string, unknown>, imageAssets: table<string, unknown>? }
+  -- still releases them. A saved transfer additionally moves its prepared
+  -- physical coverage (nil for indoor destinations and opening entries).
+  ---@param expected { versionId: string, mapSymbol: string?, mapId: integer?, fieldX: integer?, fieldZ: integer? }
+  ---@return { mapLoader: FieldMapLoader, assetPreparation: table<string, unknown>, decoded: table<string, unknown>, imageAssets: table<string, unknown>?, coverage: table<string, unknown>? }
   function transfer:claim(expected)
     assert(not self._claimed, "prepared field transfer is already claimed")
     assert(not self._released, "prepared field transfer is released")
     assert(type(expected) == "table", "prepared field claim requires its expected identity")
     assert(expected.versionId == transfer.versionId, "prepared field entry belongs to another version")
-    assert(expected.mapSymbol == transfer.location.mapSymbol, "prepared field entry belongs to another map")
+    if transfer.savedTarget ~= nil then
+      local saved = assert(transfer.savedTarget, "saved transfer lost its target")
+      assert(expected.mapId == saved.mapId, "prepared field entry belongs to another saved map")
+      if expected.fieldX ~= nil then
+        assert(expected.fieldX == saved.fieldX, "prepared field entry belongs to another saved position")
+      end
+      if expected.fieldZ ~= nil then
+        assert(expected.fieldZ == saved.fieldZ, "prepared field entry belongs to another saved position")
+      end
+    else
+      local location = assert(transfer.location, "opening transfer lost its location")
+      assert(expected.mapSymbol == location.mapSymbol, "prepared field entry belongs to another map")
+    end
     self._claimed = true
     local claimedLoader = self._mapLoader
     local claimedQueue = self._assetPreparation
     local claimedDecoded = self._decoded
     local claimedImageAssets = self._imageAssets
+    local claimedCoverage = self._coverage
     self._mapLoader = nil
     self._assetPreparation = nil
     self._decoded = nil
     self._imageAssets = nil
     self._ownsImageAssets = false
+    self._coverage = nil
+    self._ownsCoverage = false
     return {
       mapLoader = assert(claimedLoader),
       assetPreparation = assert(claimedQueue),
       decoded = assert(claimedDecoded),
       imageAssets = claimedImageAssets,
+      coverage = claimedCoverage,
     }
   end
   -- Releases an unclaimed transfer (route construction failure before the
   -- runtime adopted it). After a claim the runtime owns the resources and
   -- this is a no-op. An adopted image owner is returned to its composer
-  -- undisposed; only an entry-built owner is disposed here.
+  -- undisposed; only an entry-built owner is disposed here. An unclaimed
+  -- prepared coverage is released with the transfer.
   function transfer:dispose()
     if self._claimed or self._released then
       return
@@ -307,16 +478,22 @@ function PreparedFieldEntry:take()
     self._released = true
     local loaderToRelease = self._mapLoader
     local poolToRelease = self._ownsImageAssets and self._imageAssets or nil
+    local coverageToRelease = self._ownsCoverage and self._coverage or nil
     self._mapLoader = nil
     self._assetPreparation = nil
     self._decoded = nil
     self._imageAssets = nil
     self._ownsImageAssets = false
+    self._coverage = nil
+    self._ownsCoverage = false
     if loaderToRelease ~= nil then
       loaderToRelease:release()
     end
     if poolToRelease ~= nil then
       poolToRelease:dispose()
+    end
+    if coverageToRelease ~= nil then
+      coverageToRelease:release()
     end
   end
   return transfer

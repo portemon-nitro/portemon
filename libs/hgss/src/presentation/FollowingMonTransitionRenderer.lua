@@ -152,19 +152,37 @@ function FollowingMonTransitionRenderer.new(options, pool)
     type(transition.placementOffset) == "table" and transition.placementOffset,
     "transition definition requires its placement offset"
   )
-  local initialDescriptor, animatedDescriptor = partDescriptors(transition)
-  local resources = {}
-  pool:build(function()
-    resources.initial = isStatic(initialDescriptor) and prepareStatic(initialDescriptor, pool)
-      or prepareDynamic(initialDescriptor, "initial", pool)
-    resources.animated = isStatic(animatedDescriptor) and prepareStatic(animatedDescriptor, pool)
-      or prepareDynamic(animatedDescriptor, "animated", pool)
-    return resources
-  end)
+  -- Construction stores the immutable transition definition only: the
+  -- initial and animated parts realize their GPU resources on first claim,
+  -- so a field whose follower never transitions materializes no art.
   return setmetatable(
-    { resources = resources, placementOffset = placementOffset, pool = pool, _emptyItems = {} },
+    { transition = transition, resources = {}, placementOffset = placementOffset, pool = pool, _emptyItems = {} },
     FollowingMonTransitionRenderer
   )
+end
+
+-- Realize one transition part on first claim.
+---@param self FollowingMonTransitionRenderer
+---@param part string
+---@return table<string, unknown> resource
+local function ensurePart(self, part)
+  local resource = self.resources[part]
+  if resource ~= nil then
+    return resource
+  end
+  local transition = assert(self.transition, "transition renderer is disposed")
+  local pool = assert(self.pool, "transition renderer is disposed")
+  local initialDescriptor, animatedDescriptor = partDescriptors(transition)
+  local descriptor = part == "initial" and initialDescriptor or part == "animated" and animatedDescriptor or nil
+  assert(descriptor ~= nil, "transition renderer is missing " .. tostring(part))
+  resource = pool:build(function()
+    if isStatic(descriptor) then
+      return prepareStatic(descriptor, pool)
+    end
+    return prepareDynamic(descriptor, part, pool)
+  end)
+  self.resources[part] = resource
+  return resource
 end
 
 -- Builds one mutable part instance. The animated instance plays its source
@@ -173,7 +191,7 @@ end
 ---@param part string
 ---@return table<string, unknown>
 function FollowingMonTransitionRenderer:newInstance(part)
-  local resource = assert(self.resources[part], "transition renderer is missing " .. tostring(part))
+  local resource = ensurePart(self, part)
   if resource.staticBatches ~= nil then
     local handle = {}
     function handle:dispose() end
@@ -317,7 +335,7 @@ function FollowingMonTransitionRenderer:drawItems(status, runtimeMap, items)
     else
       error("unknown transition phase " .. tostring(effect.phase))
     end
-    local resource = assert(self.resources[part], "transition renderer is missing " .. part)
+    local resource = ensurePart(self, part)
     if resource.staticBatches ~= nil then
       drawStatic(resource, transform, part, items)
     else
@@ -330,18 +348,14 @@ function FollowingMonTransitionRenderer:drawItems(status, runtimeMap, items)
       local point = FieldCoordinates.fieldToWorld(runtimeMap, ball.fieldX, ball.fieldZ, ball.worldY)
       local ballOffset = assert(ball.offset, "follower ball offset is required")
       local transform = Matrix4.translate(point.x + ballOffset.x, point.y + ballOffset.y, point.z + ballOffset.z)
-      drawStatic(
-        assert(self.resources.initial, "transition renderer is missing its companion model"),
-        transform,
-        "initial",
-        items
-      )
+      drawStatic(ensurePart(self, "initial"), transform, "initial", items)
     end
   end
   return items
 end
 
 function FollowingMonTransitionRenderer:dispose()
+  self.transition = nil
   self.resources = nil
   self.pool = nil
 end

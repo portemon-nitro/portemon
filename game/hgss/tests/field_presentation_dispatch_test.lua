@@ -1630,12 +1630,14 @@ function T.dispose_releases_owned_resources_exactly_once()
       Assert.equal(calls.hero, 1, "repeat disposal never releases the hero model renderer twice")
       Assert.equal(calls.dialogue, 1, "repeat disposal never releases the dialogue renderer twice")
       Assert.equal(calls.signpost, 1, "repeat disposal never releases the signpost renderer twice")
-      -- The field owns six text renderers sharing one constructor seam:
-      -- the field text renderer, the battle narration, menu, and health-box
-      -- renderers, and the PC button-label and message renderers. The phone
-      -- list borrows the battle menu renderer for its font-4 names. Repeat
-      -- disposal releases each exactly once.
-      Assert.equal(calls.text, 6, "repeat disposal releases each owned text renderer exactly once")
+      -- The field owns three pooled text renderers sharing one constructor seam:
+      -- the field font-0 renderer, the PC button-label font-4 renderer, and
+      -- the PC message font-1 renderer. Battle narration/menu/HUD borrow
+      -- those three by effective font identity instead of constructing
+      -- duplicates. The phone list borrows the battle menu renderer for its
+      -- font-4 names. Repeat disposal releases each owned renderer exactly
+      -- once and never double-releases a borrowed battle role.
+      Assert.equal(calls.text, 3, "repeat disposal releases each owned text renderer exactly once")
       Assert.equal(calls.renderer, 1, "repeat disposal never releases the field renderer twice")
       Assert.equal(calls.staticEffect, 3, "repeat disposal releases each static effect renderer once")
       Assert.equal(calls.terrain, 1, "repeat disposal never releases the terrain effect renderer twice")
@@ -1655,8 +1657,10 @@ end
 
 -- The phone contact names borrow the battle menu renderer instead of
 -- constructing their own: the borrowed key points at the battle menu instance
--- and adds no release beside the owned roles. Field construction owns two
--- font-4 renderers (the battle menu and the PC button labels).
+-- and adds no release beside the owned roles. Field construction owns one
+-- font-4 renderer (the PC button labels, borrowed by the battle menu), one
+-- font-1 renderer (the PC messages, borrowed by battle narration), and one
+-- font-0 renderer (the field text, borrowed by the battle HUD).
 function T.phone_names_borrow_the_battle_menu_renderer()
   local sink, calls = {}, {}
   withProductionComposition(sink, calls, compositionRuntime(), function(resources)
@@ -1666,15 +1670,24 @@ function T.phone_names_borrow_the_battle_menu_renderer()
         font4 = font4 + 1
       end
     end
-    Assert.equal(font4, 2, "field construction owns the battle-menu and PC-label font-4 renderers")
+    Assert.equal(font4, 1, "field construction owns one font-4 renderer borrowed by the battle menu")
     local menu = assert(resources.battleTextRenderers, "field resources own the battle text roles").menu
     Assert.notNil(menu, "the battle menu renderer exists to lend")
     Assert.isTrue(
       resources.phoneNameTextRenderer == menu,
       "the phone name renderer borrows the battle menu instance by reference"
     )
+    Assert.isTrue(menu == resources.labelTextRenderer, "the battle menu borrows the owned PC-label font-4 renderer")
+    Assert.isTrue(
+      resources.battleTextRenderers.narration == resources.pcMessageTextRenderer,
+      "battle narration borrows the owned PC-message font-1 renderer"
+    )
+    Assert.isTrue(
+      resources.battleTextRenderers.hud == resources.textRenderer,
+      "the battle HUD borrows the owned field font-0 renderer"
+    )
     resources:dispose()
-    Assert.equal(calls.text, 6, "disposal releases the six owned text renderers exactly once")
+    Assert.equal(calls.text, 3, "disposal releases the three owned text renderers exactly once")
   end)
 end
 

@@ -12,6 +12,72 @@ local HgssLoadingPresentation = require("libs.hgss.src.ui.HgssLoadingPresentatio
 
 local T = {}
 
+-- The staged destination is stubbed with save/restore scoping (see
+-- field_preparation_state_test for the contract): the real staging
+-- behavior is covered in prepared_field_entry_test.
+local entryStub = { entries = {}, readyAfter = 0, failure = nil }
+local function stubEntryModule()
+  local Stub = {}
+  function Stub.new(options)
+    local entry = {
+      options = options,
+      polls = 0,
+      takes = 0,
+      disposals = 0,
+      readyAfter = entryStub.readyAfter,
+      failure = entryStub.failure,
+      lastUrgency = nil,
+    }
+    function entry:poll(urgency)
+      self.polls = self.polls + 1
+      self.lastUrgency = urgency
+      if self.failure ~= nil then
+        return false, self.failure
+      end
+      return self.polls > self.readyAfter
+    end
+    function entry:take()
+      self.takes = self.takes + 1
+      assert(self.polls > self.readyAfter, "staged entry is taken only once ready")
+      local transfer = { claims = 0, disposals = 0, savedTarget = options.savedTarget }
+      function transfer:claim(_)
+        self.claims = self.claims + 1
+        return { mapLoader = {}, assetPreparation = {}, decoded = {}, imageAssets = {}, coverage = nil }
+      end
+      function transfer:dispose()
+        self.disposals = self.disposals + 1
+      end
+      entry.transfer = transfer
+      return transfer
+    end
+    function entry:dispose()
+      self.disposals = self.disposals + 1
+    end
+    entryStub.entries[#entryStub.entries + 1] = entry
+    return entry
+  end
+  return Stub
+end
+---@param fn fun(State: table) test body receiving the stub-bound preparation state
+local function withStagedEntry(fn)
+  local entryName = "game.hgss.src.field.PreparedFieldEntry"
+  local stateName = "game.hgss.src.field.FieldPreparationState"
+  local savedEntry = package.loaded[entryName]
+  local savedState = package.loaded[stateName]
+  entryStub.entries = {}
+  entryStub.readyAfter = 0
+  entryStub.failure = nil
+  package.loaded[entryName] = stubEntryModule()
+  package.loaded[stateName] = nil
+  local FreshState = require(stateName)
+  local ok, err = pcall(fn, FreshState)
+  package.loaded[entryName] = savedEntry
+  package.loaded[stateName] = savedState
+  if not ok then
+    error(err, 0)
+  end
+end
+
 -- The pool's last pair: every owner that forwards the selection accepts it.
 local PAIR_INDEX = HgssLoadingPresentation.walkerPairCount()
 local VERSION_ID = "soulsilver"
@@ -70,13 +136,16 @@ local function geometryLoader(behavior)
   return loader
 end
 
-local function continueEntry(host, geometryBehavior, callbacks)
+local function continueEntry(host, geometryBehavior, callbacks, State)
+  State = State or FieldPreparationState
   callbacks = callbacks or {}
   local counts = { transfers = 0, cancels = 0 }
-  local state = FieldPreparationState.new({
+  local state = State.new({
     kind = "continue",
     saveId = "save-00000002",
     versionId = VERSION_ID,
+    cacheFs = {},
+    assetRuntime = { cacheFs = {}, decoded = {}, preparationQueue = {} },
     startupPairIndex = PAIR_INDEX,
     derivedAssets = host,
     saveStore = {
@@ -135,58 +204,64 @@ local function assertSharedDecorativeDemand(calls)
 end
 
 function T.draws_one_loader_frame_before_an_otherwise_ready_continue_transfer()
-  local behavior = { planning = true, runtime = true }
-  local host, calls = keyedHost(behavior)
-  local state, counts = continueEntry(host, {})
-  Assert.notNil(state.loading, "continue entry owns its themed loading stage from creation")
-  Assert.equal(state.loading.pairIndex, PAIR_INDEX, "the continue stage names the selected pair")
-  local watch = watchStage(state)
-  state:update(1 / 60)
-  Assert.equal(counts.transfers, 0, "an otherwise-ready entry never transfers before its first loader draw")
-  state:draw()
-  Assert.isTrue(#watch.draws >= 1, "activation paints the themed loader at least once")
-  state:update(1 / 60)
-  state:update(1 / 60)
-  Assert.equal(counts.transfers, 1, "readiness transfers exactly once after the first loader draw")
-  Assert.equal(watch.disposes, 1, "the transfer releases the entry stage exactly once")
-  assertSharedDecorativeDemand(calls)
-  assertNoLegacyGlobalMilestone(calls)
+  withStagedEntry(function(State)
+    local behavior = { planning = true, runtime = true }
+    local host, calls = keyedHost(behavior)
+    local state, counts = continueEntry(host, {}, nil, State)
+    Assert.notNil(state.loading, "continue entry owns its themed loading stage from creation")
+    Assert.equal(state.loading.pairIndex, PAIR_INDEX, "the continue stage names the selected pair")
+    local watch = watchStage(state)
+    state:update(1 / 60)
+    Assert.equal(counts.transfers, 0, "an otherwise-ready entry never transfers before its first loader draw")
+    state:draw()
+    Assert.isTrue(#watch.draws >= 1, "activation paints the themed loader at least once")
+    state:update(1 / 60)
+    state:update(1 / 60)
+    Assert.equal(counts.transfers, 1, "readiness transfers exactly once after the first loader draw")
+    Assert.equal(watch.disposes, 1, "the transfer releases the entry stage exactly once")
+    assertSharedDecorativeDemand(calls)
+    assertNoLegacyGlobalMilestone(calls)
+  end)
 end
 
 function T.failed_pair_art_stays_cosmetic_while_continue_transfers()
-  local behavior = { planning = true, runtime = true, walkerFailure = "injected walker failure" }
-  local host = keyedHost(behavior)
-  local state, counts = continueEntry(host, {})
-  Assert.notNil(state.loading, "continue entry owns its themed loading stage from creation")
-  local watch = watchStage(state)
-  state:update(1 / 60)
-  Assert.equal(counts.transfers, 0, "an otherwise-ready entry never transfers before its first loader draw")
-  Assert.equal(
-    state.loaderArtFailure,
-    "injected walker failure",
-    "the pair failure is recorded as a cosmetic diagnostic"
-  )
-  state:draw()
-  Assert.isTrue(#watch.draws >= 1, "the stage keeps animating behind the failed art")
-  state:update(1 / 60)
-  Assert.equal(counts.transfers, 1, "the failed art never blocks the semantic field transfer")
-  Assert.equal(watch.disposes, 1, "the transfer still releases the stage exactly once")
+  withStagedEntry(function(State)
+    local behavior = { planning = true, runtime = true, walkerFailure = "injected walker failure" }
+    local host = keyedHost(behavior)
+    local state, counts = continueEntry(host, {}, nil, State)
+    Assert.notNil(state.loading, "continue entry owns its themed loading stage from creation")
+    local watch = watchStage(state)
+    state:update(1 / 60)
+    Assert.equal(counts.transfers, 0, "an otherwise-ready entry never transfers before its first loader draw")
+    Assert.equal(
+      state.loaderArtFailure,
+      "injected walker failure",
+      "the pair failure is recorded as a cosmetic diagnostic"
+    )
+    state:draw()
+    Assert.isTrue(#watch.draws >= 1, "the stage keeps animating behind the failed art")
+    state:update(1 / 60)
+    Assert.equal(counts.transfers, 1, "the failed art never blocks the semantic field transfer")
+    Assert.equal(watch.disposes, 1, "the transfer still releases the stage exactly once")
+  end)
 end
 
 function T.pending_pair_art_never_blocks_continue_readiness()
-  local behavior = { planning = true, runtime = true, walkerReady = false }
-  local host, calls = keyedHost(behavior)
-  local state, counts = continueEntry(host, {})
-  Assert.notNil(state.loading, "continue entry owns its themed loading stage from creation")
-  local watch = watchStage(state)
-  state:update(1 / 60)
-  state:update(1 / 60)
-  Assert.isTrue(#calls.walker >= 1, "the pending decorative demand is rerequested")
-  Assert.isFalse(state.loaderArtObserved, "pending art never latches the cosmetic flag")
-  state:draw()
-  state:update(1 / 60)
-  Assert.equal(counts.transfers, 1, "pending art never holds the transfer past its first loader draw")
-  Assert.equal(watch.disposes, 1, "the transfer releases the entry stage exactly once")
+  withStagedEntry(function(State)
+    local behavior = { planning = true, runtime = true, walkerReady = false }
+    local host, calls = keyedHost(behavior)
+    local state, counts = continueEntry(host, {}, nil, State)
+    Assert.notNil(state.loading, "continue entry owns its themed loading stage from creation")
+    local watch = watchStage(state)
+    state:update(1 / 60)
+    state:update(1 / 60)
+    Assert.isTrue(#calls.walker >= 1, "the pending decorative demand is rerequested")
+    Assert.isFalse(state.loaderArtObserved, "pending art never latches the cosmetic flag")
+    state:draw()
+    state:update(1 / 60)
+    Assert.equal(counts.transfers, 1, "pending art never holds the transfer past its first loader draw")
+    Assert.equal(watch.disposes, 1, "the transfer releases the entry stage exactly once")
+  end)
 end
 
 function T.newgame_field_handoff_owns_the_same_selected_stage()
@@ -213,10 +288,7 @@ end
 function T.initial_game_load_enrolls_the_walking_visual_demand_with_its_loading_screen()
   local host, calls = keyedHost({ planning = true, runtime = true })
   local state = continueEntry(host, {})
-  Assert.isTrue(
-    #calls.walker >= 1,
-    "the initial game load requests the walking sprites before its first loader frame"
-  )
+  Assert.isTrue(#calls.walker >= 1, "the initial game load requests the walking sprites before its first loader frame")
   for _, call in ipairs(calls.walker) do
     Assert.equal(call.urgency, "near", "the initialization demand stays nonblocking")
   end

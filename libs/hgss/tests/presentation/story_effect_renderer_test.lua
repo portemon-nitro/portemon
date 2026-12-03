@@ -123,7 +123,7 @@ end
 T.tests["draws the car and every placed spider at the published transform"] = function()
   withRendererMocks(nil, function(harness)
     local renderer = harness.renderer
-    Assert.deepEqual(harness.meshPaths, { "car-mesh", "spider-mesh" }, "both source models realize their meshes")
+    Assert.deepEqual(harness.meshPaths, {}, "construction realizes no GPU resources")
 
     local car = renderer:newCar()
     Assert.equal(#harness.plays, 1, "the car claims its model")
@@ -134,6 +134,11 @@ T.tests["draws the car and every placed spider at the published transform"] = fu
     for slot = 1, 4 do
       spiders[slot] = renderer:newSpider(slot)
     end
+    Assert.deepEqual(
+      harness.meshPaths,
+      { "car-mesh", "spider-mesh" },
+      "each source model realizes its meshes once on first claim"
+    )
     Assert.equal(#harness.plays, 1, "a parked spider plays no clip")
 
     spiders[2]:startRideAnimation()
@@ -260,10 +265,11 @@ T.tests["the candle props follow the source scale and cull state"] = function()
 end
 
 -- A composition that publishes no candle model still presents the car and the
--- spiders: the candle role only joins the props the bundle carries.
+-- spiders: the candle role only joins the props the bundle carries, and its
+-- GPU resources stay unrealized until a candle is actually claimed.
 T.tests["a bundle without the candle model still presents the other props"] = function()
   withRendererMocks(nil, function(harness)
-    Assert.isNil(harness.renderer.resources.candle, "no candle resource is built without its model")
+    Assert.deepEqual(harness.meshPaths, {}, "construction realizes no GPU resources")
     harness.renderer:newCar()
     Assert.equal(#harness.plays, 1)
     Assert.throws(function()
@@ -344,7 +350,7 @@ end
 -- props; a platform claim without its model fails loudly.
 T.tests["a bundle without the platform models still presents the other props"] = function()
   withRendererMocks(nil, function(harness)
-    Assert.isNil(harness.renderer.resources.platform, "no platform resource is built without its model")
+    Assert.isNil(harness.renderer.resources.platform, "no platform resource is built before its first claim")
     Assert.throws(function()
       harness.renderer:newPlatform(1, "wide")
     end, "a platform claim without its model fails loudly")
@@ -353,7 +359,13 @@ T.tests["a bundle without the platform models still presents the other props"] =
 end
 
 T.tests["the adapter requires both source prop models"] = function()
-  withRendererMocks({ spider = { model = nil }, expectFailure = true }, function() end)
+  withRendererMocks({ spider = { model = nil } }, function(harness)
+    Assert.deepEqual(harness.meshPaths, {}, "construction realizes no GPU resources")
+    Assert.throws(function()
+      harness.renderer:newSpider(1)
+    end, "a spider claim without its model fails loudly at admission")
+    harness.renderer:dispose()
+  end)
 end
 
 T.tests["the Lance departure acquires and releases its prepared sprite resources"] = function()

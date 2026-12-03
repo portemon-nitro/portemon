@@ -23,7 +23,6 @@ local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local FieldMapDataCache = require("libs.assets.src.field.FieldMapDataCache")
 local FieldScriptSymbols = require("libs.assets.src.field.FieldScriptSymbols")
 local FollowingMonTransitionController = require("libs.hgss.src.field.FollowingMonTransitionController")
-local MapAssetCache = require("libs.assets.src.MapAssetCache")
 local PcCache = require("libs.assets.src.PcCache")
 local MenuProtocol = require("libs.assets.src.MenuProtocol")
 local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
@@ -1079,19 +1078,19 @@ end
 -- tests and hosts inject a deterministic one.
 ---@param cacheFs unknown
 ---@param restoredAudio table<string, unknown>? the restored save's audio bucket, when resuming
+---@param world table<string, unknown> the selected world catalog borrowed from the field map loader
 ---@return table<string, unknown> audioService the GameSound instance, or the injected recording adapter
-function FieldMenuCompositionCoordinator:composeAudio(cacheFs, restoredAudio)
+function FieldMenuCompositionCoordinator:composeAudio(cacheFs, restoredAudio, world)
   local runtime = self.runtime
   assert(type(cacheFs) == "table" and type(cacheFs.loadLua) == "function", "field runtime cache reader required")
   ---@cast cacheFs CacheFs
+  assert(type(world) == "table", "audio composition borrows the selected world catalog")
   local audioService = runtime.scriptHosts and runtime.scriptHosts.audio
   if audioService == nil or runtime.audioOutput ~= nil then
     local function defaultDayNight()
       return TimeOfDayProps.bandForHour(runtime.localClock:nowLocal().hour) == "nite" and "night" or "day"
     end
     runtime.mapMusicDayNight = runtime.dayNight or defaultDayNight
-    local world =
-      assert(cacheFs:loadLua(MapAssetCache.worldPath()), "world.lua missing -- run `scripts/buildcache.sh` first")
     local function fieldPosition()
       return runtime.player.fieldX, runtime.player.fieldZ
     end

@@ -56,7 +56,7 @@ function T.tests.weather_and_map_music_use_the_injected_local_clock()
       loadLua = function()
         return {}
       end,
-    }, nil)
+    }, nil, {})
     Assert.equal(composition.dayNight(), "day")
     Assert.equal(calls, 2, "weather and map music each sample the shared clock boundary")
   end, debug.traceback)

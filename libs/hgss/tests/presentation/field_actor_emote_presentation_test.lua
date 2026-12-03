@@ -341,4 +341,29 @@ function T.emote_state_is_per_actor_and_clears_on_removal_without_leaking_to_a_r
   mgr:commitScriptedAction(A)
 end
 
+function T.construction_realizes_no_gpu_resources_before_the_first_draw()
+  local calls = { builds = 0, meshes = 0, images = 0 }
+  local pool = {
+    build = function(_, fn)
+      calls.builds = calls.builds + 1
+      return fn()
+    end,
+    meshFor = function()
+      calls.meshes = calls.meshes + 1
+      return { mesh = {}, center = { 0, 2, 0 }, bounds = FAKE_BOUNDS }
+    end,
+    sharedImage = function()
+      calls.images = calls.images + 1
+      return { image = {}, palette = nil, indexed = false }
+    end,
+  }
+  local renderer = FieldActorEmoteRenderer.new({ exclamation = fakeExclamationModel() }, pool)
+  Assert.equal(calls.builds, 0, "construction performs no pooled builds")
+  Assert.equal(calls.meshes, 0, "construction realizes no meshes")
+  Assert.equal(calls.images, 0, "construction realizes no images")
+  Assert.equal(#renderer:drawItems({}), 0, "an empty record list draws nothing")
+  Assert.equal(calls.builds, 0, "a record-less draw still realizes nothing")
+  renderer:dispose()
+end
+
 return { tests = T }
