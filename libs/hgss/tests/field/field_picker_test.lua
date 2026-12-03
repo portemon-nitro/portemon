@@ -8,6 +8,7 @@
 local Assert = require("tests.support.Assert")
 local FieldGrid = require("libs.hgss.src.world.FieldGrid")
 local FieldPicker = require("libs.hgss.src.field.FieldPicker")
+local GymMechanismGeometry = require("libs.hgss.src.field.GymMechanismGeometry")
 local Matrix4 = require("libs.math.src.Matrix4")
 local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
 
@@ -538,6 +539,34 @@ function T.tile_marker_retains_the_physical_height_frame()
   local target = FieldPicker.pick(facts, hostX, hostY, identityWorld(terrain, { originY = 7 }))
   Assert.notNil(target)
   Assert.equal(target.marker.originY, 7, "the destination marker records its physical Y origin")
+end
+
+-- The Falkner gym's raised car wraps the map terrain in the dynamic-plate
+-- projection: a tap anywhere on the map (the elevator ride ends on the
+-- second floor) must still resolve to a tile instead of raising inside the
+-- plate's identity query.
+function T.pick_through_the_raised_violet_wrapper_resolves_a_tile()
+  local facts = perspectiveFrame()
+  local plates = { flatPlate(1, 0, -100, 100, -100, 100) }
+  local map = {
+    mapId = 135,
+    coordinateOrigin = { x = 0, z = 0 },
+    collision = {
+      containsLocal = function()
+        return true
+      end,
+    },
+    terrain = TerrainSurface.new({ plates = plates, schema = "test-terrain" }),
+  }
+  local geometry = GymMechanismGeometry.new()
+  geometry:restoreViolet(true)
+  geometry:bindMap(map)
+  local localX, localZ, hostX, hostY = visibleTile(facts, 0)
+  local target = FieldPicker.pick(facts, hostX, hostY, identityWorld(map.terrain))
+  Assert.notNil(target, "a tap over the raised car must still pick a target")
+  Assert.equal(target.kind, "tile")
+  Assert.equal(target.fieldX, localX)
+  Assert.equal(target.fieldZ, localZ)
 end
 
 return { tests = T }

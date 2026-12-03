@@ -138,6 +138,53 @@ function T.the_upper_stop_projects_the_source_plate_over_the_map_floor()
   Assert.isNil(sourceSurfaceId)
 end
 
+-- The picker resolves a plate's cell identity through the terrain
+-- polymorphically (without an explicit receiver): the raised wrapper must
+-- answer that shape without raising, and a composite plate keeps its
+-- source-cell identity through the wrapper either way.
+function T.the_raised_wrapper_answers_source_identity_through_either_call_shape()
+  local plates = {
+    {
+      id = 0,
+      minX = -64,
+      minZ = -64,
+      maxX = 64,
+      maxZ = 64,
+      normal = { x = 0, y = 1, z = 0 },
+      distance = 0,
+      slopeClass = "flat",
+      cellKey = "0:0:0",
+      sourceSurfaceId = 7,
+    },
+  }
+  local map = {
+    mapId = 135,
+    mapSymbol = "MAP_VIOLET_GYM",
+    coordinateOrigin = { x = 0, z = 0 },
+    collision = {
+      containsLocal = function()
+        return true
+      end,
+    },
+    terrain = TerrainSurface.new({ plates = plates, schema = "test-terrain" }),
+  }
+  local geometry = GymMechanismGeometry.new()
+  geometry:restoreViolet(true)
+  geometry:bindMap(map)
+  local terrain = assert(map.terrain)
+  local dynamic = assert(terrain:plate(GymMechanismGeometry.PLATE_SURFACE_ID))
+  local composite = assert(terrain:plate(0))
+  local dynamicCell, dynamicSource = terrain.sourceIdentity(dynamic)
+  Assert.isNil(dynamicCell, "the dynamic plate carries no source-cell identity")
+  Assert.isNil(dynamicSource)
+  local dotCell, dotSource = terrain.sourceIdentity(composite)
+  Assert.equal(dotCell, "0:0:0", "the receiver-less call keeps the composite identity")
+  Assert.equal(dotSource, 7)
+  local colonCell, colonSource = terrain:sourceIdentity(composite)
+  Assert.equal(colonCell, "0:0:0", "delegation keeps the composite identity")
+  Assert.equal(colonSource, 7)
+end
+
 -- Map-origin arithmetic: the plate follows the map's own coordinate origin, so
 -- a shifted runtime map projects the same source tile.
 function T.the_plate_follows_the_map_coordinate_origin()

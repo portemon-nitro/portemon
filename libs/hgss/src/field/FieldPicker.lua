@@ -266,7 +266,7 @@ local function tileTarget(world, terrain, plate, localX, localZ)
   if not finiteNumber(markerY) then
     markerY = world.committedWorldY
   end
-  local cellKey, sourceSurfaceId = terrain.sourceIdentity(plate)
+  local cellKey, sourceSurfaceId = terrain:sourceIdentity(plate)
   return {
     kind = "tile",
     fieldX = globalX,

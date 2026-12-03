@@ -30,6 +30,7 @@ local Errors = require("libs.errors.src.Errors")
 local FieldErrors = require("libs.hgss.src.field.FieldErrors")
 local FieldCoordinates = require("libs.hgss.src.field.FieldCoordinates")
 local FieldGrid = require("libs.hgss.src.world.FieldGrid")
+local TerrainSurface = require("libs.hgss.src.world.TerrainSurface")
 local BlackthornGym = require("libs.hgss.src.field.gymmick.BlackthornGym")
 
 ---@class GymMechanismGeometry
@@ -279,12 +280,23 @@ function DynamicPlateTerrain:sample(surfaceId, localX, localZ)
   return self.base:sample(surfaceId, localX, localZ)
 end
 
-function DynamicPlateTerrain:sourceIdentity(plate)
-  local dynamic = dynamicPlate(self)
-  if dynamic ~= nil and type(plate) == "table" and plate.id == dynamic.id then
+-- The dynamic plate carries no source-cell identity (it is runtime state,
+-- not a decoded cell record); every other plate delegates to the generated
+-- terrain. Accepts the same call shapes as TerrainSurface.sourceIdentity:
+-- a receiver-less call answers the plate statically, which is exact because
+-- the dynamic branch and the delegation agree there.
+---@param selfOrWrapper table<string, unknown> the wrapper, or the plate when called without a receiver
+---@param maybePlate table<string, unknown>? the plate when called as a method
+---@return string?, integer?
+function DynamicPlateTerrain.sourceIdentity(selfOrWrapper, maybePlate)
+  if maybePlate == nil then
+    return TerrainSurface.sourceIdentity(selfOrWrapper)
+  end
+  local dynamic = dynamicPlate(selfOrWrapper)
+  if dynamic ~= nil and type(maybePlate) == "table" and maybePlate.id == dynamic.id then
     return nil, nil
   end
-  return self.base:sourceIdentity(plate)
+  return selfOrWrapper.base:sourceIdentity(maybePlate)
 end
 
 -- Install the wrapper over the generated terrain of the map this owner is

@@ -206,10 +206,15 @@ end
 -- A plate's cross-cell identity, when it has one: physically-partitioned
 -- (outdoor coverage) terrain carries both fields together; a plain local
 -- plate (most indoor terrain) carries neither, which callers treat as "this
--- surface's identity is the local surfaceId alone".
----@param plate table<string, unknown>
+-- surface's identity is the local surfaceId alone". Accepts either call
+-- shape: `TerrainSurface.sourceIdentity(plate)` and
+-- `terrain:sourceIdentity(plate)` both resolve the given plate, so the
+-- dynamic-plate wrapper can delegate through the same spelling.
+---@param selfOrPlate table<string, unknown> the plate, or the terrain when called as a method
+---@param maybePlate table<string, unknown>? the plate when called as a method
 ---@return string?, integer?
-function TerrainSurface.sourceIdentity(plate)
+function TerrainSurface.sourceIdentity(selfOrPlate, maybePlate)
+  local plate = maybePlate ~= nil and maybePlate or selfOrPlate
   if plate.cellKey == nil and plate.sourceSurfaceId == nil then
     return nil, nil
   end
