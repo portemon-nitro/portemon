@@ -643,6 +643,9 @@ function PokegearComposition.compose(runtime, owners)
     return false
   end
   local PokegearScriptHost = require("game.hgss.src.pokegear.PokegearScriptHost")
+  local function measureHostDisplay()
+    return runtime.presentationDisplay
+  end
   local host = PokegearScriptHost.new({
     state = state,
     catalog = catalog,
@@ -653,6 +656,7 @@ function PokegearComposition.compose(runtime, owners)
     assets = assets,
     regionMapOwners = hostMapOwners,
     mapPanel = { markingFor = markingFor, rematchOnMap = rematchOnMap },
+    measureDisplay = measureHostDisplay,
   })
 
   -- Source GearPhoneRingManager_TryStartCall launches a forced trigger by

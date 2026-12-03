@@ -1042,4 +1042,146 @@ function T.tests.host_map_entries_carry_the_shared_panel_readers()
   host:dispose()
 end
 
+-- A host with display facts behind one script map: the same validated
+-- catalog through the real asset schema with a wide measured display.
+---@return table host
+local function framedHost()
+  local record = PokegearAssetSchema.validate(fixtureManifest())
+  Assert.notNil(record, "the synthetic companion catalog must validate through the asset schema")
+  assert(record ~= nil, "synthetic catalog validated above")
+  local PokegearScriptHost = require("game.hgss.src.pokegear.PokegearScriptHost")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local ScreenTopology = require("libs.ui.src.ScreenTopology")
+  local state = PokegearState.new({ seed = 4242 }, { catalog = record.catalog })
+  return PokegearScriptHost.new({
+    state = state,
+    catalog = record.catalog,
+    messages = {},
+    world = { player = { x = 1, y = 2 } },
+    assets = record,
+    regionMapOwners = function()
+      return Fixture.messages(), Fixture.facts()
+    end,
+    measureDisplay = function()
+      return {
+        width = 800,
+        height = 450,
+        topology = ScreenTopology.oneDisplay({
+          id = "main",
+          rect = { x = 0, y = 0, width = 800, height = 450 },
+          touch = true,
+          role = "world",
+        }),
+        pixelRatio = 1,
+        signature = "fly-framed-test:800x450",
+      }
+    end,
+  })
+end
+
+---@param plan table<string, unknown> the published application plan
+---@param id string the pane identity
+---@return table<string, unknown> the pane placement
+local function panePlacement(plan, id)
+  for _, pane in ipairs(assert(plan.panes, "the framed plan carries its panes")) do
+    if pane.id == id then
+      return assert(pane.placement, "the " .. id .. " pane carries its placement")
+    end
+  end
+  error("the framed plan has no " .. id .. " pane", 0)
+end
+
+-- A host with display facts publishes the framed two-pane application plan
+-- for script maps instead of the controller's own leaf renderers: the
+-- interactive map pane beside the information pane on wide layouts with
+-- the outer frame room, so the selector draws scaled and centralized like
+-- every other framed field app. Hosts without display facts keep the
+-- controller's own unframed presentation.
+function T.tests.host_with_display_facts_publishes_a_framed_two_pane_plan()
+  local host = framedHost()
+  local handle = host:open({
+    mode = "fly",
+    parentOwner = "script:test",
+    selection = { slot = 0, mapContext = outdoorContext(), destinations = { "test.fly.violet" } },
+  })
+  host:step(handle, {})
+  local status = assert(host:status(), "the open map publishes its status")
+  local plan = assert(status.presentation, "the framed status publishes its plan")
+  Assert.equal(plan.inputKey, "fly-map", "the framed plan names its map")
+  Assert.equal(#plan.panes, 2, "the framed plan carries both panes")
+  local mapPane, infoPane = nil, nil
+  for _, pane in ipairs(plan.panes) do
+    if pane.id == "map" then
+      mapPane = pane
+    elseif pane.id == "information" then
+      infoPane = pane
+    end
+  end
+  Assert.notNil(mapPane, "the framed plan carries the interactive map pane")
+  Assert.notNil(infoPane, "the framed plan carries the information pane")
+  assert(mapPane ~= nil and infoPane ~= nil, "panes checked above")
+  Assert.isTrue(mapPane.interactive, "touches on the map reach the selector")
+  Assert.isFalse(infoPane.interactive, "touches on the information pane stay application interior")
+  Assert.isTrue(#plan.frames > 0, "the framed plan carries its outer frame")
+  local mapPlacement = panePlacement(plan, "map")
+  Assert.isTrue(mapPlacement.frame.x > 0, "the map pane centralizes past the host origin")
+  Assert.isTrue(mapPlacement.scale >= 1, "the map pane scales up on the wide display")
+  host:close(handle)
+  host:dispose()
+end
+
+-- Host pointer taps invert through the published placements into selector
+-- space: a tap on the framed Close label cancels the selector, while the
+-- same logical tap on the information pane is consumed as application
+-- interior and settles nothing.
+function T.tests.host_maps_host_pointer_taps_into_selector_space()
+  local host = framedHost()
+  local handle = host:open({
+    mode = "fly",
+    parentOwner = "script:test",
+    selection = { slot = 0, mapContext = outdoorContext(), destinations = { "test.fly.violet" } },
+  })
+  host:step(handle, {})
+  host:step(handle, {})
+  local plan = assert(assert(host:status(), "the open map publishes its status").presentation)
+  local mapPlacement = panePlacement(plan, "map")
+  local infoPlacement = panePlacement(plan, "information")
+  local scale = assert(mapPlacement.scale, "the map pane carries its scale")
+  -- The Close label sits at logical (194..254, 152..184): its center inverts
+  -- to host pixels through the published placement.
+  local closeX = mapPlacement.frame.x + 219 * scale
+  local closeY = mapPlacement.frame.y + 168 * scale
+  host:step(handle, { { type = "pointer_down", pointerId = "t", x = closeX, y = closeY } })
+  host:step(handle, { { type = "pointer_up", pointerId = "t", x = closeX, y = closeY } })
+  local terminal = host:result(handle)
+  Assert.notNil(terminal, "the framed Close tap settles")
+  assert(type(terminal) == "table", "terminal checked above")
+  Assert.equal(terminal.kind, "cancelled", "the framed Close tap cancels the selector")
+  host:close(handle)
+
+  local second = host:open({
+    mode = "fly",
+    parentOwner = "script:test",
+    selection = { slot = 0, mapContext = outdoorContext(), destinations = { "test.fly.violet" } },
+  })
+  host:step(second, {})
+  host:step(second, {})
+  local infoScale = assert(infoPlacement.scale, "the information pane carries its scale")
+  host:step(second, {
+    {
+      type = "pointer_down",
+      pointerId = "t",
+      x = infoPlacement.frame.x + 128 * infoScale,
+      y = infoPlacement.frame.y + 96 * infoScale,
+    },
+  })
+  Assert.isNil(host:result(second), "an information-pane tap settles nothing")
+  Assert.isNil(
+    host:status().view.menu,
+    "an information-pane tap opens no destination menu"
+  )
+  host:close(second)
+  host:dispose()
+end
+
 return T

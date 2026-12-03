@@ -203,5 +203,85 @@ function T.info_pane_text_matches_the_source_window_layout(scope)
   Assert.isNil(at["Flavor 6@8,112"], "the Town map prints no flavor text")
 end
 
+-- The scripted Fly map draws as a scaled and centralized framed app instead
+-- of a 1x top-left blit: the wide canvas stays clear outside the published
+-- panes while the map and information panes land on their placements.
+function T.the_scripted_fly_map_draws_scaled_and_centralized_in_its_frame(scope)
+  local ScreenTopology = require("libs.ui.src.ScreenTopology")
+  local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
+  local PokegearScriptHost = require("game.hgss.src.pokegear.PokegearScriptHost")
+  local PokegearState = require("libs.hgss.src.save.PokegearState")
+  local record = Fixture.record()
+  local state = PokegearState.new({ seed = 4242 }, { catalog = assert(record.catalog) })
+  local host = PokegearScriptHost.new({
+    state = state,
+    catalog = record.catalog,
+    messages = {},
+    world = { player = { x = 1, y = 2 } },
+    assets = record,
+    regionMapOwners = function()
+      return Fixture.messages(), Fixture.facts()
+    end,
+    measureDisplay = function()
+      return {
+        width = 800,
+        height = 450,
+        topology = ScreenTopology.oneDisplay({
+          id = "main",
+          rect = { x = 0, y = 0, width = 800, height = 450 },
+          touch = true,
+          role = "world",
+        }),
+        pixelRatio = 1,
+        signature = "fly-graphics-test:800x450",
+      }
+    end,
+  })
+  local handle = host:open({
+    mode = "fly",
+    parentOwner = "script:test",
+    selection = { slot = 0, mapContext = Fixture.context(), destinations = {} },
+  })
+  host:step(handle, {})
+  local status = assert(host:status(), "the open map publishes its status")
+  local plan = assert(status.presentation, "the framed status publishes its plan")
+  Assert.isTrue(#plan.panes == 2, "the framed plan carries both panes")
+  local resources = renderResources(scope, record)
+  local canvas = scope:own(love.graphics.newCanvas(800, 450))
+  love.graphics.setCanvas(canvas)
+  love.graphics.clear(0, 0, 0, 0)
+  love.graphics.setColor(1, 1, 1, 1)
+  ApplicationPresentation.draw(love.graphics, resources, status, plan)
+  love.graphics.setCanvas()
+  local data = scope:own(canvas:newImageData())
+  local function alphaAt(x, y)
+    local _, _, _, alpha = data:getPixel(x, y)
+    return alpha
+  end
+  Assert.equal(alphaAt(2, 2), 0, "the wide canvas stays clear outside the panes")
+  local mapFrame, infoFrame = nil, nil
+  for _, pane in ipairs(plan.panes) do
+    if pane.id == "map" then
+      mapFrame = pane.placement.frame
+    elseif pane.id == "information" then
+      infoFrame = pane.placement.frame
+    end
+  end
+  assert(mapFrame ~= nil and infoFrame ~= nil, "panes checked above")
+  Assert.equal(
+    pixelKey(data, math.floor(mapFrame.x) + 2, math.floor(mapFrame.y) + 2),
+    keyOf(assert(record.fly.foreground).image),
+    "the map chrome lands on its scaled placement"
+  )
+  Assert.equal(
+    pixelKey(data, math.floor(infoFrame.x) + 2, math.floor(infoFrame.y) + 2),
+    keyOf(assert(record.fly.top).image),
+    "the information banner lands on its scaled placement"
+  )
+  data:release()
+  host:close(handle)
+  host:dispose()
+end
+
 local suite = GraphicsSmoke.suite(T, { tags = { "pokegear" } })
 return suite

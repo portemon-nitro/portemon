@@ -26,6 +26,7 @@ local PhoneController = require("game.hgss.src.pokegear.PhoneController")
 ---@field _mapPanel table<string, unknown>? the shared fly/town information-pane readers
 ---@field _audio table<string, unknown>? the borrowed audio boundary
 ---@field _random table<string, unknown>? the borrowed companion streams
+---@field _measureDisplay (fun(): table<string, unknown>)? the live display facts behind map presentation
 ---@field _active table<string, unknown>? the live application record
 ---@field _lastResult table<string, unknown>? the retained terminal result of the last cancelled call
 ---@field _nextId integer
@@ -63,6 +64,10 @@ function PokegearScriptHost.new(opts)
     opts.mapPanel == nil or type(opts.mapPanel) == "table",
     "the companion host borrows its shared map panel readers as a record"
   )
+  assert(
+    opts.measureDisplay == nil or type(opts.measureDisplay) == "function",
+    "the companion host measures its display through a function"
+  )
   return setmetatable({
     _assets = opts.assets,
     _regionMapOwners = opts.regionMapOwners,
@@ -73,6 +78,7 @@ function PokegearScriptHost.new(opts)
     _world = opts.world,
     _audio = opts.audio,
     _random = opts.random,
+    _measureDisplay = opts.measureDisplay,
     _active = nil,
     _lastResult = nil,
     _nextId = 0,
@@ -336,11 +342,19 @@ function PokegearScriptHost:_openMap(args)
   self._nextId = self._nextId + 1
   self._lastResult = nil
   local handle = { id = self._nextId }
+  local presentation = nil
+  if self._measureDisplay ~= nil and (mode == "townMap" or mode == "fly") then
+    local ApplicationPresentation = require("libs.ui.src.ApplicationPresentation")
+    local FlyMapInterface = require("game.hgss.src.pokegear.FlyMapInterface")
+    presentation = ApplicationPresentation.new(FlyMapInterface.defaults())
+  end
   self._active = {
     handle = handle,
     mode = mode,
     controller = controller,
     parentOwner = record.parentOwner,
+    presentation = presentation,
+    planResolved = false,
   }
   return handle
 end
@@ -362,9 +376,37 @@ function PokegearScriptHost:isCallActive()
   return (active --[[@as table<string, unknown>]]).mode == "call"
 end
 
+-- The framed map presentation behind one open map: resolves the shared
+-- two-pane layout against live display facts so the app draws scaled and
+-- centralized in its chrome, and inverts host pointer input into the
+-- selector's logical space so touch stays correct at any scale. Hosts
+-- without display facts keep the controller's own unframed presentation.
+---@param self PokegearScriptHost
+---@param record table<string, unknown> the live map record
+---@return table<string, unknown> the published application plan
+---@return table<string, unknown> the controller status behind the plan
+---@return { mode: string, content: table<string, unknown> } the resolve view behind the mapped input
+local function resolveMapPlan(self, record)
+  local session = assert(record.presentation, "map presentation needs its session")
+  local controller = assert(record.controller, "map presentation needs its selector")
+  local takeStatus = assert(controller.status, "map presentation reads the selector status")
+  local controllerStatus = takeStatus(controller)
+  local presentation = assert(controllerStatus.presentation, "map selectors publish their payload")
+  local measureDisplay = assert(self._measureDisplay, "map presentation needs its display facts")
+  local resolveView = {
+    mode = record.mode,
+    content = assert(presentation.content, "the map presentation carries its payload"),
+  }
+  session:resolve(assert(measureDisplay(), "map presentation needs current display facts"), resolveView)
+  record.planResolved = true
+  return session:plan(), controllerStatus, resolveView
+end
+
 -- Borrows the live application status for presentation: the detached
--- controller status while a child is open, nil while idle. Reads never
--- mutate and never duplicate an effect.
+-- controller status while a child is open, nil while idle. Map children
+-- with display facts publish the framed application plan instead of the
+-- controller's own leaf renderers. Reads never mutate and never duplicate
+-- an effect.
 ---@return table<string, unknown>?
 function PokegearScriptHost:status()
   local active = self._active
@@ -372,10 +414,29 @@ function PokegearScriptHost:status()
     return nil
   end
   local record = active --[[@as table<string, unknown>]]
-  local controller = record.controller --[[@as table<string, unknown>]]
-  local takeStatus = controller.status --[[@as fun(self: table<string, unknown>): table<string, unknown>?]]
-  assert(type(takeStatus) == "function", "companion applications publish their status")
-  return takeStatus(controller)
+  if record.presentation == nil then
+    local controller = record.controller --[[@as table<string, unknown>]]
+    local takeStatus = controller.status --[[@as fun(self: table<string, unknown>): table<string, unknown>?]]
+    assert(type(takeStatus) == "function", "companion applications publish their status")
+    return takeStatus(controller)
+  end
+  local plan, controllerStatus
+  if record.planResolved == true then
+    local controller = assert(record.controller, "map status needs its selector")
+    local takeStatus = assert(controller.status, "map status reads the selector status")
+    controllerStatus = takeStatus(controller)
+    plan = assert(record.presentation, "map status needs its session"):plan()
+  else
+    plan, controllerStatus = resolveMapPlan(self, record)
+  end
+  return {
+    open = controllerStatus.open,
+    mode = controllerStatus.mode,
+    busy = controllerStatus.busy,
+    dismissible = controllerStatus.dismissible,
+    view = controllerStatus.view,
+    presentation = plan,
+  }
 end
 
 ---@return table<string, unknown>?
@@ -387,9 +448,12 @@ function PokegearScriptHost:activeHandle()
   return (active --[[@as table<string, unknown>]]).handle --[[@as table<string, unknown>]]
 end
 
--- Advances the live application one fixed step. Input that arrives after
--- the terminal result is retained without re-stepping, so repeated views
--- never duplicate an effect.
+-- Advances the live application one fixed step. Map children with display
+-- facts resolve their framed layout first and invert host pointer input
+-- into the selector's logical space before the selector steps; every other
+-- child steps on the raw batch. Input that arrives after the terminal
+-- result is retained without re-stepping, so repeated views never duplicate
+-- an effect.
 ---@param handle table<string, unknown>
 ---@param events table[]
 function PokegearScriptHost:step(handle, events)
@@ -401,7 +465,13 @@ function PokegearScriptHost:step(handle, events)
     return
   end
   local updateFixed = controller.updateFixed --[[@as fun(self: table<string, unknown>, events: table)]]
-  updateFixed(controller, events)
+  if active.presentation == nil then
+    updateFixed(controller, events)
+    return
+  end
+  local _, _, resolveView = resolveMapPlan(self, active)
+  local session = assert(active.presentation, "mapped map steps need their session")
+  updateFixed(controller, session:mapInput(events, resolveView))
 end
 
 -- Reads back the one terminal result, or nil while the call is live. The
@@ -459,6 +529,10 @@ function PokegearScriptHost:close(handle)
   local controller = record.controller --[[@as table<string, unknown>]]
   local dispose = controller.dispose --[[@as fun(self: table<string, unknown>)]]
   dispose(controller)
+  local session = record.presentation
+  if session ~= nil then
+    session:dispose()
+  end
   self._active = nil
 end
 
@@ -557,7 +631,12 @@ end
 function PokegearScriptHost:cancelPointerCapture()
   local active = self._active
   if active ~= nil then
-    local controller = (active --[[@as table<string, unknown>]]).controller --[[@as table<string, unknown>]]
+    local record = active --[[@as table<string, unknown>]]
+    local session = record.presentation
+    if session ~= nil then
+      session:cancelPointers()
+    end
+    local controller = record.controller --[[@as table<string, unknown>]]
     local cancelCapture = (controller --[[@as table<string, unknown>]]).cancelPointerCapture
     if type(cancelCapture) == "function" then
       (cancelCapture --[[@as fun(self: table<string, unknown>)]])(controller)
