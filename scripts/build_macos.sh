@@ -58,35 +58,24 @@ mapfile -t payload_fields <<< "$payload_info"
 [[ ${#payload_fields[@]} -eq 1 ]] || { echo "build_macos: invalid payload metadata" >&2; exit 1; }
 payload_sha="${payload_fields[0]}"
 
+for command in xcodebuild xcrun lipo codesign ditto patch iconutil; do
+  command -v "$command" >/dev/null || { echo "build_macos: required macOS host tool is missing: $command" >&2; exit 1; }
+done
 pin_info="$(python3 - <<'PY'
 import json
-pin = json.load(open("scripts/packaging/pins.json"))["love_desktop"]["macos"]
-print(pin["file"])
-print(pin["url"])
-print(pin["archive"]["value"])
-print(pin["bytes"])
+pins = json.load(open("scripts/packaging/pins.json"))
+print(pins["love"]["commit"])
+print(pins["love_apple_dependencies"]["commit"])
 PY
 )"
-mapfile -t runtime_fields <<< "$pin_info"
-[[ ${#runtime_fields[@]} -eq 4 ]] || { echo "build_macos: invalid runtime pins" >&2; exit 1; }
-runtime_file="${runtime_fields[0]}"
-runtime_url="${runtime_fields[1]}"
-runtime_sha="${runtime_fields[2]}"
-runtime_bytes="${runtime_fields[3]}"
-cache="${PORTEMON_BUILD_CACHE:-$repo/.agents/tmp/portemon-release/cache}"
-mkdir -p "$cache"
-runtime="$cache/$runtime_file"
-if [[ ! -f "$runtime" ]]; then
-  curl --fail --location --retry 2 "$runtime_url" --output "$runtime"
-fi
-[[ "$(shasum -a 256 "$runtime" | cut -d' ' -f1)" == "$runtime_sha" ]] || {
-  echo "build_macos: official runtime checksum mismatch" >&2
-  exit 1
-}
-[[ "$(stat -f%z "$runtime")" == "$runtime_bytes" ]] || {
-  echo "build_macos: official runtime size differs from its pin" >&2
-  exit 1
-}
+mapfile -t pin_fields <<< "$pin_info"
+[[ ${#pin_fields[@]} -eq 2 ]] || { echo "build_macos: invalid Apple source pins" >&2; exit 1; }
+love_commit="${pin_fields[0]}"
+apple_commit="${pin_fields[1]}"
+echo "build_macos: love source $love_commit with Apple dependencies $apple_commit"
+xcodebuild -version
+xcrun --sdk macosx --show-sdk-version
+echo "build_macos: host arch $(uname -m)"
 
 stage="$(mktemp -d "$(dirname "$output")/.portemon-macos.XXXXXX")"
 temporary_output="$stage/release.zip"
@@ -97,22 +86,78 @@ cleanup() {
   if ! $promoted; then rm -f -- "$temporary_output"; fi
 }
 trap cleanup EXIT
-unzip -q "$runtime" -d "$stage/runtime"
+apple_source="$stage/apple-source"
+bash "$repo/scripts/packaging/stage_apple.sh" --platform macos --output "$apple_source"
+jit_patch="$repo/scripts/packaging/macos/jit.patch"
+[[ -f "$jit_patch" ]] || { echo "build_macos: Mac JIT policy patch is missing" >&2; exit 1; }
+[[ "$(grep -c 'jit.off()' "$apple_source/src/modules/love/jitsetup.lua")" == "1" ]] || {
+  echo "build_macos: staged JIT setup does not match the expected upstream policy" >&2
+  exit 1
+}
+patch -p1 -F0 -s -d "$apple_source" -i "$jit_patch" < /dev/null
+grep -q 'if os.getenv("PORTEMON_MACOS_JIT") == "0" then' "$apple_source/src/modules/love/jitsetup.lua" || {
+  echo "build_macos: JIT policy patch did not take effect" >&2
+  exit 1
+}
+[[ "$(grep -c 'jit.off()' "$apple_source/src/modules/love/jitsetup.lua")" == "1" ]] || {
+  echo "build_macos: JIT policy patch left an unexpected interpreter fallback" >&2
+  exit 1
+}
+products="$stage/xcode-products"
+objects="$stage/xcode-objects"
+xcodebuild -project "$apple_source/platform/xcode/love.xcodeproj" \
+  -target love-macosx -configuration Release -sdk macosx \
+  ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
+  SYMROOT="$products" OBJROOT="$objects" build
+build_settings="$(xcodebuild -project "$apple_source/platform/xcode/love.xcodeproj" \
+  -target love-macosx -configuration Release -sdk macosx \
+  ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
+  SYMROOT="$products" OBJROOT="$objects" -showBuildSettings)"
+target_dir="$(printf '%s\n' "$build_settings" | sed -n 's/^ *TARGET_BUILD_DIR = //p' | head -1)"
+product_name="$(printf '%s\n' "$build_settings" | sed -n 's/^ *FULL_PRODUCT_NAME = //p' | head -1)"
+[[ -n "$target_dir" && "$product_name" == "love.app" && -d "$target_dir/$product_name" ]] || {
+  echo "build_macos: Xcode build did not produce the expected love.app" >&2
+  exit 1
+}
+built_app="$target_dir/$product_name"
+[[ -x "$built_app/Contents/MacOS/love" ]] || {
+  echo "build_macos: built shell is missing its native executable" >&2
+  exit 1
+}
+[[ -d "$built_app/Contents/Frameworks" && -d "$built_app/Contents/Frameworks/Lua.framework" && -d "$built_app/Contents/Frameworks/SDL2.framework" ]] || {
+  echo "build_macos: built shell is missing its required frameworks" >&2
+  exit 1
+}
+slices="$(lipo -archs "$built_app/Contents/MacOS/love")"
+echo "build_macos: built shell slices: $slices"
+[[ "$slices" == *arm64* && "$slices" == *x86_64* ]] || {
+  echo "build_macos: built shell is not a universal arm64/x86_64 binary" >&2
+  exit 1
+}
+echo "build_macos: Intel slice is present structurally; execution stays untested on this runner"
+file "$built_app/Contents/MacOS/love"
 bundle="$stage/Portemon Nitro.app"
-mv "$stage/runtime/love.app" "$bundle"
+cp -R "$built_app" "$bundle"
+chmod -R u+w "$bundle"
 resources="$bundle/Contents/Resources"
 executable="$bundle/Contents/MacOS/love"
-entitlements="$stage/entitlements.plist"
-if codesign -d --entitlements "$entitlements" "$executable" >/dev/null 2>&1 && [[ -s "$entitlements" ]]; then
-  :
-else
-  rm -f "$entitlements"
-fi
+entitlements="$apple_source/platform/xcode/love.entitlements"
+[[ -s "$entitlements" ]] || { echo "build_macos: staged source is missing its upstream entitlements" >&2; exit 1; }
 mv "$executable" "$bundle/Contents/MacOS/portemon"
 find "$resources" -maxdepth 1 -name '*.love' -delete
-upstream_icon="$stage/upstream-love.icns"
-[[ -f "$resources/love.icns" ]] || { echo "build_macos: official runtime omitted its shell icon" >&2; exit 1; }
-cp "$resources/love.icns" "$upstream_icon"
+upstream_iconset="$apple_source/platform/xcode/Images.xcassets/OS X AppIcon.appiconset"
+[[ -d "$upstream_iconset" && -f "$upstream_iconset/Contents.json" ]] || {
+  echo "build_macos: staged source is missing its upstream app icon set" >&2
+  exit 1
+}
+upstream_icon="$stage/upstream-portemon.icns"
+iconset_work="$stage/appicon.iconset"
+rm -rf -- "$iconset_work"
+cp -R "$upstream_iconset" "$iconset_work"
+iconutil -c icns "$iconset_work" -o "$upstream_icon"
+rm -rf -- "$iconset_work"
+[[ -s "$upstream_icon" ]] || { echo "build_macos: upstream icon conversion produced no artwork" >&2; exit 1; }
 rm -f "$resources/love.icns"
 cp "$upstream_icon" "$resources/portemon.icns"
 cp "$love_payload" "$resources/game.love"
@@ -139,13 +184,22 @@ cp LICENSE "$resources/LICENSE"
 for arch in x64 arm64; do
   codesign --force --sign - "$resources/app/native/macos/$arch/libnfd.dylib"
 done
-sign_args=(--force --sign -)
-if [[ -s "$entitlements" ]]; then
-  sign_args+=(--entitlements "$entitlements")
-fi
-codesign "${sign_args[@]}" "$bundle/Contents/MacOS/portemon"
-codesign --force --sign - "$bundle"
+while IFS= read -r framework; do
+  codesign --force --sign - "$framework"
+done < <(find "$bundle/Contents/Frameworks" -maxdepth 1 -name '*.framework' -print)
+codesign --force --sign - --entitlements "$entitlements" "$bundle/Contents/MacOS/portemon"
+codesign --force --sign - --entitlements "$entitlements" "$bundle"
 codesign --verify --deep --strict "$bundle"
+codesign -d --entitlements "$stage/final-entitlements.plist" "$bundle" 2>/dev/null || {
+  echo "build_macos: cannot inspect the final bundle signature" >&2
+  exit 1
+}
+for key in com.apple.security.cs.allow-jit com.apple.security.cs.allow-unsigned-executable-memory com.apple.security.cs.disable-library-validation; do
+  grep -q "$key" "$stage/final-entitlements.plist" || {
+    echo "build_macos: final signature is missing upstream entitlement $key" >&2
+    exit 1
+  }
+done
 python3 - "$resources/game.love" "$love_payload" "$payload_sha" <<'PY'
 from pathlib import Path
 import hashlib
@@ -157,8 +211,6 @@ PY
 python3 scripts/packaging/macos_metadata.py --plist "$plist" --version "$core" --verify
 cmp "$upstream_icon" "$resources/portemon.icns"
 test ! -e "$resources/love.icns"
-
-ditto -c -k --sequesterRsrc --keepParent "$bundle" "$temporary_output"
 
 smoke_root="$stage/smoke"
 smoke_cwd="$smoke_root/unrelated-cwd"
@@ -196,6 +248,67 @@ smoke_err="$smoke_root/stderr.log"
   fi
   wait "$smoke_pid" || true
 )
+
+for probe_mode in default opt-out; do
+  (
+    if [[ "$probe_mode" == "opt-out" ]]; then
+      export PORTEMON_MACOS_JIT=0
+      wanted_mode="off"
+    else
+      unset PORTEMON_MACOS_JIT
+      wanted_mode="on"
+    fi
+    probe_root="$stage/probe-$probe_mode"
+    mkdir -p "$probe_root/home" "$probe_root/data" "$probe_root/cache" "$probe_root/unrelated-cwd"
+    probe_bundle="$probe_root/Portemon Nitro.app"
+    cp -R "$bundle" "$probe_bundle"
+    chmod -R u+w "$probe_bundle"
+    python3 - "$repo/scripts/packaging/macos/jit_probe.lua" "$probe_root/probe.love" <<'PY'
+import sys
+import zipfile
+from pathlib import Path
+probe_main, probe_archive = Path(sys.argv[1]), Path(sys.argv[2])
+with zipfile.ZipFile(probe_archive, "w") as archive:
+    archive.writestr("main.lua", probe_main.read_bytes())
+    archive.writestr("conf.lua", b'function love.conf(t)\n  t.identity = "portemon-macos-jit-probe"\n  t.window = false\n  t.modules.audio = false\nend\n')
+PY
+    cp "$probe_root/probe.love" "$probe_bundle/Contents/Resources/game.love"
+    codesign --force --sign - --entitlements "$entitlements" "$probe_bundle/Contents/MacOS/portemon"
+    codesign --force --sign - --entitlements "$entitlements" "$probe_bundle"
+    probe_out="$probe_root/stdout.log"
+    probe_err="$probe_root/stderr.log"
+    cd "$probe_root/unrelated-cwd"
+    bash "$repo/scripts/packaging/smoke.sh" macos "$probe_root" \
+      "$probe_bundle/Contents/MacOS/portemon" >"$probe_out" 2>"$probe_err" &
+    probe_pid=$!
+    deadline=$((SECONDS + 180))
+    while kill -0 "$probe_pid" 2>/dev/null && (( SECONDS < deadline )); do
+      sleep 2
+    done
+    if kill -0 "$probe_pid" 2>/dev/null; then
+      kill -KILL "$probe_pid" 2>/dev/null || true
+      wait "$probe_pid" || true
+      echo "build_macos: JIT probe ($probe_mode) timed out" >&2
+      exit 1
+    fi
+    probe_status=0
+    wait "$probe_pid" || probe_status=$?
+    if grep -E -i 'Error:|stack traceback|boot\.lua|\.lua:[0-9]+:' "$probe_out" "$probe_err"; then
+      echo "build_macos: JIT probe ($probe_mode) reported a Lua error" >&2
+      exit 1
+    fi
+    [[ $probe_status -eq 0 ]] || {
+      echo "build_macos: JIT probe ($probe_mode) exited with status $probe_status" >&2
+      exit 1
+    }
+    grep "MACOS_JIT_SMOKE_OK .*mode=$wanted_mode " "$probe_out" || {
+      echo "build_macos: JIT probe ($probe_mode) reported no $wanted_mode-mode trace evidence" >&2
+      exit 1
+    }
+  )
+done
+
+ditto -c -k --sequesterRsrc --keepParent "$bundle" "$temporary_output"
 
 if [[ -e "$output" ]]; then mv "$output" "$backup"; fi
 if ! mv "$temporary_output" "$output"; then

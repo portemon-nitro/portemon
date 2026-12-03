@@ -15,6 +15,10 @@
       "value": "508334a4b118199415bd34f64709d04797e1a4f86caa9be5dba07f90cfa37abb"
     }
   },
+  "love_apple_dependencies": {
+    "url": "https://github.com/love2d/love-apple-dependencies.git",
+    "commit": "5077db3cd05bc8323334e91d14e5847f7aa090a2"
+  },
   "love_desktop": {
     "version": "11.5",
     "windows": {

@@ -7,6 +7,11 @@ on:
         description: Release version (e.g. 0.1.0-alpha.1)
         required: true
         type: string
+      apple_only:
+        description: Build Apple packages for testing without creating a draft release
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -59,6 +64,7 @@ jobs:
 
   windows:
     needs: payload
+    if: ${{ !inputs.apple_only }}
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v6
@@ -91,7 +97,7 @@ jobs:
 
   macos:
     needs: payload
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -100,6 +106,32 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: release-payload
+      - name: Log the Apple toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          uname -m
+      - name: Validate both Apple source stages
+        run: |
+          set -euo pipefail
+          stage_root="$(mktemp -d)"
+          trap 'rm -rf "$stage_root"' EXIT
+          bash scripts/packaging/stage_apple.sh --platform macos --output "$stage_root/mac"
+          bash scripts/packaging/stage_apple.sh --platform ios --output "$stage_root/ios"
+          test -f "$stage_root/mac/platform/xcode/love.xcodeproj/project.pbxproj"
+          test -f "$stage_root/mac/platform/xcode/liblove.xcodeproj/project.pbxproj"
+          test -d "$stage_root/mac/platform/xcode/macosx/Frameworks/Lua.framework"
+          test -d "$stage_root/mac/platform/xcode/macosx/Frameworks/SDL2.framework"
+          test -d "$stage_root/ios/platform/xcode/ios/libraries/Lua.xcframework/ios-arm64"
+          test -d "$stage_root/ios/platform/xcode/ios/libraries/Lua.xcframework/ios-arm64_x86_64-simulator"
+          cmp -s "$stage_root/mac/src/modules/love/jitsetup.lua" "$stage_root/ios/src/modules/love/jitsetup.lua"
+          mkdir -p "$stage_root/taken"
+          if bash scripts/packaging/stage_apple.sh --platform macos --output "$stage_root/taken"; then
+            echo "stage_apple accepted a preexisting destination" >&2
+            exit 1
+          fi
+          rm -rf "$stage_root"
+          trap - EXIT
       - name: Build the universal macOS package
         env:
           VERSION: ${{ inputs.version }}
@@ -115,6 +147,7 @@ jobs:
 
   linux:
     needs: payload
+    if: ${{ !inputs.apple_only }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -144,6 +177,7 @@ jobs:
 
   android:
     needs: payload
+    if: ${{ !inputs.apple_only }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -207,6 +241,7 @@ jobs:
 
   draft:
     needs: [payload, windows, macos, linux, android]
+    if: ${{ !inputs.apple_only }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
