@@ -429,12 +429,13 @@ local function headlessSourceView(overrides, navigateToQuit)
   local port = {
     current = function()
       return {
-        schema = "portemon-device-preferences-v1",
+        schema = "portemon-device-preferences-v2",
         volumePercent = 80,
         touchMode = "tap",
         shortcuts = "auto",
         vibration = false,
         gamepadLayout = "auto",
+        performanceOverlay = "off",
       }
     end,
     previewVolume = function(_) end,
@@ -455,7 +456,7 @@ local function headlessSourceView(overrides, navigateToQuit)
     semantic = FieldUiFixture.optionsSourceSemantic(),
   })
   if navigateToQuit then
-    for _ = 1, 11 do
+    for _ = 1, 12 do
       state:updateFixed({ { type = "navigate", direction = "down" } })
     end
     state:updateFixed({ { type = "navigate", direction = "right" } })
@@ -818,12 +819,13 @@ function T.tests.failed_open_returns_the_pooled_renderer_for_a_fresh_open(scope)
     devicePreferences = {
       current = function()
         return {
-          schema = "portemon-device-preferences-v1",
+          schema = "portemon-device-preferences-v2",
           volumePercent = 80,
           touchMode = "tap",
           shortcuts = "auto",
           vibration = false,
           gamepadLayout = "auto",
+          performanceOverlay = "off",
         }
       end,
       previewVolume = function(_) end,
@@ -1004,6 +1006,7 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     "SHORTCUTS",
     "VIBRATION",
     "GAMEPAD",
+    "PERF. OVERLAY",
     "VOLUME",
   }
   for _, case in ipairs({ "dualDisplay", "nativeLike", "wide", "tall" }) do
@@ -1011,7 +1014,7 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     local top = headlessSourceView()
     local topPlan = resolvers[case](context, top)
     local content = assert(topPlan.content, case .. " publishes its list")
-    Assert.equal(#content.rows, 11, case .. " lays out all eleven settings")
+    Assert.equal(#content.rows, 12, case .. " lays out all twelve settings")
     Assert.equal(content.footer.y, 168, case .. " pins its footer")
     text.draws = {}
     window.draws = 0
@@ -1062,7 +1065,7 @@ function T.tests.corrected_options_screen_reads_clean_on_every_layout(scope)
     Assert.isTrue(failed.x >= 116 and failed.x + #failed.line * 8 <= 248, case .. " bounds its failure note")
     local bottom = headlessSourceView()
     bottom.focusId = "volume"
-    bottom.scrollOffset = 168
+    bottom.scrollOffset = 192
     local bottomPlan = resolvers[case](contextFor(case, measurements), bottom)
     text.draws = {}
     window.draws = 0

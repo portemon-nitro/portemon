@@ -1,4 +1,4 @@
--- The one private Options catalogue for the eleven setting rows: their fixed
+-- The one private Options catalogue for the twelve setting rows: their fixed
 -- order, kinds, ordered semantic stops, and per-stop display labels. This
 -- module is pure data and pure resolvers: it stores no draft, focus, scroll,
 -- resources, or selection state, and it is imported only by the Options
@@ -20,6 +20,7 @@ OptionsRows.ROW_IDS = {
   "shortcuts",
   "vibration",
   "gamepadLayout",
+  "performanceOverlay",
   "volume",
 }
 
@@ -33,6 +34,7 @@ local KINDS = {
   shortcuts = "choice",
   vibration = "choice",
   gamepadLayout = "choice",
+  performanceOverlay = "choice",
   volume = "slider",
   battleSpeed = "slider",
 }
@@ -46,6 +48,7 @@ local DISCRETE_VALUES = {
   shortcuts = { "auto", "on", "off" },
   vibration = { false, true },
   gamepadLayout = { "auto", "nds", "xbox" },
+  performanceOverlay = { "off", "simple", "full" },
 }
 
 local SPEED_STOPS = { 1, 2, 4 }
@@ -66,6 +69,7 @@ local CHROME = {
   shortcuts = "small",
   vibration = "wide",
   gamepadLayout = "small",
+  performanceOverlay = "small",
 }
 
 ---@param rowId string
@@ -218,6 +222,11 @@ function OptionsRows.choiceLabels(rowId, labels)
   elseif rowId == "gamepadLayout" then
     keys = { {}, {}, {} }
     fallbacks = { "AUTO", "NDS", "XBOX" }
+  elseif rowId == "performanceOverlay" then
+    -- Installation-wide rows carry plain authored labels: no generated
+    -- source records exist for them by design.
+    keys = { {}, {}, {} }
+    fallbacks = { "OFF", "SIMPLE", "FULL" }
   else
     assert(rowId == "soundMode", "unknown discrete options row " .. tostring(rowId))
     group = labels ~= nil and labels.soundModeValues or nil
@@ -272,6 +281,11 @@ function OptionsRows.choicePresentation(rowId, labels)
   elseif rowId == "gamepadLayout" then
     keys = { {}, {}, {} }
     fallbacks = { "AUTO", "NDS", "XBOX" }
+  elseif rowId == "performanceOverlay" then
+    -- Installation-wide rows carry plain authored labels: no generated
+    -- source records exist for them by design.
+    keys = { {}, {}, {} }
+    fallbacks = { "OFF", "SIMPLE", "FULL" }
   else
     assert(rowId == "soundMode", "unknown discrete options row " .. tostring(rowId))
     group = labels ~= nil and labels.soundModeValues or nil

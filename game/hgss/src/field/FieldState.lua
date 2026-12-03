@@ -113,11 +113,8 @@ local POKEGEAR_SAMPLER = { wrapX = "clamp", wrapY = "clamp", minFilter = "linear
 ---@field _releaseSignpostCapture fun(self: FieldState, source: string, x: number, y: number): boolean
 ---@field _hapticFeedback fun(kind: string, source: string?)? borrowed host haptic effect callable, presentation-only
 ---@field _navigationHapticSource string? pointer source awaiting a deferred route outcome
----@field development boolean product mode (default) hides the developer overlay; dev mode shows it only after the F3 toggle and unbound keys stay inert
+---@field development boolean product mode (default) hides the developer overlay; dev mode shows it only after the diagnostics toggle and unbound keys stay inert
 ---@field _developmentOverlayVisible boolean dev-only overlay visibility, always false at construction
----@field _fpsElapsed number active-overlay seconds accumulated toward the current fps sample
----@field _fpsFrames integer rendered field frames counted in the current fps sample
----@field _fps number last published sampled frames per second, 0 before the first sample
 ---@field topologyProvider fun(width: number, height: number): ScreenTopology
 ---@field displayContext DisplayContext the shared actual-display measurement owner
 ---@field presentationOverrides table<string, table<string, unknown>>? product-root per-case function overrides by application
@@ -136,10 +133,6 @@ local NO_DRAWS = {}
 local ENTRY_SOURCE_FRAME = SourceTick.DT
 local ENTRY_EPSILON = 1e-12
 local ENTRY_MAX_CATCH_UP = 6
-
--- The developer-overlay sampling window: fps is published from rendered
--- frames over active-overlay time, never from a host timer.
-local FPS_SAMPLE_SECONDS = 0.5
 
 -- The companion phone's source surface: the call windows present at this
 -- native size inside the host viewport.
@@ -234,9 +227,6 @@ function FieldState.new(game, options)
     _hapticFeedback = options.hapticFeedback,
     _starterUiSuspended = false,
     _developmentOverlayVisible = false,
-    _fpsElapsed = 0,
-    _fpsFrames = 0,
-    _fps = 0,
   }, FieldState)
   local ok, err = pcall(function()
     self.presentationResources = FieldPresentationResources.new(runtime --[[@as FieldPresentationResourcesRuntime]])
@@ -670,7 +660,6 @@ function FieldState:update(dt)
     assert(self.actorPresentation, "field actor presentation is unavailable"):sync(self:_continuesWorld())
   self:_updateGameplayHold()
   self:_advanceApplicationWarmup()
-  self:_sampleOverlayFps(dt)
 end
 
 -- Enroll worker demand for every dynamic field effect that is active this
@@ -850,36 +839,14 @@ function FieldState:_advanceBattleWarmup()
   end)
 end
 
--- Accumulates active-overlay time and publishes one fps sample per window.
--- Hidden overlays sample nothing, so hidden intervals cost no counting and
--- never leak stale frames into the next visible window. Sampling is
--- presentation-only and never touches simulation or input state.
----@param dt number
-function FieldState:_sampleOverlayFps(dt)
-  if not self.development or not self._developmentOverlayVisible then
+-- Flips the developer-only diagnostics overlay. The host performance strip
+-- owns frame pacing separately; this overlay keeps only map, player, and
+-- control facts plus failed background asset needs.
+function FieldState:toggleDeveloperDiagnostics()
+  if not self.development then
     return
   end
-  self._fpsElapsed = self._fpsElapsed + dt
-  if self._fpsElapsed >= FPS_SAMPLE_SECONDS then
-    local frames = self._fpsFrames
-    if frames > 0 then
-      self._fps = frames / self._fpsElapsed
-    else
-      self._fps = 0
-    end
-    self._fpsElapsed = 0
-    self._fpsFrames = 0
-  end
-end
-
--- Flips the developer overlay and restarts sampling from a clean window:
--- toggling on starts a fresh 0.0 sample and toggling off discards the
--- partial sample, so stale frames never survive a visibility change.
-function FieldState:_toggleDevelopmentOverlay()
   self._developmentOverlayVisible = not self._developmentOverlayVisible
-  self._fpsElapsed = 0
-  self._fpsFrames = 0
-  self._fps = 0
 end
 
 -- Prepares the open Hall of Fame showcase through its own child: the
@@ -3098,7 +3065,6 @@ function FieldState:draw()
   end
   self:_drawBattleEnvelopeIfNeeded(width, height)
   if self.development and self._developmentOverlayVisible then
-    self._fpsFrames = self._fpsFrames + 1
     self:_drawHud()
   end
 end
@@ -3304,9 +3270,8 @@ function FieldState:_drawEntryCoverIfNeeded(width, height)
 end
 
 -- The developer overlay: map identity, the player's field state, the
--- sampled frame rate, the controls, and any failed background asset
--- preparation. The overlay is a dev-only,
--- F3-toggled diagnostic; save status stays out of the frame.
+-- controls, and any failed background asset preparation. The overlay is a
+-- dev-only, host-toggled diagnostic; save status stays out of the frame.
 function FieldState:_drawHud()
   local lg = love.graphics
   local lines = {
@@ -3320,8 +3285,7 @@ function FieldState:_drawHud()
       self.runtime.player.facing,
       self.runtime.player.motion
     ),
-    string.format("fps %.1f", self._fps),
-    "WASD/arrows move   Space/Return/Enter action   Backspace/Delete/Escape cancel   Tab menu   F3 overlay   -/= zoom   0 reset zoom",
+    "WASD/arrows move   Space/Return/Enter action   Backspace/Delete/Escape cancel   Tab menu   Shift+F3 diagnostics   -/= zoom   0 reset zoom",
   }
   -- A background asset preparation that failed is isolated from play, so the
   -- overlay is where it shows.
@@ -3423,15 +3387,6 @@ end
 
 ---@param key string
 function FieldState:keypressed(key, _, _)
-  -- The developer overlay toggle precedes every gameplay gate (including
-  -- the covered-entry and starter-preparation gates below), so F3 works even
-  -- while gameplay input is suppressed.
-  if key == "f3" then
-    if self.development then
-      self:_toggleDevelopmentOverlay()
-    end
-    return
-  end
   if self:_entryCoverActive() then
     return
   end

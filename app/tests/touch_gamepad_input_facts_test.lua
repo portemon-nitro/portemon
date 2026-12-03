@@ -81,6 +81,7 @@ function T.tests.virtual_face_tokens_survive_any_committed_letter_layout()
       shortcuts = committed.shortcuts,
       vibration = committed.vibration,
       gamepadLayout = "nds",
+      performanceOverlay = committed.performanceOverlay,
     })
     Assert.isTrue(pad:touchpressed(2, 280, 768))
     Assert.isTrue(pad:touchreleased(2, 280, 768))

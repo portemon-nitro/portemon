@@ -19,7 +19,8 @@ local DevicePreferences = {}
 
 DevicePreferences.INVALID = "DEVICE_PREFERENCES_INVALID"
 
-local SCHEMA = "portemon-device-preferences-v1"
+local SCHEMA_V1 = "portemon-device-preferences-v1"
+local SCHEMA = "portemon-device-preferences-v2"
 local AUTHORITATIVE_PATH = "preferences/device.lua"
 local PENDING_PATH = "preferences/device.pending.lua"
 local LEGACY_PATH = "preferences/audio.lua"
@@ -31,25 +32,30 @@ local DEFAULTS = {
   shortcuts = "auto",
   vibration = false,
   gamepadLayout = "auto",
+  performanceOverlay = "off",
 }
 
 local TOUCH_MODES = { tap = true, pad = true }
 local SHORTCUT_MODES = { auto = true, on = true, off = true }
 local GAMEPAD_LAYOUTS = { auto = true, nds = true, xbox = true }
+local OVERLAY_MODES = { off = true, simple = true, full = true }
 
 ---@class DevicePreferencesPort
 ---@field current fun(): DevicePreferences.DeviceSettings the committed snapshot, stable identity until commit
 ---@field previewVolume fun(percent: integer) validate and change the audible gain without disk IO
+---@field performanceOverlayMode fun(): string the effective preset, shortcut override beside the committed choice
+---@field cyclePerformanceOverlay fun(): string step the session-only effective preset without IO or gain changes
 ---@field commit fun(candidate: DevicePreferences.DeviceCandidate) publish the whole record, then update the snapshot
 ---@field restore fun() reapply the committed gain without disk IO
 
 ---@class DevicePreferences.DeviceSettings
----@field schema string locked "portemon-device-preferences-v1"
+---@field schema string locked "portemon-device-preferences-v2"
 ---@field volumePercent integer 0..100
 ---@field touchMode string "tap"|"pad"
 ---@field shortcuts string "auto"|"on"|"off"
 ---@field vibration boolean
 ---@field gamepadLayout string "auto"|"nds"|"xbox"
+---@field performanceOverlay string "off"|"simple"|"full"
 
 ---@class DevicePreferences.DeviceCandidate
 ---@field volumePercent integer 0..100
@@ -57,6 +63,7 @@ local GAMEPAD_LAYOUTS = { auto = true, nds = true, xbox = true }
 ---@field shortcuts string "auto"|"on"|"off"
 ---@field vibration boolean
 ---@field gamepadLayout string "auto"|"nds"|"xbox"
+---@field performanceOverlay string "off"|"simple"|"full"
 
 ---@param value unknown
 ---@return boolean
@@ -83,8 +90,8 @@ local function isAllowed(value, allowed)
 end
 
 ---@param candidate unknown
----@return string? cause the rejection cause, nil when the candidate is usable
-local function candidateCause(candidate)
+---@return string? cause the rejection cause, nil when the shared fields are usable
+local function commonCause(candidate)
   if type(candidate) ~= "table" then
     return "device preference candidate must be a record"
   end
@@ -106,11 +113,29 @@ local function candidateCause(candidate)
   return nil
 end
 
+---@param candidate unknown
+---@return string? cause the rejection cause, nil when the candidate is usable
+local function candidateCause(candidate)
+  local cause = commonCause(candidate)
+  if cause ~= nil then
+    return cause
+  end
+  if not isAllowed(candidate.performanceOverlay, OVERLAY_MODES) then
+    return "device overlay must be off, simple, or full"
+  end
+  return nil
+end
+
 ---@param record unknown
 ---@return string? cause the rejection cause, nil when the record is usable
 local function recordCause(record)
   if type(record) ~= "table" then
     return "device preference must be a record"
+  end
+  if record.schema == SCHEMA_V1 then
+    -- A stored v1 record validates its five authored fields, then
+    -- normalizes the overlay to off in memory without rewriting the file.
+    return commonCause(record)
   end
   if record.schema ~= SCHEMA then
     return "unsupported device preference schema"
@@ -143,6 +168,21 @@ local function settingsEqual(left, right)
     and left.shortcuts == right.shortcuts
     and left.vibration == right.vibration
     and left.gamepadLayout == right.gamepadLayout
+    and left.performanceOverlay == right.performanceOverlay
+end
+
+---@param record table<string, unknown> validated v1 record
+---@return DevicePreferences.DeviceSettings normalized in-memory v2 record
+local function normalizeV1(record)
+  return {
+    schema = SCHEMA,
+    volumePercent = record.volumePercent,
+    touchMode = record.touchMode,
+    shortcuts = record.shortcuts,
+    vibration = record.vibration,
+    gamepadLayout = record.gamepadLayout,
+    performanceOverlay = DEFAULTS.performanceOverlay,
+  }
 end
 
 ---@param storage table<string, unknown> SaveFs-shaped confined persistence
@@ -192,6 +232,9 @@ end
 local function loadCommitted(storage)
   local record = loadStored(storage, AUTHORITATIVE_PATH, "device")
   if record ~= nil then
+    if record.schema == SCHEMA_V1 then
+      return normalizeV1(record)
+    end
     return record
   end
   local legacy = loadStored(storage, LEGACY_PATH, "audio")
@@ -203,6 +246,7 @@ local function loadCommitted(storage)
       shortcuts = DEFAULTS.shortcuts,
       vibration = DEFAULTS.vibration,
       gamepadLayout = DEFAULTS.gamepadLayout,
+      performanceOverlay = DEFAULTS.performanceOverlay,
     }
     -- The migration publishes through the same atomic path as any
     -- commit: a failed write or replace propagates the storage layer's
@@ -219,6 +263,7 @@ local function loadCommitted(storage)
     shortcuts = DEFAULTS.shortcuts,
     vibration = DEFAULTS.vibration,
     gamepadLayout = DEFAULTS.gamepadLayout,
+    performanceOverlay = DEFAULTS.performanceOverlay,
   }
 end
 
@@ -242,9 +287,39 @@ function DevicePreferences.new(opts)
   -- live in memory until the first successful commit.
   local committed = loadCommitted(storage)
   setGain(committed.volumePercent / 100)
+  -- The session-only shortcut override: parked beside the committed
+  -- record, never persisted. A successful commit retires it even when the
+  -- stored values were unchanged; a failed commit leaves it in place.
+  local override = nil
   local port = {}
   function port.current()
     return committed
+  end
+  -- The effective preset: the shortcut override while parked, else the
+  -- committed choice. Reads the committed snapshot only, never disk or gain.
+  function port.performanceOverlayMode()
+    if override ~= nil then
+      return override
+    end
+    return committed.performanceOverlay
+  end
+  -- Steps the effective preset off -> simple -> full -> off without IO or
+  -- gain changes. The override never enters the persisted record.
+  function port.cyclePerformanceOverlay()
+    local current = committed.performanceOverlay
+    if override ~= nil then
+      current = override
+    end
+    local stepped
+    if current == "off" then
+      stepped = "simple"
+    elseif current == "simple" then
+      stepped = "full"
+    else
+      stepped = "off"
+    end
+    override = stepped
+    return stepped
   end
   function port.previewVolume(percent)
     assertValidPercent(percent)
@@ -260,6 +335,7 @@ function DevicePreferences.new(opts)
       shortcuts = candidate.shortcuts,
       vibration = candidate.vibration,
       gamepadLayout = candidate.gamepadLayout,
+      performanceOverlay = candidate.performanceOverlay,
     }
     -- The audible preview always matches the selected percent first, so
     -- a later retry or cancel starts from the requested level.
@@ -267,9 +343,11 @@ function DevicePreferences.new(opts)
     if settingsEqual(published, committed) then
       -- An unchanged commit rewrites nothing while the authoritative
       -- file still decodes; a file that changed underneath still
-      -- republishes.
+      -- republishes. A stored v1 record never equals its normalized v2
+      -- memory image, so an explicit unchanged confirm still upgrades it.
       local current = storage:loadLua(AUTHORITATIVE_PATH)
       if current ~= nil and recordCause(current) == nil and settingsEqual(current, committed) then
+        override = nil
         return
       end
     end
@@ -279,6 +357,7 @@ function DevicePreferences.new(opts)
     storage:writeLua(PENDING_PATH, published)
     storage:replace(PENDING_PATH, AUTHORITATIVE_PATH)
     committed = published
+    override = nil
   end
   function port.restore()
     setGain(committed.volumePercent / 100)

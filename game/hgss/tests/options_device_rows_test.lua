@@ -1,4 +1,4 @@
--- Device rows in the scrolling Options catalogue: the four installation-wide
+-- Device rows in the scrolling Options catalogue: the five installation-wide
 -- choices sit between the closing frame and the volume slider, in one fixed
 -- order, with the narrow three-stop and wide two-stop pill geometry the
 -- existing rows already use. Stop counts derive from the declared stops, and
@@ -28,6 +28,7 @@ local EXPECTED_ORDER = {
   "shortcuts",
   "vibration",
   "gamepadLayout",
+  "performanceOverlay",
   "volume",
 }
 
@@ -37,9 +38,9 @@ local function rowKind(rows, rowId)
   return kind
 end
 
-function T.tests.eleven_rows_publish_in_fixed_order_with_device_group_after_text_frame()
+function T.tests.twelve_rows_publish_in_fixed_order_with_device_group_after_text_frame()
   local rows = rowsModule()
-  Assert.deepEqual(rows.ROW_IDS, EXPECTED_ORDER, "the menu carries the player rows, the four device rows, then volume")
+  Assert.deepEqual(rows.ROW_IDS, EXPECTED_ORDER, "the menu carries the player rows, the five device rows, then volume")
 end
 
 function T.tests.device_rows_carry_their_choice_kinds_and_stop_counts()
@@ -50,6 +51,7 @@ function T.tests.device_rows_carry_their_choice_kinds_and_stop_counts()
     shortcuts = "choice",
     vibration = "choice",
     gamepadLayout = "choice",
+    performanceOverlay = "choice",
   }
   for rowId, kind in pairs(kinds) do
     Assert.equal(rowKind(rows, rowId), kind, rowId .. " stays a discrete choice row")
@@ -59,6 +61,7 @@ function T.tests.device_rows_carry_their_choice_kinds_and_stop_counts()
     shortcuts = 3,
     vibration = 2,
     gamepadLayout = 3,
+    performanceOverlay = 3,
     volume = 101,
   }
   for rowId, count in pairs(counts) do
@@ -76,6 +79,7 @@ function T.tests.device_choice_geometry_reuses_the_existing_narrow_and_wide_pill
     shortcuts = "small",
     vibration = "wide",
     gamepadLayout = "small",
+    performanceOverlay = "small",
   }
   for rowId, kind in pairs(chrome) do
     local ok, actual = pcall(rows.chromeKind, rowId)
@@ -92,6 +96,7 @@ function T.tests.device_stops_round_trip_between_semantic_values_and_indices()
     shortcuts = { "auto", "on", "off" },
     vibration = { false, true },
     gamepadLayout = { "auto", "nds", "xbox" },
+    performanceOverlay = { "off", "simple", "full" },
   }
   for rowId, values in pairs(stops) do
     for index, value in ipairs(values) do
@@ -113,6 +118,7 @@ function T.tests.device_stops_carry_their_short_authored_labels()
     shortcuts = { "AUTO", "ON", "OFF" },
     vibration = { "OFF", "ON" },
     gamepadLayout = { "AUTO", "NDS", "XBOX" },
+    performanceOverlay = { "OFF", "SIMPLE", "FULL" },
   }
   for rowId, expected in pairs(labels) do
     local ok, actual = pcall(rows.choiceLabels, rowId, nil)

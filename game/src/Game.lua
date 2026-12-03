@@ -143,6 +143,21 @@ end
 -- blocking asset-preparation screen. The host forwards the child's optional
 -- query so the launcher never inspects a concrete game composition, and a
 -- child without the query is ordinary gameplay.
+-- Forwards the developer-only diagnostics toggle to the active child once:
+-- the host owns no product diagnostics of its own, and a child without the
+-- command is ordinary gameplay.
+function Game:toggleDeveloperDiagnostics()
+  local state = self.state
+  if state == nil then
+    return
+  end
+  local toggle = state.toggleDeveloperDiagnostics
+  if type(toggle) ~= "function" then
+    return
+  end
+  toggle(state)
+end
+
 ---@return boolean
 function Game:isPreparingAssets()
   local state = self.state

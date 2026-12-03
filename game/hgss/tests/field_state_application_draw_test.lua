@@ -388,16 +388,15 @@ end
 -- world surface, then the developer HUD. No fade, no application surface.
 function T.draw_orders_world_then_dialogue_then_hud_when_the_field_is_idle()
   local state, sink = drawableState({ hostStatus = { phase = "closed" }, dialogueModal = true, development = true })
-  -- The developer overlay starts hidden; F3 reveals it so the HUD position
-  -- in the draw order stays observable.
-  state:keypressed("f3")
+  -- The developer overlay starts hidden; the diagnostics toggle reveals
+  -- it so the HUD position in the draw order stays observable.
+  state:toggleDeveloperDiagnostics()
   drawSpying(state, sink)
 
   Assert.deepEqual(labels(sink), {
     "world",
     "dialogue",
     "rect",
-    "print",
     "print",
     "print",
     "print",
@@ -412,7 +411,7 @@ function T.draw_orders_world_then_dialogue_then_hud_when_the_field_is_idle()
     "the dialogue draws from a presentation resolved against the real world viewport"
   )
   Assert.isNil(dialogueCall[4], "the dialogue renders from one resolved presentation")
-  Assert.equal(#sink, 7, "no signpost, menu, card, or fade draws on an idle field")
+  Assert.equal(#sink, 6, "no signpost, menu, card, or fade draws on an idle field")
 end
 
 -- The closed-menu shortcut cluster draws above the world while the field is

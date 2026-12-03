@@ -45,6 +45,7 @@ local EXPECTED_ROWS = {
   "shortcuts",
   "vibration",
   "gamepadLayout",
+  "performanceOverlay",
   "volume",
 }
 
@@ -229,6 +230,7 @@ local function installPorts(game, backing, failDeviceCommit)
     shortcuts = "auto",
     vibration = false,
     gamepadLayout = "auto",
+    performanceOverlay = "off",
   }
   if backing.record ~= nil then
     settings = {}
@@ -306,7 +308,7 @@ function T.tests.device_rows_confirm_installation_wide_and_survive_save_reload()
     Assert.deepEqual(
       rowIds(view),
       EXPECTED_ROWS,
-      "the menu carries the player rows, the four installation rows, then volume"
+      "the menu carries the player rows, the five installation rows, then volume"
     )
     Assert.equal(rowById(view, "touchMode").value, "tap", "the touch row opens on its committed default")
     Assert.equal(rowById(view, "shortcuts").value, "auto", "the shortcut row opens on its committed default")
@@ -388,6 +390,133 @@ function T.tests.device_rows_confirm_installation_wide_and_survive_save_reload()
     game:waitForFieldEntry()
     Assert.equal(reloaded.current().touchMode, "pad", "the installation record carries across the save boundary")
     Assert.equal(reloaded.current().shortcuts, "on", "the shortcut choice carries across the save boundary")
+  end)
+end
+
+function T.tests.overlay_choice_publishes_installation_wide_and_survives_save_reload()
+  withGame(function(game)
+    local state = hostCallbacks(game)
+    local backing = {}
+    local _, device = installPorts(game, backing)
+    local view = openOptions(game, state)
+    Assert.deepEqual(
+      rowIds(view),
+      {
+        "textSpeed",
+        "battleScene",
+        "battleStyle",
+        "battleSpeed",
+        "soundMode",
+        "textFrame",
+        "touchMode",
+        "shortcuts",
+        "vibration",
+        "gamepadLayout",
+        "performanceOverlay",
+        "volume",
+      },
+      "the menu carries the player rows, the installation rows with the overlay choice, then volume"
+    )
+    Assert.equal(
+      rowById(view, "performanceOverlay").value,
+      "off",
+      "the overlay row opens on its committed default"
+    )
+    -- A true touch tap on the full stop travels through the production
+    -- pointer path and selects it.
+    navigateDownTo(game, state, "performanceOverlay")
+    local tapped = optionsView(game)
+    local content = assert(tapped.presentation.content, "the presented options carry their content")
+    local pane = nil
+    for _, entry in ipairs(assert(tapped.presentation.panes, "the plan carries its panes")) do
+      if entry.id == "content" then
+        pane = entry
+      end
+    end
+    Assert.notNil(pane, "the plan carries its content pane")
+    local lx, ly = logicalHitFor(content, function(hit)
+      return hit ~= nil and hit.target == "performanceOverlay" and hit.control == "value" and hit.index == 3
+    end)
+    local hx, hy = LayoutGeometry.logicalToHost(pane.placement, lx, ly)
+    state:touchpressed(0, hx, hy)
+    game:step()
+    state:touchreleased(0, hx, hy)
+    game:step()
+    Assert.equal(
+      rowById(optionsView(game), "performanceOverlay").value,
+      "full",
+      "a touch tap selects the full stop"
+    )
+    -- Quitting discards the tap: the committed preset stays untouched.
+    navigateDownTo(game, state, "confirm")
+    pressKey(game, state, "d")
+    Assert.equal(optionsView(game).focusId, "quit", "right from confirm reaches quit")
+    confirm(game)
+    game:advanceUntil("quit returns to the rebuilt start menu", function()
+      return hostPhase(game) == FieldApplicationHost.PHASES.menu
+    end, 120)
+    Assert.equal(device.current().performanceOverlay, "off", "quit leaves the committed preset alone")
+    closeStartMenu(game)
+    -- Keyboard reselection through the scrolling list confirms the whole
+    -- installation record beside the player record.
+    local reopened = openOptions(game, state)
+    Assert.equal(
+      rowById(reopened, "performanceOverlay").value,
+      "off",
+      "reopening observes the still-committed preset"
+    )
+    navigateDownTo(game, state, "performanceOverlay")
+    pressKey(game, state, "d")
+    pressKey(game, state, "d")
+    Assert.equal(
+      rowById(optionsView(game), "performanceOverlay").value,
+      "full",
+      "the right key steps the overlay choice to full"
+    )
+    navigateDownTo(game, state, "confirm")
+    game:advanceUntil("options finishes presenting before confirm", function()
+      return optionsView(game).preparing == false
+    end, 120)
+    confirm(game)
+    game:advanceUntil("confirm returns to the rebuilt start menu", function()
+      return hostPhase(game) == FieldApplicationHost.PHASES.menu
+    end, 120)
+    Assert.equal(device.current().performanceOverlay, "full", "the confirmed preset publishes installation-wide")
+    Assert.equal(device.commits, 1, "Confirm publishes exactly one whole installation record")
+    Assert.isNil(
+      game.runtime.playerData.options.performanceOverlay,
+      "the overlay choice never enters the player record"
+    )
+    closeStartMenu(game)
+    local confirmed = openOptions(game, state)
+    Assert.equal(
+      rowById(confirmed, "performanceOverlay").value,
+      "full",
+      "reopening observes the confirmed preset"
+    )
+    pressKey(game, state, "w")
+    Assert.equal(optionsView(game).focusId, "quit", "one up from the first row reaches quit")
+    confirm(game)
+    game:advanceUntil("quit returns to the rebuilt start menu", function()
+      return hostPhase(game) == FieldApplicationHost.PHASES.menu
+    end, 120)
+    closeStartMenu(game)
+    game:setWorldState({ flag = FLAG_GOT_SAVE })
+    openStartMenu(game)
+    local saveEntry = actionById(menuStatus(game), "vanilla.save")
+    Assert.isTrue(saveEntry ~= nil and saveEntry.enabled, "the granted save entry enables on the recomposed menu")
+    navigateTo(game, state, "vanilla.save")
+    confirm(game)
+    game:advanceUntil("the ordinary save publishes", function()
+      return hostPhase(game) == FieldApplicationHost.PHASES.closed and game.lifecycle.saveWrites > 0
+    end, 240)
+    local reloaded = reloadRuntime(game, backing)
+    game:waitForFieldEntry()
+    Assert.equal(
+      reloaded.current().performanceOverlay,
+      "full",
+      "the overlay preset carries across the save boundary"
+    )
   end)
 end
 

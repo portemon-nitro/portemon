@@ -39,12 +39,13 @@ end
 
 local function defaultDeviceSettings()
   return {
-    schema = "portemon-device-preferences-v1",
+    schema = "portemon-device-preferences-v2",
     volumePercent = 80,
     touchMode = "tap",
     shortcuts = "auto",
     vibration = false,
     gamepadLayout = "auto",
+    performanceOverlay = "off",
   }
 end
 
@@ -106,7 +107,7 @@ local function fakeDevicePort(overrides)
       error(failure, 0)
     end
     port._settings = copySettings(candidate)
-    port._settings.schema = "portemon-device-preferences-v1"
+    port._settings.schema = "portemon-device-preferences-v2"
   end
   function port.restore()
     port.restores = port.restores + 1
@@ -236,6 +237,7 @@ function T.tests.device_rows_publish_committed_installation_values_beside_player
   Assert.equal(rowById(status, "shortcuts").value, "off", "the shortcut row opens on the committed choice")
   Assert.equal(rowById(status, "vibration").value, true, "the vibration row opens on the committed choice")
   Assert.equal(rowById(status, "gamepadLayout").value, "xbox", "the controller-family row opens on its choice")
+  Assert.equal(rowById(status, "performanceOverlay").value, "off", "the overlay row opens on its committed default")
   Assert.equal(rowById(status, "textSpeed").value, "fastest", "the player rows keep their own values")
 end
 
@@ -259,7 +261,8 @@ function T.tests.device_edits_commit_as_one_record_after_the_player_transaction(
   Assert.equal(committed.shortcuts, "on", "the published record carries the edited shortcut choice")
   Assert.equal(committed.vibration, true, "the published record carries the edited vibration choice")
   Assert.equal(committed.gamepadLayout, "nds", "the published record carries the edited controller family")
-  Assert.equal(committed.schema, "portemon-device-preferences-v1", "the published record carries its schema")
+  Assert.equal(committed.performanceOverlay, "off", "the published record carries the unedited overlay choice")
+  Assert.equal(committed.schema, "portemon-device-preferences-v2", "the published record carries its schema")
 end
 
 function T.tests.device_fields_never_enter_the_player_candidate()

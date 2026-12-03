@@ -1,5 +1,5 @@
 -- The one real Options journey through the production field composition:
--- the Start Menu unlock, the eleven-setting child, an abandoned draft that
+-- the Start Menu unlock, the twelve-setting child, an abandoned draft that
 -- changes nothing durable, a confirmed draft across both persistence
 -- scopes, ordinary Save/reload durability, and the battle-launch consumer
 -- wiring through one real deterministic trainer battle under Scene Off,
@@ -261,8 +261,9 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
       "shortcuts",
       "vibration",
       "gamepadLayout",
+      "performanceOverlay",
       "volume",
-    }, "the menu carries exactly the eleven settings in order, volume last")
+    }, "the menu carries exactly the twelve settings in order, volume last")
     Assert.isTrue(view.footer ~= nil and view.footer.confirm ~= nil, "the footer carries confirm")
     Assert.isTrue(view.footer.quit ~= nil, "the footer carries quit")
     Assert.equal(view.focusId, "textSpeed", "the menu opens focused on the first row")
@@ -289,7 +290,7 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
     )
     local wheeledPlan = assert(framed.presentation, "the presented options expose their plan")
     local wheeledContent = assert(wheeledPlan.content, "the plan carries its list")
-    Assert.equal(#wheeledContent.rows, 11, "the revealed list keeps all eleven rows")
+    Assert.equal(#wheeledContent.rows, 12, "the revealed list keeps all twelve rows")
     Assert.isTrue(wheeledContent.rows[6].previewRect ~= nil, "the revealed frame carries its sample window")
     for _ = 1, 5 do
       pressKey(game, state, "w")
@@ -325,6 +326,7 @@ function T.tests.options_confirm_adopts_player_settings_and_volume_then_survives
     pressKey(game, state, "s")
     pressKey(game, state, "s")
     pressKey(game, state, "d")
+    pressKey(game, state, "s")
     pressKey(game, state, "s")
     pressKey(game, state, "s")
     pressKey(game, state, "s")

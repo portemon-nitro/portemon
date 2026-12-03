@@ -51,12 +51,13 @@ end
 
 local function defaultSettings()
   return {
-    schema = "portemon-device-preferences-v1",
+    schema = "portemon-device-preferences-v2",
     volumePercent = 80,
     touchMode = "tap",
     shortcuts = "auto",
     vibration = false,
     gamepadLayout = "auto",
+    performanceOverlay = "off",
   }
 end
 
@@ -102,14 +103,21 @@ function T.tests.legacy_audio_volume_survives_migration_with_new_defaults()
   Assert.equal(current.vibration, false, "migration defaults the vibration choice")
   Assert.equal(current.gamepadLayout, "auto", "migration defaults the controller-family choice")
   local record = authoritativeRecord(backend)
-  Assert.equal(record.schema, "portemon-device-preferences-v1", "migration publishes the unified record schema")
+  Assert.equal(record.schema, "portemon-device-preferences-v2", "migration publishes the unified record schema")
   Assert.equal(record.volumePercent, 37, "migration publishes the preserved volume")
   local legacy, legacyErr = storageFor(backend):loadLua(LEGACY_PATH)
   Assert.isNil(legacyErr, "the legacy file must still decode after migration: " .. tostring(legacyErr))
   Assert.equal(legacy.volumePercent, 37, "migration leaves the legacy file intact as historical data")
   -- A later edit publishes through the new record; the legacy file is never
   -- read again once the new record exists.
-  port.commit({ volumePercent = 61, touchMode = "pad", shortcuts = "on", vibration = true, gamepadLayout = "xbox" })
+  port.commit({
+    volumePercent = 61,
+    touchMode = "pad",
+    shortcuts = "on",
+    vibration = true,
+    gamepadLayout = "xbox",
+    performanceOverlay = "off",
+  })
   local reopened = openPreferences(backend, gainRecorder())
   Assert.equal(committedSettings(reopened).volumePercent, 61, "the new record wins over legacy on later boots")
 end
@@ -120,7 +128,14 @@ function T.tests.absent_record_stays_in_memory_until_first_commit()
   local setGain, _ = gainRecorder()
   local port = openPreferences(backend, setGain)
   Assert.isFalse(storageFor(backend):exists(AUTHORITATIVE_PATH), "defaults live in memory before the first commit")
-  port.commit({ volumePercent = 61, touchMode = "tap", shortcuts = "auto", vibration = false, gamepadLayout = "auto" })
+  port.commit({
+    volumePercent = 61,
+    touchMode = "tap",
+    shortcuts = "auto",
+    vibration = false,
+    gamepadLayout = "auto",
+    performanceOverlay = "off",
+  })
   local record = authoritativeRecord(backend)
   Assert.equal(record.volumePercent, 61, "the first commit publishes the edited volume")
   Assert.equal(record.touchMode, "tap", "the first commit publishes every device field")
@@ -132,16 +147,24 @@ function T.tests.commit_publishes_the_whole_record_at_once_and_reload_keeps_it()
   local setGain, gains = gainRecorder()
   local port = openPreferences(backend, setGain)
   local before = committedSettings(port)
-  port.commit({ volumePercent = 61, touchMode = "pad", shortcuts = "off", vibration = true, gamepadLayout = "nds" })
-  local after = committedSettings(port)
-  Assert.isFalse(before == after, "a successful commit publishes a new committed snapshot identity")
-  Assert.deepEqual(after, {
-    schema = "portemon-device-preferences-v1",
+  port.commit({
     volumePercent = 61,
     touchMode = "pad",
     shortcuts = "off",
     vibration = true,
     gamepadLayout = "nds",
+    performanceOverlay = "off",
+  })
+  local after = committedSettings(port)
+  Assert.isFalse(before == after, "a successful commit publishes a new committed snapshot identity")
+  Assert.deepEqual(after, {
+    schema = "portemon-device-preferences-v2",
+    volumePercent = 61,
+    touchMode = "pad",
+    shortcuts = "off",
+    vibration = true,
+    gamepadLayout = "nds",
+    performanceOverlay = "off",
   }, "one commit publishes every device field together")
   Assert.equal(gains[#gains], 61 / 100, "commit ensures the audible gain equals the committed percent")
   Assert.isFalse(storageFor(backend):exists(PENDING_PATH), "a published commit leaves no pending file behind")
@@ -174,14 +197,15 @@ function T.tests.invalid_volumes_and_choices_are_rejected_without_side_effects()
         shortcuts = "auto",
         vibration = false,
         gamepadLayout = "auto",
+        performanceOverlay = "off",
       })
     end, "commit must reject an invalid percent")
   end
   local invalidChoices = {
-    { volumePercent = 80, touchMode = "swipe", shortcuts = "auto", vibration = false, gamepadLayout = "auto" },
-    { volumePercent = 80, touchMode = "tap", shortcuts = "sometimes", vibration = false, gamepadLayout = "auto" },
-    { volumePercent = 80, touchMode = "tap", shortcuts = "auto", vibration = "yes", gamepadLayout = "auto" },
-    { volumePercent = 80, touchMode = "tap", shortcuts = "auto", vibration = false, gamepadLayout = "deck" },
+    { volumePercent = 80, touchMode = "swipe", shortcuts = "auto", vibration = false, gamepadLayout = "auto", performanceOverlay = "off" },
+    { volumePercent = 80, touchMode = "tap", shortcuts = "sometimes", vibration = false, gamepadLayout = "auto", performanceOverlay = "off" },
+    { volumePercent = 80, touchMode = "tap", shortcuts = "auto", vibration = "yes", gamepadLayout = "auto", performanceOverlay = "off" },
+    { volumePercent = 80, touchMode = "tap", shortcuts = "auto", vibration = false, gamepadLayout = "deck", performanceOverlay = "off" },
   }
   for _, candidate in ipairs(invalidChoices) do
     Assert.throws(function()
@@ -240,13 +264,27 @@ function T.tests.failed_write_keeps_the_previous_committed_record()
   local backend = FakeCache.new()
   local setGain, gains = gainRecorder()
   local port = openPreferences(backend, setGain)
-  port.commit({ volumePercent = 61, touchMode = "tap", shortcuts = "auto", vibration = false, gamepadLayout = "auto" })
+  port.commit({
+    volumePercent = 61,
+    touchMode = "tap",
+    shortcuts = "auto",
+    vibration = false,
+    gamepadLayout = "auto",
+    performanceOverlay = "off",
+  })
   local committed = committedSettings(port)
   backend.write = function()
     return nil, "injected write failure"
   end
   local err = Assert.throws(function()
-    port.commit({ volumePercent = 40, touchMode = "pad", shortcuts = "on", vibration = true, gamepadLayout = "xbox" })
+    port.commit({
+      volumePercent = 40,
+      touchMode = "pad",
+      shortcuts = "on",
+      vibration = true,
+      gamepadLayout = "xbox",
+      performanceOverlay = "off",
+    })
   end, "a failed publication must propagate")
   Assert.equal(err.code, StorageErrors.SAVE_WRITE_FAILED, "the storage write failure is reused: " .. tostring(err))
   Assert.isTrue(committedSettings(port) == committed, "a failed publication keeps the committed snapshot identity")
@@ -266,13 +304,27 @@ function T.tests.failed_replace_keeps_the_previous_committed_record()
   local backend = FakeCache.new()
   local setGain, _ = gainRecorder()
   local port = openPreferences(backend, setGain)
-  port.commit({ volumePercent = 61, touchMode = "tap", shortcuts = "auto", vibration = false, gamepadLayout = "auto" })
+  port.commit({
+    volumePercent = 61,
+    touchMode = "tap",
+    shortcuts = "auto",
+    vibration = false,
+    gamepadLayout = "auto",
+    performanceOverlay = "off",
+  })
   local committed = committedSettings(port)
   backend.replace = function()
     return nil, "injected replace failure"
   end
   local err = Assert.throws(function()
-    port.commit({ volumePercent = 40, touchMode = "pad", shortcuts = "on", vibration = true, gamepadLayout = "xbox" })
+    port.commit({
+      volumePercent = 40,
+      touchMode = "pad",
+      shortcuts = "on",
+      vibration = true,
+      gamepadLayout = "xbox",
+      performanceOverlay = "off",
+    })
   end, "a failed atomic replacement must propagate")
   Assert.equal(
     err.code,
@@ -309,7 +361,7 @@ function T.tests.commit_copies_the_candidate_instead_of_borrowing_it()
   local setGain, _ = gainRecorder()
   local port = openPreferences(backend, setGain)
   local candidate =
-    { volumePercent = 61, touchMode = "pad", shortcuts = "on", vibration = true, gamepadLayout = "xbox" }
+    { volumePercent = 61, touchMode = "pad", shortcuts = "on", vibration = true, gamepadLayout = "xbox", performanceOverlay = "off" }
   port.commit(candidate)
   candidate.volumePercent = 0
   candidate.touchMode = "tap"
@@ -323,7 +375,14 @@ function T.tests.stale_pending_file_never_overrides_the_authoritative_record()
   local backend = FakeCache.new()
   local setGain, _ = gainRecorder()
   local port = openPreferences(backend, setGain)
-  port.commit({ volumePercent = 61, touchMode = "tap", shortcuts = "auto", vibration = false, gamepadLayout = "auto" })
+  port.commit({
+    volumePercent = 61,
+    touchMode = "tap",
+    shortcuts = "auto",
+    vibration = false,
+    gamepadLayout = "auto",
+    performanceOverlay = "off",
+  })
   storageFor(backend):write(
     PENDING_PATH,
     'return { schema = "portemon-device-preferences-v1", volumePercent = 23, touchMode = "pad",'
@@ -343,6 +402,198 @@ function T.tests.stale_pending_file_never_overrides_the_authoritative_record()
   local fresh = openPreferences(lonely, lonelyGain)
   Assert.deepEqual(committedSettings(fresh), defaultSettings(), "a lone pending file is not authoritative")
   Assert.equal(lonelyGains[1], 80 / 100, "a lone pending file boots the default gain")
+end
+
+local function settingsWithOverlay(overrides)
+  local base = {
+    schema = "portemon-device-preferences-v2",
+    volumePercent = 80,
+    touchMode = "tap",
+    shortcuts = "auto",
+    vibration = false,
+    gamepadLayout = "auto",
+    performanceOverlay = "off",
+  }
+  if overrides ~= nil then
+    for key, value in pairs(overrides) do
+      base[key] = value
+    end
+  end
+  return base
+end
+
+local function overlayCandidate(overrides)
+  local base = {
+    volumePercent = 80,
+    touchMode = "tap",
+    shortcuts = "auto",
+    vibration = false,
+    gamepadLayout = "auto",
+    performanceOverlay = "off",
+  }
+  if overrides ~= nil then
+    for key, value in pairs(overrides) do
+      base[key] = value
+    end
+  end
+  return base
+end
+
+function T.tests.records_without_an_overlay_choice_normalize_it_off_without_rewriting_the_file()
+  deviceModule()
+  local bodies = {
+    v1 = 'return { schema = "portemon-device-preferences-v1", volumePercent = 61, touchMode = "pad",'
+      .. ' shortcuts = "off", vibration = true, gamepadLayout = "xbox" }',
+  }
+  for _, body in pairs(bodies) do
+    local backend = FakeCache.new()
+    storageFor(backend):write(AUTHORITATIVE_PATH, body)
+    local setGain, gains = gainRecorder()
+    local port = openPreferences(backend, setGain)
+    local current = committedSettings(port)
+    Assert.equal(current.performanceOverlay, "off", "a record without the overlay choice normalizes it off")
+    Assert.equal(current.volumePercent, 61, "normalization preserves the stored volume")
+    Assert.equal(current.touchMode, "pad", "normalization preserves the stored touch choice")
+    Assert.equal(current.shortcuts, "off", "normalization preserves the stored shortcut choice")
+    Assert.equal(current.vibration, true, "normalization preserves the stored vibration choice")
+    Assert.equal(current.gamepadLayout, "xbox", "normalization preserves the stored controller family")
+    Assert.equal(
+      storageFor(backend):read(AUTHORITATIVE_PATH),
+      body,
+      "normalization never rewrites the stored file on read"
+    )
+    Assert.equal(gains[1], 61 / 100, "boot applies the stored gain")
+  end
+  local legacyBackend = FakeCache.new()
+  storageFor(legacyBackend):writeLua(
+    LEGACY_PATH,
+    { schema = "portemon-audio-preferences-v1", volumePercent = 37 }
+  )
+  local legacyGain, legacyGains = gainRecorder()
+  local migrated = openPreferences(legacyBackend, legacyGain)
+  Assert.equal(
+    committedSettings(migrated).performanceOverlay,
+    "off",
+    "legacy migration normalizes the overlay off"
+  )
+  Assert.equal(legacyGains[1], 37 / 100, "migration still applies the legacy volume")
+  local absentGain, absentGains = gainRecorder()
+  local absent = openPreferences(FakeCache.new(), absentGain)
+  Assert.equal(
+    committedSettings(absent).performanceOverlay,
+    "off",
+    "a fresh installation starts with the overlay off"
+  )
+  Assert.equal(absentGains[1], 80 / 100, "a fresh installation boots the default gain")
+end
+
+function T.tests.commit_publishes_the_overlay_choice_and_survives_restart()
+  deviceModule()
+  local backend = FakeCache.new()
+  local setGain, _ = gainRecorder()
+  local port = openPreferences(backend, setGain)
+  port.commit(overlayCandidate({ performanceOverlay = "full" }))
+  Assert.equal(committedSettings(port).performanceOverlay, "full", "the commit publishes the overlay choice")
+  local record = authoritativeRecord(backend)
+  Assert.equal(record.schema, "portemon-device-preferences-v2", "the commit publishes the unified schema")
+  Assert.equal(record.performanceOverlay, "full", "the published file carries the overlay choice")
+  local restartGain, _ = gainRecorder()
+  local restarted = openPreferences(backend, restartGain)
+  Assert.deepEqual(
+    committedSettings(restarted),
+    settingsWithOverlay({ performanceOverlay = "full" }),
+    "the overlay choice survives a restart beside every other device field"
+  )
+  port.commit(overlayCandidate({ performanceOverlay = "off" }))
+  Assert.isFalse(
+    committedSettings(port) == restarted.current(),
+    "the overlay choice alone distinguishes committed snapshots"
+  )
+end
+
+function T.tests.unchanged_confirm_of_a_normalized_v1_record_still_publishes_v2()
+  deviceModule()
+  local body = 'return { schema = "portemon-device-preferences-v1", volumePercent = 61, touchMode = "pad",'
+    .. ' shortcuts = "off", vibration = true, gamepadLayout = "xbox" }'
+  local backend = FakeCache.new()
+  storageFor(backend):write(AUTHORITATIVE_PATH, body)
+  local setGain, _ = gainRecorder()
+  local port = openPreferences(backend, setGain)
+  port.commit({
+    volumePercent = 61,
+    touchMode = "pad",
+    shortcuts = "off",
+    vibration = true,
+    gamepadLayout = "xbox",
+    performanceOverlay = "off",
+  })
+  local record = authoritativeRecord(backend)
+  Assert.equal(
+    record.schema,
+    "portemon-device-preferences-v2",
+    "an explicit confirm upgrades the normalized record even when values were unchanged"
+  )
+  Assert.equal(record.performanceOverlay, "off", "the upgraded file carries the normalized overlay choice")
+  Assert.equal(record.volumePercent, 61, "the upgrade preserves the stored volume")
+end
+
+function T.tests.malformed_overlay_values_are_rejected_without_side_effects()
+  deviceModule()
+  local backend = FakeCache.new()
+  local setGain, gains = gainRecorder()
+  local port = openPreferences(backend, setGain)
+  local gainCount = #gains
+  local badCandidates = {
+    overlayCandidate({ performanceOverlay = "loud" }),
+    overlayCandidate({ performanceOverlay = "" }),
+    overlayCandidate({ performanceOverlay = true }),
+    overlayCandidate({ performanceOverlay = 0 }),
+    { volumePercent = 80, touchMode = "tap", shortcuts = "auto", vibration = false, gamepadLayout = "auto" },
+  }
+  for _, candidate in ipairs(badCandidates) do
+    Assert.throws(function()
+      port.commit(candidate)
+    end, "the commit must reject the malformed overlay choice")
+  end
+  Assert.equal(#gains, gainCount, "rejected overlay choices change no gain")
+  Assert.deepEqual(
+    committedSettings(port),
+    defaultSettings(),
+    "rejected overlay choices change no committed value"
+  )
+  Assert.isFalse(storageFor(backend):exists(AUTHORITATIVE_PATH), "rejected overlay choices write nothing")
+end
+
+function T.tests.present_but_invalid_overlay_record_fails_explicitly()
+  deviceModule()
+  local invalidBodies = {
+    'return { schema = "portemon-device-preferences-v2", volumePercent = 80, touchMode = "tap",'
+      .. ' shortcuts = "auto", vibration = false, gamepadLayout = "auto", performanceOverlay = "loud" }',
+    'return { schema = "portemon-device-preferences-v2", volumePercent = 80, touchMode = "tap",'
+      .. ' shortcuts = "auto", vibration = false, gamepadLayout = "auto" }',
+  }
+  for _, body in ipairs(invalidBodies) do
+    local backend = FakeCache.new()
+    storageFor(backend):write(AUTHORITATIVE_PATH, body)
+    storageFor(backend):writeLua(LEGACY_PATH, { schema = "portemon-audio-preferences-v1", volumePercent = 37 })
+    local setGain, gains = gainRecorder()
+    local err = Assert.throws(function()
+      openPreferences(backend, setGain)
+    end, "an invalid overlay record must fail explicitly: " .. body)
+    Assert.isTrue(Errors.is(err), "the failure is a structured error: " .. tostring(err))
+    Assert.equal(err.context.path, AUTHORITATIVE_PATH, "the failure carries the device file path")
+    Assert.equal(#gains, 0, "an invalid overlay record applies no gain: " .. body)
+    Assert.equal(
+      storageFor(backend):read(AUTHORITATIVE_PATH),
+      body,
+      "an invalid overlay record is never overwritten as a default: " .. body
+    )
+    Assert.equal(
+      storageFor(backend):loadLua(LEGACY_PATH).volumePercent,
+      37,
+      "an invalid overlay record never silently falls back to legacy: " .. body
+    )
+  end
 end
 
 return T

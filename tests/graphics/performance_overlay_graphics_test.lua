@@ -1,0 +1,273 @@
+-- Host overlay rendering through the real offscreen graphics host: one top
+-- safe-area strip at wide sizes, a compact two-line wrap on narrow screens,
+-- paint confined to the published safe rectangle on every layout, host
+-- color/scissor/font/canvas state usable after every draw, nothing painted
+-- while off or while the drawable is invalid, and one overlay instance
+-- serving every layout from its shared history.
+
+local Assert = require("tests.support.Assert")
+local GraphicsSmoke = require("tests.support.GraphicsSmoke")
+
+local T = {}
+
+local function overlayModule()
+  local ok, module = pcall(require, "app.src.PerformanceOverlay")
+  Assert.isTrue(
+    ok,
+    "the host frame overlay owns process-lifetime measurement and drawing: " .. tostring(module)
+  )
+  Assert.isTrue(type(module.new) == "function", "the host frame overlay exposes a process constructor")
+  return module
+end
+
+local function feed(overlay, start, dt, count)
+  local now = start
+  for _ = 1, count do
+    now = now + dt
+    overlay:sampleFrame(now)
+  end
+  return now
+end
+
+local function quantize(value)
+  return math.floor(value * 255 + 0.5)
+end
+
+-- Records overlay text calls while letting them reach the driver, so the
+-- same draw feeds both the label assertions and the pixel confinement scan.
+local function paintLabels(fn)
+  local graphics = love.graphics
+  local texts = {}
+  local originalPrint = graphics.print
+  graphics.print = function(text, x, y, ...)
+    texts[#texts + 1] = tostring(text)
+    return originalPrint(text, x, y, ...)
+  end
+  local ok, err = pcall(fn)
+  graphics.print = originalPrint
+  if not ok then
+    error(err, 0)
+  end
+  return texts
+end
+
+local function numbersIn(text)
+  local values = {}
+  for digits in string.gmatch(text, "%d+%.?%d*") do
+    values[#values + 1] = tonumber(digits)
+  end
+  return values
+end
+
+local function labelsHaveNumberNear(texts, expected, tolerance)
+  for _, text in ipairs(texts) do
+    for _, value in ipairs(numbersIn(text)) do
+      if math.abs(value - expected) <= tolerance then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function drawToCanvas(scope, overlay, rect, canvasWidth, canvasHeight, clear)
+  local canvas = scope:own(love.graphics.newCanvas(canvasWidth, canvasHeight))
+  love.graphics.setCanvas(canvas)
+  love.graphics.clear(clear[1], clear[2], clear[3], clear[4])
+  local ok, err = pcall(function()
+    overlay:draw(love.graphics, rect, 1)
+  end)
+  love.graphics.setCanvas()
+  Assert.isTrue(ok, "the overlay draw must not throw: " .. tostring(err))
+  return scope:own(canvas:newImageData())
+end
+
+-- Counts painted pixels on a coarse grid: every painted sample must lie
+-- inside the published safe rectangle, and the painted row band measures
+-- the strip layout (one row wide, two short lines narrow).
+local function scanPaint(image, canvasWidth, canvasHeight, clear, rect, step)
+  local background = { quantize(clear[1]), quantize(clear[2]), quantize(clear[3]) }
+  local minY, maxY, count, leaks = nil, nil, 0, 0
+  for y = 0, canvasHeight - 1, step do
+    for x = 0, canvasWidth - 1, step do
+      local r, g, b = image:getPixel(x, y)
+      if quantize(r) ~= background[1] or quantize(g) ~= background[2] or quantize(b) ~= background[3] then
+        count = count + 1
+        if minY == nil or y < minY then
+          minY = y
+        end
+        if maxY == nil or y > maxY then
+          maxY = y
+        end
+        if x < rect.x or y < rect.y or x >= rect.x + rect.width or y >= rect.y + rect.height then
+          leaks = leaks + 1
+        end
+      end
+    end
+  end
+  return { minY = minY, maxY = maxY, count = count, leaks = leaks }
+end
+
+local CLEAR = { 0.35, 0.11, 0.55, 1 }
+
+function T.wide_safe_area_confines_one_native_strip(scope)
+  local overlay = overlayModule().new()
+  overlay:setMode("simple")
+  feed(overlay, 20000, 1 / 60, 600)
+  local rect = { x = 0, y = 0, width = 800, height = 600 }
+  local texts = paintLabels(function()
+    local image = drawToCanvas(scope, overlay, rect, 800, 600, CLEAR)
+    local painted = scanPaint(image, 800, 600, CLEAR, rect, 2)
+    Assert.isTrue(painted.count > 200, "the enabled overlay paints its strip and graph")
+    Assert.equal(painted.leaks, 0, "all overlay paint stays inside the published safe rectangle")
+    Assert.notNil(painted.minY, "painted rows exist")
+    Assert.notNil(painted.maxY, "painted rows exist")
+    Assert.isTrue(painted.minY <= 20, "the strip rides the top safe area")
+    Assert.isTrue(painted.maxY - painted.minY <= 44, "a wide safe area carries one strip row with its graph")
+  end)
+  Assert.isTrue(#texts > 0, "the wide strip labels its frame pacing")
+  Assert.isTrue(labelsHaveNumberNear(texts, 60, 2), "the wide strip averages the sampled rate")
+  overlay:release()
+end
+
+function T.narrow_portrait_wraps_without_clipping(scope)
+  local overlay = overlayModule().new()
+  overlay:setMode("simple")
+  feed(overlay, 21000, 1 / 60, 600)
+  local rect = { x = 0, y = 0, width = 320, height = 480 }
+  local texts = paintLabels(function()
+    local image = drawToCanvas(scope, overlay, rect, 320, 480, CLEAR)
+    local painted = scanPaint(image, 320, 480, CLEAR, rect, 2)
+    Assert.isTrue(painted.count > 100, "the narrow layout still paints metrics and graph")
+    Assert.equal(painted.leaks, 0, "wrapped paint stays inside the narrow safe rectangle")
+    Assert.notNil(painted.minY, "painted rows exist")
+    Assert.notNil(painted.maxY, "painted rows exist")
+    Assert.isTrue(painted.maxY - painted.minY <= 100, "a narrow safe area wraps to two short lines at most")
+  end)
+  Assert.isTrue(#texts > 0, "the narrow layout keeps its labels")
+  Assert.isTrue(labelsHaveNumberNear(texts, 60, 2), "the narrow layout averages the sampled rate")
+  overlay:release()
+end
+
+function T.offset_safe_rect_confines_all_paint(scope)
+  local overlay = overlayModule().new()
+  overlay:setMode("simple")
+  feed(overlay, 22000, 1 / 60, 600)
+  local rect = { x = 64, y = 40, width = 512, height = 300 }
+  local image = drawToCanvas(scope, overlay, rect, 800, 600, CLEAR)
+  local painted = scanPaint(image, 800, 600, CLEAR, rect, 3)
+  Assert.isTrue(painted.count > 100, "the offset layout paints its strip and graph")
+  Assert.equal(painted.leaks, 0, "no overlay paint escapes an offset safe rectangle")
+  overlay:release()
+end
+
+function T.host_color_and_scissor_stay_usable_after_overlay_paint(scope)
+  local overlay = overlayModule().new()
+  overlay:setMode("full")
+  feed(overlay, 23000, 1 / 60, 600)
+  local rect = { x = 0, y = 0, width = 800, height = 600 }
+  local canvas = scope:own(love.graphics.newCanvas(800, 600))
+  love.graphics.setCanvas(canvas)
+  love.graphics.clear(CLEAR[1], CLEAR[2], CLEAR[3], CLEAR[4])
+  love.graphics.setColor(1, 0, 0, 1)
+  love.graphics.setScissor(0, 0, 800, 600)
+  local beforeFont = love.graphics.getFont()
+  local beforeStack = love.graphics.getStackDepth and love.graphics.getStackDepth() or nil
+  local ok, err = pcall(function()
+    overlay:draw(love.graphics, rect, 1)
+  end)
+  Assert.isTrue(ok, "the overlay draw must not throw: " .. tostring(err))
+  -- The host continues without resetting anything: the surviving color and
+  -- scissor are the driver's own, not remembered values.
+  love.graphics.rectangle("fill", 0, 0, 800, 600)
+  love.graphics.setCanvas()
+  Assert.isTrue(love.graphics.getFont() == beforeFont, "the overlay draw restores the host font")
+  if beforeStack ~= nil then
+    Assert.equal(
+      love.graphics.getStackDepth(),
+      beforeStack,
+      "the overlay draw balances the host graphics stack"
+    )
+  end
+  local image = scope:own(canvas:newImageData())
+  local r, g, b = image:getPixel(2, 2)
+  Assert.equal(quantize(r), 255, "the host color survives overlay paint at the driver level")
+  Assert.equal(quantize(g), 0, "the host color survives overlay paint at the driver level")
+  Assert.equal(quantize(b), 0, "the host color survives overlay paint at the driver level")
+  local fr, fg, fb = image:getPixel(798, 598)
+  Assert.equal(quantize(fr), 255, "the host scissor survives overlay paint at the driver level")
+  Assert.equal(quantize(fg), 0, "the host scissor survives overlay paint at the driver level")
+  Assert.equal(quantize(fb), 0, "the host scissor survives overlay paint at the driver level")
+  love.graphics.setScissor()
+  overlay:release()
+end
+
+function T.off_and_invalid_drawables_paint_nothing(scope)
+  local overlay = overlayModule().new()
+  local rect = { x = 0, y = 0, width = 800, height = 600 }
+  local dark = drawToCanvas(scope, overlay, rect, 800, 600, CLEAR)
+  local idle = scanPaint(dark, 800, 600, CLEAR, rect, 4)
+  Assert.equal(idle.count, 0, "off paints no overlay geometry or text")
+  overlay:setMode("simple")
+  local invalid = { x = 0, y = 0, width = 0, height = 600 }
+  local texts = paintLabels(function()
+    local skipped = drawToCanvas(scope, overlay, invalid, 800, 600, CLEAR)
+    local blank = scanPaint(skipped, 800, 600, CLEAR, rect, 4)
+    Assert.equal(blank.count, 0, "an invalid drawable skips overlay paint without throwing")
+  end)
+  Assert.equal(#texts, 0, "an invalid drawable publishes no overlay labels")
+  overlay:release()
+end
+
+function T.suspension_keeps_the_gap_off_the_timeline(scope)
+  local overlay = overlayModule().new()
+  overlay:setMode("full")
+  local now = feed(overlay, 24000, 1 / 60, 600)
+  overlay:suspend()
+  now = now + 3600
+  overlay:sampleFrame(now)
+  now = now + 1 / 60
+  overlay:sampleFrame(now)
+  feed(overlay, now, 1 / 60, 120)
+  local rect = { x = 0, y = 0, width = 800, height = 600 }
+  local texts = paintLabels(function()
+    local image = drawToCanvas(scope, overlay, rect, 800, 600, CLEAR)
+    local painted = scanPaint(image, 800, 600, CLEAR, rect, 4)
+    Assert.isTrue(painted.count > 100, "the overlay keeps painting after the discontinuity")
+  end)
+  Assert.isFalse(labelsHaveNumberNear(texts, 3600 * 1000, 3600 * 500), "the covered gap never becomes a frame sample")
+  overlay:release()
+end
+
+function T.one_instance_paints_every_layout_from_shared_history(scope)
+  local overlay = overlayModule().new()
+  overlay:setMode("simple")
+  feed(overlay, 25000, 1 / 60, 600)
+  local wide = { x = 0, y = 0, width = 800, height = 600 }
+  local narrow = { x = 0, y = 0, width = 320, height = 480 }
+  local wideTexts = paintLabels(function()
+    local image = drawToCanvas(scope, overlay, wide, 800, 600, CLEAR)
+    local painted = scanPaint(image, 800, 600, CLEAR, wide, 4)
+    Assert.isTrue(painted.count > 100, "the shared instance paints the wide layout")
+  end)
+  Assert.isTrue(labelsHaveNumberNear(wideTexts, 60, 2), "the wide layout averages the shared history")
+  local narrowTexts = paintLabels(function()
+    local image = drawToCanvas(scope, overlay, narrow, 320, 480, CLEAR)
+    local painted = scanPaint(image, 320, 480, CLEAR, narrow, 4)
+    Assert.isTrue(painted.count > 50, "the same instance paints the narrow layout")
+  end)
+  Assert.isTrue(labelsHaveNumberNear(narrowTexts, 60, 2), "the narrow layout averages the same history")
+  overlay:setMode("full")
+  paintLabels(function()
+    local image = drawToCanvas(scope, overlay, wide, 800, 600, CLEAR)
+    local painted = scanPaint(image, 800, 600, CLEAR, wide, 4)
+    Assert.isTrue(painted.count > 100, "the full preset paints from the shared history")
+  end)
+  overlay:setMode("off")
+  local dark = drawToCanvas(scope, overlay, wide, 800, 600, CLEAR)
+  local idle = scanPaint(dark, 800, 600, CLEAR, wide, 4)
+  Assert.equal(idle.count, 0, "leaving the overlay stops all layouts at once")
+  overlay:release()
+end
+
+return GraphicsSmoke.suite(T)

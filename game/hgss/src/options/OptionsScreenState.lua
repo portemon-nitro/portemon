@@ -107,6 +107,7 @@ OptionsScreenState.__index = OptionsScreenState
 ---@field shortcuts string
 ---@field vibration boolean
 ---@field gamepadLayout string
+---@field performanceOverlay string
 ---@class OptionsScreenState.DevicePort
 ---@field current fun(): table<string, unknown>
 ---@field previewVolume fun(percent: integer)
@@ -146,6 +147,7 @@ local function copyDevice(settings)
     shortcuts = assert(settings.shortcuts, "device drafts carry their shortcuts"),
     vibration = settings.vibration,
     gamepadLayout = assert(settings.gamepadLayout, "device drafts carry their controller family"),
+    performanceOverlay = assert(settings.performanceOverlay, "device drafts carry their performance overlay"),
   }
 end
 
@@ -157,6 +159,7 @@ local function isDeviceRow(rowId)
     or rowId == "shortcuts"
     or rowId == "vibration"
     or rowId == "gamepadLayout"
+    or rowId == "performanceOverlay"
 end
 
 ---@param rowId string
@@ -510,6 +513,7 @@ local function fallbackRowLabel(rowId)
     shortcuts = "SHORTCUTS",
     vibration = "VIBRATION",
     gamepadLayout = "GAMEPAD",
+    performanceOverlay = "PERF. OVERLAY",
     volume = "VOLUME",
     battleSpeed = "BATTLE SPEED",
   }
@@ -596,7 +600,7 @@ function OptionsScreenState:_draftDirty()
   end
   local deviceBaseline = self._baselineDevice
   local deviceDraft = self._deviceDraft
-  for _, key in ipairs({ "volumePercent", "touchMode", "shortcuts", "vibration", "gamepadLayout" }) do
+  for _, key in ipairs({ "volumePercent", "touchMode", "shortcuts", "vibration", "gamepadLayout", "performanceOverlay" }) do
     if deviceDraft[key] ~= deviceBaseline[key] then
       return true
     end

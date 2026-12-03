@@ -146,7 +146,7 @@ function OptionsInterface.focusNext(currentId, direction)
   error("unknown options focus direction " .. tostring(direction), 0)
 end
 
--- The one variable-height content list: ten 24px setting rows plus the
+-- The one variable-height content list: eleven 24px setting rows plus the
 -- 72px frame item (24px selector band, 32px sample window inset
 -- 32px below the item top, 8px bottom margin). Cumulative content offsets
 -- are the single source of row geometry; nothing recomputes y from an
@@ -246,6 +246,10 @@ local CHOICE_GEOMETRY = {
     hits = { { 112, 168 }, { 192, 248 } },
   },
   gamepadLayout = {
+    anchors = { 112, 160, 208 },
+    hits = { { 112, 152 }, { 160, 201 }, { 208, 249 } },
+  },
+  performanceOverlay = {
     anchors = { 112, 160, 208 },
     hits = { { 112, 152 }, { 160, 201 }, { 208, 249 } },
   },

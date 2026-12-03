@@ -273,12 +273,13 @@ local function headlessSourceView(overrides)
   local port = {
     current = function()
       return {
-        schema = "portemon-device-preferences-v1",
+        schema = "portemon-device-preferences-v2",
         volumePercent = 80,
         touchMode = "tap",
         shortcuts = "auto",
         vibration = false,
         gamepadLayout = "auto",
+        performanceOverlay = "off",
       }
     end,
     previewVolume = function(_) end,
@@ -649,12 +650,13 @@ function T.tests.unsupported_substitutions_fail_explicitly_without_printing_mark
   local port = {
     current = function()
       return {
-        schema = "portemon-device-preferences-v1",
+        schema = "portemon-device-preferences-v2",
         volumePercent = 80,
         touchMode = "tap",
         shortcuts = "auto",
         vibration = false,
         gamepadLayout = "auto",
+        performanceOverlay = "off",
       }
     end,
     previewVolume = function(_) end,

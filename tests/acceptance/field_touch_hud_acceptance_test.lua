@@ -118,12 +118,13 @@ end
 -- the committed snapshot; the Options commit path itself is proven there.
 local function installPorts(game, backing, touchMode)
   local settings = {
-    schema = "portemon-device-preferences-v1",
+    schema = "portemon-device-preferences-v2",
     volumePercent = 80,
     touchMode = touchMode or "tap",
     shortcuts = "auto",
     vibration = false,
     gamepadLayout = "auto",
+    performanceOverlay = "off",
   }
   if backing.record ~= nil then
     settings = {}
@@ -142,7 +143,7 @@ local function installPorts(game, backing, touchMode)
     for key, value in pairs(candidate) do
       published[key] = value
     end
-    published.schema = "portemon-device-preferences-v1"
+    published.schema = "portemon-device-preferences-v2"
     settings = published
     backing.record = {}
     for key, value in pairs(published) do

@@ -634,12 +634,13 @@ function T.tests.legacy_save_without_new_options_opens_with_defaults()
   -- Confirm.
   local liveOptions = { textSpeed = "mid", textFrame = 0, battleStyle = "shift" }
   local settings = {
-    schema = "portemon-device-preferences-v1",
+    schema = "portemon-device-preferences-v2",
     volumePercent = 80,
     touchMode = "tap",
     shortcuts = "auto",
     vibration = false,
     gamepadLayout = "auto",
+    performanceOverlay = "off",
   }
   local port = {
     current = function()
@@ -696,12 +697,13 @@ function T.tests.failed_factory_open_releases_owned_port_and_permits_a_fresh_ope
     devicePreferences = {
       current = function()
         return {
-          schema = "portemon-device-preferences-v1",
+          schema = "portemon-device-preferences-v2",
           volumePercent = 80,
           touchMode = "tap",
           shortcuts = "auto",
           vibration = false,
           gamepadLayout = "auto",
+          performanceOverlay = "off",
         }
       end,
       previewVolume = function(_) end,

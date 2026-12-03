@@ -60,12 +60,13 @@ end
 local function fakeDevicePort()
   local port = {
     _settings = {
-      schema = "portemon-device-preferences-v1",
+      schema = "portemon-device-preferences-v2",
       volumePercent = 80,
       touchMode = "tap",
       shortcuts = "auto",
       vibration = false,
       gamepadLayout = "auto",
+      performanceOverlay = "off",
     },
     commits = 0,
   }
@@ -222,7 +223,7 @@ function T.tests.focus_walks_from_text_frame_through_every_device_row_to_confirm
     state:updateFixed({ { type = "navigate", direction = "down" } })
   end
   Assert.equal(state:status().focusId, "textFrame", "walking down reaches the closing frame")
-  local expected = { "touchMode", "shortcuts", "vibration", "gamepadLayout", "volume", "confirm" }
+  local expected = { "touchMode", "shortcuts", "vibration", "gamepadLayout", "performanceOverlay", "volume", "confirm" }
   for _, rowId in ipairs(expected) do
     state:updateFixed({ { type = "navigate", direction = "down" } })
     Assert.equal(state:status().focusId, rowId, "focus walks the device group in catalogue order")
@@ -345,7 +346,7 @@ function T.tests.focusing_the_last_rows_reveals_them_without_clipping_the_footer
   )
   local extent = assert(content.listViewport.height, "the plan carries its list height")
   local total = Interface.totalHeight()
-  Assert.equal(total, 5 * 24 + 72 + 4 * 24 + 24, "the list stacks five player rows, the frame, devices, then volume")
+  Assert.equal(total, 5 * 24 + 72 + 5 * 24 + 24, "the list stacks five player rows, the frame, devices, then volume")
   Assert.equal(status.scrollOffset, total - extent, "the settled offset reveals the closing rows exactly")
 end
 

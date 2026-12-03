@@ -8,6 +8,7 @@ local RomIconRecovery = require("romdump.src.source.RomIconRecovery")
 local DerivedCacheState = require("romdump.src.DerivedCacheState")
 local CacheService = require("app.src.CacheService")
 local DevicePreferences = require("app.src.DevicePreferences")
+local PerformanceOverlay = require("app.src.PerformanceOverlay")
 local HgssGame = require("game.hgss.src.HgssGame")
 local MainMenuComposition = require("app.src.mainmenu.MainMenuComposition")
 local SaveEditorState = require("app.src.saveeditor.SaveEditorState")
@@ -80,6 +81,7 @@ local BOOT_MAX_DURATION = 5
 ---@field startupAudioError string?|nil non-gating audio diagnostic
 ---@field _assetRuntime AppAssetRuntime?|nil one selected-epoch CPU runtime shared by every composition
 ---@field devicePreferences table<string, function>?|nil process-owned installation-wide device port, retained across saves and versions
+---@field _performanceOverlay table<string, function>?|nil process-owned host frame overlay, one instance for the App lifetime
 ---@field inputProfile InputProfile process-owned physical gamepad normalization and active-input record
 ---@field _swallowedPointers table<string, boolean> pointer releases owned by startup during a transfer
 ---@field _bootSwallowedInputs table<string, boolean> held initiating boot inputs consumed before a route
@@ -1727,6 +1729,15 @@ function App.load(opts)
   end
   App.devicePreferences = DevicePreferences.new({ storage = SaveFs.global(), setGain = setGain })
   App.inputProfile:setDevicePreferences(App.devicePreferences)
+  -- One process-owned frame overlay for the App lifetime: created beside
+  -- the device port so the committed preset applies before the first boot
+  -- paint. Reinitialization releases the prior instance first.
+  if App._performanceOverlay ~= nil then
+    App._performanceOverlay:release()
+    App._performanceOverlay = nil
+  end
+  App._performanceOverlay = PerformanceOverlay.new()
+  App._syncPerformanceOverlay()
   if love.joystick ~= nil and type(love.joystick.getJoysticks) == "function" then
     for _, joystick in ipairs(love.joystick.getJoysticks()) do
       App.inputProfile:onAdded(joystick)
@@ -2182,7 +2193,99 @@ function App._syncCacheExecutionPolicy()
   service:setExecutionPolicy(epoch, loading)
 end
 
+-- Resolves whether the Shift modifier is physically held for the
+-- developer-only diagnostics chord. Absent keyboards never report held.
+---@return boolean
+local function shiftHeld()
+  local keyboard = love and love.keyboard
+  if type(keyboard) ~= "table" or type(keyboard.isDown) ~= "function" then
+    return false
+  end
+  local ok, held = pcall(keyboard.isDown, "lshift", "rshift")
+  return ok and held == true
+end
+
+---@return boolean graphics host able to present, fail-open when unprobed
+local function graphicsHostActive()
+  local graphics = love and love.graphics
+  if type(graphics) ~= "table" or type(graphics.isActive) ~= "function" then
+    return true
+  end
+  local ok, active = pcall(graphics.isActive)
+  if not ok then
+    return true
+  end
+  return active ~= false
+end
+
+-- Synchronizes the process overlay with the effective preset and marks
+-- host discontinuities: unfocused, nonpresentable, or inactive graphics
+-- freeze the active-time histories without synthesizing samples. Nil-safe
+-- for compositions booted without the application shell.
+function App._syncPerformanceOverlay()
+  local overlay = App._performanceOverlay
+  if overlay == nil then
+    return
+  end
+  local port = App.devicePreferences
+  if type(port) == "table" and type(port.performanceOverlayMode) == "function" then
+    local ok, mode = pcall(port.performanceOverlayMode)
+    if ok and type(mode) == "string" and overlay:mode() ~= mode then
+      overlay:setMode(mode)
+    end
+  end
+  if App._foreground ~= true or App._touchGamepadSuspended or not graphicsHostActive() then
+    overlay:suspend()
+  end
+end
+
+-- Samples one host frame interval at the eligible draw entry, before state
+-- and touch painting. Unfocused, nonpresentable, or inactive hosts suspend
+-- instead so genuine loader frames still count while covered gaps never do.
+function App._samplePerformanceOverlay()
+  local overlay = App._performanceOverlay
+  if overlay == nil or overlay:mode() == "off" then
+    return
+  end
+  if App._foreground ~= true or App._touchGamepadSuspended or not graphicsHostActive() then
+    overlay:suspend()
+    return
+  end
+  local timer = love and love.timer
+  if type(timer) ~= "table" or type(timer.getTime) ~= "function" then
+    overlay:suspend()
+    return
+  end
+  overlay:sampleFrame(timer.getTime())
+end
+
+-- Paints the overlay last on the host composition inside the published
+-- safe rectangle. Never changes state layout or claims pointer input.
+function App._paintPerformanceOverlay()
+  local overlay = App._performanceOverlay
+  if overlay == nil or overlay:mode() == "off" then
+    return
+  end
+  if App._foreground ~= true or App._touchGamepadSuspended then
+    return
+  end
+  local rect = App._safeRect
+  if type(rect) ~= "table" then
+    return
+  end
+  local graphics = love and love.graphics
+  if type(graphics) ~= "table" then
+    return
+  end
+  local ratio = App.pixelRatio
+  if type(ratio) ~= "number" then
+    ratio = 1
+  end
+  overlay:draw(graphics, rect, ratio)
+end
+
 function App.update(dt)
+  App._syncPerformanceOverlay()
   App._syncDrawableSize()
   App._reconcileHaptics()
   if App._touchGamepadSuspended then
@@ -2373,6 +2476,9 @@ function App._publishDrawableSize(width, height, pixelRatio, safeRect)
       end
     end
     App._touchGamepadSuspended = true
+    if App._performanceOverlay ~= nil then
+      App._performanceOverlay:suspend()
+    end
     return
   end
   local changed = App._forceDisplayPublication
@@ -2507,6 +2613,7 @@ function App._reconcileTouchMode()
 end
 
 function App.draw()
+  App._syncPerformanceOverlay()
   App._reconcileTouchMode()
   if App._touchGamepadSuspended then
     App._syncDrawableSize()
@@ -2514,6 +2621,7 @@ function App.draw()
   if App._touchGamepadSuspended then
     return
   end
+  App._samplePerformanceOverlay()
   love.graphics.setColor(1, 1, 1, 1)
   if App._bootIntro ~= nil then
     App._bootIntro:draw()
@@ -2527,6 +2635,7 @@ function App.draw()
   if App._touchGamepad ~= nil then
     App._touchGamepad:draw()
   end
+  App._paintPerformanceOverlay()
 end
 
 function App.filedropped(file)
@@ -2562,6 +2671,28 @@ local function pointerInSafe(x, y)
 end
 
 function App.keypressed(key, scancode, isrepeat)
+  -- The host performance shortcut is consumed before boot interruption,
+  -- input-profile observation, and game routing. Plain F3 steps the
+  -- session-only effective preset without IO; Shift+F3 reaches the
+  -- developer-only diagnostics command in dev builds and never cycles.
+  if key == "f3" then
+    if not isrepeat then
+      if shiftHeld() then
+        if App.opts ~= nil and App.opts.dev == true then
+          local state = App.state
+          if state ~= nil and type(state.toggleDeveloperDiagnostics) == "function" then
+            state:toggleDeveloperDiagnostics()
+          end
+        end
+      else
+        local port = App.devicePreferences
+        if type(port) == "table" and type(port.cyclePerformanceOverlay) == "function" then
+          port:cyclePerformanceOverlay()
+        end
+      end
+    end
+    return
+  end
   if key == "f11" then
     if not isrepeat then
       love.window.setFullscreen(not love.window.getFullscreen())
@@ -2595,6 +2726,9 @@ function App.keypressed(key, scancode, isrepeat)
 end
 
 function App.keyreleased(key, scancode)
+  if key == "f3" then
+    return
+  end
   local identity = "key:" .. key
   if App._bootSwallowedInputs[identity] then
     releaseBootInput(identity)
@@ -2865,6 +2999,9 @@ end
 
 function App.focus(focused)
   App._foreground = focused == true
+  if App._performanceOverlay ~= nil and not focused then
+    App._performanceOverlay:suspend()
+  end
   if not focused then
     if App._touchGamepad ~= nil then
       App._touchGamepad:cancel()
@@ -2953,6 +3090,10 @@ function App.quit()
   App._displayContext = nil
   App._importAttempt = nil
   App.importer = nil
+  if App._performanceOverlay ~= nil then
+    App._performanceOverlay:release()
+    App._performanceOverlay = nil
+  end
 end
 
 return App

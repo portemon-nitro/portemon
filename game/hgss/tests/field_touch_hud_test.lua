@@ -51,12 +51,13 @@ local function devicePort(shortcuts, touchMode)
   return {
     current = function()
       return {
-        schema = "portemon-device-preferences-v1",
+        schema = "portemon-device-preferences-v2",
         volumePercent = 80,
         touchMode = touchMode or "tap",
         shortcuts = shortcuts,
         vibration = false,
         gamepadLayout = "auto",
+        performanceOverlay = "off",
       }
     end,
   }
