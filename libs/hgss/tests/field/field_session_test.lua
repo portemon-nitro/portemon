@@ -1847,6 +1847,7 @@ local MetatileBehavior = require("libs.hgss.src.world.MetatileBehavior")
 local DOOR = MetatileBehavior.BEHAVIOR.DOOR
 local ENTRANCE_SOUTH = MetatileBehavior.BEHAVIOR.WARP_ENTRANCE_SOUTH
 local ENTRANCE_NORTH = MetatileBehavior.BEHAVIOR.WARP_ENTRANCE_NORTH
+local WARP_EAST = MetatileBehavior.BEHAVIOR.WARP_EAST
 
 function T.door_warp_starts_before_player_collision()
   local session, _, starts, warp = warpSession({
@@ -2043,6 +2044,52 @@ function T.entrance_south_warp_does_not_start_without_its_facing_direction()
   })
   session:updateFixed({ heldDirection = "north" })
   Assert.equal(#starts, 0)
+end
+
+function T.standing_directional_warp_outranks_a_zone_seam()
+  -- Violet's east gate: the player stands on the walkable WARP_EAST door
+  -- tile pressing east while the tile ahead belongs to Route 31's zone.
+  -- The explicit warp owns a press its trigger admits: the facing-trigger
+  -- path never steps, so the boundary can never complete a crossing for
+  -- it and must not veto the warp.
+  local session, _, starts, warp = warpSession({
+    fieldX = 4,
+    fieldZ = 13,
+    warpX = 4,
+    warpZ = 13,
+    tiles = { ["4:13"] = { behavior = WARP_EAST } },
+  })
+  session.navigationBoundary = {
+    crossesLogicalZone = function()
+      return true
+    end,
+  }
+  session:updateFixed({ heldDirection = "east", pressedDirection = "east" })
+  Assert.equal(#starts, 1, "a standing warp fires across a reported zone seam")
+  Assert.equal(starts[1].warp, warp)
+  Assert.equal(starts[1].facing, "east")
+end
+
+function T.facing_door_warp_outranks_a_zone_seam()
+  -- The same ownership for the facing shape: a blocked DOOR tile across a
+  -- reported seam can never be stepped onto, so the boundary owns no
+  -- crossing there and the door warp must fire.
+  local session, _, starts, warp = warpSession({
+    fieldX = 4,
+    fieldZ = 13,
+    warpX = 4,
+    warpZ = 14,
+    tiles = { ["4:14"] = { behavior = DOOR, blocked = true } },
+  })
+  session.navigationBoundary = {
+    crossesLogicalZone = function()
+      return true
+    end,
+  }
+  session:updateFixed({ heldDirection = "south", pressedDirection = "south" })
+  Assert.equal(#starts, 1, "a facing door fires across a reported zone seam")
+  Assert.equal(starts[1].warp, warp)
+  Assert.equal(starts[1].facing, "south")
 end
 
 function T.arrival_suppression_prevents_immediate_standing_bounce()

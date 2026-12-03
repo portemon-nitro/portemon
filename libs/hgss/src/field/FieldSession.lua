@@ -1520,16 +1520,14 @@ local function hasCoordinateAhead(self, direction)
 end
 
 -- Resolves only the input-trigger path that outranks ordinary movement.
--- Navigation and live manual input share the same seam, coordinate and
+-- Navigation and live manual input share the same coordinate and
 -- suppression gates so a planned edge cannot be consumed by another warp.
+-- An explicit warp trigger always outranks the inferred zone seam: the
+-- facing-trigger path never steps, so the boundary can never complete a
+-- crossing for a press the trigger admits.
 ---@param direction FieldDirection
 ---@return TransitionTrigger?
 function FieldSession:_navigationInputTrigger(direction)
-  if
-    self.navigationBoundary and self.navigationBoundary:crossesLogicalZone(self.currentMap, self.player, direction)
-  then
-    return nil
-  end
   if resolveCoordinateAhead(self, direction) ~= nil or hasCoordinateAhead(self, direction) then
     return nil
   end
@@ -2474,19 +2472,19 @@ function FieldSession:updateFixed(inputSnapshot)
     -- A valid movement-driven traversal/warp candidate outranks a passive
     -- directional sign eligible on the same tick, so this check runs first;
     -- the passive sign below is only reached when no valid traversal exists.
-    -- A seam the navigation boundary already owns is never also an input-path
-    -- trigger: the boundary evaluates and commits its own zone crossing once
-    -- the step completes.
+    -- An input-path warp trigger outranks the inferred zone seam: the
+    -- trigger path never steps, so the boundary can never complete a
+    -- crossing for the press. Without a trigger the press falls through to
+    -- ordinary movement, where the boundary commits its own zone crossing
+    -- once the step completes.
     local direction = effectiveSnapshot.pressedDirection or effectiveSnapshot.heldDirection
     if playerStationary(self) and direction then
       -- A coordinate event on the tile being entered owns the step, even when
       -- that tile is also a direction-triggered warp. The ROM evaluates the
       -- arrival event after the step; pre-empting it here would leave the
       -- generated coordinate script unresolved.
-      local seam = self.navigationBoundary
-        and self.navigationBoundary:crossesLogicalZone(self.currentMap, self.player, direction)
       local trigger = self:_navigationInputTrigger(direction)
-      if trigger and not seam then
+      if trigger then
         self.player.facing = direction
         self.transition:start(self.currentMap, trigger, direction)
         self:_advanceTick()
