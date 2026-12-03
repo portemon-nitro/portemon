@@ -1953,4 +1953,188 @@ function T.staged_coverage_borrows_selected_sources_without_blocking()
   end)
 end
 
+-- Bounded owner snapshots follow physical dispatch and cancellation, not
+-- logical interest: pending stages count live lane membership, busy and
+-- kinds follow occupied worker slots even after a logical cancel, one matched
+-- physical reply counts once however many followers observe it, and sampling
+-- never dispatches or reorders work.
+function T.preparation_snapshots_follow_dispatched_work_not_logical_interest()
+  local AssetPreparationQueue = requireQueue()
+  local host = fakeThreadHost()
+  withLove(host.love, function()
+    local queue = newQueue(fakeCacheFs())
+    Assert.isTrue(
+      type(queue.performanceSnapshot) == "function",
+      "the preparation queue owns a bounded scalar projection of its physical stages"
+    )
+    queue:setWorkerSlots(2)
+    local function snapshot()
+      return queue:performanceSnapshot()
+    end
+    local function snapshotShape(snap, oldestPresent, what)
+      local allowed = {
+        busy = true,
+        limit = true,
+        workers = true,
+        requiredQueued = true,
+        backgroundQueued = true,
+        activeKinds = true,
+        completed = true,
+        failed = true,
+        oldestRequiredSeconds = true,
+        readyPayloadBytes = true,
+      }
+      for key in pairs(snap) do
+        Assert.isTrue(allowed[key] == true, what .. " carries no extra field: " .. tostring(key))
+      end
+      for _, key in ipairs({
+        "busy",
+        "limit",
+        "workers",
+        "requiredQueued",
+        "backgroundQueued",
+        "completed",
+        "failed",
+        "readyPayloadBytes",
+      }) do
+        local value = snap[key]
+        Assert.isTrue(
+          type(value) == "number" and value % 1 == 0 and value >= 0,
+          what .. " reports " .. key .. " as a nonnegative integer"
+        )
+      end
+      Assert.isTrue(type(snap.activeKinds) == "table", what .. " reports active kinds as a map")
+      for kind, count in pairs(snap.activeKinds) do
+        Assert.isTrue(type(kind) == "string", what .. " keys active kinds by canonical kind")
+        Assert.isTrue(
+          type(count) == "number" and count % 1 == 0 and count > 0,
+          what .. " counts every active kind positively"
+        )
+      end
+      if oldestPresent then
+        Assert.isTrue(
+          type(snap.oldestRequiredSeconds) == "number" and snap.oldestRequiredSeconds >= 0,
+          what .. " ages the oldest required wait as elapsed seconds"
+        )
+      else
+        Assert.isNil(snap.oldestRequiredSeconds, what .. " reports no oldest wait without required queues")
+      end
+    end
+    local running = queue:request("mesh", "geometry/snapshot-running.g4mesh", "demand")
+    Assert.isTrue(requestWasPushedFor(host, running), "the first demand dispatches immediately")
+    local background = queue:request("mesh", "geometry/snapshot-background.g4mesh", "prefetch")
+    Assert.isTrue(requestWasPushedFor(host, background), "the second slot takes the queued prefetch")
+    local waiting = queue:request("mesh", "geometry/snapshot-waiting.g4mesh", "demand")
+    Assert.isFalse(requestWasPushedFor(host, waiting), "the third request waits for a free slot")
+    local derivative = queue:request("image-derivative", "photo/snapshot-waiting.g4im", "prefetch")
+    Assert.isFalse(requestWasPushedFor(host, derivative), "the fourth request waits for a free slot")
+    local queued = snapshot()
+    snapshotShape(queued, true, "a queued preparation")
+    Assert.equal(queued.busy, 2, "both slots hold a physical job")
+    Assert.equal(queued.workers, 2, "two physical workers exist")
+    Assert.equal(queued.limit, 2, "the snapshot carries the live slot budget")
+    Assert.equal(queued.requiredQueued, 1, "only the demand lane counts as required")
+    Assert.equal(queued.backgroundQueued, 1, "only the prefetch lane counts as background")
+    Assert.deepEqual(queued.activeKinds, { mesh = 2 }, "active kinds follow dispatched slots")
+    Assert.equal(queued.completed, 0, "nothing completed before any reply")
+    Assert.equal(queued.failed, 0, "nothing failed before any reply")
+    Assert.equal(queued.readyPayloadBytes, 0, "no ready payload is held before any reply")
+    local pushesBefore = #host.allPushes
+    Assert.deepEqual(snapshot(), queued, "sampling twice reports identical scalars")
+    Assert.equal(#host.allPushes, pushesBefore, "sampling dispatches nothing further")
+    Assert.equal(queue:poll(waiting), "pending", "sampling changes no request state")
+    local runningIndex = requestChannelIndexFor(host, running)
+    responseChannelFor(host, runningIndex):push(meshResponse(running, "geometry/snapshot-running.g4mesh"))
+    Assert.equal(queue:poll(running), "ready", "the first reply lands its payload")
+    local settled = snapshot()
+    snapshotShape(settled, false, "a settled preparation")
+    Assert.equal(settled.completed, 1, "one matched physical reply counts once")
+    Assert.equal(settled.busy, 2, "the freed slot takes the waiting demand")
+    Assert.equal(settled.requiredQueued, 0, "the demand lane drained onto the worker")
+    Assert.equal(settled.backgroundQueued, 1, "the prefetch still waits")
+    Assert.isTrue(settled.readyPayloadBytes > 0, "the held ready payload is reported in bytes")
+    Assert.isNil(settled.oldestRequiredSeconds, "no required queue leaves no oldest wait")
+    queue:take(running)
+    Assert.equal(snapshot().readyPayloadBytes, 0, "taking the payload releases its held bytes")
+    queue:cancel(waiting)
+    local cancelled = snapshot()
+    Assert.equal(cancelled.busy, 2, "a cancelled running job keeps its physical slot")
+    Assert.deepEqual(
+      cancelled.activeKinds,
+      { mesh = 2 },
+      "a cancelled running job keeps its dispatched kind until its reply"
+    )
+    local waitingIndex = requestChannelIndexFor(host, waiting)
+    responseChannelFor(host, waitingIndex):push(meshResponse(waiting, "geometry/snapshot-waiting.g4mesh"))
+    Assert.equal(queue:poll(derivative), "pending", "the cancelled reply frees its slot without landing")
+    local freed = snapshot()
+    Assert.equal(freed.completed, 2, "the matched reply counts once despite the logical cancel")
+    Assert.equal(freed.busy, 2, "the freed slot takes the waiting prefetch")
+    Assert.equal(freed.backgroundQueued, 0, "the prefetch lane drained onto the worker")
+    Assert.deepEqual(
+      freed.activeKinds,
+      { mesh = 1, ["image-derivative"] = 1 },
+      "active kinds follow the new slot contents"
+    )
+    local extra = queue:request("mesh", "geometry/snapshot-queued.g4mesh", "prefetch")
+    Assert.isFalse(requestWasPushedFor(host, extra), "new work waits while both slots run")
+    queue:promote(extra, "demand")
+    Assert.equal(pushCountFor(host, extra), 0, "promotion upgrades priority without dispatching")
+    local promoted = snapshot()
+    Assert.equal(promoted.requiredQueued, 1, "the promoted token counts as required")
+    Assert.equal(promoted.backgroundQueued, 0, "promotion leaves the prefetch lane")
+    snapshotShape(promoted, true, "a promoted preparation")
+    local backgroundIndex = requestChannelIndexFor(host, background)
+    responseChannelFor(host, backgroundIndex):push(meshResponse(background, "geometry/snapshot-background.g4mesh"))
+    Assert.equal(queue:poll(background), "ready", "the background reply lands its payload")
+    local backgroundDone = snapshot()
+    Assert.equal(backgroundDone.completed, 3, "the background attempt counts once")
+    Assert.equal(backgroundDone.busy, 2, "the promoted demand takes the freed slot")
+    Assert.equal(backgroundDone.requiredQueued, 0, "the promoted lane drained onto the worker")
+    Assert.isTrue(requestWasPushedFor(host, extra), "the promoted demand dispatches next")
+    queue:take(background)
+    responseChannelFor(host, backgroundIndex):push(meshResponse(background, "geometry/snapshot-background.g4mesh"))
+    Assert.equal(queue:poll(extra), "pending", "the duplicate reply drains without landing")
+    Assert.equal(snapshot().completed, 3, "a duplicate reply for a settled attempt counts nothing new")
+    local shared = queue:request("image-derivative", "photo/snapshot-waiting.g4im", "demand")
+    local follower = queue:request("image-derivative", "photo/snapshot-waiting.g4im", "demand")
+    Assert.isTrue(shared ~= follower, "duplicate interest keeps its own token")
+    Assert.equal(pushCountFor(host, follower), 0, "a linked follower dispatches no job of its own")
+    local derivativeIndex = requestChannelIndexFor(host, derivative)
+    responseChannelFor(host, derivativeIndex):push(imageDerivativeResponse(derivative, "photo/snapshot-waiting.g4im"))
+    Assert.equal(queue:poll(derivative), "ready", "the shared reply lands for its owner")
+    Assert.equal(queue:poll(follower), "ready", "the linked follower observes the shared result")
+    local aliased = snapshot()
+    Assert.equal(aliased.completed, 4, "one physical attempt counts once however many followers observe it")
+    queue:take(derivative)
+    queue:take(follower)
+    queue:take(shared)
+    local extraIndex = requestChannelIndexFor(host, extra)
+    responseChannelFor(host, extraIndex):push(meshResponse(extra, "geometry/snapshot-queued.g4mesh"))
+    Assert.equal(queue:poll(extra), "ready", "the promoted reply lands its payload")
+    queue:take(extra)
+    local promotedDone = snapshot()
+    Assert.equal(promotedDone.completed, 5, "the promoted attempt counts once")
+    Assert.equal(promotedDone.requiredQueued, 0, "no required work remains queued")
+    Assert.equal(promotedDone.backgroundQueued, 0, "no background work remains queued")
+    local terminal = queue:request("mesh", "geometry/snapshot-terminal.g4mesh", "demand")
+    local terminalIndex = requestChannelIndexFor(host, terminal)
+    Assert.notNil(terminalIndex, "a free slot takes the terminal request")
+    host.threads[1]:stop("injected snapshot worker crash")
+    local terminalState, terminalFailure = queue:poll(terminal)
+    Assert.equal(terminalState, "failed", "a token cannot stay pending after its worker stops")
+    Assert.isTrue(
+      tostring(terminalFailure):find("injected snapshot worker crash", 1, true) ~= nil,
+      "the pending token reports the worker-stop cause"
+    )
+    local crashed = snapshot()
+    snapshotShape(crashed, false, "a terminal preparation")
+    Assert.equal(crashed.failed, 1, "the interrupted occupied job counts once")
+    Assert.equal(crashed.busy, 0, "no slot stays occupied after the worker stops")
+    Assert.equal(crashed.completed, 5, "earlier completions survive the worker death")
+    Assert.deepEqual(snapshot(), crashed, "repeated snapshots after death stay stable")
+    queue:release()
+  end)
+end
+
 return { tests = T }

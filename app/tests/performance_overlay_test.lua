@@ -20,14 +20,8 @@ local AUTHORITATIVE_PATH = "preferences/device.lua"
 
 local function overlayModule()
   local ok, module = pcall(require, "app.src.PerformanceOverlay")
-  Assert.isTrue(
-    ok,
-    "the host frame overlay owns process-lifetime measurement and drawing: " .. tostring(module)
-  )
-  Assert.isTrue(
-    type(module.new) == "function",
-    "the host frame overlay exposes a process-lifetime constructor"
-  )
+  Assert.isTrue(ok, "the host frame overlay owns process-lifetime measurement and drawing: " .. tostring(module))
+  Assert.isTrue(type(module.new) == "function", "the host frame overlay exposes a process-lifetime constructor")
   return module
 end
 
@@ -210,7 +204,10 @@ function T.tests.steady_frame_rates_report_count_over_time()
     local text = drawString(overlay, 800, 600)
     local current = lineWith(text, "FPS")
     Assert.notNil(current, rate .. " Hz publishes its current frame-rate line")
-    Assert.isTrue(hasNumberNear(current, rate, rate * 0.02), rate .. " Hz reads its own rate, not an averaged reciprocal")
+    Assert.isTrue(
+      hasNumberNear(current, rate, rate * 0.02),
+      rate .. " Hz reads its own rate, not an averaged reciprocal"
+    )
     local average = lineWith(text, "AVG")
     Assert.notNil(average, rate .. " Hz publishes its rolling average line")
     Assert.isTrue(hasNumberNear(average, rate, rate * 0.02), "the average divides valid partial history by time")
@@ -498,10 +495,7 @@ function T.tests.session_shortcut_cycles_the_effective_mode_without_persistence_
   Assert.equal(port.performanceOverlayMode(), "off", "the cycle lands back on the committed preset")
   Assert.isTrue(port.current() == committed, "the shortcut never publishes a new committed snapshot")
   Assert.equal(#gains, gainCount, "the shortcut changes no audible gain")
-  Assert.isFalse(
-    SaveFs.global(backend):exists(AUTHORITATIVE_PATH),
-    "the session shortcut writes no device file"
-  )
+  Assert.isFalse(SaveFs.global(backend):exists(AUTHORITATIVE_PATH), "the session shortcut writes no device file")
 end
 
 local function openOptionsState(State, port, edits)
@@ -613,8 +607,7 @@ function T.tests.successful_menu_confirm_clears_the_session_override()
   Assert.isTrue(type(Interface.isRow) == "function", "the options geometry owns its row catalogue")
   local port = openPort()
   Assert.isTrue(
-    type(port.performanceOverlayMode) == "function"
-      and type(port.cyclePerformanceOverlay) == "function",
+    type(port.performanceOverlayMode) == "function" and type(port.cyclePerformanceOverlay) == "function",
     "the device port owns the session overlay mode beside the committed record"
   )
   -- Changed draft: park a session override, edit the row, confirm.
@@ -628,11 +621,7 @@ function T.tests.successful_menu_confirm_clears_the_session_override()
   changed:updateFixed({ { type = "activate", id = "confirm" } })
   Assert.deepEqual(changed:takeResult(), { kind = "close" }, "the overlay confirm closes once")
   Assert.equal(port.current().performanceOverlay, "full", "the confirm publishes the edited preset")
-  Assert.equal(
-    port.performanceOverlayMode(),
-    "full",
-    "a successful confirm retires the shortcut override"
-  )
+  Assert.equal(port.performanceOverlayMode(), "full", "a successful confirm retires the shortcut override")
   -- Unchanged draft: park another override, confirm without edits.
   Assert.equal(port.cyclePerformanceOverlay(), "off", "setup parks a second session override")
   local unchanged = openOptionsState(State, port)
@@ -665,11 +654,7 @@ function T.tests.failed_publication_and_cancel_keep_the_session_override()
     failed:updateFixed({ { type = "activate", id = "confirm" } })
     Assert.isNil(failed:takeResult(), "a failed publication never closes the screen")
     Assert.isTrue(failed:status().open, "the failed confirm leaves the screen open")
-    Assert.equal(
-      port.performanceOverlayMode(),
-      "off",
-      "a failed publication keeps the session override"
-    )
+    Assert.equal(port.performanceOverlayMode(), "off", "a failed publication keeps the session override")
     Assert.equal(port.current().performanceOverlay, "full", "a failed publication keeps the committed preset")
   end
   backend.replace = rawReplace
@@ -692,8 +677,7 @@ function T.tests.app_consumes_the_shortcut_before_boot_and_game_routing()
   Assert.isTrue(ok, "the app shell must provide app.src.App: " .. tostring(App))
   local port = openPort()
   Assert.isTrue(
-    type(port.performanceOverlayMode) == "function"
-      and type(port.cyclePerformanceOverlay) == "function",
+    type(port.performanceOverlayMode) == "function" and type(port.cyclePerformanceOverlay) == "function",
     "the device port owns the session overlay mode beside the committed record"
   )
   local saved = {}
@@ -773,11 +757,7 @@ function T.tests.app_consumes_the_shortcut_before_boot_and_game_routing()
     local beforeShift = port.performanceOverlayMode()
     App.keypressed("f3", "f3", false)
     Assert.equal(devCalls, 1, "shift plus F3 reaches the gated developer command in dev mode")
-    Assert.equal(
-      port.performanceOverlayMode(),
-      beforeShift,
-      "shift plus F3 never cycles the product preset"
-    )
+    Assert.equal(port.performanceOverlayMode(), beforeShift, "shift plus F3 never cycles the product preset")
     Assert.equal(#forwarded, 0, "shift plus F3 is consumed before game routing")
     App.opts = { dev = false }
     App.keypressed("f3", "f3", false)
@@ -825,21 +805,12 @@ function T.tests.developer_hud_keeps_failures_without_a_frame_rate_line()
   )
   local dev = setmetatable({ development = true, _developmentOverlayVisible = false }, FieldState)
   dev:toggleDeveloperDiagnostics()
-  Assert.isTrue(
-    dev._developmentOverlayVisible == true,
-    "the developer toggle shows diagnostics in dev mode"
-  )
+  Assert.isTrue(dev._developmentOverlayVisible == true, "the developer toggle shows diagnostics in dev mode")
   dev:toggleDeveloperDiagnostics()
-  Assert.isFalse(
-    dev._developmentOverlayVisible == true,
-    "the developer toggle hides diagnostics again"
-  )
+  Assert.isFalse(dev._developmentOverlayVisible == true, "the developer toggle hides diagnostics again")
   local product = setmetatable({ development = false, _developmentOverlayVisible = false }, FieldState)
   product:toggleDeveloperDiagnostics()
-  Assert.isFalse(
-    product._developmentOverlayVisible == true,
-    "the developer toggle stays inert outside dev mode"
-  )
+  Assert.isFalse(product._developmentOverlayVisible == true, "the developer toggle stays inert outside dev mode")
   local AssetNeedsRegistry = require("libs.hgss.src.field.AssetNeedsRegistry")
   local hud = setmetatable({
     development = true,
@@ -884,6 +855,505 @@ function T.tests.developer_hud_keeps_failures_without_a_frame_rate_line()
   end
   Assert.isTrue(sawFailure, "the developer HUD still lists failed background asset needs")
   Assert.isFalse(sawFps, "the retired frame-rate line stays out of the developer HUD")
+end
+
+-- Full-preset worker telemetry composition: the app layer polls the selected
+-- compiler service and snapshots the selected preparation queue at most
+-- every quarter-second, then hands both snapshots to the frame overlay
+-- stamped with the local receipt time. These tests drive the real overlay
+-- beside scripted service/queue stand-ins through the app's own sampling
+-- seam on a scripted host clock. Simpler presets stay silent; turnover
+-- clears worker history while the shared frame history survives.
+
+local function scriptedCompilerSnapshot(busy, limit)
+  local kinds = {}
+  if busy > 0 then
+    kinds.map = busy
+  end
+  return {
+    busy = busy,
+    limit = limit,
+    workers = busy,
+    requiredQueued = 1,
+    backgroundQueued = 2,
+    activeKinds = kinds,
+    completed = 0,
+    failed = 0,
+    oldestRequiredSeconds = 1.4,
+    pendingPublications = 0,
+  }
+end
+
+local function scriptedPreparationSnapshot(busy, limit)
+  local kinds = {}
+  if busy > 0 then
+    kinds.mesh = busy
+  end
+  return {
+    busy = busy,
+    limit = limit,
+    workers = busy,
+    requiredQueued = 0,
+    backgroundQueued = 3,
+    activeKinds = kinds,
+    completed = 0,
+    failed = 0,
+    oldestRequiredSeconds = nil,
+    readyPayloadBytes = 2 * 1048576,
+  }
+end
+
+local function scriptedService(liveEpoch, log)
+  local service = {
+    liveEpoch = liveEpoch,
+    answer = nil,
+    pollCalls = {},
+    clearCalls = 0,
+    updateCalls = 0,
+    gameplayCalls = {},
+    outbox = {},
+    controllerInbox = {},
+    controllerWakeups = 0,
+  }
+  function service:pollPerformance(epoch, now)
+    self.pollCalls[#self.pollCalls + 1] = { epoch = epoch, now = now }
+    if log ~= nil then
+      log[#log + 1] = "poll"
+    end
+    if epoch ~= self.liveEpoch then
+      return nil
+    end
+    self.outbox[#self.outbox + 1] = { op = "performance-query", epoch = epoch }
+    return self.answer
+  end
+  function service:clearPerformance()
+    self.clearCalls = self.clearCalls + 1
+    self.outbox = {}
+    self.answer = nil
+  end
+  function service:pump()
+    for _, command in ipairs(self.outbox) do
+      self.controllerInbox[#self.controllerInbox + 1] = command
+      self.controllerWakeups = self.controllerWakeups + 1
+    end
+    self.outbox = {}
+  end
+  function service:update()
+    self.updateCalls = self.updateCalls + 1
+    if log ~= nil then
+      log[#log + 1] = "serviceUpdate"
+    end
+  end
+  function service:setExecutionPolicy(epoch, loading)
+    self.gameplayCalls[#self.gameplayCalls + 1] = { epoch = epoch, loading = loading }
+  end
+  return service
+end
+
+local function scriptedQueue(record, log)
+  local queue = { snapshotCalls = 0, record = record }
+  function queue:performanceSnapshot()
+    self.snapshotCalls = self.snapshotCalls + 1
+    return self.record
+  end
+  function queue:workerSlotBudget()
+    if log ~= nil then
+      log[#log + 1] = "budget"
+    end
+    return 1
+  end
+  return queue
+end
+
+local TELEMETRY_APP_KEYS = {
+  "state",
+  "devicePreferences",
+  "inputProfile",
+  "opts",
+  "_bootSwallowedInputs",
+  "_touchGamepadSuspended",
+  "_touchGamepad",
+  "_bootIntro",
+  "_importAttempt",
+  "importer",
+  "drawableWidth",
+  "drawableHeight",
+  "pixelRatio",
+  "_safeRect",
+  "_foreground",
+  "service",
+  "epoch",
+  "selectedVersionId",
+  "_assetRuntime",
+  "_cacheLoading",
+  "_performanceOverlay",
+  "_perfArmed",
+  "_perfNextAt",
+  "_perfEpoch",
+  "_perfQueue",
+  "provisioner",
+  "launcherAudio",
+  "hapticFeedback",
+  "_startupWarmup",
+  "_saveLocationWarmup",
+  "_bootPending",
+  "_realTouches",
+  "_suspendedTouchIds",
+  "_iconRecovery",
+  "_pendingIconData",
+  "startupAudioSession",
+}
+
+-- Runs a worker telemetry composition with a fully stubbed app shell: the
+-- real overlay, a scripted host clock, and fixed host geometry. The port
+-- publishes the mode the test selects. Everything touched is restored, and
+-- an overlay created by the test is released.
+local function withTelemetryApp(fn)
+  local ok, App = pcall(require, "app.src.App")
+  Assert.isTrue(ok, "the app shell must provide app.src.App: " .. tostring(App))
+  Assert.isTrue(love.timer ~= nil, "the host timer owns the telemetry clock")
+  local saved = {}
+  for _, key in ipairs(TELEMETRY_APP_KEYS) do
+    saved[key] = App[key]
+  end
+  local graphics = love.graphics
+  local savedPrint = graphics.print
+  local savedDimensions = graphics.getDimensions
+  local savedScale = graphics.getDPIScale
+  local savedActive = graphics.isActive
+  local savedSafeArea = love.window ~= nil and love.window.getSafeArea or nil
+  local savedGetOS = love.system ~= nil and love.system.getOS or nil
+  local savedGetTime = love.timer.getTime
+  local overlayMode = { value = "full" }
+  local fakeNow = { value = 1000 }
+  graphics.print = function() end
+  graphics.getDimensions = function()
+    return 800, 600
+  end
+  graphics.getDPIScale = function()
+    return 1
+  end
+  graphics.isActive = function()
+    return true
+  end
+  if love.window ~= nil then
+    love.window.getSafeArea = function()
+      return 0, 0, 800, 600
+    end
+  end
+  if love.system ~= nil then
+    love.system.getOS = function()
+      return "Linux"
+    end
+  end
+  love.timer.getTime = function()
+    return fakeNow.value
+  end
+  App.state = nil
+  App.devicePreferences = {
+    performanceOverlayMode = function()
+      return overlayMode.value
+    end,
+  }
+  App.inputProfile = {
+    clear = function() end,
+    observeKeyboard = function() end,
+  }
+  App.opts = { dev = false }
+  App._bootSwallowedInputs = {}
+  App._touchGamepadSuspended = false
+  App._touchGamepad = nil
+  App._bootIntro = nil
+  App._importAttempt = nil
+  App.importer = nil
+  App.drawableWidth, App.drawableHeight, App.pixelRatio = 800, 600, 1
+  App._safeRect = { x = 0, y = 0, width = 800, height = 600 }
+  App._foreground = true
+  App.service = nil
+  App.epoch = 0
+  App.selectedVersionId = nil
+  App._assetRuntime = nil
+  App._cacheLoading = false
+  App._performanceOverlay = nil
+  App._perfArmed = false
+  App._perfNextAt = nil
+  App._perfEpoch = nil
+  App._perfQueue = nil
+  App.provisioner = nil
+  App.launcherAudio = nil
+  App.hapticFeedback = nil
+  App._startupWarmup = nil
+  App._saveLocationWarmup = nil
+  App._bootPending = false
+  App._realTouches = {}
+  App._suspendedTouchIds = {}
+  App._iconRecovery = nil
+  App._pendingIconData = nil
+  App.startupAudioSession = nil
+  local okRun, runErr = pcall(fn, App, fakeNow, overlayMode)
+  local created = App._performanceOverlay
+  for _, key in ipairs(TELEMETRY_APP_KEYS) do
+    App[key] = saved[key]
+  end
+  if created ~= nil and created ~= saved._performanceOverlay then
+    pcall(function()
+      created:release()
+    end)
+  end
+  graphics.print = savedPrint
+  graphics.getDimensions = savedDimensions
+  graphics.getDPIScale = savedScale
+  graphics.isActive = savedActive
+  if love.window ~= nil then
+    love.window.getSafeArea = savedSafeArea
+  end
+  if love.system ~= nil then
+    love.system.getOS = savedGetOS
+  end
+  love.timer.getTime = savedGetTime
+  if not okRun then
+    error(runErr, 0)
+  end
+end
+
+function T.tests.full_samples_the_selected_owners_at_most_every_quarter_second_starting_at_once()
+  withTelemetryApp(function(App, fakeNow)
+    local overlay = newOverlay()
+    overlay:setMode("full")
+    App._performanceOverlay = overlay
+    local service = scriptedService(7)
+    service.answer = scriptedCompilerSnapshot(3, 4)
+    local queue = scriptedQueue(scriptedPreparationSnapshot(1, 1))
+    App.service = service
+    App.epoch = 7
+    App.selectedVersionId = "heartgold"
+    App._assetRuntime = { epoch = 7, preparationQueue = queue }
+    fakeNow.value = 1000
+    App._updateWorkerTelemetry()
+    Assert.equal(#service.pollCalls, 1, "the first full tick samples at once")
+    Assert.equal(service.pollCalls[1].epoch, 7, "the compiler poll names the selected epoch")
+    Assert.equal(service.pollCalls[1].now, 1000, "the compiler poll carries the local receipt time")
+    Assert.equal(queue.snapshotCalls, 1, "the first full tick snapshots the selected queue")
+    fakeNow.value = 1000.1
+    App._updateWorkerTelemetry()
+    Assert.equal(#service.pollCalls, 1, "a faster tick sends no second query")
+    Assert.equal(queue.snapshotCalls, 1, "a faster tick takes no second queue snapshot")
+    fakeNow.value = 1000.25
+    App._updateWorkerTelemetry()
+    Assert.equal(#service.pollCalls, 2, "the quarter-second tick samples again")
+    Assert.equal(queue.snapshotCalls, 2, "the quarter-second tick snapshots the queue again")
+    fakeNow.value = 1010
+    App._updateWorkerTelemetry()
+    Assert.equal(#service.pollCalls, 3, "a long gap samples exactly once with no catch-up backlog")
+    Assert.equal(queue.snapshotCalls, 3, "a long gap snapshots the queue exactly once")
+    fakeNow.value = 1010.1
+    App._updateWorkerTelemetry()
+    Assert.equal(#service.pollCalls, 3, "the tick after a jump stays paced")
+    local text = drawString(overlay, 800, 600)
+    Assert.isTrue(hasToken(text, "Compiler 3/4"), "the compiler snapshot reaches the full panel")
+    Assert.isTrue(hasToken(text, "Prep 1/1"), "the matching queue snapshot reaches the full panel")
+    Assert.isTrue(hasToken(text, "Lua heap"), "the full panel carries the sampled host memory row")
+  end)
+end
+
+function T.tests.simpler_presets_never_query_nor_wake_the_controller()
+  withTelemetryApp(function(App, fakeNow, overlayMode)
+    local overlay = newOverlay()
+    overlay:setMode("simple")
+    overlayMode.value = "simple"
+    App._performanceOverlay = overlay
+    local service = scriptedService(7)
+    service.answer = scriptedCompilerSnapshot(3, 4)
+    local queue = scriptedQueue(scriptedPreparationSnapshot(1, 1))
+    App.service = service
+    App.epoch = 7
+    App.selectedVersionId = "heartgold"
+    App._assetRuntime = { epoch = 7, preparationQueue = queue }
+    for step = 1, 8 do
+      fakeNow.value = 1000 + step * 0.25
+      App._updateWorkerTelemetry()
+    end
+    service:pump()
+    Assert.equal(#service.pollCalls, 0, "the simple preset never polls the compiler service")
+    Assert.equal(queue.snapshotCalls, 0, "the simple preset never snapshots the queue")
+    Assert.equal(service.clearCalls, 0, "an idle simple preset needs no observation reset")
+    Assert.equal(#service.outbox, 0, "no observational query waits for the controller")
+    Assert.equal(service.controllerWakeups, 0, "a settled controller sleeps through the simple preset")
+    local text = drawString(overlay, 800, 600)
+    Assert.isTrue(hasToken(text, "FPS"), "the simple preset keeps its frame row")
+    Assert.isFalse(hasToken(text, "Compiler"), "the simple preset carries no compiler row")
+    Assert.isFalse(hasToken(text, "Prep"), "the simple preset carries no preparation row")
+    Assert.isFalse(hasToken(text, "Lua heap"), "the simple preset carries no memory row")
+    overlay:setMode("off")
+    overlayMode.value = "off"
+    for step = 9, 12 do
+      fakeNow.value = 1000 + step * 0.25
+      App._updateWorkerTelemetry()
+    end
+    service:pump()
+    Assert.equal(#service.pollCalls, 0, "the off preset never polls the compiler service")
+    Assert.equal(queue.snapshotCalls, 0, "the off preset never snapshots the queue")
+    Assert.equal(service.controllerWakeups, 0, "a settled controller sleeps through the off preset")
+  end)
+end
+
+function T.tests.leaving_full_clears_worker_history_and_stales_the_observation()
+  withTelemetryApp(function(App, fakeNow, overlayMode)
+    local overlay = newOverlay()
+    overlay:setMode("full")
+    App._performanceOverlay = overlay
+    local service = scriptedService(7)
+    service.answer = scriptedCompilerSnapshot(3, 4)
+    local queue = scriptedQueue(scriptedPreparationSnapshot(1, 1))
+    App.service = service
+    App.epoch = 7
+    App.selectedVersionId = "heartgold"
+    App._assetRuntime = { epoch = 7, preparationQueue = queue }
+    fakeNow.value = 1000
+    App._updateWorkerTelemetry()
+    Assert.isTrue(hasToken(drawString(overlay, 800, 600), "Compiler 3/4"), "setup shows live rows")
+    overlay:setMode("simple")
+    overlayMode.value = "simple"
+    fakeNow.value = 1000.5
+    App._updateWorkerTelemetry()
+    Assert.equal(service.clearCalls, 1, "leaving full invalidates the service observation")
+    Assert.equal(#service.pollCalls, 1, "leaving full sends no fresh query")
+    overlay:setMode("full")
+    local text = drawString(overlay, 800, 600)
+    Assert.isTrue(hasToken(text, "Compiler --"), "the cleared compiler history reads unavailable, not idle zero")
+    Assert.isTrue(hasToken(text, "Prep --"), "the cleared preparation history reads unavailable, not idle zero")
+  end)
+end
+
+function T.tests.focus_loss_clears_worker_history_and_stales_the_observation()
+  withTelemetryApp(function(App, fakeNow)
+    local overlay = newOverlay()
+    overlay:setMode("full")
+    App._performanceOverlay = overlay
+    local service = scriptedService(7)
+    service.answer = scriptedCompilerSnapshot(3, 4)
+    local queue = scriptedQueue(scriptedPreparationSnapshot(1, 1))
+    App.service = service
+    App.epoch = 7
+    App.selectedVersionId = "heartgold"
+    App._assetRuntime = { epoch = 7, preparationQueue = queue }
+    fakeNow.value = 1000
+    App._updateWorkerTelemetry()
+    Assert.isTrue(hasToken(drawString(overlay, 800, 600), "Compiler 3/4"), "setup shows live rows")
+    App.focus(false)
+    Assert.equal(service.clearCalls, 1, "suspension invalidates the service observation")
+    Assert.equal(#service.pollCalls, 1, "suspension sends no fresh query")
+    local text = drawString(overlay, 800, 600)
+    Assert.isTrue(hasToken(text, "Compiler --"), "suspended worker history reads unavailable")
+    App.focus(true)
+    Assert.isTrue(App._foreground, "focus returns to the foreground")
+  end)
+end
+
+function T.tests.epoch_and_queue_turnover_resample_the_new_identity_from_clean_history()
+  withTelemetryApp(function(App, fakeNow)
+    local overlay = newOverlay()
+    overlay:setMode("full")
+    App._performanceOverlay = overlay
+    local service = scriptedService(7)
+    service.answer = scriptedCompilerSnapshot(1, 1)
+    local first = scriptedQueue(scriptedPreparationSnapshot(1, 1))
+    App.service = service
+    App.epoch = 7
+    App.selectedVersionId = "heartgold"
+    App._assetRuntime = { epoch = 7, preparationQueue = first }
+    for step = 0, 4 do
+      fakeNow.value = 1000 + step * 0.25
+      App._updateWorkerTelemetry()
+    end
+    Assert.equal(#service.pollCalls, 5, "setup paces five paced samples")
+    Assert.equal(first.snapshotCalls, 5, "setup snapshots the first queue five times")
+    local replacement = scriptedQueue(scriptedPreparationSnapshot(2, 1))
+    service.liveEpoch = 8
+    App.epoch = 8
+    App._assetRuntime = { epoch = 8, preparationQueue = replacement }
+    fakeNow.value = 1001.25
+    App._updateWorkerTelemetry()
+    Assert.equal(service.clearCalls, 1, "epoch turnover invalidates the service observation")
+    Assert.equal(#service.pollCalls, 6, "epoch turnover samples the new identity at once")
+    Assert.equal(service.pollCalls[6].epoch, 8, "the fresh poll names the new epoch")
+    Assert.equal(first.snapshotCalls, 5, "the retired queue is never sampled again")
+    Assert.equal(replacement.snapshotCalls, 1, "turnover snapshots the replacement queue")
+    local text = drawString(overlay, 800, 600)
+    Assert.isTrue(hasToken(text, "Prep 2/1"), "the replacement queue snapshot reaches the full panel")
+    Assert.isTrue(hasToken(text, "Busy --"), "rates re-anchor instead of blending retired history")
+    local follower = scriptedQueue(scriptedPreparationSnapshot(0, 1))
+    App._assetRuntime = { epoch = 8, preparationQueue = follower }
+    fakeNow.value = 1001.5
+    App._updateWorkerTelemetry()
+    Assert.equal(service.clearCalls, 2, "queue replacement invalidates the service observation")
+    Assert.equal(replacement.snapshotCalls, 1, "the replaced queue is never sampled again")
+    Assert.equal(follower.snapshotCalls, 1, "queue replacement snapshots the new queue")
+    Assert.isTrue(hasToken(drawString(overlay, 800, 600), "Prep 0/1"), "the new queue snapshot reaches the full panel")
+  end)
+end
+
+function T.tests.telemetry_borrows_owners_without_creating_them_and_leaves_readiness_alone()
+  withTelemetryApp(function(App, fakeNow)
+    local overlay = newOverlay()
+    overlay:setMode("full")
+    App._performanceOverlay = overlay
+    App.epoch = 7
+    App.selectedVersionId = "heartgold"
+    fakeNow.value = 1000
+    App._updateWorkerTelemetry()
+    Assert.isNil(App.service, "observation without a service creates no service")
+    Assert.isNil(App._assetRuntime, "observation without a runtime creates no runtime")
+    local text = drawString(overlay, 800, 600)
+    Assert.isTrue(hasToken(text, "Compiler --"), "a missing compiler reads unavailable")
+    Assert.isTrue(hasToken(text, "Prep --"), "a missing queue reads unavailable")
+    local service = scriptedService(7)
+    service.answer = scriptedCompilerSnapshot(3, 4)
+    local queue = scriptedQueue(scriptedPreparationSnapshot(1, 1))
+    App.service = service
+    App._assetRuntime = { epoch = 7, preparationQueue = queue }
+    for step = 1, 4 do
+      fakeNow.value = 1000 + step * 0.25
+      App._updateWorkerTelemetry()
+    end
+    Assert.isTrue(App.service == service, "telemetry keeps the borrowed service")
+    Assert.isTrue(App._assetRuntime.preparationQueue == queue, "telemetry keeps the borrowed queue")
+    Assert.equal(#service.gameplayCalls, 0, "telemetry never touches readiness or admission paths")
+    Assert.isFalse(App._cacheLoading, "telemetry never flips the execution policy")
+  end)
+end
+
+function T.tests.the_production_update_polls_full_after_the_service_and_policy_work()
+  withTelemetryApp(function(App, fakeNow, overlayMode)
+    overlayMode.value = "full"
+    local overlay = newOverlay()
+    overlay:setMode("full")
+    App._performanceOverlay = overlay
+    local log = {}
+    local service = scriptedService(7, log)
+    service.answer = scriptedCompilerSnapshot(3, 4)
+    local queue = scriptedQueue(scriptedPreparationSnapshot(1, 1), log)
+    App.service = service
+    App.epoch = 7
+    App.selectedVersionId = "heartgold"
+    App._assetRuntime = { epoch = 7, preparationQueue = queue }
+    fakeNow.value = 1000
+    App.update(1 / 60)
+    Assert.deepEqual(log, { "serviceUpdate", "budget", "poll" }, "full polls after the service pump and policy sync")
+    Assert.equal(#service.pollCalls, 1, "one production update takes one paced sample")
+    Assert.equal(queue.snapshotCalls, 1, "one production update snapshots the queue once")
+    Assert.equal(#service.gameplayCalls, 0, "the policy sync reports no change for steady gameplay")
+    App.update(1 / 60)
+    Assert.equal(#service.pollCalls, 1, "a back-to-back production update stays paced")
+    local text = drawString(overlay, 800, 600)
+    Assert.isTrue(hasToken(text, "Compiler 3/4"), "production sampling reaches the full panel")
+    Assert.isTrue(hasToken(text, "Prep 1/1"), "the matching queue reaches the full panel")
+    overlay:setMode("simple")
+    overlayMode.value = "simple"
+    App.update(1 / 60)
+    Assert.equal(#service.pollCalls, 1, "the simpler preset stops production sampling")
+    Assert.equal(queue.snapshotCalls, 1, "the simpler preset stops queue snapshots")
+  end)
 end
 
 return T

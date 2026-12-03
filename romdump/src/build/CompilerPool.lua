@@ -36,6 +36,7 @@ ffi.cdef("int memcmp(const void *left, const void *right, size_t length);")
 ---@field payload table<string, unknown>
 ---@field sequence integer
 ---@field state string
+---@field queuedAt number? pool-local admission timestamp for bounded oldest-wait observation
 ---@field node CompilerPool.Node?
 ---@field details table<string, unknown>?
 ---@field dispatchId integer?
@@ -76,6 +77,9 @@ ffi.cdef("int memcmp(const void *left, const void *right, size_t length);")
 ---@field resultChannel table<string, function>
 ---@field lanes table<integer, table<string, CompilerPool.Lane>>
 ---@field queuedCount integer
+---@field perfRequired integer live canonical queued priority-zero count for bounded observation
+---@field perfCompleted integer selected-epoch successful physical attempts for bounded observation
+---@field perfFailed integer selected-epoch terminal physical failures for bounded observation
 ---@field jobs table<string, CompilerPool.Job>
 ---@field workers table<integer, CompilerPool.Worker> live physical workers keyed by never-reused identity
 ---@field nextWorkerId integer next monotonically allocated physical worker identity
@@ -345,6 +349,22 @@ local function occupancyLimit(mode, loading)
   return ordinaryWorkerCount(mode)
 end
 
+-- Pool-local monotonic clock for telemetry admission timestamps. The existing
+-- runtime timer is the scheduling clock in tests and production; without one
+-- there is no elapsed time to report, so admission and sampling share a
+-- constant origin and ages stay a stable zero instead of wall-clock noise.
+---@return number seconds on the pool-local monotonic clock
+local function perfNow()
+  local host = rawget(_G, "love")
+  if host ~= nil and type(host.timer) == "table" and type(host.timer.getTime) == "function" then
+    local now = host.timer.getTime()
+    if type(now) == "number" then
+      return now
+    end
+  end
+  return 0
+end
+
 local function cleanupWorkers(workers)
   for _, worker in pairs(workers) do
     if worker.started and not worker.joined then
@@ -504,6 +524,9 @@ local function newPool(options)
     resultChannel = resultChannel,
     lanes = newLanes(),
     queuedCount = 0,
+    perfRequired = 0,
+    perfCompleted = 0,
+    perfFailed = 0,
     jobs = {},
     workers = {},
     nextWorkerId = 1,
@@ -721,6 +744,9 @@ function CompilerPool:selectGeneration(identity, epoch)
     end
   end
   resetLanes(self)
+  self.perfRequired = 0
+  self.perfCompleted = 0
+  self.perfFailed = 0
   for _, completion in ipairs(self.completions) do
     if self.jobs[completion.record.jobKey] == completion.record then
       completion.record.state = "cancelled"
@@ -803,6 +829,9 @@ function CompilerPool:retireSelection(epoch)
     end
   end
   resetLanes(self)
+  self.perfRequired = 0
+  self.perfCompleted = 0
+  self.perfFailed = 0
   for _, completion in ipairs(self.completions) do
     if self.jobs[completion.record.jobKey] == completion.record then
       completion.record.state = "cancelled"
@@ -890,9 +919,11 @@ function CompilerPool:request(job)
       self.jobs[job.jobKey] = nil
     else
       if existing.state == "queued" and job.priority < existing.priority then
-        -- Promotion keeps the original FIFO sequence: the old lane node
-        -- goes stale because the record no longer points at it, and the
-        -- new node carries the same sequence into the stronger lane.
+        -- Promotion keeps the original FIFO sequence and admission time: the
+        -- old lane node goes stale because the record no longer points at
+        -- it, and the new node carries the same sequence into the stronger
+        -- lane.
+        local strengthened = existing.priority ~= REQUIRED_PRIORITY and job.priority == REQUIRED_PRIORITY
         existing.priority = job.priority
         existing.node = {
           key = existing.jobKey,
@@ -901,6 +932,9 @@ function CompilerPool:request(job)
           sequence = existing.sequence,
         }
         insertOrderedLane(self.lanes, existing.node)
+        if strengthened then
+          self.perfRequired = self.perfRequired + 1
+        end
       end
       return existing.state, existing.details
     end
@@ -955,9 +989,13 @@ function CompilerPool:request(job)
     sizeClass = record.sizeClass,
     sequence = record.sequence,
   }
+  record.queuedAt = perfNow()
   self.jobs[record.jobKey] = record
   enqueueLane(self.lanes, record.node)
   self.queuedCount = self.queuedCount + 1
+  if record.priority == REQUIRED_PRIORITY then
+    self.perfRequired = self.perfRequired + 1
+  end
   return record.state
 end
 
@@ -979,7 +1017,9 @@ function CompilerPool:retry(jobKey, priority)
   record.sequence = self.sequence
   record.details = nil
   record.state = "queued"
-  -- A retry rejoins behind older same-priority work with a fresh sequence.
+  -- A retry rejoins behind older same-priority work with a fresh sequence
+  -- and a fresh admission timestamp: the new attempt waits from now.
+  record.queuedAt = perfNow()
   record.node = {
     key = record.jobKey,
     priority = priority,
@@ -988,6 +1028,9 @@ function CompilerPool:retry(jobKey, priority)
   }
   enqueueLane(self.lanes, record.node)
   self.queuedCount = self.queuedCount + 1
+  if priority == REQUIRED_PRIORITY then
+    self.perfRequired = self.perfRequired + 1
+  end
   return record.state
 end
 
@@ -1732,10 +1775,15 @@ function CompilerPool:_dispatch()
     end
     local worker = workerOrFailure
     assert(record.node ~= nil, "queued compiler job is missing its queue position")
+    local dispatchedPriority = record.priority
     claimLane(self, record.node)
     record.node = nil
     self.queuedCount = self.queuedCount - 1
     assert(self.queuedCount >= 0, "queued compiler jobs never dispatch twice")
+    if dispatchedPriority == REQUIRED_PRIORITY then
+      self.perfRequired = self.perfRequired - 1
+      assert(self.perfRequired >= 0, "required compiler jobs never dispatch twice")
+    end
     self.sequence = self.sequence + 1
     self.dispatchSequence = self.dispatchSequence + 1
     local dispatchId = self.dispatchSequence
@@ -1777,15 +1825,46 @@ function CompilerPool:_dispatch()
       record.details = { error = pushError }
       record.dispatchId = nil
       record.workerId = nil
+      self:_notePerfFailed(record)
       self.fatalError = pushError
       error(pushError, 0)
     end
   end
 end
 
+-- Whether one job record belongs to the live selected epoch: only such
+-- attempts enter the selected epoch's outcome totals. Retired or superseded
+-- attempts settle without publishing and never count toward a new epoch.
+---@param record table<string, unknown>
+---@return boolean
+function CompilerPool:_perfLiveAttempt(record)
+  local selected = self.selected
+  if selected == nil or self.retired then
+    return false
+  end
+  return record.versionId == selected.versionId
+    and record.generationId == selected.generationId
+    and record.epoch == selected.epoch
+end
+
+---@param record table<string, unknown>
+function CompilerPool:_notePerfCompleted(record)
+  if self:_perfLiveAttempt(record) then
+    self.perfCompleted = self.perfCompleted + 1
+  end
+end
+
+---@param record table<string, unknown>
+function CompilerPool:_notePerfFailed(record)
+  if self:_perfLiveAttempt(record) then
+    self.perfFailed = self.perfFailed + 1
+  end
+end
+
 function CompilerPool:_settleFailure(record, workerId, failure)
   record.state = "failed"
   record.details = { workerId = workerId, error = failure }
+  self:_notePerfFailed(record)
 end
 
 ---@param message table<string, unknown>
@@ -2367,6 +2446,7 @@ function CompilerPool:_publishOne()
   else
     local fact = factOrFailure --[[@as ArtifactState.Fact]]
     record.state = "ready"
+    self:_notePerfCompleted(record)
     record.details = {
       workerId = completion.workerId,
       result = { marker = fact.marker },
@@ -2551,6 +2631,7 @@ function CompilerPool:quiesce()
     end
   end
   resetLanes(self)
+  self.perfRequired = 0
   for _, worker in pairs(self.workers) do
     if worker.stopping then
       -- A clean retirement already owns this VM; quiescence waits for its join.
@@ -2595,6 +2676,74 @@ function CompilerPool:isQuiescent()
     end
   end
   return true
+end
+
+-- Oldest currently required wait in pool-local seconds: the earliest
+-- admission timestamp among the live heads of the required size lanes.
+-- Only the scheduler-maintained lane heads are consulted; stale tombstoned
+-- nodes are skipped through the existing lane hygiene, retained jobs are
+-- never scanned, and an empty required lane reports no wait.
+---@param nowSeconds number pool-local monotonic time
+---@return number? oldest required wait in seconds, nil when none queued
+function CompilerPool:_oldestRequiredAge(nowSeconds)
+  local oldest = nil
+  for _, sizeClass in ipairs(SIZE_ORDER) do
+    local node = peekLane(self, REQUIRED_PRIORITY, sizeClass)
+    if node ~= nil then
+      local record = self.jobs[node.key]
+      if record ~= nil and type(record.queuedAt) == "number" then
+        local age = nowSeconds - record.queuedAt
+        if age >= 0 and (oldest == nil or age > oldest) then
+          oldest = age
+        end
+      end
+    end
+  end
+  return oldest
+end
+
+-- Bounded scalar projection of physical occupancy and queue urgency for
+-- low-rate observation. Every count is O(1) owner bookkeeping maintained at
+-- the actual lifecycle mutation: busy and kinds follow physical worker slots
+-- (including retired occupied slots), required counts follow the canonical
+-- lanes, and outcomes count once per actual selected-epoch attempt. Sampling
+-- dispatches nothing, frees nothing, and never scans retained history.
+---@return table<string, unknown> bounded physical snapshot
+function CompilerPool:performanceSnapshot()
+  local nowSeconds = perfNow()
+  local busy = 0
+  local activeKinds = {}
+  for _, worker in pairs(self.workers) do
+    local slot = worker.slot
+    if slot ~= nil then
+      busy = busy + 1
+      local kind = slot.kind
+      if type(kind) ~= "string" then
+        kind = "unknown"
+      end
+      activeKinds[kind] = (activeKinds[kind] or 0) + 1
+    end
+  end
+  local requiredQueued = self.perfRequired
+  if requiredQueued < 0 then
+    requiredQueued = 0
+  end
+  local backgroundQueued = self.queuedCount - self.perfRequired
+  if backgroundQueued < 0 then
+    backgroundQueued = 0
+  end
+  return {
+    busy = busy,
+    limit = self.workerLimit,
+    workers = self:workerSlotCount(),
+    requiredQueued = requiredQueued,
+    backgroundQueued = backgroundQueued,
+    activeKinds = activeKinds,
+    completed = self.perfCompleted,
+    failed = self.perfFailed,
+    oldestRequiredSeconds = self:_oldestRequiredAge(nowSeconds),
+    pendingPublications = #self.completions,
+  }
 end
 
 ---@return table<string, unknown>
@@ -2682,6 +2831,7 @@ function CompilerPool:shutdown()
     end
   end
   resetLanes(self)
+  self.perfRequired = 0
   for _, worker in pairs(self.workers) do
     if worker.started and not worker.joined and not worker.stopping then
       worker.stopping = true

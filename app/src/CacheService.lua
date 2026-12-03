@@ -81,8 +81,27 @@ local URGENCY_ORDER = { required = 0, near = 10, sweep = 100 }
 ---@field _firstPlayRequested table<integer, boolean> epochs whose first-play recording is already queued
 ---@field _versions table<integer, string> selected version id by epoch
 ---@field _persistence table<integer, CacheService.Persistence> last archive observation by epoch
+---@field _perfNextId integer next diagnostic observation identity, never a gameplay request id
+---@field _perfOutstanding CacheService.PerformanceOutstanding? one in-flight observational query
+---@field _perfPending CacheService.PerformanceObservation? absorbed reply awaiting its main-clock receipt
+---@field _perfSnapshot table<string, unknown>? latest fresh displayable owner scalars
+---@field _perfSnapshotEpoch integer? epoch the displayable snapshot belongs to
+---@field _perfReceipt number main-clock seconds of the latest display receipt
+---@field _perfLastQueue number? main-clock seconds of the latest observation queue, for the rate guard
 local CacheService = {}
 CacheService.__index = CacheService
+
+---@class CacheService.PerformanceObservation
+---@field requestId integer diagnostic identity of the query the reply answers
+---@field epoch integer live epoch the query named
+---@field snapshot table<string, unknown>? bounded owner scalars, nil when unavailable
+
+---@class CacheService.PerformanceOutstanding
+---@field requestId integer diagnostic identity of the in-flight query
+---@field epoch integer live epoch the query named
+---@field requestTime number main-clock seconds when the query was queued
+---@field emitted boolean the query reached the command channel
+---@field discard boolean the reply must settle the token without repopulating the display
 
 ---@class CacheService.Persistence
 ---@field sequence integer latest successfully persisted sequence
@@ -194,6 +213,13 @@ function CacheService.new(options)
     _firstPlayRequested = {},
     _versions = {},
     _persistence = {},
+    _perfNextId = 0,
+    _perfOutstanding = nil,
+    _perfPending = nil,
+    _perfSnapshot = nil,
+    _perfSnapshotEpoch = nil,
+    _perfReceipt = 0,
+    _perfLastQueue = nil,
   }, CacheService)
 end
 
@@ -444,6 +470,8 @@ function CacheService:select(options)
   self._bootRequested[epoch] = nil
   self._versions[epoch] = options.versionId
   self._persistence[epoch] = { sequence = 0, observedSequence = 0 }
+  -- A new selection owns new observation: no old display or token may enter it.
+  self:_invalidatePerformance()
   return epoch
 end
 
@@ -648,6 +676,9 @@ function CacheService:retire(epoch)
   self._generations[epoch] = nil
   self._boot[epoch] = nil
   self._bootRequested[epoch] = nil
+  -- A retired epoch grants no observation: the display dies at once and the
+  -- dead token can never enter the replacement selection.
+  self:_invalidatePerformance()
   self:_revokeEpoch(epoch)
   for position = #self._ordinary, 1, -1 do
     if self._ordinary[position].epoch == epoch then
@@ -875,6 +906,173 @@ function CacheService:persistenceStatus(epoch)
   return { sequence = status.sequence, error = errorCopy, observedSequence = status.observedSequence }
 end
 
+-- Copy one bounded observational snapshot for the display: scalars plus the
+-- kind map, so a later caller mutation can never rewrite received telemetry.
+---@param snapshot table<string, unknown>?
+---@return table<string, unknown>? copy, nil for an unavailable snapshot
+local function copyPerformanceSnapshot(snapshot)
+  if type(snapshot) ~= "table" then
+    return nil
+  end
+  local copy = {}
+  for _, field in ipairs({
+    "busy",
+    "limit",
+    "workers",
+    "requiredQueued",
+    "backgroundQueued",
+    "completed",
+    "failed",
+    "oldestRequiredSeconds",
+    "pendingPublications",
+    "readyPayloadBytes",
+  }) do
+    local value = snapshot[field]
+    if type(value) == "number" then
+      copy[field] = value
+    end
+  end
+  local kinds = snapshot.activeKinds
+  if type(kinds) == "table" then
+    local kindCopy = {}
+    for kind, count in pairs(kinds) do
+      if type(kind) == "string" and type(count) == "number" then
+        kindCopy[kind] = count
+      end
+    end
+    copy.activeKinds = kindCopy
+  else
+    copy.activeKinds = {}
+  end
+  return copy
+end
+
+-- At most one observational query is ever in flight, at most one per
+-- quarter-second, and only for the live epoch. A poll never blocks, waits on
+-- a channel, or touches worker health: it returns the latest fresh matching
+-- snapshot (at most one second old) or nil and queues at most one query.
+-- The diagnostic identity is separate from gameplay request identities.
+---@param epoch integer selecting epoch, must be live
+---@param nowSeconds number main-clock seconds
+---@return table<string, unknown>? latest fresh read-only owner scalars, nil when unavailable
+function CacheService:pollPerformance(epoch, nowSeconds)
+  if type(epoch) ~= "number" or type(nowSeconds) ~= "number" then
+    return nil
+  end
+  if epoch ~= self._liveEpoch or self._retiring or self._failure ~= nil then
+    return nil
+  end
+  local pending = self._perfPending
+  if pending ~= nil then
+    self._perfPending = nil
+    local outstanding = self._perfOutstanding
+    local matches = outstanding ~= nil and pending.requestId == outstanding.requestId and pending.epoch == epoch
+    if outstanding ~= nil and matches and not outstanding.discard and (nowSeconds - outstanding.requestTime) <= 1 then
+      self._perfSnapshot = pending.snapshot
+      self._perfSnapshotEpoch = epoch
+      self._perfReceipt = nowSeconds
+      self._perfOutstanding = nil
+    elseif matches then
+      -- A late, cleared, or epoch-mismatched answer settles the token
+      -- without ever repopulating the display.
+      self._perfOutstanding = nil
+    end
+  end
+  local snapshot = self._perfSnapshot
+  if snapshot ~= nil and self._perfSnapshotEpoch == epoch and (nowSeconds - self._perfReceipt) <= 1 then
+    return copyPerformanceSnapshot(snapshot)
+  end
+  self._perfSnapshot = nil
+  self._perfSnapshotEpoch = nil
+  if self._perfOutstanding ~= nil then
+    return nil
+  end
+  if self._perfLastQueue ~= nil and (nowSeconds - self._perfLastQueue) < 0.25 then
+    return nil
+  end
+  self._perfNextId = self._perfNextId + 1
+  local requestId = self._perfNextId
+  self._perfOutstanding = {
+    requestId = requestId,
+    epoch = epoch,
+    requestTime = nowSeconds,
+    emitted = false,
+    discard = false,
+  }
+  self._perfLastQueue = nowSeconds
+  self._controls[#self._controls + 1] = { op = "performance-query", epoch = epoch, requestId = requestId }
+  return nil
+end
+
+-- Invalidate the displayed observation immediately: the display goes
+-- unavailable at once and the outstanding reply, if any, turns discard-only.
+-- A query still queued behind other controls is removed exactly, without
+-- reordering them; an already emitted query keeps its token until its
+-- matching reply or service termination, then settles without repopulating.
+function CacheService:clearPerformance()
+  self._perfSnapshot = nil
+  self._perfSnapshotEpoch = nil
+  self._perfPending = nil
+  local outstanding = self._perfOutstanding
+  if outstanding == nil then
+    return
+  end
+  for position = #self._controls, 1, -1 do
+    local command = self._controls[position]
+    if
+      type(command) == "table"
+      and command.op == "performance-query"
+      and command.requestId == outstanding.requestId
+    then
+      table.remove(self._controls, position)
+      self._perfOutstanding = nil
+      return
+    end
+  end
+  -- Already emitted: preserve the token discard-only and keep exactly one
+  -- in-flight observation by reissuing the same identity for the next pump.
+  outstanding.discard = true
+  self._controls[#self._controls + 1] =
+    { op = "performance-query", epoch = outstanding.epoch, requestId = outstanding.requestId }
+end
+
+-- Drop every observational fact for an epoch or lifecycle boundary: display,
+-- pending reply, outstanding token, and any queued observational command.
+-- An emitted token dies with its epoch; it can never enter a new selection.
+function CacheService:_invalidatePerformance()
+  self._perfSnapshot = nil
+  self._perfSnapshotEpoch = nil
+  self._perfPending = nil
+  self._perfOutstanding = nil
+  for position = #self._controls, 1, -1 do
+    if type(self._controls[position]) == "table" and self._controls[position].op == "performance-query" then
+      table.remove(self._controls, position)
+    end
+  end
+end
+
+-- Absorb one observational answer: only the exact outstanding identity for
+-- the live epoch is retained, and only as a pending reply whose receipt time
+-- the next poll assigns. Stale, duplicate, or failed-epoch answers vanish.
+---@param packet table<string, unknown>
+function CacheService:_absorbPerformance(packet)
+  if type(packet.epoch) ~= "number" or type(packet.requestId) ~= "number" then
+    return
+  end
+  if packet.epoch ~= self._liveEpoch or self._retiring or self._failure ~= nil then
+    return
+  end
+  local outstanding = self._perfOutstanding
+  if outstanding == nil or packet.requestId ~= outstanding.requestId or packet.epoch ~= outstanding.epoch then
+    return
+  end
+  self._perfPending = {
+    requestId = packet.requestId,
+    epoch = packet.epoch,
+    snapshot = copyPerformanceSnapshot(packet.snapshot),
+  }
+end
+
 -- Ask the controller to record first play for the epoch. The request is
 -- deduplicated per epoch: the controller proves the bounded first-play closure
 -- before it records the fact, and repeating the call changes nothing.
@@ -938,6 +1136,7 @@ function CacheService:_enterTerminalFailure(cause)
   self._controls = {}
   self._ordinary = {}
   self._executionPolicy = {}
+  self:_invalidatePerformance()
 end
 
 function CacheService:_checkWorkerHealth()
@@ -992,6 +1191,8 @@ function CacheService:_absorb(packet)
     self:_enterTerminalFailure(packet.errorMessage)
   elseif op == "cache-persistence-failed" or op == "cache-persistence-succeeded" then
     self:_absorbPersistence(packet)
+  elseif op == "performance-result" then
+    self:_absorbPerformance(packet)
   end
 end
 
@@ -1469,7 +1670,13 @@ function CacheService:update()
   if self._failure ~= nil then
     return { ordinary = 0 }
   end
-  return self:_emit()
+  local sent = self:_emit()
+  -- Emission drains every queued control, so an outstanding observational
+  -- query is emitted from here on.
+  if self._perfOutstanding ~= nil then
+    self._perfOutstanding.emitted = true
+  end
+  return sent
 end
 
 -- Join the controller thread exactly once. Process shutdown alone joins;
@@ -1483,6 +1690,7 @@ function CacheService:shutdown()
   self._joined = true
   self._controls = {}
   self._ordinary = {}
+  self:_invalidatePerformance()
   for epoch in pairs(self._cache) do
     self:_revokeEpoch(epoch)
   end

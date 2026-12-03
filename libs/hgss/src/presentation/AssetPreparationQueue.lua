@@ -70,6 +70,7 @@
 ---@field thread table<string, unknown>
 ---@field request table<string, unknown>
 ---@field busyToken integer?
+---@field performanceKind string? canonical kind of the dispatched physical job, cleared with the busy token
 
 ---@class AssetPreparationQueue
 ---@field private _cacheFs table<string, unknown>
@@ -94,6 +95,9 @@
 ---@field private _readyPayloadBytes integer currently held ready-but-unclaimed payload bytes
 ---@field private _readyWeights table<string, integer> one scheduling reservation per ready payload key
 ---@field private _readyTokens table<string, integer> outstanding ready tokens per payload key
+---@field private _perfCompleted integer settled physical attempts for bounded observation
+---@field private _perfFailed integer interrupted physical attempts for bounded observation
+---@field private _perfDemandAt table<integer, number> demand-lane admission time by token for oldest-wait observation
 local AssetPreparationQueue = {}
 AssetPreparationQueue.__index = AssetPreparationQueue
 
@@ -417,7 +421,26 @@ function AssetPreparationQueue.new(cacheFs, options)
     _readyPayloadBytes = 0,
     _readyWeights = {},
     _readyTokens = {},
+    _perfCompleted = 0,
+    _perfFailed = 0,
+    _perfDemandAt = {},
   }, AssetPreparationQueue)
+end
+
+-- Queue-local monotonic clock for demand admission timestamps. The existing
+-- runtime timer is the scheduling clock in production; without one there is
+-- no elapsed time to report, so admission and sampling share a constant
+-- origin and ages stay a stable zero instead of wall-clock noise.
+---@return number seconds on the queue-local monotonic clock
+local function perfNow()
+  local host = rawget(_G, "love")
+  if host ~= nil and type(host.timer) == "table" and type(host.timer.getTime) == "function" then
+    local now = host.timer.getTime()
+    if type(now) == "number" then
+      return now
+    end
+  end
+  return 0
 end
 
 -- Create one physical worker (its own request channel, the shared reply
@@ -539,8 +562,10 @@ function AssetPreparationQueue:_shiftLive(pending)
     local token = table.remove(pending, 1)
     local record = self._tokens[token]
     if record ~= nil and record.state == "queued" then
+      self._perfDemandAt[token] = nil
       return token
     end
+    self._perfDemandAt[token] = nil
   end
   return nil
 end
@@ -577,6 +602,10 @@ function AssetPreparationQueue:_start(token)
   record.state = "running"
   record.physicalToken = token
   slot.busyToken = token
+  -- Capture the dispatched kind on the physical slot: the logical owner may
+  -- be cancelled or promoted away while the task still runs, but the slot
+  -- keeps its kind until the matching physical reply frees it.
+  slot.performanceKind = nil
   local job = { op = "prepare", token = token, path = record.path }
   if record.stage == "source" then
     local reference = assert(record.reference, "a source preparation job needs its selected reference")
@@ -600,6 +629,7 @@ function AssetPreparationQueue:_start(token)
       record.inputLease = nil
     end
   end
+  slot.performanceKind = job.kind
   slot.request:push(job)
 end
 
@@ -707,8 +737,15 @@ function AssetPreparationQueue:_enterTerminalFailure(cause)
   self._inflight = {}
   self._forwarded = {}
   self._sourceInterests = {}
+  self._perfDemandAt = {}
+  -- Every interrupted occupied job counts once; unrelated cached work and
+  -- already settled tokens never count as synthetic failures.
   for _, worker in ipairs(self._workers) do
+    if worker.busyToken ~= nil then
+      self._perfFailed = self._perfFailed + 1
+    end
     worker.busyToken = nil
+    worker.performanceKind = nil
   end
 end
 
@@ -762,8 +799,12 @@ function AssetPreparationQueue:_enqueue(record)
   end
   if demand then
     self._demand[#self._demand + 1] = record.token
+    -- Demand admission restarts the oldest-wait clock for this physical
+    -- stage: promotion back onto the demand lane re-admits it here.
+    self._perfDemandAt[record.token] = perfNow()
   else
     self._prefetch[#self._prefetch + 1] = record.token
+    self._perfDemandAt[record.token] = nil
   end
 end
 
@@ -779,6 +820,7 @@ function AssetPreparationQueue:_removeQueued(token)
       end
     end
   end
+  self._perfDemandAt[token] = nil
 end
 
 -- Raise one logical acquisition's effective urgency. The demand stays on the
@@ -823,6 +865,9 @@ function AssetPreparationQueue:_moveQueuedToDemand(record)
     if queued == record.token then
       table.remove(self._prefetch, index)
       self._demand[#self._demand + 1] = record.token
+      -- Promotion re-admits the stage onto the demand lane: the oldest
+      -- required wait tracks demand admission, not original enqueueing.
+      self._perfDemandAt[record.token] = perfNow()
       return
     end
   end
@@ -1008,14 +1053,30 @@ end
 -- for a cancelled primary fans out to the promoted follower through the
 -- forwarding table instead, and a source reply feeds every surviving member of
 -- its interest.
+---@param ok unknown worker reply success flag
+function AssetPreparationQueue:_notePerfOutcome(ok)
+  if ok then
+    self._perfCompleted = self._perfCompleted + 1
+  else
+    self._perfFailed = self._perfFailed + 1
+  end
+end
+
 ---@param response unknown
 function AssetPreparationQueue:_absorb(response)
   if type(response) ~= "table" then
     return
   end
+  -- One matched reply settles exactly one physical attempt, whoever the
+  -- logical owner became: a cancelled running token keeps its slot until
+  -- this reply, so the count lands here rather than on any logical record.
+  -- Duplicate or unmatched responses match no slot and count nothing.
+  local settledPhysical = false
   for _, worker in ipairs(self._workers) do
     if worker.busyToken == response.token then
       worker.busyToken = nil
+      worker.performanceKind = nil
+      settledPhysical = true
       break
     end
   end
@@ -1039,10 +1100,16 @@ function AssetPreparationQueue:_absorb(response)
         payload:release()
       end)
     end
+    if settledPhysical then
+      self:_notePerfOutcome(response.ok)
+    end
     return
   end
   if record.stage == "source" then
     self:_absorbSource(record, response)
+    if settledPhysical then
+      self:_notePerfOutcome(response.ok)
+    end
     return
   end
   if record.state ~= "queued" and record.state ~= "running" then
@@ -1054,7 +1121,61 @@ function AssetPreparationQueue:_absorb(response)
     record.state = "failed"
     record.failure = response.error
   end
+  if settledPhysical then
+    self:_notePerfOutcome(response.ok)
+  end
   self:_detachFollowers(token, record, response)
+end
+
+-- Bounded scalar projection of physical stages for low-rate observation:
+-- pending lane lengths after cancellation cleanup, busy and kinds from
+-- occupied worker slots (a cancelled running token keeps its slot and kind
+-- until its reply), one count per matched physical reply, and the held
+-- ready payload bytes. Sampling never dispatches, drains, or reorders work.
+---@return table<string, unknown> bounded physical snapshot
+function AssetPreparationQueue:performanceSnapshot()
+  local nowSeconds = perfNow()
+  local activeKinds = {}
+  local busy = 0
+  for _, worker in ipairs(self._workers) do
+    if worker.busyToken ~= nil then
+      busy = busy + 1
+      local kind = worker.performanceKind
+      if type(kind) ~= "string" then
+        kind = "unknown"
+      end
+      activeKinds[kind] = (activeKinds[kind] or 0) + 1
+    end
+  end
+  local oldestRequiredSeconds = nil
+  for _, token in ipairs(self._demand) do
+    local record = self._tokens[token]
+    if record ~= nil and record.state == "queued" then
+      local admitted = self._perfDemandAt[token]
+      if type(admitted) ~= "number" then
+        admitted = nowSeconds
+      end
+      local age = nowSeconds - admitted
+      if age >= 0 then
+        oldestRequiredSeconds = age
+      else
+        oldestRequiredSeconds = 0
+      end
+      break
+    end
+  end
+  return {
+    busy = busy,
+    limit = self._workerSlots,
+    workers = #self._workers,
+    requiredQueued = #self._demand,
+    backgroundQueued = #self._prefetch,
+    activeKinds = activeKinds,
+    completed = self._perfCompleted,
+    failed = self._perfFailed,
+    oldestRequiredSeconds = oldestRequiredSeconds,
+    readyPayloadBytes = self._readyPayloadBytes,
+  }
 end
 
 -- Publish one validated completion into the shared decoded owner and give every
@@ -1755,8 +1876,10 @@ function AssetPreparationQueue:release()
   self._inflight = {}
   self._forwarded = {}
   self._sourceInterests = {}
+  self._perfDemandAt = {}
   for _, worker in ipairs(self._workers) do
     worker.busyToken = nil
+    worker.performanceKind = nil
   end
   self._readyPayloadBytes = 0
   self._readyWeights = {}

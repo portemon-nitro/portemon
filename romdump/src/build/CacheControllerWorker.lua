@@ -1933,7 +1933,37 @@ function Worker:_handle(command)
     if not ok then
       self:_fail("controller first-play recording failed: " .. formatError(failure))
     end
+  elseif op == "performance-query" then
+    self:_answerPerformanceQuery(command)
   end
+end
+
+-- Serve one observational compiler query without doing work: always reply
+-- exactly once echoing the queried epoch and identity, carrying a bounded
+-- pool projection only for the live selected epoch with a usable pool.
+-- Malformed queries earn no reply and never fail the controller; the pool is
+-- never pumped, nothing is published, and readiness never changes.
+---@param command table<string, unknown>
+function Worker:_answerPerformanceQuery(command)
+  if type(command.epoch) ~= "number" or type(command.requestId) ~= "number" then
+    return
+  end
+  local snapshot = nil
+  if command.epoch == self.liveEpoch and self.pool ~= nil then
+    local ok, projection = pcall(function()
+      local pool = assert(self.pool, "controller has no compiler pool")
+      return pool:performanceSnapshot()
+    end)
+    if ok and type(projection) == "table" then
+      snapshot = projection
+    end
+  end
+  self.reply:push({
+    op = "performance-result",
+    epoch = command.epoch,
+    requestId = command.requestId,
+    snapshot = snapshot,
+  })
 end
 
 -- Terminal shutdown joins every compiler worker and drops the session and

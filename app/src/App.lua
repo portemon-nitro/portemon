@@ -82,6 +82,10 @@ local BOOT_MAX_DURATION = 5
 ---@field _assetRuntime AppAssetRuntime?|nil one selected-epoch CPU runtime shared by every composition
 ---@field devicePreferences table<string, function>?|nil process-owned installation-wide device port, retained across saves and versions
 ---@field _performanceOverlay table<string, function>?|nil process-owned host frame overlay, one instance for the App lifetime
+---@field _perfArmed boolean worker telemetry settled an identity under the full preset
+---@field _perfNextAt number? next eligible full-preset worker sample host time, nil when a sample is due at once
+---@field _perfEpoch integer? selection epoch the worker telemetry identity tracks
+---@field _perfQueue table<string, function>?|nil preparation queue the worker telemetry identity tracks
 ---@field inputProfile InputProfile process-owned physical gamepad normalization and active-input record
 ---@field _swallowedPointers table<string, boolean> pointer releases owned by startup during a transfer
 ---@field _bootSwallowedInputs table<string, boolean> held initiating boot inputs consumed before a route
@@ -345,6 +349,14 @@ end
 -- the shared decoded owner have released what they borrowed from it. The
 -- process service is reused; stale results cannot publish afterwards.
 function App._retireSelection()
+  -- Retiring the selection retires its worker observation too: the service
+  -- display goes unavailable at once and the overlay drops its worker and
+  -- resource histories while the shared frame history survives. The next
+  -- selection re-arms from a clean identity with an immediate first sample.
+  if App._performanceOverlay ~= nil then
+    App._performanceOverlay:suspend()
+  end
+  App._disarmWorkerTelemetry()
   App.setState(nil)
   -- A retired selection owns no execution policy: the replacement epoch starts
   -- under the ordinary interactive policy until its own presentation reports.
@@ -1716,6 +1728,10 @@ function App.load(opts)
   App.startupAudioError = nil
   App._assetRuntime = nil
   App._cacheLoading = false
+  App._perfArmed = false
+  App._perfNextAt = nil
+  App._perfEpoch = nil
+  App._perfQueue = nil
   App.setState(nil)
   love.graphics.setBackgroundColor(unpack(WindowConfig.BACKGROUND_COLOR))
   App.saveDir = love.filesystem.getSaveDirectory()
@@ -2259,6 +2275,105 @@ function App._samplePerformanceOverlay()
   overlay:sampleFrame(timer.getTime())
 end
 
+-- Monotonic host seconds for worker telemetry pacing and receipt stamps.
+-- Shares the timer the frame sampler reads, so snapshot timelines stay in
+-- one clock domain. Nil when the host timer is unavailable: telemetry then
+-- skips the tick rather than guessing a time.
+---@return number? host seconds
+local function hostNowSeconds()
+  local timer = love ~= nil and love.timer or nil
+  if type(timer) ~= "table" or type(timer.getTime) ~= "function" then
+    return nil
+  end
+  local ok, now = pcall(timer.getTime)
+  if not ok or type(now) ~= "number" or now ~= now then
+    return nil
+  end
+  return now
+end
+
+-- Full-preset worker sampling pace: at most one compiler pull plus one
+-- preparation snapshot per quarter-second, with no catch-up backlog.
+local WORKER_TELEMETRY_INTERVAL = 0.25
+
+-- Drops the worker telemetry identity without touching the overlay: the next
+-- eligible full-preset tick re-arms from a clean identity and samples at
+-- once. Only the armed-to-idle transition reaches the service, so steady
+-- simpler presets never query and never disturb a settled controller.
+function App._disarmWorkerTelemetry()
+  if App._perfArmed ~= true and App._perfNextAt == nil and App._perfEpoch == nil and App._perfQueue == nil then
+    return
+  end
+  App._perfArmed = false
+  App._perfNextAt = nil
+  App._perfEpoch = nil
+  App._perfQueue = nil
+  local service = App.service
+  if service ~= nil then
+    service:clearPerformance()
+  end
+end
+
+-- Samples one worker observation for the full preset after the normal
+-- service, state, and execution-policy work: polls the compiler service,
+-- snapshots the selected preparation queue only when it still belongs to the
+-- live epoch, and hands both to the overlay stamped with the local receipt
+-- time. Anything unavailable stays nil so the overlay renders unavailable
+-- instead of idle zero. The service and the overlay own staleness and rate
+-- history; this layer owns only pacing and the selected-queue identity.
+-- Never creates a runtime or a worker to observe it: only already-selected
+-- owners are borrowed. Readiness, admission, and the execution policy are
+-- untouched; the observational query is the service's own nonblocking path.
+function App._updateWorkerTelemetry()
+  local overlay = App._performanceOverlay
+  if overlay == nil or overlay:mode() ~= "full" then
+    App._disarmWorkerTelemetry()
+    return
+  end
+  if App._foreground ~= true or App._touchGamepadSuspended or not graphicsHostActive() then
+    return
+  end
+  local now = hostNowSeconds()
+  if now == nil then
+    return
+  end
+  local epoch = App.epoch
+  local runtime = App._assetRuntime
+  local queue = nil
+  if type(epoch) == "number" and runtime ~= nil and runtime.epoch == epoch then
+    queue = runtime.preparationQueue
+  end
+  if App._perfArmed == true and (App._perfEpoch ~= epoch or App._perfQueue ~= queue) then
+    -- Selection, epoch, or queue turnover: the old observation can never
+    -- repopulate the new identity. Mark the service display stale, drop the
+    -- overlay worker histories while the frame history survives, and sample
+    -- the new identity at once below.
+    local service = App.service
+    if service ~= nil then
+      service:clearPerformance()
+    end
+    overlay:suspend()
+    App._perfNextAt = nil
+  end
+  App._perfArmed = true
+  App._perfEpoch = epoch
+  App._perfQueue = queue
+  if App._perfNextAt ~= nil and now < App._perfNextAt then
+    return
+  end
+  App._perfNextAt = now + WORKER_TELEMETRY_INTERVAL
+  local compiler = nil
+  local service = App.service
+  if service ~= nil and type(epoch) == "number" and App.selectedVersionId ~= nil then
+    compiler = service:pollPerformance(epoch, now)
+  end
+  local preparation = nil
+  if queue ~= nil then
+    preparation = queue:performanceSnapshot()
+  end
+  overlay:setWorkerSnapshots(compiler, preparation, now)
+end
+
 -- Paints the overlay last on the host composition inside the published
 -- safe rectangle. Never changes state layout or claims pointer input.
 function App._paintPerformanceOverlay()
@@ -2359,6 +2474,7 @@ function App.update(dt)
     end
   end
   App._syncCacheExecutionPolicy()
+  App._updateWorkerTelemetry()
   if App._touchGamepad ~= nil then
     App._touchGamepad:sync()
   end
@@ -2479,6 +2595,7 @@ function App._publishDrawableSize(width, height, pixelRatio, safeRect)
     if App._performanceOverlay ~= nil then
       App._performanceOverlay:suspend()
     end
+    App._disarmWorkerTelemetry()
     return
   end
   local changed = App._forceDisplayPublication
@@ -3003,6 +3120,7 @@ function App.focus(focused)
     App._performanceOverlay:suspend()
   end
   if not focused then
+    App._disarmWorkerTelemetry()
     if App._touchGamepad ~= nil then
       App._touchGamepad:cancel()
     end

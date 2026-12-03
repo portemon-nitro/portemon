@@ -4096,4 +4096,398 @@ function T.idle_worker_selection_scans_live_identity_state_only()
   pool:shutdown()
 end
 
+-- Bounded owner snapshots describe live physical occupancy and queue urgency
+-- without consulting retained history: required/background counts follow the
+-- canonical lanes, busy and kinds follow physical worker slots (including
+-- retired occupied slots), outcomes count once per actual attempt, and the
+-- oldest required wait tracks original admission across promotion and retry.
+-- Sampling changes no scheduler state.
+function T.compiler_snapshots_report_physical_occupancy_without_scanning_history()
+  local CompilerPool = requirePool()
+  local hostLove = assert(rawget(_G, "love"), "snapshot coverage needs the host runtime")
+  local host = newThreadHost(4)
+  host.love.data = assert(hostLove.data, "sealed completions need binary data")
+  local fakeNow = 1000
+  host.love.timer.getTime = function()
+    return fakeNow
+  end
+  local generation = "snapshot-generation"
+  local pool = assert(withLove(host.love, function()
+    return CompilerPool.new({ mode = "batch", developmentRepositoryRoot = "/checkout" })
+  end))
+  Assert.isTrue(
+    type(pool.performanceSnapshot) == "function",
+    "the compiler pool owns a bounded scalar projection of its physical state"
+  )
+  local function snapshot()
+    return withLove(host.love, function()
+      return pool:performanceSnapshot()
+    end)
+  end
+  local function snapshotShape(snap, oldestPresent, what)
+    local allowed = {
+      busy = true,
+      limit = true,
+      workers = true,
+      requiredQueued = true,
+      backgroundQueued = true,
+      activeKinds = true,
+      completed = true,
+      failed = true,
+      oldestRequiredSeconds = true,
+      pendingPublications = true,
+    }
+    for key in pairs(snap) do
+      Assert.isTrue(allowed[key] == true, what .. " carries no extra field: " .. tostring(key))
+    end
+    for _, key in ipairs({
+      "busy",
+      "limit",
+      "workers",
+      "requiredQueued",
+      "backgroundQueued",
+      "completed",
+      "failed",
+      "pendingPublications",
+    }) do
+      local value = snap[key]
+      Assert.isTrue(
+        type(value) == "number" and value % 1 == 0 and value >= 0,
+        what .. " reports " .. key .. " as a nonnegative integer"
+      )
+    end
+    Assert.isTrue(type(snap.activeKinds) == "table", what .. " reports active kinds as a map")
+    local kindTotal = 0
+    for kind, count in pairs(snap.activeKinds) do
+      Assert.isTrue(type(kind) == "string", what .. " keys active kinds by canonical kind")
+      Assert.isTrue(
+        type(count) == "number" and count % 1 == 0 and count > 0,
+        what .. " counts every active kind positively"
+      )
+      kindTotal = kindTotal + count
+    end
+    Assert.equal(kindTotal, snap.busy, what .. " accounts every occupied slot by kind")
+    if oldestPresent ~= nil then
+      Assert.near(snap.oldestRequiredSeconds, oldestPresent, 0.5, what .. " ages the oldest required wait")
+    else
+      Assert.isNil(snap.oldestRequiredSeconds, what .. " reports no oldest wait without required queues")
+    end
+  end
+  local function mapJob(key, mapId, priority, epoch)
+    return {
+      generationId = generation,
+      epoch = epoch or 1,
+      versionId = "heartgold",
+      kind = "map",
+      key = key,
+      jobKey = "map:" .. key,
+      priority = priority,
+      sizeClass = "normal",
+      dependencies = {},
+      payload = { mapId = mapId },
+    }
+  end
+  local function sealedEntries(key)
+    local scenePath = "data/generated/maps/" .. key .. "/scene.lua"
+    local sharedPath = "data/generated/geometry/shared-snapshot-" .. key
+    return {
+      packedEntry(generation, scenePath, assert(hostLove.data.newByteData(string.rep("scene" .. key, 64)))),
+      packedEntry(generation, sharedPath, assert(hostLove.data.newByteData(string.rep("shared" .. key, 64)))),
+    },
+      sharedPath
+  end
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 1)
+    fakeNow = 1000
+    pool:request(mapJob("62", 62, 0))
+    fakeNow = 1010
+    pool:request(mapJob("61", 61, 10))
+    fakeNow = 1020
+    pool:request(mapJob("60", 60, 100))
+  end)
+  fakeNow = 1020
+  local queued = snapshot()
+  snapshotShape(queued, 20, "a queued selection")
+  Assert.equal(queued.busy, 0, "no slot is occupied before dispatch")
+  Assert.equal(queued.workers, 0, "no worker exists before dispatch")
+  Assert.equal(queued.limit, pool:occupancyLimit(), "the snapshot carries the live admission bound")
+  Assert.equal(queued.requiredQueued, 1, "only the priority-zero lane counts as required")
+  Assert.equal(queued.backgroundQueued, 2, "near and sweep lanes count as background")
+  Assert.equal(queued.completed, 0, "nothing completed before dispatch")
+  Assert.equal(queued.failed, 0, "nothing failed before dispatch")
+  Assert.equal(queued.pendingPublications, 0, "nothing awaits publication before dispatch")
+  Assert.deepEqual(queued.activeKinds, {}, "no kinds are active before dispatch")
+  withLove(host.love, function()
+    pool:update()
+  end)
+  Assert.deepEqual(host.dispatched, { "map:62", "map:61" }, "required work dispatches before background work")
+  local running = snapshot()
+  snapshotShape(running, nil, "a dispatched selection")
+  Assert.equal(running.busy, 2, "both workers hold a physical job")
+  Assert.equal(running.workers, 2, "two physical workers exist")
+  Assert.deepEqual(running.activeKinds, { map = 2 }, "active kinds follow physical slots, not job keys")
+  Assert.equal(running.requiredQueued, 0, "the required lane drained onto the workers")
+  Assert.equal(running.backgroundQueued, 1, "the unpromoted background request still waits")
+  Assert.deepEqual(snapshot(), running, "sampling twice reports identical scalars")
+  Assert.deepEqual(host.dispatched, { "map:62", "map:61" }, "sampling dispatches nothing further")
+  Assert.equal(pool:status("map:62"), "running", "sampling changes no job state")
+  withLove(host.love, function()
+    Assert.equal(pool:request(mapJob("60", 60, 100)), "queued", "a duplicate queued request stays queued")
+  end)
+  Assert.deepEqual(snapshot(), running, "a duplicate queued request changes no count")
+  withLove(host.love, function()
+    fakeNow = 1030
+    Assert.equal(pool:request(mapJob("60", 60, 0)), "queued", "a queued request strengthens to required")
+    pool:request(mapJob("63", 63, 10))
+  end)
+  local promoted = snapshot()
+  snapshotShape(promoted, 10, "a promoted selection")
+  Assert.equal(promoted.requiredQueued, 1, "the strengthened request counts as required")
+  Assert.equal(promoted.backgroundQueued, 1, "the later background request counts separately")
+  local outgoing62 = assert(host.channels[2]:pop(), "the first worker received the required job")
+  Assert.equal(outgoing62.jobKey, "map:62", "the required job dispatched first")
+  local outgoing61 = assert(host.channels[3]:pop(), "the second worker received the background job")
+  Assert.equal(outgoing61.jobKey, "map:61", "the background job dispatched second")
+  local entries62, shared62 = sealedEntries("62")
+  local entries61, shared61 = sealedEntries("61")
+  host.channels[1]:push({
+    workerId = 1,
+    epoch = 1,
+    generationId = generation,
+    kind = "map",
+    key = "62",
+    jobKey = "map:62",
+    dispatchId = assert(outgoing62.dispatchId, "dispatched work carries its stage identity"),
+    status = "prepared",
+    marker = "snapshot-marker-62",
+    ownedRoots = { "data/generated/maps/62" },
+    sharedPaths = { shared62 },
+    entries = entries62,
+  })
+  host.channels[1]:push({
+    workerId = 2,
+    epoch = 1,
+    generationId = generation,
+    kind = "map",
+    key = "61",
+    jobKey = "map:61",
+    dispatchId = assert(outgoing61.dispatchId, "dispatched work carries its stage identity"),
+    status = "prepared",
+    marker = "snapshot-marker-61",
+    ownedRoots = { "data/generated/maps/61" },
+    sharedPaths = { shared61 },
+    entries = entries61,
+  })
+  withLove(host.love, function()
+    pool:update()
+  end)
+  Assert.deepEqual(
+    host.dispatched,
+    { "map:62", "map:61", "map:60" },
+    "the promoted request dispatches once a slot frees"
+  )
+  local published = snapshot()
+  snapshotShape(published, nil, "a publishing selection")
+  Assert.equal(published.completed, 1, "exactly one sealed publication counts")
+  Assert.equal(published.pendingPublications, 1, "the second sealed result still awaits publication")
+  Assert.equal(published.busy, 2, "the pinned unpublished result still occupies its worker")
+  Assert.equal(published.requiredQueued, 0, "the promoted request left its lane for the freed worker")
+  Assert.equal(published.backgroundQueued, 1, "the later background request still waits")
+  withLove(host.love, function()
+    Assert.equal(pool:request(mapJob("62", 62, 100)), "ready", "a committed artifact reuses without redispatch")
+  end)
+  Assert.equal(snapshot().completed, 1, "a cached reuse is not a new physical completion")
+  Assert.deepEqual(host.dispatched, { "map:62", "map:61", "map:60" }, "a cached reuse dispatches nothing")
+  local outgoing60 = assert(host.channels[2]:pop(), "the freed worker received the promoted job")
+  Assert.equal(outgoing60.jobKey, "map:60", "the promoted job dispatched onto the freed worker")
+  withLove(host.love, function()
+    pool:update()
+  end)
+  local drained = snapshot()
+  snapshotShape(drained, nil, "a drained selection")
+  Assert.equal(drained.completed, 2, "the second publication counts exactly once")
+  Assert.equal(drained.pendingPublications, 0, "no sealed result awaits publication")
+  Assert.equal(drained.busy, 2, "the waiting background job takes the second freed worker")
+  Assert.deepEqual(host.dispatched, { "map:62", "map:61", "map:60", "map:63" }, "the background job dispatches last")
+  host.channels[1]:push({
+    workerId = 1,
+    epoch = 1,
+    generationId = generation,
+    kind = "map",
+    key = "60",
+    jobKey = "map:60",
+    dispatchId = assert(outgoing60.dispatchId, "dispatched work carries its stage identity"),
+    status = "failed",
+    error = "injected snapshot failure",
+  })
+  withLove(host.love, function()
+    pool:update()
+  end)
+  local failedOnce = snapshot()
+  snapshotShape(failedOnce, nil, "a failed selection")
+  Assert.equal(failedOnce.failed, 1, "one terminal dispatch failure counts once")
+  Assert.equal(failedOnce.completed, 2, "earlier publications survive a later failure")
+  Assert.equal(failedOnce.busy, 1, "the failed slot frees its worker")
+  Assert.equal(failedOnce.workers, 2, "freed threads stay owned while slots clear")
+  Assert.deepEqual(failedOnce.activeKinds, { map = 1 }, "only the surviving slot keeps its kind")
+  withLove(host.love, function()
+    fakeNow = 1040
+    Assert.equal(pool:retry("map:60", 0), "queued", "a failed job rejoins its lane on retry")
+  end)
+  fakeNow = 1050
+  local retried = snapshot()
+  snapshotShape(retried, 10, "a retried selection")
+  Assert.equal(retried.requiredQueued, 1, "the retry counts as a new required attempt")
+  Assert.equal(retried.failed, 1, "retrying keeps the earlier outcome until the new attempt settles")
+  withLove(host.love, function()
+    pool:update()
+  end)
+  local outgoingRetry = assert(host.channels[2]:pop(), "the freed worker received the retried job")
+  Assert.equal(outgoingRetry.jobKey, "map:60", "the retry dispatches onto the idle worker")
+  host.channels[1]:push({
+    workerId = 1,
+    epoch = 1,
+    generationId = generation,
+    kind = "map",
+    key = "60",
+    jobKey = "map:60",
+    dispatchId = outgoing60.dispatchId,
+    status = "failed",
+    error = "injected stale failure",
+  })
+  withLove(host.love, function()
+    pool:update()
+  end)
+  local staleDropped = snapshot()
+  Assert.equal(staleDropped.failed, 1, "a repeat of a settled attempt settles nothing new")
+  Assert.equal(staleDropped.busy, 2, "the live retry keeps its slot through the stale reply")
+  host.channels[1]:push({
+    workerId = 1,
+    epoch = 1,
+    generationId = generation,
+    kind = "map",
+    key = "60",
+    jobKey = "map:60",
+    dispatchId = assert(outgoingRetry.dispatchId, "retried work carries a fresh stage identity"),
+    status = "failed",
+    error = "injected retried failure",
+  })
+  withLove(host.love, function()
+    pool:update()
+  end)
+  local failedTwice = snapshot()
+  Assert.equal(failedTwice.failed, 2, "the fresh attempt counts its own outcome")
+  Assert.equal(failedTwice.completed, 2, "publications still survive later failures")
+  Assert.equal(failedTwice.busy, 1, "only the surviving background job still runs")
+  withLove(host.love, function()
+    Assert.isTrue(pool:retireSelection(1), "the selection retires while work executes")
+  end)
+  local retired = snapshot()
+  snapshotShape(retired, nil, "a retired selection")
+  Assert.equal(retired.requiredQueued, 0, "retirement cancels logical queues")
+  Assert.equal(retired.backgroundQueued, 0, "retirement cancels every logical lane")
+  Assert.equal(retired.completed, 0, "counters reset at the selection boundary")
+  Assert.equal(retired.failed, 0, "counters reset at the selection boundary")
+  Assert.equal(retired.pendingPublications, 0, "retirement releases unpublished pins")
+  Assert.equal(retired.busy, 1, "the live retired slot stays occupied until its reply")
+  Assert.equal(retired.workers, 2, "retired threads stay owned until their replies")
+  Assert.deepEqual(retired.activeKinds, { map = 1 }, "the retired slot keeps its kind")
+  withLove(host.love, function()
+    pool:selectGeneration({ versionId = "heartgold", generationId = generation }, 2)
+  end)
+  local reselected = snapshot()
+  snapshotShape(reselected, nil, "a fresh selection")
+  Assert.equal(reselected.requiredQueued, 0, "no stale required head survives reselection")
+  Assert.equal(reselected.busy, 1, "the old occupied slot still counts after reselection")
+  local outgoing63 = assert(host.channels[3]:pop(), "the second worker received the background job")
+  Assert.equal(outgoing63.jobKey, "map:63", "the background job dispatched onto the second worker")
+  withLove(host.love, function()
+    pool:request(mapJob("70", 70, 0, 2))
+  end)
+  Assert.equal(snapshot().requiredQueued, 1, "the new epoch queues its own required work")
+  host.channels[1]:push({
+    workerId = 2,
+    epoch = 1,
+    generationId = generation,
+    kind = "map",
+    key = "63",
+    jobKey = "map:63",
+    dispatchId = assert(outgoing63.dispatchId, "retired work carries its stage identity"),
+    status = "failed",
+    error = "injected retired failure",
+  })
+  withLove(host.love, function()
+    pool:update()
+  end)
+  local released = snapshot()
+  snapshotShape(released, nil, "a selection with a settled retired slot")
+  Assert.equal(released.failed, 0, "a retired attempt never counts toward the new epoch")
+  Assert.equal(released.completed, 0, "a retired attempt never counts toward the new epoch")
+  Assert.equal(released.busy, 1, "the new epoch job takes the released slot")
+  Assert.deepEqual(
+    host.dispatched,
+    { "map:62", "map:61", "map:60", "map:63", "map:60", "map:70" },
+    "the new epoch job dispatches once its slot frees"
+  )
+  local outgoing70 = assert(host.channels[2]:pop(), "the idle worker received the new epoch job")
+  Assert.equal(outgoing70.jobKey, "map:70", "the new epoch job dispatched after the retired slot freed")
+  host.channels[1]:push({
+    workerId = 1,
+    epoch = 2,
+    generationId = generation,
+    kind = "map",
+    key = "70",
+    jobKey = "map:70",
+    dispatchId = assert(outgoing70.dispatchId, "new epoch work carries its stage identity"),
+    status = "failed",
+    error = "injected new epoch failure",
+  })
+  withLove(host.love, function()
+    pool:update()
+  end)
+  local newFailed = snapshot()
+  Assert.equal(newFailed.failed, 1, "the new epoch counts its own attempt")
+  Assert.equal(newFailed.busy, 0, "no slot still runs after the last live job settles")
+  pool:shutdown()
+  local wideHost = newThreadHost(8)
+  local wide = assert(withLove(wideHost.love, function()
+    return CompilerPool.new({ mode = "interactive", developmentRepositoryRoot = "/checkout" })
+  end))
+  withLove(wideHost.love, function()
+    wide:setLoading(true)
+    wide:selectGeneration({ versionId = "heartgold", generationId = "snapshot-loading-generation" }, 1)
+    for index = 71, 77 do
+      wide:request({
+        generationId = "snapshot-loading-generation",
+        epoch = 1,
+        versionId = "heartgold",
+        kind = "map",
+        key = tostring(index),
+        jobKey = "map:" .. tostring(index),
+        priority = 0,
+        sizeClass = "normal",
+        dependencies = {},
+        payload = { mapId = index },
+      })
+    end
+    wide:update()
+  end)
+  local loaded = withLove(wideHost.love, function()
+    return wide:performanceSnapshot()
+  end)
+  snapshotShape(loaded, nil, "a loader selection")
+  Assert.equal(loaded.busy, 7, "a loader presentation fills every processor behind the main thread")
+  Assert.equal(loaded.limit, wide:occupancyLimit(), "the snapshot carries the loader bound")
+  withLove(wideHost.love, function()
+    wide:setLoading(false)
+  end)
+  local throttled = withLove(wideHost.love, function()
+    return wide:performanceSnapshot()
+  end)
+  Assert.equal(throttled.busy, 7, "lowering the budget never uncounts running slots")
+  Assert.equal(throttled.limit, wide:occupancyLimit(), "the snapshot carries the lowered bound")
+  Assert.isTrue(throttled.busy > throttled.limit, "truthful counts survive a budget cut below occupancy")
+  wide:shutdown()
+end
+
 return { tests = T }

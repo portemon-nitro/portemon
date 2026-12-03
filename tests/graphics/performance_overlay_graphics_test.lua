@@ -12,10 +12,7 @@ local T = {}
 
 local function overlayModule()
   local ok, module = pcall(require, "app.src.PerformanceOverlay")
-  Assert.isTrue(
-    ok,
-    "the host frame overlay owns process-lifetime measurement and drawing: " .. tostring(module)
-  )
+  Assert.isTrue(ok, "the host frame overlay owns process-lifetime measurement and drawing: " .. tostring(module))
   Assert.isTrue(type(module.new) == "function", "the host frame overlay exposes a process constructor")
   return module
 end
@@ -183,11 +180,7 @@ function T.host_color_and_scissor_stay_usable_after_overlay_paint(scope)
   love.graphics.setCanvas()
   Assert.isTrue(love.graphics.getFont() == beforeFont, "the overlay draw restores the host font")
   if beforeStack ~= nil then
-    Assert.equal(
-      love.graphics.getStackDepth(),
-      beforeStack,
-      "the overlay draw balances the host graphics stack"
-    )
+    Assert.equal(love.graphics.getStackDepth(), beforeStack, "the overlay draw balances the host graphics stack")
   end
   local image = scope:own(canvas:newImageData())
   local r, g, b = image:getPixel(2, 2)
@@ -236,6 +229,222 @@ function T.suspension_keeps_the_gap_off_the_timeline(scope)
     Assert.isTrue(painted.count > 100, "the overlay keeps painting after the discontinuity")
   end)
   Assert.isFalse(labelsHaveNumberNear(texts, 3600 * 1000, 3600 * 500), "the covered gap never becomes a frame sample")
+  overlay:release()
+end
+
+-- The full preset extends the shared frame strip with worker and resource
+-- rows: current occupancy, queue urgency, sampled utilization, throughput,
+-- oldest wait, failures, held payload, and labeled memory, all bounded and
+-- confined to the safe rectangle on every layout. Stale or missing snapshots
+-- read as unavailable, never as idle zero, and sampling never fabricates
+-- history.
+function T.full_worker_rows_report_bounded_labels_over_shared_history(scope)
+  local overlay = overlayModule().new()
+  Assert.isTrue(
+    type(overlay.setWorkerSnapshots) == "function",
+    "the overlay owns worker snapshot intake beside its frame history"
+  )
+  overlay:setMode("full")
+  local base = love.timer.getTime()
+  feed(overlay, base, 1 / 60, 600)
+  local rect = { x = 0, y = 0, width = 800, height = 600 }
+  local function joinedTexts()
+    local texts = paintLabels(function()
+      drawToCanvas(scope, overlay, rect, 800, 600, CLEAR)
+    end)
+    return table.concat(texts, "\n")
+  end
+  local function lineWith(text, token)
+    local needle = token:lower()
+    for entry in string.gmatch(text:lower(), "[^\n]+") do
+      if entry:find(needle, 1, true) then
+        return entry
+      end
+    end
+    return nil
+  end
+  local function hasToken(text, token)
+    return text:lower():find(token:lower(), 1, true) ~= nil
+  end
+  local function lineNumbers(text, token)
+    local line = lineWith(text, token)
+    Assert.notNil(line, "the full strip labels " .. token)
+    local values = numbersIn(line)
+    Assert.isTrue(#values > 0, "the " .. token .. " line carries numbers")
+    return line, values
+  end
+  local function compilerSample(now, completed, failed)
+    return {
+      busy = 3,
+      limit = 4,
+      workers = 4,
+      requiredQueued = 1,
+      backgroundQueued = 11,
+      activeKinds = { map = 2, intro = 1 },
+      completed = completed,
+      failed = failed,
+      oldestRequiredSeconds = 1.4,
+      pendingPublications = 0,
+    }
+  end
+  local function preparationSample()
+    return {
+      busy = 6,
+      limit = 8,
+      workers = 6,
+      requiredQueued = 0,
+      backgroundQueued = 3,
+      activeKinds = { mesh = 2, image = 1, ["image-derivative"] = 1, g4tx = 1, source = 1 },
+      completed = 0,
+      failed = 0,
+      oldestRequiredSeconds = nil,
+      readyPayloadBytes = 2 * 1024 * 1024,
+    }
+  end
+  overlay:setWorkerSnapshots(nil, nil, base + 10)
+  local missing = joinedTexts()
+  Assert.isTrue(hasToken(missing, "compiler"), "the compiler row exists before any snapshot")
+  Assert.isTrue(hasToken(missing, "prep"), "the preparation row exists before any snapshot")
+  local missingCompiler = assert(lineWith(missing, "compiler"), "the compiler row exists")
+  Assert.isTrue(hasToken(missingCompiler, "--"), "missing snapshots read as unavailable")
+  Assert.equal(#numbersIn(missingCompiler), 0, "missing snapshots never fabricate idle zero")
+  local graphics = love.graphics
+  local originalStats = graphics.getStats
+  graphics.getStats = function()
+    return { texturememory = 4 * 1024 * 1024 }
+  end
+  local memoryOk, memoryErr = pcall(function()
+    local memory = joinedTexts()
+    local heapLine = assert(lineWith(memory, "lua heap"), "the full strip labels the main heap")
+    local heapNumbers = numbersIn(heapLine)
+    Assert.isTrue(#heapNumbers > 0 and heapNumbers[1] > 0, "the heap label carries a positive size")
+    local textureLine = assert(lineWith(memory, "texture"), "the full strip labels texture memory")
+    Assert.isTrue(labelsHaveNumberNear({ textureLine }, 4, 0.3), "the texture label reports the sampled estimate")
+    graphics.getStats = function()
+      return { texturememory = 8 * 1024 * 1024 }
+    end
+    local cached = joinedTexts()
+    local cachedLine = assert(lineWith(cached, "texture"), "the texture label persists")
+    Assert.isTrue(labelsHaveNumberNear({ cachedLine }, 4, 0.3), "memory resamples at most once per second")
+    feed(overlay, base + 10, 1 / 60, 90)
+    local refreshed = joinedTexts()
+    local refreshedLine = assert(lineWith(refreshed, "texture"), "the texture label refreshes")
+    Assert.isTrue(labelsHaveNumberNear({ refreshedLine }, 8, 0.3), "the texture label follows the next sample")
+  end)
+  graphics.getStats = originalStats
+  if not memoryOk then
+    error(memoryErr, 0)
+  end
+  for step = 0, 20 do
+    local now = base + step * 0.5
+    overlay:setWorkerSnapshots(compilerSample(now, 5 * step, step >= 10 and 7 or 0), preparationSample(), now)
+  end
+  local full = joinedTexts()
+  local compilerLine = assert(lineWith(full, "compiler"), "the full strip carries the compiler row")
+  Assert.isTrue(hasToken(compilerLine, "busy"), "the compiler row carries sampled occupancy")
+  Assert.isTrue(hasToken(compilerLine, "/s"), "the compiler row carries throughput")
+  Assert.isTrue(hasToken(compilerLine, "fail"), "the compiler row carries failures")
+  Assert.isTrue(hasToken(compilerLine, "oldest"), "the compiler row carries the oldest wait")
+  Assert.isTrue(labelsHaveNumberNear({ compilerLine }, 75, 2), "constant load weights to its share")
+  Assert.isTrue(labelsHaveNumberNear({ compilerLine }, 10, 0.5), "completions over covered time pace")
+  Assert.isTrue(labelsHaveNumberNear({ compilerLine }, 1.4, 0.2), "the oldest wait survives sampling")
+  Assert.isTrue(labelsHaveNumberNear({ compilerLine }, 7, 0.5), "failures count over the window")
+  local preparationLine = assert(lineWith(full, "prep"), "the full strip carries the preparation row")
+  Assert.isTrue(hasToken(preparationLine, "ready"), "the preparation row carries held payload bytes")
+  Assert.isTrue(labelsHaveNumberNear({ preparationLine }, 2, 0.5), "held payload reports in whole units")
+  Assert.isTrue(hasToken(full, "+2"), "more than three kinds collapse with a remainder")
+  local lowLine = assert(lineWith(full, "p99"), "the full strip labels the high percentile")
+  Assert.isTrue(labelsHaveNumberNear({ lowLine }, 16.7, 1), "the percentile tracks the sampled frame time")
+  Assert.isTrue(hasToken(full, "worst"), "the full strip keeps the worst raw frame")
+  Assert.isFalse(hasToken(full, ".lua"), "no worker label leaks a file path")
+  Assert.isFalse(hasToken(full, "data/"), "no worker label leaks a generated path")
+  Assert.isFalse(hasToken(full, "heartgold"), "no worker label leaks an installed identity")
+  local probe = compilerSample(base + 10, 100, 7)
+  overlay:setWorkerSnapshots(probe, preparationSample(), base + 10)
+  probe.busy = 99
+  probe.completed = 999
+  local copied = joinedTexts()
+  local copiedCompiler = assert(lineWith(copied, "compiler"), "the compiler row persists")
+  Assert.isFalse(
+    labelsHaveNumberNear({ copiedCompiler }, 99, 0.5),
+    "later caller mutations never rewrite received snapshots"
+  )
+  Assert.isTrue(
+    labelsHaveNumberNear({ copiedCompiler }, 10, 1),
+    "a repeated receipt at the same time keeps the paced rate"
+  )
+  local tall = overlayModule().new()
+  tall:setMode("full")
+  feed(tall, base, 1 / 60, 600)
+  tall:setWorkerSnapshots(compilerSample(base + 10, 100, 7), preparationSample(), base + 10)
+  local function geometryCalls(limit, busy)
+    local lines, rectangles = 0, 0
+    local originalLine, originalRectangle = graphics.line, graphics.rectangle
+    graphics.line = function(...)
+      lines = lines + 1
+      return originalLine(...)
+    end
+    graphics.rectangle = function(...)
+      rectangles = rectangles + 1
+      return originalRectangle(...)
+    end
+    local ok, err = pcall(function()
+      tall:setWorkerSnapshots({
+        busy = busy,
+        limit = limit,
+        workers = limit,
+        requiredQueued = 0,
+        backgroundQueued = 0,
+        activeKinds = { mesh = busy },
+        completed = 0,
+        failed = 0,
+        oldestRequiredSeconds = nil,
+        pendingPublications = 0,
+      }, nil, base + 10)
+      local image = drawToCanvas(scope, tall, rect, 800, 600, CLEAR)
+      local painted = scanPaint(image, 800, 600, CLEAR, rect, 3)
+      Assert.equal(painted.leaks, 0, "all full-strip paint stays inside the safe rectangle")
+      Assert.isTrue(painted.count > 100, "the full strip paints its rows and graph")
+    end)
+    graphics.line, graphics.rectangle = originalLine, originalRectangle
+    if not ok then
+      error(err, 0)
+    end
+    return lines + rectangles
+  end
+  Assert.equal(geometryCalls(64, 64), geometryCalls(128, 128), "slot bars stay bounded while the worker budget grows")
+  tall:release()
+  overlay:setWorkerSnapshots(nil, nil, base + 12)
+  feed(overlay, base + 11.5, 1 / 60, 360)
+  local stale = joinedTexts()
+  Assert.isTrue(hasToken(stale, "compiler"), "stale snapshots keep their rows")
+  Assert.isTrue(hasToken(lineWith(stale, "compiler"), "--"), "stale snapshots read as unavailable")
+  Assert.isTrue(labelsHaveNumberNear({ stale }, 60, 2), "the frame strip survives stale worker data")
+  local narrow = { x = 0, y = 0, width = 320, height = 480 }
+  overlay:setWorkerSnapshots(compilerSample(base + 20, 200, 7), preparationSample(), base + 20)
+  feed(overlay, base + 17.5, 1 / 60, 180)
+  local narrowTexts = paintLabels(function()
+    local image = drawToCanvas(scope, overlay, narrow, 320, 480, CLEAR)
+    local painted = scanPaint(image, 320, 480, CLEAR, narrow, 3)
+    Assert.isTrue(painted.count > 100, "the narrow layout still paints worker rows and graph")
+    Assert.equal(painted.leaks, 0, "wrapped paint stays inside the narrow safe rectangle")
+  end)
+  Assert.isTrue(#narrowTexts > 0, "the narrow layout keeps its labels")
+  Assert.isTrue(hasToken(table.concat(narrowTexts, "\n"), "compiler"), "the narrow layout keeps worker rows")
+  local simple = overlayModule().new()
+  simple:setMode("simple")
+  feed(simple, base, 1 / 60, 600)
+  local simpleTexts = paintLabels(function()
+    local image = drawToCanvas(scope, simple, rect, 800, 600, CLEAR)
+    local painted = scanPaint(image, 800, 600, CLEAR, rect, 3)
+    Assert.isTrue(painted.count > 100, "the simple strip still paints")
+    Assert.equal(painted.leaks, 0, "simple paint stays inside the safe rectangle")
+  end)
+  local simpleJoined = table.concat(simpleTexts, "\n")
+  Assert.isFalse(hasToken(simpleJoined, "compiler"), "worker rows never leak into the simple preset")
+  Assert.isFalse(hasToken(simpleJoined, "busy"), "worker occupancy never leaks into the simple preset")
+  Assert.isFalse(hasToken(simpleJoined, "lua heap"), "resource rows never leak into the simple preset")
+  simple:release()
   overlay:release()
 end
 

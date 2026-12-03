@@ -2267,4 +2267,182 @@ function T.persistence_observations_are_live_epoch_scoped_and_do_not_fail_play()
   service:shutdown()
 end
 
+-- The observational query stays singular, stale, and silent: one outstanding
+-- diagnostic at most with a bounded rate, exact-identity replies that can
+-- neither revive a cleared display nor cross an epoch boundary, late answers
+-- discarded instead of displayed, and a settled controller that never wakes
+-- for observation on its own.
+function T.observational_queries_stay_singular_stale_isolated_and_idle_silent()
+  local Service = requireService()
+  local channelHost = newChannelHost()
+  local service = assert(Service.new({ thread = channelHost }))
+  Assert.isTrue(type(service.pollPerformance) == "function", "the service owns a nonblocking observational query")
+  Assert.isTrue(type(service.clearPerformance) == "function", "the service owns display invalidation")
+  local function drainCommands()
+    local queries = {}
+    local others = 0
+    while true do
+      local command = service._command:pop()
+      if command == nil then
+        break
+      end
+      if type(command) == "table" and command.op == "performance-query" then
+        queries[#queries + 1] = command
+      else
+        others = others + 1
+      end
+    end
+    return queries, others
+  end
+  Assert.isNil(service:pollPerformance(1, 1000), "no selection answers no observation")
+  service:update()
+  local strayQueries = drainCommands()
+  Assert.equal(#strayQueries, 0, "no selection queues no observation")
+  local epoch = assert(service:select({ versionId = "heartgold", development = true }))
+  service:update()
+  local _, selectedOthers = drainCommands()
+  Assert.isTrue(selectedOthers >= 1, "selection still emits its select command")
+  local t0 = 2000
+  Assert.isNil(service:pollPerformance(epoch, t0), "an unanswered observation reads unavailable")
+  service:update()
+  local firstQueries = drainCommands()
+  Assert.equal(#firstQueries, 1, "the first observation queues exactly one query")
+  local first = assert(firstQueries[1], "the first observation queued its query")
+  Assert.equal(first.epoch, epoch, "the query names the live epoch")
+  Assert.isTrue(type(first.requestId) == "number" and first.requestId > 0, "the query carries a diagnostic identity")
+  Assert.isNil(service:pollPerformance(epoch, t0 + 0.1), "a pending observation still reads unavailable")
+  service:update()
+  Assert.equal(#drainCommands(), 0, "one outstanding query plus the rate guard sends nothing further")
+  Assert.isNil(
+    service:pollPerformance(epoch, t0 + 1.5),
+    "an unanswered observation older than a second still reads unavailable"
+  )
+  service:update()
+  Assert.equal(#drainCommands(), 0, "no answer still means no timeout duplicate")
+  local observed = {
+    busy = 1,
+    limit = 2,
+    workers = 2,
+    requiredQueued = 1,
+    backgroundQueued = 3,
+    activeKinds = { map = 1 },
+    completed = 10,
+    failed = 0,
+    oldestRequiredSeconds = 0.5,
+    pendingPublications = 0,
+  }
+  service:injectReply({
+    op = "performance-result",
+    epoch = epoch,
+    requestId = first.requestId,
+    snapshot = observed,
+  })
+  service:update()
+  Assert.isNil(
+    service:pollPerformance(epoch, t0 + 1.6),
+    "an answer delayed past a second since its request is discarded, not displayed"
+  )
+  Assert.isNil(service:pollPerformance(epoch, t0 + 1.7), "a discarded answer never repopulates the display")
+  service:update()
+  local secondQueries = drainCommands()
+  Assert.equal(#secondQueries, 1, "the discarded slot schedules exactly one fresh query")
+  local second = assert(secondQueries[1], "the fresh observation queued its query")
+  Assert.isTrue(second.requestId ~= first.requestId, "the fresh observation carries a new identity")
+  service:injectReply({
+    op = "performance-result",
+    epoch = epoch,
+    requestId = second.requestId,
+    snapshot = observed,
+  })
+  service:update()
+  local fresh = service:pollPerformance(epoch, t0 + 2.0)
+  Assert.notNil(fresh, "a matching fresh reply becomes the displayed snapshot")
+  Assert.deepEqual(fresh, observed, "the displayed snapshot carries the owner scalars")
+  Assert.deepEqual(service:pollPerformance(epoch, t0 + 2.2), observed, "fresh data stays displayed inside its window")
+  Assert.isNil(service:pollPerformance(epoch, t0 + 8), "data older than a second reads unavailable")
+  service:update()
+  local thirdQueries = drainCommands()
+  Assert.equal(#thirdQueries, 1, "aged data schedules exactly one fresh query")
+  Assert.isTrue(thirdQueries[1].requestId ~= second.requestId, "the aged slot schedules under a new identity")
+  local third = assert(thirdQueries[1], "the aged observation queued its query")
+  service:clearPerformance()
+  Assert.isNil(service:pollPerformance(epoch, t0 + 8.1), "clearing invalidates the display at once")
+  service:update()
+  Assert.equal(#drainCommands(), 1, "the emitted query is preserved while marked discard-only")
+  service:injectReply({
+    op = "performance-result",
+    epoch = epoch,
+    requestId = third.requestId,
+    snapshot = observed,
+  })
+  service:update()
+  Assert.isNil(service:pollPerformance(epoch, t0 + 8.2), "a cleared observation never repopulates from its late reply")
+  Assert.isNil(service:pollPerformance(epoch, t0 + 8.3), "the cleared display stays unavailable")
+  service:update()
+  local fourthQueries = drainCommands()
+  Assert.equal(#fourthQueries, 1, "the released slot schedules exactly one fresh query")
+  Assert.isTrue(fourthQueries[1].requestId ~= third.requestId, "recovery after clearing carries a new identity")
+  service:retire(epoch)
+  service:update()
+  drainCommands()
+  Assert.isNil(service:pollPerformance(epoch, t0 + 9), "a retired epoch answers no observation")
+  local nextEpoch = assert(service:select({ versionId = "heartgold", development = true }))
+  service:update()
+  drainCommands()
+  Assert.isNil(service:pollPerformance(epoch, t0 + 9.1), "a retired epoch stays silent")
+  service:injectReply({ op = "performance-result", epoch = epoch, requestId = 1, snapshot = observed })
+  service:update()
+  Assert.isNil(service:pollPerformance(nextEpoch, t0 + 9.2), "an old epoch answer never enters the new selection")
+  Assert.equal(#drainCommands(), 0, "a stale epoch poll queues nothing")
+  local Worker = require("romdump.src.build.CacheControllerWorker").Worker
+  local inbox = {}
+  local outbox = {}
+  local demands = 0
+  local control = {}
+  function control.pop()
+    if #inbox == 0 then
+      return nil
+    end
+    return table.remove(inbox, 1)
+  end
+  function control.demand()
+    demands = demands + 1
+    return nil
+  end
+  local reply = {}
+  function reply.push(_, message)
+    outbox[#outbox + 1] = message
+    return true
+  end
+  local worker = Worker.new(control, reply)
+  local sleeps = 0
+  local timer = {}
+  function timer.sleep()
+    sleeps = sleeps + 1
+  end
+  worker:driveOnce(timer)
+  Assert.equal(demands, 1, "an idle controller blocks on its control channel")
+  Assert.equal(sleeps, 0, "an idle controller never polls")
+  Assert.equal(#outbox, 0, "an idle controller emits nothing unsolicited")
+  inbox[#inbox + 1] = { op = "performance-query", epoch = nextEpoch, requestId = 11 }
+  worker:driveOnce(timer)
+  Assert.equal(#outbox, 1, "one observational query earns exactly one reply")
+  local answer = assert(outbox[1], "the observational query was answered")
+  Assert.equal(answer.op, "performance-result", "the reply echoes the observational operation")
+  Assert.equal(answer.epoch, nextEpoch, "the reply echoes the queried epoch")
+  Assert.equal(answer.requestId, 11, "the reply echoes the query identity")
+  Assert.isNil(answer.snapshot, "a controller without a live pool answers with no snapshot")
+  Assert.equal(sleeps, 0, "an observational query answers without timed polling")
+  inbox[#inbox + 1] = { op = "performance-query" }
+  worker:step()
+  Assert.equal(#outbox, 1, "a malformed observational command earns no reply")
+  Assert.isTrue(worker.lifecycle ~= "failed", "a malformed observation never fails the controller")
+  assert(channelHost.threads[1], "the service owns exactly one controller thread")
+  channelHost.threads[1]:kill("controller stopped unexpectedly")
+  service:update()
+  Assert.isNil(service:pollPerformance(nextEpoch, t0 + 10), "a dead controller answers no observation")
+  Assert.equal(#drainCommands(), 0, "a dead controller queues no observation")
+  service:shutdown()
+end
+
 return { tests = T }
