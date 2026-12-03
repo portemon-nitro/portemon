@@ -1630,6 +1630,71 @@ function T.committed_evolution_waits_for_its_selected_leaf_while_plain_wins_requ
   end
 end
 
+-- Retail evolves after PLAYER_FLED but never after FOE_FLED
+-- (BattleSystem_CheckEvolution gates on winFlag 1/4/5): a foe flight
+-- with the same leveled party stages no evolution UI.
+function T.foe_fled_queues_no_evolution()
+  local catalog = evolutionCatalogs(graftLevelSlot, false)
+  local rig = openEvolutionRig({
+    launchId = "launch-foe-fled-queues-nothing",
+    catalog = catalog,
+    itemCatalog = ItemFixture.makeCatalog(),
+    partySpecs = {
+      { species = "EEVEE", level = 9, below = true, moves = singleTackle() },
+    },
+    evolutionContext = { timeOfDay = "day", mapId = 7 },
+  })
+  local live = rig.party:partyMon(0)
+  local species = catalog:species(live.species)
+  local curve = catalog:growthCurve(species.growthCurve)
+  local staged = deepCopy(live)
+  staged.experience = Experience.expFor(curve, 10)
+  local prep, reason = rig.party:preparePartyChanges(rig.party:partyRevision(), { { slot = 0, mon = staged } })
+  Assert.notNil(prep, "the level gain stages: " .. tostring(reason))
+  assert(prep ~= nil, "the level gain stages")
+  Assert.isTrue(prep.isCurrent(), "the level gain stays current")
+  prep.publish()
+  rig.battle._result = "flee"
+  rig.battle._outcome = { fledSide = "foe", evolutionEligible = {} }
+  rig.battle:_buildEvolutions()
+  Assert.equal(#rig.battle._completions, 0, "the foe flight stages no evolution")
+  rig.battle:dispose()
+  rig.screen:dispose()
+end
+
+-- The kernel's level-up flag is authoritative (ctx->levelUpMons): a
+-- staged experience rise without the native eligibility never opens
+-- evolution UI, exactly like a battle Rare Candy level that never sets
+-- the source flag.
+function T.native_flag_withholds_evolution_without_level_up()
+  local catalog = evolutionCatalogs(graftLevelSlot, false)
+  local rig = openEvolutionRig({
+    launchId = "launch-native-flag-withholds",
+    catalog = catalog,
+    itemCatalog = ItemFixture.makeCatalog(),
+    partySpecs = {
+      { species = "EEVEE", level = 9, below = true, moves = singleTackle() },
+    },
+    evolutionContext = { timeOfDay = "day", mapId = 7 },
+  })
+  local live = rig.party:partyMon(0)
+  local species = catalog:species(live.species)
+  local curve = catalog:growthCurve(species.growthCurve)
+  local staged = deepCopy(live)
+  staged.experience = Experience.expFor(curve, 10)
+  local prep, reason = rig.party:preparePartyChanges(rig.party:partyRevision(), { { slot = 0, mon = staged } })
+  Assert.notNil(prep, "the level gain stages: " .. tostring(reason))
+  assert(prep ~= nil, "the level gain stages")
+  Assert.isTrue(prep.isCurrent(), "the level gain stays current")
+  prep.publish()
+  rig.battle._result = "win"
+  rig.battle._outcome = { evolutionEligible = {} }
+  rig.battle:_buildEvolutions()
+  Assert.equal(#rig.battle._completions, 0, "the missing native flag stages no evolution")
+  rig.battle:dispose()
+  rig.screen:dispose()
+end
+
 return {
   tests = T,
   metadata = {
