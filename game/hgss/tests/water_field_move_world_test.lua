@@ -776,12 +776,14 @@ function T.whirlpool_steps_at_the_slowest_walk_and_sounds_once()
   end
 end
 
--- Source Task_Surf / Task_StopSurfing: ten-update waits (11 updates) around
--- the mount, then a near fast hop; dismounting is the hop alone.
+-- Source Task_Surf / Task_StopSurfing: the BGM state double-steps past its
+-- wait (SURF_STATE_START_BGM runs state++ twice), so the mount follows the
+-- performer prelude immediately and hops only after one 11-update wait;
+-- dismounting is the hop alone.
 function T.surf_mount_waits_then_hops_and_dismount_only_hops()
   local rig = shoreRig()
   local entry = rig.world:planTraversal({ move = "surf" })
-  Assert.equal(entry.preTicks, 11)
+  Assert.isNil(entry.preTicks, "the skipped source wait stages no pre-mount delay")
   Assert.equal(entry.postTicks, 11)
   Assert.isNil(entry.effect)
   rig.world:beginSurfMount(entry)
@@ -795,6 +797,160 @@ function T.surf_mount_waits_then_hops_and_dismount_only_hops()
   Assert.equal(exit.kind, "disembark")
   Assert.isNil(exit.preTicks)
   Assert.equal(segmentTicks(rig, exit, 1), 8)
+end
+
+-- Source Task_Surf with the party lead: START_ANIM jumps, PLAY_CRY cries on
+-- the next update, and WAIT_CRY hides the follower once the cry finishes
+-- while the jump still runs in the background. The hide parks the follower
+-- on the player tile first (the source hide walks it to the player, then
+-- hides it with the mount hop still ahead), so the hop commit drains the
+-- trail instead of walking -- and revealing -- it.
+function T.surf_performer_staggers_cry_and_parks_hidden_on_the_player()
+  local rig = shoreRig()
+  local jumps, cheers = {}, {}
+  local jumpDoneValue, jumpCancelled = false, false
+  local cryStarts, cryDoneValue = {}, false
+  local parked, hides = {}, 0
+  local lease = {}
+  rig.world._cutin = {
+    startCutIn = function()
+      error("the performer takes no cut-in", 2)
+    end,
+    cutInDone = function()
+      return true
+    end,
+    cancelCutIn = function() end,
+    startFollowerJump = function(_, repeats)
+      jumps[#jumps + 1] = repeats
+    end,
+    followerJumpDone = function()
+      return jumpDoneValue
+    end,
+    cancelFollowerJump = function()
+      jumpCancelled = true
+    end,
+  }
+  rig.world._cry = {
+    start = function(_, slot)
+      cryStarts[#cryStarts + 1] = slot
+    end,
+    done = function()
+      return cryDoneValue
+    end,
+  }
+  rig.world._party = {
+    leadHasType = function(_, typeKey)
+      return typeKey == "water"
+    end,
+    cheerFollower = function(_, typeKey)
+      cheers[#cheers + 1] = typeKey
+    end,
+  }
+  rig.world._followingMon = {
+    moveToPlayer = function(_, directionRaw)
+      parked[#parked + 1] = directionRaw
+      return true
+    end,
+    hideUntilNextStep = function()
+      hides = hides + 1
+      return lease
+    end,
+  }
+  local plan = {
+    kind = "surf_enter",
+    slot = 0,
+    withFollowMon = true,
+    segments = { { direction = "south", fieldX = 2, fieldZ = 4 } },
+  }
+  Assert.isFalse(rig.world:advanceSurfPrelude(plan), "the jump opens the performer prelude")
+  Assert.deepEqual(jumps, { 2 }, "a Water-type lead performs the source double jump")
+  Assert.deepEqual(cheers, { "water" }, "the performer earns its source mood point")
+  Assert.deepEqual(cryStarts, {}, "the cry waits for the next source update")
+  Assert.isFalse(rig.world:advanceSurfPrelude(plan), "the cry follows the jump")
+  Assert.deepEqual(cryStarts, { 0 }, "the cry names the selected party slot")
+  cryDoneValue = true
+  Assert.isTrue(rig.world:advanceSurfPrelude(plan), "the finished cry hides without waiting for the jump")
+  Assert.deepEqual(parked, { 1 }, "the follower parks on the south-facing player first")
+  Assert.equal(hides, 1, "the parked follower hides until the surf hop commits")
+  Assert.isFalse(jumpCancelled, "an unfinished jump keeps running behind the hide")
+end
+
+-- Source Task_RockClimb with the party lead ends its cry wait the same way:
+-- the follower hides parked on the player, never in place beside the wall.
+function T.rock_climb_performer_parks_hidden_on_the_player()
+  local map = rigMap({}, { flatPlate(0, 0, 0, 32, 32, 0) })
+  local player = FieldPlayer.new({ currentMap = map, fieldX = 4, fieldZ = 3, surfaceId = 0, facing = "east" })
+  local parked, hides = {}, 0
+  local lease = {}
+  local effects = 0
+  local rig = setup(map, player, rigAvatar("walking"), {
+    cutin = {
+      startCutIn = function()
+        error("the performer takes no cut-in", 2)
+      end,
+      cutInDone = function()
+        return true
+      end,
+      cancelCutIn = function() end,
+      startFollowerJump = function() end,
+      followerJumpDone = function()
+        return true
+      end,
+      cancelFollowerJump = function() end,
+      startFollowerFlash = function() end,
+      followerFlashDone = function()
+        return true
+      end,
+      cancelFollowerFlash = function() end,
+      startLanding = function() end,
+      landingClimbStarted = function()
+        return false
+      end,
+      landingDone = function()
+        return true
+      end,
+      cancelLanding = function() end,
+      restoreFlyPlayer = function() end,
+      startFieldEffect = function()
+        effects = effects + 1
+        return effects
+      end,
+      cancelFieldEffect = function() end,
+      setFieldEffectAnchorMode = function() end,
+      setFieldEffectFollowing = function() end,
+    },
+    cry = {
+      start = function() end,
+      done = function()
+        return true
+      end,
+    },
+    followingMon = {
+      moveToPlayer = function(_, directionRaw)
+        parked[#parked + 1] = directionRaw
+        return true
+      end,
+      hideUntilNextStep = function()
+        hides = hides + 1
+        return lease
+      end,
+      recallToPlayerForTraversal = function()
+        error("the performer hides instead of recalling", 2)
+      end,
+    },
+  })
+  local plan = {
+    kind = "rock_climb",
+    slot = 0,
+    withFollowMon = true,
+    firstAliveNormal = true,
+    segments = { { direction = "east", fieldX = 5, fieldZ = 3 } },
+  }
+  Assert.isFalse(rig.world:advanceTraversalPrelude(plan), "the performer jump opens the climb")
+  Assert.isFalse(rig.world:advanceTraversalPrelude(plan), "the cry follows the finished jump")
+  Assert.isTrue(rig.world:advanceTraversalPrelude(plan), "the finished cry starts the climb effects")
+  Assert.deepEqual(parked, { 3 }, "the follower parks on the east-facing player first")
+  Assert.equal(hides, 1, "the parked follower hides until the first hop commits")
 end
 
 function T.climb_descends_to_a_lower_landing()

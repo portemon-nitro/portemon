@@ -820,6 +820,10 @@ function T.dig_recalls_the_follower_after_its_move_user_cut_in()
   Assert.equal(restores, 1, "an aborted departure restores the recalled follower in the source map")
 end
 
+-- Source Task_FlyWarpArrive with Task_FlyLanding: the arrival hides the
+-- player first, then the landing effect starts its camera dive while the
+-- white cover clears (FlyLandingEffect_Start zooms and fades in from white
+-- together). The landing never waits for the fade.
 function T.fly_arrival_runs_the_landing_zoom_around_the_presenter()
   local cutin = cutinDouble()
   local world, camera, screen = flyWorldWith({ cutin = cutin })
@@ -829,12 +833,13 @@ function T.fly_arrival_runs_the_landing_zoom_around_the_presenter()
   Assert.equal(driveDeparture(world, plan, screen), "warp", "the departure reaches the warp")
   screen.doneValue = false
   Assert.equal(world:stepWarpArrival(plan), "running")
-  Assert.equal(cutin.landings, 0, "the landing waits for the fade")
+  Assert.equal(cutin.landings, 1, "the arrival hides the player and starts the landing at once")
+  Assert.equal(world:stepWarpArrival(plan), "running", "the white cover clears under the running landing")
+  Assert.isTrue(camera.distance < 10, "the landing dives the camera while fading in")
+  Assert.equal(#screen.cleared, 0, "the unfinished cover stays until the fade completes")
   screen.doneValue = true
-  Assert.equal(world:stepWarpArrival(plan), "running")
-  Assert.equal(cutin.landings, 1, "the faded-in screen hands off to the landing")
   Assert.equal(world:stepWarpArrival(plan), "running", "an unfinished landing holds the arrival")
-  Assert.isTrue(camera.distance < 10, "the landing dives the camera")
+  Assert.equal(#screen.cleared, 1, "the completed fade clears under the running landing")
   local dove = camera.distance
   cutin.climbedValue = true
   cutin.landingDoneValue = true

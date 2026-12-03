@@ -1243,15 +1243,6 @@ local function cryCue(species, form, foe, pattern, waitForVoice)
   }
 end
 
----@param launchId string owning launch identity behind the ledger entry
----@param eventSequence integer kernel event sequence behind the ledger entry
----@param ordinal integer selected source-call ordinal behind the ledger entry
----@param kind string event kind behind the ledger entry, disambiguating reused sequence numbers
----@return string ledger identity joining the frozen coordinates
-local function ledgerKeyOf(launchId, eventSequence, ordinal, kind)
-  return launchId .. "\0" .. tostring(eventSequence) .. "\0" .. tostring(ordinal) .. "\0" .. kind
-end
-
 -- Compares two frozen request records field by field: a redelivered
 -- occurrence must select byte-identical content, never a revised
 -- decision. Packet identities stay out of the comparison because
@@ -1301,6 +1292,16 @@ end
 ---@param kind string event kind behind the ledger entry, disambiguating reused sequence numbers
 ---@return boolean fresh true when the identity is recorded for the first time
 local function ledgerRecord(self, request, kind)
+  -- Ledger identity joining the frozen coordinates; local to the one
+  -- recorder that mints it.
+  ---@param launchId string owning launch identity behind the ledger entry
+  ---@param eventSequence integer kernel event sequence behind the ledger entry
+  ---@param ordinal integer selected source-call ordinal behind the ledger entry
+  ---@param eventKind string event kind behind the ledger entry, disambiguating reused sequence numbers
+  ---@return string ledger identity joining the frozen coordinates
+  local function ledgerKeyOf(launchId, eventSequence, ordinal, eventKind)
+    return launchId .. "\0" .. tostring(eventSequence) .. "\0" .. tostring(ordinal) .. "\0" .. eventKind
+  end
   local identity = assert(request.identity, "ledgered requests carry their occurrence identity") --[[@as table<string, unknown>]]
   local launchId = assert(identity.launchId, "ledgered requests name their launch") --[[@as string]]
   local eventSequence = assert(identity.eventSequence, "ledgered requests name their event sequence") --[[@as integer]]
@@ -1326,38 +1327,6 @@ local function ledgerRecord(self, request, kind)
   return true
 end
 
--- Defaulted legacy identity facts for one actor/target entry: records
--- predating activation facts bind their native combatant identity, so
--- long-standing emissions without activation keep resolving the same
--- event-time slot. Records carrying real facts pass through
--- untouched; nothing here invents an entry that is absent.
----@param entry table<string, unknown> actor/target identity under selection
-local function defaultEntryIdentity(entry)
-  if entry.activation == nil then
-    entry.activation = entry.combatant
-  end
-  if entry.position == nil then
-    entry.position = entry.combatant
-  end
-end
-
--- Defaulted legacy slot facts for one event-time view record: active
--- records without activation or position bind their native combatant
--- identity, matching the actor/target rule above. Benched reserves
--- keep no slot facts: inventing positions from combatant identities
--- would pollute the live side order with phantom slots.
----@param record table<string, unknown> event-time view record under selection
-local function defaultViewRecord(record)
-  if record.active ~= false then
-    if record.activation == nil then
-      record.activation = record.combatant
-    end
-    if record.position == nil then
-      record.position = record.combatant
-    end
-  end
-end
-
 -- Detached selection input for one event: the event with defaulted
 -- legacy identity facts and detached views with defaulted legacy slot
 -- facts. Production facts already carry real activation and position
@@ -1368,6 +1337,36 @@ end
 ---@return table<string, unknown> detached event behind selection
 ---@return table<string, unknown> detached envelope behind selection
 local function selectionInput(event, packet)
+  -- Defaulted legacy identity facts for one actor/target entry: records
+  -- predating activation facts bind their native combatant identity, so
+  -- long-standing emissions without activation keep resolving the same
+  -- event-time slot. Records carrying real facts pass through
+  -- untouched; nothing here invents an entry that is absent.
+  ---@param entry table<string, unknown> actor/target identity under selection
+  local function defaultEntryIdentity(entry)
+    if entry.activation == nil then
+      entry.activation = entry.combatant
+    end
+    if entry.position == nil then
+      entry.position = entry.combatant
+    end
+  end
+  -- Defaulted legacy slot facts for one event-time view record: active
+  -- records without activation or position bind their native combatant
+  -- identity, matching the actor/target rule above. Benched reserves
+  -- keep no slot facts: inventing positions from combatant identities
+  -- would pollute the live side order with phantom slots.
+  ---@param record table<string, unknown> event-time view record under selection
+  local function defaultViewRecord(record)
+    if record.active ~= false then
+      if record.activation == nil then
+        record.activation = record.combatant
+      end
+      if record.position == nil then
+        record.position = record.combatant
+      end
+    end
+  end
   local detached = copyValue(event) --[[@as table<string, unknown>]]
   for _, group in ipairs({ "actors", "targets" }) do
     local entries = detached[group]
@@ -1660,22 +1659,6 @@ end
 -- batch is a no-strike execution and drains its own selected call.
 -- Uses whose hit lands in a later batch can still double-play; that
 -- needs producer execution moments to close.
----@param fresh table<integer, table<string, unknown>> fresh events in sequence order
----@return table<string, boolean> actions owning at least one hit event in this batch
-local function batchHitActions(fresh)
-  local hits = {} ---@type table<string, boolean>
-  for _, event in ipairs(fresh) do
-    if event.kind == "struck" then
-      local action = event.actionId
-      if type(action) ~= "number" and type(action) ~= "string" then
-        action = event.sequence
-      end
-      hits[tostring(action)] = true
-    end
-  end
-  return hits
-end
-
 -- Queues one native-effect cue per admitted frozen request of the
 -- event, behind its narration and ahead of its hit and health work.
 -- Omitted requests occupy their ledger identities but enqueue no cue
@@ -1691,6 +1674,21 @@ end
 ---@param packet table<string, unknown> delivery carrying launch identity and event-time views
 ---@param fresh table<integer, table<string, unknown>>? fresh batch behind the use/hit rule, nil outside batch translation
 local function enqueueNativeEffect(self, event, packet, fresh)
+  ---@param batch table<integer, table<string, unknown>> fresh events in sequence order
+  ---@return table<string, boolean> actions owning at least one hit event in this batch
+  local function batchHitActions(batch)
+    local hits = {} ---@type table<string, boolean>
+    for _, batchEvent in ipairs(batch) do
+      if batchEvent.kind == "struck" then
+        local action = batchEvent.actionId
+        if type(action) ~= "number" and type(action) ~= "string" then
+          action = batchEvent.sequence
+        end
+        hits[tostring(action)] = true
+      end
+    end
+    return hits
+  end
   -- Without an animation collaborator the screen presents the
   -- established generic cue vocabulary: narration and health
   -- translate, and no native cue is ever queued behind a
@@ -1797,17 +1795,6 @@ local eventObservation
 local foeHealthAt, recallText, enqueueSendOut, speciesOf, enqueueEncounterMessage
 local combatName, moveName, abilityName
 local tickBallPoof
-
----@param self BattleTimeline
----@return table<string, unknown>? first trainer semantic key and name from the current view
-local function firstTrainer(self)
-  local trainers = type(self._latest) == "table" and self._latest.foeTrainers or nil
-  local trainer = type(trainers) == "table" and trainers[1] or nil
-  if type(trainer) == "table" then
-    return trainer
-  end
-  return nil
-end
 
 -- The opposing trainer that owns one foe combatant. Tag and multi
 -- battles pair each enemy battler with its own trainer, in participant
@@ -5386,6 +5373,16 @@ function BattleTimeline:intro(view, wild)
     enqueueOpeningPresentation(self, { playerGaugeVisible = true, enemyGaugeVisible = true })
     enqueueEncounterMessage(self, false, foeName)
     enqueueOpeningPresentation(self, { enemyGaugeVisible = false })
+    ---@param timeline BattleTimeline
+    ---@return table<string, unknown>? first trainer semantic key and name from the current view
+    local function firstTrainer(timeline)
+      local trainers = type(timeline._latest) == "table" and timeline._latest.foeTrainers or nil
+      local trainer = type(trainers) == "table" and trainers[1] or nil
+      if type(trainer) == "table" then
+        return trainer
+      end
+      return nil
+    end
     local trainerValue = firstTrainer(self)
     assert(type(trainerValue) == "table", "trainer send-out carries its class and name")
     local foesValue = view.foes

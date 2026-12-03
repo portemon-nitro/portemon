@@ -6,7 +6,9 @@
 -- and fades to the move's color; arrival fades back in, snaps the camera in
 -- and eases it out over 60 ticks while the avatar finishes its spin. Fly
 -- waits for the lead mon's jump and cry, walks in place, presents the cut-in, then fades to white;
--- arrival fades back in from white and runs the landing sequence.
+-- arrival hides the player first and runs the landing dive while fading back
+-- in from white (fly_landing_effect.c hides the player in its first task
+-- step and starts the zoom with its fade in from white).
 -- State is a plain table so it can ride a serializable plan; behavior is
 -- reached only through the injected port (effects, avatar facing, camera
 -- zoom, screen fade, cry, cut-in, landing). Pure domain module: no love
@@ -462,7 +464,15 @@ function FieldWarpSequence.stepArrival(sequence, port)
     port:fadeStart("in", config.color)
     sequence.fadeStarted = true
     if sequence.kind == "fly" then
-      sequence.step = "fly_fade"
+      -- The source arrival hides the player before anything renders and
+      -- runs the landing dive while the white cover clears
+      -- (FlyLandingEffect_Start zooms and fades in from white together),
+      -- so the drop-off plays instead of a standing player popping in
+      -- ahead of it. The landing never waits for the fade.
+      startZoom(sequence, port, "by", FieldWarpSequence.LANDING_ZOOM_BY_FX32, LANDING_ZOOM_TICKS)
+      port:startLanding()
+      sequence.landingStarted = true
+      sequence.step = "landing"
       return "running"
     end
     startZoom(sequence, port, "by", FieldWarpSequence.ZOOM_BY_FX32, ZOOM_SNAP_TICKS)
@@ -470,19 +480,13 @@ function FieldWarpSequence.stepArrival(sequence, port)
     sequence.step = "fade"
     return tickEnd(sequence, port)
   end
-  if sequence.step == "fly_fade" then
-    if not port:fadeDone() then
-      return "running"
-    end
-    sequence.fadeStarted = false
-    port:fadeClear()
-    startZoom(sequence, port, "by", FieldWarpSequence.LANDING_ZOOM_BY_FX32, LANDING_ZOOM_TICKS)
-    port:startLanding()
-    sequence.landingStarted = true
-    sequence.step = "landing"
-    return "running"
-  end
   if sequence.step == "landing" then
+    if sequence.fadeStarted then
+      if port:fadeDone() then
+        sequence.fadeStarted = false
+        port:fadeClear()
+      end
+    end
     if not sequence.zoomBack and port:landingClimbStarted() then
       startZoom(sequence, port, "back", 0, LANDING_ZOOM_BACK_TICKS)
       sequence.zoomBack = true

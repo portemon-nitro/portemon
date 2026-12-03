@@ -44,8 +44,9 @@ local SE_WATER_FIELD_MOVE = "SEQ_SE_DP_FW463"
 local WHIRLPOOL_ROTATION = { north = 180, south = 0, west = 270, east = 90 }
 local CLIMB_ROTATION = { north = 180, south = 0, west = 270, east = 90 }
 
--- Source Task_Surf mounts after an 11-update wait and hops only once a
--- second 11-update wait has passed (timer incremented past 10 each time).
+-- Source Task_Surf: SURF_STATE_START_BGM double-steps past SURF_STATE_WAIT,
+-- so the performer prelude runs immediately and the mount hops only after
+-- the single 11-update SURF_STATE_WAIT_MOUNT (timer incremented past 10).
 local SURF_MOUNT_WAIT_TICKS = 11
 
 -- Source movement ids per traversal gait: Surf, Stop Surfing, and Rock Climb
@@ -318,8 +319,13 @@ function FieldMoveWorld:cheerPerformingFollower(plan)
   end
 end
 
--- Run the Surf-specific task prelude after its source wait: ordinary cut-in
--- and recall, or the adjacent lead's jump, cry, and field-move hide.
+-- Run the Surf-specific task prelude: ordinary cut-in and recall, or the
+-- adjacent lead's jump, cry, and field-move hide. The source overlaps the
+-- jump and the cry (START_ANIM jumps, PLAY_CRY cries on the next update)
+-- and hides once the cry finishes while the jump still runs; the hide
+-- parks the follower on the player first, like the source hide walking it
+-- to the player before the mount, so the mount hop commits with the trail
+-- already drained instead of walking (and revealing) the follower.
 ---@param plan table<string, unknown>
 ---@return boolean complete
 function FieldMoveWorld:advanceSurfPrelude(plan)
@@ -333,9 +339,6 @@ function FieldMoveWorld:advanceSurfPrelude(plan)
         party:cheerFollower("water")
       end
       cutin:startFollowerJump(water and 2 or 1)
-      assert(self._cry, "a performing Surf follower requires the move-user cry owner"):start(
-        assert(plan.slot, "Surf cries identify the selected party slot")
-      )
       plan.surfPresentationPhase = "performer"
     else
       cutin:startCutIn({ slot = assert(plan.slot, "Surf cut-ins identify the selected party slot") })
@@ -355,14 +358,23 @@ function FieldMoveWorld:advanceSurfPrelude(plan)
     if plan.surfJumpDone ~= true then
       plan.surfJumpDone = cutin:followerJumpDone()
     end
-    if not assert(self._cry, "Surf cry completion requires its owner"):done() then
+    local cry = assert(self._cry, "a performing Surf follower requires the move-user cry owner")
+    if plan.surfCryStarted ~= true then
+      cry:start(assert(plan.slot, "Surf cries identify the selected party slot"))
+      plan.surfCryStarted = true
       return false
     end
-    if not plan.surfJumpDone then
+    if not cry:done() then
       return false
     end
-    plan.followerHideLease =
-      assert(self._followingMon, "Surf field-move hide requires the following-mon owner"):hideUntilNextStep()
+    local followingMon = assert(self._followingMon, "Surf field-move hide requires the following-mon owner")
+    followingMon:moveToPlayer(
+      assert(
+        DIRECTION_RAW[assert(plan.segments[1], "Surf entry resolves its water tile").direction],
+        "Surf directions are cardinal"
+      )
+    )
+    plan.followerHideLease = followingMon:hideUntilNextStep()
     plan.surfPresentationPhase = "done"
   end
   assert(plan.surfPresentationPhase == "done", "Surf presenter entered an unknown phase")
@@ -405,8 +417,17 @@ function FieldMoveWorld:advanceTraversalPrelude(plan)
       if not assert(self._cry, "Rock Climb performance requires its selected-mon cry owner"):done() then
         return false
       end
-      plan.followerHideLease =
-        assert(self._followingMon, "Rock Climb hide requires the following-mon owner"):hideUntilNextStep()
+      -- Like the Surf performer, the source hide walks the follower to the
+      -- player before hiding it; park it there so the first hop commits
+      -- with the trail already drained instead of walking (and revealing) it.
+      local followingMon = assert(self._followingMon, "Rock Climb hide requires the following-mon owner")
+      followingMon:moveToPlayer(
+        assert(
+          DIRECTION_RAW[assert(plan.segments[1], "Rock Climb resolves its wall tile").direction],
+          "climb directions are cardinal"
+        )
+      )
+      plan.followerHideLease = followingMon:hideUntilNextStep()
     elseif plan.presentationPhase ~= "effects" then
       error("Rock Climb entered an unknown presentation phase " .. tostring(plan.presentationPhase), 0)
     end
@@ -1816,7 +1837,6 @@ local function planSurfEntry(self, runtimeMap, mapId, position, facing, delta)
   segments[1] = segment
   return {
     kind = SURF_ENTER,
-    preTicks = SURF_MOUNT_WAIT_TICKS,
     postTicks = SURF_MOUNT_WAIT_TICKS,
     segments = segments,
     sourceIdentity = { move = "surf", mapId = mapId, startFieldX = position.fieldX, startFieldZ = position.fieldZ },

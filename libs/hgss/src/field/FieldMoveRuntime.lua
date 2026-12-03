@@ -485,7 +485,6 @@ local function buildPlan(self, request)
       segmentIndex = 0,
       motionActive = false,
       effect = traversal.effect,
-      preTicks = traversal.preTicks,
       postTicks = traversal.postTicks,
       phase = "traverse",
       committed = false,
@@ -760,12 +759,9 @@ function FieldMoveRuntime:advance(plan)
         if kind ~= SURF_ENTER and not self._world:advanceTraversalPrelude(plan) then
           return { kind = "running" }
         end
-        -- Surf creates a stationary mount between its waits while the
-        -- walking visual remains published through the hop.
-        if (plan.preTicks or 0) > 0 then
-          plan.preTicks = plan.preTicks - 1
-          return { kind = "running" }
-        end
+        -- Surf stages its stationary mount right after the performer
+        -- prelude while the walking visual remains published through the
+        -- hop; the single source wait runs after the mount.
         if kind == SURF_ENTER and not plan.surfPreludeDone then
           plan.surfPreludeDone = self._world:advanceSurfPrelude(plan)
           if not plan.surfPreludeDone then
