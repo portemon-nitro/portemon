@@ -547,6 +547,36 @@ function T.transition_adjustment_reanchors_real_camera_pairs()
   Assert.deepEqual(camera.previousEye, camera.eye)
 end
 
+-- An in-map placement is a discontinuity: the delayed Y line must not replay
+-- the walk that arrived at the warp while the fresh anchor settles, and the
+-- placement owner can freeze the line around its snap like the source
+-- Camera_SetHistoryEnabled pair.
+function T.transition_adjustment_clears_the_delayed_y_line()
+  local camera = FieldCamera.new(profile({ targetOffsetTiles = { x = 0, y = 0, z = 0 } }), {
+    initialTarget = { x = 0, y = 0, z = 0 },
+  })
+  for tick = 1, 10 do
+    camera:updateFixed({ x = 0, y = tick, z = 0 })
+  end
+  Assert.isTrue(camera.history.writes > 7, "the arrival walk primes the delay line")
+  camera:setTransitionPlayer({
+    renderPosition = function()
+      return { x = 4, y = 5, z = 6 }
+    end,
+  })
+  camera:adjustTransition(3, "horizontal_stairs")
+  Assert.equal(camera.history.writes, 0, "the placement clears stale Y deltas")
+  camera:updateFixed({ x = 4, y = 5, z = 6 })
+  Assert.equal(camera.target.y, 5, "a settled anchor stays settled")
+  camera:setHistoryEnabled(false)
+  camera:updateFixed({ x = 4, y = 9, z = 6 })
+  Assert.equal(camera.target.y, 9, "a disabled line tracks Y directly")
+  camera:setHistoryEnabled(true)
+  camera:resetHistory()
+  camera:updateFixed({ x = 4, y = 9, z = 6 })
+  Assert.equal(camera.target.y, 9, "a reset line restarts live before delaying again")
+end
+
 function T.elms_lab_profile_has_exact_canonical_orthographic_extents()
   local halfFov = angleIndexToRadians(0x0281)
   local camera = FieldCamera.new(

@@ -100,6 +100,7 @@ local function newRide(host)
     geometry = host.geometry,
     audio = host.audio,
     state = host.state,
+    camera = host.camera,
   })
 end
 
@@ -180,6 +181,38 @@ function T.a_cancelled_ride_restores_the_anchor_and_its_settled_floor()
   ride:dispose()
   ride:dispose()
   Assert.equal(host.cleared, 1, "dispose is idempotent")
+end
+
+-- The car carries the rider without the Y delay line: the camera tracks the
+-- lift directly and re-enables settled on the arrival floor, so no delayed
+-- lift replays after the stop reads as the camera catching up.
+function T.the_ride_bypasses_the_delay_line_while_the_car_moves()
+  local FieldCamera = require("libs.hgss.src.field.FieldCamera")
+  local host = newHost(false)
+  host.camera = FieldCamera.new({
+    projectionType = "perspective",
+    distanceTiles = 10,
+    angleXRaw = 0,
+    angleYRaw = 0,
+    halfFovRadians = 0.2,
+    fullVerticalFovRadians = 0.4,
+    nearTiles = 1,
+    farTiles = 100,
+    targetOffsetTiles = { x = 0, y = 0, z = 0 },
+  }, { initialTarget = { x = 0, y = GROUND, z = 0 } })
+  for tick = 1, 10 do
+    host.camera:updateFixed({ x = 0, y = GROUND + tick, z = 0 })
+  end
+  local ride = newRide(host)
+  ride:start()
+  Assert.isFalse(host.camera.historyEnabled, "the lift tracks the car directly")
+  ride:updateFixed()
+  Assert.isFalse(host.camera.historyEnabled, "the line stays frozen for the whole ride")
+  while not ride:isComplete() do
+    ride:updateFixed()
+  end
+  Assert.isTrue(host.camera.historyEnabled, "the arrival floor settles with the line live")
+  Assert.equal(host.camera.history.writes, 0, "no delayed lift replays after the stop")
 end
 
 -- Disposing a live ride cancels it; disposing a settled ride keeps its

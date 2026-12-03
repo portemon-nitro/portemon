@@ -23,6 +23,9 @@
 ---@field geometry table<string, unknown>
 ---@field audio table<string, unknown>
 ---@field state table<string, unknown>
+---@field camera table<string, unknown>? the live field camera; while the car
+---carries the rider the Y delay line is bypassed so the camera tracks the
+---car without lagging six tiles behind and catching up after the stop
 
 ---@class VioletGym
 ---@field private _player table<string, unknown>
@@ -31,6 +34,7 @@
 ---@field private _geometry table<string, unknown>
 ---@field private _audio table<string, unknown>
 ---@field private _state table<string, unknown>
+---@field private _camera table<string, unknown>?
 local VioletGym = {}
 VioletGym.__index = VioletGym
 
@@ -60,6 +64,7 @@ function VioletGym.new(options)
     _geometry = options.geometry,
     _audio = options.audio,
     _state = options.state,
+    _camera = options.camera,
     _phase = nil,
   }, VioletGym)
 end
@@ -96,6 +101,11 @@ function VioletGym:start()
   self._partnerId = self._actors:partnerId()
   self._motor = true
   self._phase = "moving"
+  local camera = self._camera
+  if camera ~= nil and camera.setHistoryEnabled ~= nil then
+    camera:resetHistory()
+    camera:setHistoryEnabled(false)
+  end
   self._audio:play(VioletGym.MOTOR_SEQUENCE)
 end
 
@@ -144,6 +154,13 @@ local function stop(self)
   self._state:setVioletRaised(self._direction == "up")
   releaseFollowerCarry(self)
   self._player:commitTransport(self._origin.fieldX, self._origin.fieldZ, target)
+  -- The ride tracked without the Y delay line; re-enable on the settled
+  -- floor with a cleared line so no delayed lift replays after the stop.
+  local camera = self._camera
+  if camera ~= nil and camera.setHistoryEnabled ~= nil then
+    camera:resetHistory()
+    camera:setHistoryEnabled(true)
+  end
   -- The source carries the follow mon at the rider's height; the port lands it
   -- on the same plate through the follower's own placement operation.
   self._followingMon:moveToPlayer()
@@ -188,6 +205,11 @@ function VioletGym:cancel(reason)
   self._geometry:setVioletRaised(self._origin.raised)
   self._state:setVioletRaised(self._origin.raised)
   self._player:cancelTransport()
+  local camera = self._camera
+  if camera ~= nil and camera.setHistoryEnabled ~= nil then
+    camera:resetHistory()
+    camera:setHistoryEnabled(true)
+  end
   self._phase = "cancelled"
 end
 

@@ -1381,6 +1381,22 @@ function WarpPort:zoomSet(mode, amount, duration)
   world._zoom:set(mode, amount, duration)
 end
 
+-- A departure spin leaves the tile it starts on: any delayed Y still in the
+-- camera line belongs to the walk that arrived there, not to the spin, so
+-- clear it once when the spin (and its zoom) starts. Spinning itself never
+-- moves the player, so without this the line would replay the arrival walk
+-- underneath the spin and read as the camera catching up.
+function WarpPort:resetCameraHistory()
+  local cameraOf = self.world._camera
+  if cameraOf == nil then
+    return
+  end
+  local camera = cameraOf()
+  if camera ~= nil and camera.resetHistory ~= nil then
+    camera:resetHistory()
+  end
+end
+
 function WarpPort:zoomStep()
   self.world._zoom:step()
 end

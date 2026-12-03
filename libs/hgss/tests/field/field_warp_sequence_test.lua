@@ -50,6 +50,9 @@ local function newPort()
   function port:zoomRelease()
     log("zoom_release")
   end
+  function port:resetCameraHistory()
+    log("camera_history_reset")
+  end
   function port:fadeStart(direction, color)
     self.fadeIsDone = false
     log("fade:" .. direction .. ":" .. color)
@@ -196,9 +199,9 @@ function T.teleport_plays_the_effect_zooms_spins_eight_times_and_fades_to_black(
   port.cutinIsDone = true
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
   Assert.deepEqual(
-    { port.events[#port.events - 1], port.events[#port.events] },
-    { "zoom:by:-614400:15", "se:SEQ_SE_DP_TELE" },
-    "the finished cut-in starts the 15-tick zoom, then plays the source effect"
+    { port.events[#port.events - 2], port.events[#port.events - 1], port.events[#port.events] },
+    { "zoom:by:-614400:15", "camera_history_reset", "se:SEQ_SE_DP_TELE" },
+    "the finished cut-in starts the 15-tick zoom, clears the delay line, then plays the source effect"
   )
   -- 40-tick spin-start script, then seven 8-tick spins; the eighth spin
   -- begins on the next evaluation and starts the black fade.
@@ -225,8 +228,8 @@ function T.dig_sinks_before_the_hole_and_fades_to_white()
   port.cutinIsDone = true
   FieldWarpSequence.stepDeparture(sequence, port)
   Assert.deepEqual(
-    { port.events[#port.events - 1], port.events[#port.events] },
-    { "zoom:by:-614400:15", "se:SEQ_SE_DP_KAIDAN2" }
+    { port.events[#port.events - 2], port.events[#port.events - 1], port.events[#port.events] },
+    { "zoom:by:-614400:15", "camera_history_reset", "se:SEQ_SE_DP_KAIDAN2" }
   )
   local _, ticks = run(sequence, port, function(seq, p)
     if indexOf(p, "fade:out:white") then
@@ -290,7 +293,8 @@ function T.escape_rope_uses_the_dig_sound_with_the_teleport_spin()
   local sequence = FieldWarpSequence.new("escape_rope")
   local port = newPort()
   FieldWarpSequence.stepDeparture(sequence, port)
-  Assert.equal(port.events[2], "se:SEQ_SE_DP_KAIDAN2")
+  Assert.equal(port.events[2], "camera_history_reset")
+  Assert.equal(port.events[3], "se:SEQ_SE_DP_KAIDAN2")
   run(sequence, port, function(seq, p)
     if indexOf(p, "fade:out:white") then
       p.fadeIsDone = true
@@ -572,11 +576,10 @@ function T.teleport_shows_the_cutin_before_the_spin_without_a_cry()
   port.cutinIsDone = true
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
   Assert.deepEqual(
-    port.events[#port.events - 1],
-    "zoom:by:-614400:15",
+    { port.events[#port.events - 2], port.events[#port.events - 1], port.events[#port.events] },
+    { "zoom:by:-614400:15", "camera_history_reset", "se:SEQ_SE_DP_TELE" },
     "the finished cut-in hands off to the zoomed spin"
   )
-  Assert.equal(port.events[#port.events], "se:SEQ_SE_DP_TELE")
 end
 
 function T.dig_shows_the_cutin_before_the_sink_without_a_cry()
@@ -586,8 +589,10 @@ function T.dig_shows_the_cutin_before_the_sink_without_a_cry()
   Assert.deepEqual(port.events, { "cutin_start" })
   port.cutinIsDone = true
   Assert.equal(FieldWarpSequence.stepDeparture(sequence, port), "running")
-  Assert.equal(port.events[#port.events - 1], "zoom:by:-614400:15")
-  Assert.equal(port.events[#port.events], "se:SEQ_SE_DP_KAIDAN2")
+  Assert.deepEqual(
+    { port.events[#port.events - 2], port.events[#port.events - 1], port.events[#port.events] },
+    { "zoom:by:-614400:15", "camera_history_reset", "se:SEQ_SE_DP_KAIDAN2" }
+  )
 end
 
 -- When the follower performs Dig/Teleport (next to the player and holding

@@ -514,6 +514,24 @@ end
 -- Translate the local coordinate frame after physical coverage changes. This
 -- is a coordinate-system event, not terrain motion, so it never writes the Y
 -- history ring.
+-- Mirrors the source Camera_SetHistoryEnabled: while disabled the Y ring
+-- freezes (no push/pop) and the camera tracks the player directly; the
+-- placement and transport owners below disable around their discontinuity
+-- so a stale delayed Y cannot flush through a visible snap or carry.
+---@param enabled boolean
+function FieldCamera:setHistoryEnabled(enabled)
+  assert(type(enabled) == "boolean", "camera history flag required")
+  self.historyEnabled = enabled
+end
+
+-- Clears the Y delay line so a snap or a ride never replays pre-snap motion
+-- while it settles. The source rebuilds the camera on map swaps (fresh
+-- history); in-map placements and transports reuse the live camera and
+-- must clear the line themselves.
+function FieldCamera:resetHistory()
+  self.history:reset()
+end
+
 function FieldCamera:rebase(deltaX, deltaY, deltaZ)
   assert(
     type(deltaX) == "number" and type(deltaY) == "number" and type(deltaZ) == "number",
@@ -572,6 +590,10 @@ function FieldCamera:adjustTransition(profile, adjustment)
   copyComponents(self.previousEye, self.eye)
   self.cameraSourceY = anchorY
   self.cameraAppliedY = target.y - offset.y
+  -- An in-map placement is a discontinuity like the source's
+  -- Camera_SetFixedTarget snap: the delayed Y line must not replay
+  -- pre-snap motion while the fresh anchor settles.
+  self:resetHistory()
 end
 
 -- Observes the live perspective half angle in whole Nintendo raw units

@@ -814,6 +814,7 @@ function GymMechanism:begin(action, operands)
       geometry = self._geometry,
       audio = self._audio,
       state = self._state,
+      camera = self:_liveCamera(),
     })
     ride:start()
     self._active = ride

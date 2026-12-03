@@ -323,6 +323,9 @@ end
 -- cut-in waits the warp-cover fades own around the shared spin.
 local function startGroundedSpin(sequence, port, config)
   startZoom(sequence, port, "by", FieldWarpSequence.ZOOM_BY_FX32, ZOOM_OUT_TICKS)
+  if port.resetCameraHistory ~= nil then
+    port:resetCameraHistory()
+  end
   beginMovement(sequence, config.start)
   port:playEffect(config.effect)
   sequence.step = config.hole and "hole" or "spin"
@@ -382,6 +385,9 @@ function FieldWarpSequence.stepDeparture(sequence, port)
     sequence.followerFlashStarted = false
     if sequence.kind == "teleport" and sequence.withFollowMon then
       startZoom(sequence, port, "by", FieldWarpSequence.ZOOM_BY_FX32, ZOOM_OUT_TICKS)
+      if port.resetCameraHistory ~= nil then
+        port:resetCameraHistory()
+      end
       port:playEffect(config.effect)
       beginMovement(sequence, "teleport_follower_spin", "follower")
       sequence.step = "follower_spin"
