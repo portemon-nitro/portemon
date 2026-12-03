@@ -133,17 +133,37 @@ end
 local FAKE_BOUNDS = { minX = -1, maxX = 1, minY = -1, maxY = 1, minZ = -1, maxZ = 1 }
 
 local function fakePool()
-  return {
+  local pool
+  pool = {
     build = function(_, fn)
+      return fn()
+    end,
+    admit = function(_, fn)
       return fn()
     end,
     meshFor = function()
       return { mesh = {}, center = { 0, 2, 0 }, bounds = FAKE_BOUNDS }
     end,
+    tryMeshFor = function()
+      return { mesh = {}, center = { 0, 2, 0 }, bounds = FAKE_BOUNDS }
+    end,
     sharedImage = function()
       return { image = {}, palette = nil, indexed = false }
     end,
+    trySharedImage = function()
+      return { image = {}, palette = nil, indexed = false }
+    end,
+    heldImage = function()
+      return { image = {}, palette = nil, indexed = false }
+    end,
+    prefetchGeometry = function() end,
+    prefetchShared = function() end,
+    checkpoint = function()
+      return { meshes = 0, triangles = 0, leases = 0, meshKeys = {}, pooledKeys = {}, imageTokens = {}, prefetch = {} }
+    end,
+    rollbackTo = function() end,
   }
+  return pool
 end
 
 function T.emote_presentation_follows_the_action_lifetime_independent_of_draw_count_and_never_moves_the_actor()
@@ -341,6 +361,29 @@ function T.emote_state_is_per_actor_and_clears_on_removal_without_leaking_to_a_r
   mgr:commitScriptedAction(A)
 end
 
+function T.pending_art_draws_nothing_instead_of_waiting_for_the_worker()
+  -- A withheld worker classification must never stall the frame: the
+  -- ready-only draw skips the pending kind, while the update admission
+  -- keeps enrolling it so the effect appears once ready.
+  local pool = fakePool()
+  function pool.tryMeshFor()
+    return nil
+  end
+  function pool.trySharedImage()
+    return nil
+  end
+  local renderer = FieldActorEmoteRenderer.new({ exclamation = fakeExclamationModel() }, pool)
+  local records = {
+    { actorId = "partner", activeEmoteKind = "exclamation", activeEmoteTick = 1, world = { x = 0, y = 0, z = 0 } },
+  }
+  Assert.equal(#renderer:drawItems(records), 0, "a pending kind draws nothing instead of waiting")
+  -- Enrollment never raises and never realizes: the effect holds its
+  -- presentation clock until the worker admits it.
+  renderer:requestEmotes(records)
+  Assert.equal(#renderer:drawItems(records), 0, "repeated pending draws still draw nothing")
+  renderer:dispose()
+end
+
 function T.construction_realizes_no_gpu_resources_before_the_first_draw()
   local calls = { builds = 0, meshes = 0, images = 0 }
   local pool = {
@@ -348,7 +391,15 @@ function T.construction_realizes_no_gpu_resources_before_the_first_draw()
       calls.builds = calls.builds + 1
       return fn()
     end,
+    admit = function(_, fn)
+      calls.builds = calls.builds + 1
+      return fn()
+    end,
     meshFor = function()
+      calls.meshes = calls.meshes + 1
+      return { mesh = {}, center = { 0, 2, 0 }, bounds = FAKE_BOUNDS }
+    end,
+    tryMeshFor = function()
       calls.meshes = calls.meshes + 1
       return { mesh = {}, center = { 0, 2, 0 }, bounds = FAKE_BOUNDS }
     end,
@@ -356,6 +407,19 @@ function T.construction_realizes_no_gpu_resources_before_the_first_draw()
       calls.images = calls.images + 1
       return { image = {}, palette = nil, indexed = false }
     end,
+    trySharedImage = function()
+      calls.images = calls.images + 1
+      return { image = {}, palette = nil, indexed = false }
+    end,
+    heldImage = function()
+      return { image = {}, palette = nil, indexed = false }
+    end,
+    prefetchGeometry = function() end,
+    prefetchShared = function() end,
+    checkpoint = function()
+      return { meshes = 0, triangles = 0, leases = 0, meshKeys = {}, pooledKeys = {}, imageTokens = {}, prefetch = {} }
+    end,
+    rollbackTo = function() end,
   }
   local renderer = FieldActorEmoteRenderer.new({ exclamation = fakeExclamationModel() }, pool)
   Assert.equal(calls.builds, 0, "construction performs no pooled builds")

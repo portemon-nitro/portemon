@@ -37,8 +37,8 @@ end
 ---@return FieldStaticEffectRenderer
 function FieldStaticEffectRenderer.new(model, pool)
   assert(model and model.batches and model.materials, "field effect asset model is required")
-  assert(pool and pool.meshFor and pool.sharedImage and pool.build, "field effect asset pool is required")
-  local prepared = pool:build(function()
+  assert(pool and pool.meshFor and pool.sharedImage and pool.admit, "field effect asset pool is required")
+  local prepared = pool:admit(function()
     local materialById = materials({ model = model }, pool)
     local batches = {}
     for _, batch in ipairs(model.batches) do

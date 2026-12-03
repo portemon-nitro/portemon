@@ -831,6 +831,76 @@ function T.prefetched_geometry_reuses_its_enrolled_token()
   Assert.equal(cancelled[1].path, EMPTY_GEOM_PATH, "the cancelled enrollment is the unrealized one")
 end
 
+-- Incremental admission on a live pool rolls back only the failed kind's own
+-- delta: the first texture stays valid and owned, the failed kind's partial
+-- lease releases exactly once, and a later retry of the failed kind borrows
+-- normally. A fake admit that merely invokes its callback cannot prove this.
+function T.admit_rolls_back_only_the_failed_kind_delta()
+  local images = SharedImagePoolFake.new()
+  local pool = newPool(fakeCacheFs(), { graphics = fakeGraphics(), imageAssets = images })
+  local first = pool:imageFor(TEX_PATH, "clamp", "clamp")
+  Assert.equal(images:stats().outstandingLeases, 1, "the live scene holds its first lease")
+  images:failAfterUploads(1, "injected second-kind failure")
+  local err = Assert.throws(function()
+    pool:admit(function()
+      pool:imageFor(TEX_PATH, "repeat", "clamp")
+    end)
+  end)
+  Assert.isTrue(
+    tostring(err):find("injected second-kind failure", 1, true) ~= nil,
+    "the failed admission rethrows its own cause"
+  )
+  Assert.equal(images:stats().outstandingLeases, 1, "the live lease survives the unrelated failed admission")
+  Assert.equal(images:findPhysical(TEX_PATH, CLAMP_SAMPLER), first, "the live image is still resident")
+  images:clearFailure()
+  local retry = pool:admit(function()
+    return pool:imageFor(TEX_PATH, "repeat", "clamp")
+  end)
+  Assert.isTrue(retry ~= nil, "the failed kind borrows normally on retry")
+  Assert.equal(pool:textureCount(), 2, "the retry holds exactly its own lease beside the live one")
+  pool:release()
+  Assert.equal(images:stats().outstandingLeases, 0, "release returns both leases exactly once")
+end
+
+-- The fresh-construction wrapper rejects live pools: build() on a pool that
+-- already owns resources is a programming error, so a lazy effect that
+-- reused it could never silently release the live scene.
+function T.build_rejects_a_live_pool()
+  local images = SharedImagePoolFake.new()
+  local pool = newPool(fakeCacheFs(), { graphics = fakeGraphics(), imageAssets = images })
+  pool:imageFor(TEX_PATH, "clamp", "clamp")
+  local err = Assert.throws(function()
+    pool:build(function()
+      return "must not run"
+    end)
+  end)
+  Assert.isTrue(
+    tostring(err):find("fresh scene", 1, true) ~= nil,
+    "build on a live pool names the fresh-construction contract"
+  )
+  Assert.equal(pool:textureCount(), 1, "the rejected build keeps the live lease")
+  pool:release()
+end
+
+-- Nonblocking texture borrow: a withheld classification returns nil without
+-- waiting, and the later ready poll acquires the same ticket without a
+-- second enrollment.
+function T.trySharedImage_returns_nil_while_pending_and_acquires_when_ready()
+  local images = ControllableImageOwner.new({ held = false })
+  local pool = newPool(fakeCacheFs(), { graphics = fakeGraphics(), imageAssets = images })
+  images:withhold(TEX_PATH)
+  local pending = pool:trySharedImage(TEX_PATH, "clamp", "clamp")
+  Assert.isNil(pending, "a pending classification draws nothing instead of waiting")
+  Assert.equal(images:outstandingTickets(), 1, "the pending ticket stays charged to the shared owner")
+  Assert.equal(#images.requests, 1, "the scene requested the texture exactly once")
+  images:publish(assert(images.requests[1]).token)
+  local handle = pool:trySharedImage(TEX_PATH, "clamp", "clamp")
+  Assert.isTrue(handle ~= nil, "the ready poll acquires the pending ticket")
+  Assert.equal(#images.requests, 1, "the ready poll reuses its ticket instead of enrolling again")
+  Assert.equal(pool:textureCount(), 1, "the acquired ticket holds exactly one lease")
+  pool:release()
+end
+
 return {
   metadata = { capabilities = { "graphics" } },
   tests = T,

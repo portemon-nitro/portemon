@@ -70,6 +70,26 @@ local function withRendererMocks(overrides, fn)
       build = function(_, build)
         return build()
       end,
+      admit = function(_, build)
+        return build()
+      end,
+      tryMeshFor = function(_, path)
+        meshPaths[#meshPaths + 1] = path
+        return { mesh = { path = path }, center = { 0, 0, 0 } }
+      end,
+      trySharedImage = function(_, path)
+        images[#images + 1] = path
+        return { image = { path = path }, palette = nil, indexed = false }
+      end,
+      heldImage = function(_, path)
+        return { image = { path = path }, palette = nil, indexed = false }
+      end,
+      prefetchGeometry = function() end,
+      prefetchShared = function() end,
+      checkpoint = function()
+        return { meshes = 0, triangles = 0, leases = 0, meshKeys = {}, pooledKeys = {}, imageTokens = {}, prefetch = {} }
+      end,
+      rollbackTo = function() end,
       meshFor = function(_, path)
         meshPaths[#meshPaths + 1] = path
         return { mesh = { path = path }, center = { 0, 0, 0 } }

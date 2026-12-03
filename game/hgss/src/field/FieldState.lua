@@ -665,11 +665,85 @@ function FieldState:update(dt)
   self:_syncStarterPresentationInput()
   self:_advanceEntryCover(dt)
   self:_trackIncomingCallNotice()
+  self:_requestFieldEffects()
   self._actorDesiredReady =
     assert(self.actorPresentation, "field actor presentation is unavailable"):sync(self:_continuesWorld())
   self:_updateGameplayHold()
   self:_advanceApplicationWarmup()
   self:_sampleOverlayFps(dt)
+end
+
+-- Enroll worker demand for every dynamic field effect that is active this
+-- tick, without realizing anything. Draw paths are ready-only and skip
+-- pending kinds, so this update-time enrollment is what lets the first grass
+-- step, emote, transition, or script move appear once ready instead of
+-- stalling the frame. Each request is best-effort and never raises: a
+-- missing renderer (definition-less composition) or a malformed status
+-- simply enrolls nothing.
+function FieldState:_requestFieldEffects()
+  local resources = self.presentationResources
+  if resources == nil then
+    return
+  end
+  local runtime = self.runtime
+  if runtime == nil then
+    return
+  end
+  local emoteRenderer = resources.fieldEmoteRenderer
+  if emoteRenderer ~= nil and type(emoteRenderer.requestEmotes) == "function" then
+    local okRecords, records = pcall(function()
+      return self:_emoteRecords()
+    end)
+    if okRecords and type(records) == "table" then
+      pcall(emoteRenderer.requestEmotes, emoteRenderer, records)
+    end
+  end
+  local terrainRenderer = resources.fieldTerrainEffectRenderer
+  if terrainRenderer ~= nil and type(terrainRenderer.requestInstances) == "function" then
+    local terrain = runtime.fieldTerrainEffectController
+    if terrain ~= nil and type(terrain.status) == "function" then
+      local ok, status = pcall(function()
+        return terrain:status()
+      end)
+      if ok then
+        pcall(terrainRenderer.requestInstances, terrainRenderer, status)
+      end
+    end
+  end
+  local cue = runtime.scripts and runtime.scripts.fieldMoveCue
+  local moveRenderer = resources.fieldMoveEffectRenderer
+  if cue ~= nil and moveRenderer ~= nil and type(moveRenderer.requestModels) == "function" then
+    local ok, requests = pcall(function()
+      return cue:effectPresentations()
+    end)
+    if ok then
+      pcall(moveRenderer.requestModels, moveRenderer, requests)
+    end
+  end
+  local transitionRenderer = resources.followingMonTransitionRenderer
+  if transitionRenderer ~= nil and type(transitionRenderer.requestParts) == "function" then
+    local transition = runtime.followingMonTransition
+    if transition ~= nil and type(transition.status) == "function" then
+      local ok, status = pcall(function()
+        return transition:status()
+      end)
+      if ok then
+        pcall(transitionRenderer.requestParts, transitionRenderer, status)
+      end
+    end
+  end
+  local mechanismRenderer = resources.gymMechanismRenderer
+  if mechanismRenderer ~= nil and type(mechanismRenderer.requestActiveMontage) == "function" then
+    local legendScene = runtime.legendEventScene
+    if legendScene ~= nil and type(legendScene.presentation) == "function" then
+      local ok, presentation = pcall(function()
+        return legendScene:presentation()
+      end)
+      if ok then
+        pcall(mechanismRenderer.requestActiveMontage, mechanismRenderer, presentation)
+      end
+    end
+  end
 end
 
 -- Whether the presented field is idle for speculative work: no entry

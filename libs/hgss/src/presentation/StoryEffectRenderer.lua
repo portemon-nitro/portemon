@@ -114,19 +114,31 @@ StoryEffectRenderer.PLATFORM_KINDS = { "wide", "narrow" }
 ---@return StoryEffectResource
 local function buildResource(pool, definition, label)
   local descriptor = assert(definition.model, "story effect model is missing: " .. label)
-  local model = ModelDefinition.fromNitroDescriptor(descriptor)
-  local renderMeshesById = {}
-  for _, mesh in ipairs(model.meshes) do
-    local meshResource = pool:meshFor(mesh.geometry)
-    mesh.center = meshResource.center
-    renderMeshesById[mesh.id] = meshResource.mesh
-  end
-  return {
-    model = model,
-    clip = assert(model.animations[1], "story effect model carries no clip: " .. label),
-    renderMeshesById = renderMeshesById,
-    wraps = SceneDescriptor.wrapByMaterial(descriptor.materials),
-  }
+  -- Incremental admission on the live entrance pool: a failed prop rolls back
+  -- only its own meshes, never the resident entrance/terrain/move art.
+  return pool:admit(function()
+    local model = ModelDefinition.fromNitroDescriptor(descriptor)
+    local renderMeshesById = {}
+    for _, mesh in ipairs(model.meshes) do
+      local meshResource = pool:meshFor(mesh.geometry)
+      mesh.center = meshResource.center
+      renderMeshesById[mesh.id] = meshResource.mesh
+    end
+    -- Borrow every material texture at claim-time admission so later
+    -- instance binds are ready-only (heldImage).
+    if type(descriptor.materials) == "table" and pool.sharedImage ~= nil then
+      for _, record in ipairs(descriptor.materials) do
+        local wrap = SceneDescriptor.wrap(record)
+        pool:sharedImage(record.texture, wrap.x, wrap.y)
+      end
+    end
+    return {
+      model = model,
+      clip = assert(model.animations[1], "story effect model carries no clip: " .. label),
+      renderMeshesById = renderMeshesById,
+      wraps = SceneDescriptor.wrapByMaterial(descriptor.materials),
+    }
+  end)
 end
 
 ---@param definitions { car: StoryEffectDefinition?, spider: StoryEffectDefinition?, candle: StoryEffectDefinition?, platform: StoryEffectPlatforms?, trap: table<string, StoryEffectDefinition>?, overlay: table<string, unknown>?, legend: table<string, table<string, unknown>>?, montage: table<string, unknown>? } generated effect definitions
@@ -138,7 +150,7 @@ function StoryEffectRenderer.new(definitions, pool)
       and (definitions.car ~= nil or definitions.trap ~= nil or definitions.legend ~= nil or definitions.montage ~= nil),
     "story effect definitions are required for at least one source prop"
   )
-  assert(pool and pool.meshFor and pool.sharedImage and pool.build, "field effect asset pool is required")
+  assert(pool and pool.meshFor and pool.sharedImage and pool.admit, "field effect asset pool is required")
   -- Construction stores the immutable generated definitions only: no mesh,
   -- image, or overlay realizes here. Each source prop realizes its GPU
   -- resources on first claim (car/spider/candle/trap/platform/scene part)
@@ -230,6 +242,14 @@ local function newInstanceFor(self, resource)
   local pool = self.pool
   local function resolveImage(path, materialId)
     local wrap = assert(resource.wraps[materialId], "story effect material wrap is missing")
+    -- Ready-only bind after claim-time admission borrowed every texture.
+    if pool.heldImage ~= nil then
+      local okHeld, held = pcall(pool.heldImage, pool, path, wrap.x, wrap.y)
+      if okHeld then
+        return held
+      end
+      return pool:sharedImage(path, wrap.x, wrap.y)
+    end
     return pool:sharedImage(path, wrap.x, wrap.y)
   end
   return ModelInstance.new(resource.model, { resolveImage = resolveImage })
@@ -565,18 +585,30 @@ function StoryEffectRenderer:_sceneResource(kind, index, partOverride)
     return resource
   end
   local descriptor = assert(part.model, "scene part carries its model descriptor")
-  local model = ModelDefinition.fromNitroDescriptor(descriptor)
-  local renderMeshesById = {}
-  for _, mesh in ipairs(model.meshes) do
-    local meshResource = self.pool:meshFor(mesh.geometry)
-    mesh.center = meshResource.center
-    renderMeshesById[mesh.id] = meshResource.mesh
-  end
-  resource = {
-    model = model,
-    renderMeshesById = renderMeshesById,
-    wraps = SceneDescriptor.wrapByMaterial(descriptor.materials),
-  }
+  -- Incremental admission on the live pool: a failed scene part rolls back
+  -- only its own meshes.
+  local pool = self.pool
+  local admitted = pool:admit(function()
+    local model = ModelDefinition.fromNitroDescriptor(descriptor)
+    local renderMeshesById = {}
+    for _, mesh in ipairs(model.meshes) do
+      local meshResource = pool:meshFor(mesh.geometry)
+      mesh.center = meshResource.center
+      renderMeshesById[mesh.id] = meshResource.mesh
+    end
+    if type(descriptor.materials) == "table" and pool.sharedImage ~= nil then
+      for _, record in ipairs(descriptor.materials) do
+        local wrap = SceneDescriptor.wrap(record)
+        pool:sharedImage(record.texture, wrap.x, wrap.y)
+      end
+    end
+    return {
+      model = model,
+      renderMeshesById = renderMeshesById,
+      wraps = SceneDescriptor.wrapByMaterial(descriptor.materials),
+    }
+  end)
+  resource = admitted
   resources[index] = resource
   return resource
 end
@@ -592,6 +624,14 @@ function StoryEffectRenderer:newSceneModel(kind, index, partOverride)
   local pool = self.pool
   local function resolveImage(path, materialId)
     local wrap = assert(resource.wraps[materialId], "scene material wrap is missing")
+    -- Ready-only bind after claim-time admission borrowed every texture.
+    if pool.heldImage ~= nil then
+      local okHeld, held = pcall(pool.heldImage, pool, path, wrap.x, wrap.y)
+      if okHeld then
+        return held
+      end
+      return pool:sharedImage(path, wrap.x, wrap.y)
+    end
     return pool:sharedImage(path, wrap.x, wrap.y)
   end
   local instance = ModelInstance.new(resource.model, { resolveImage = resolveImage })
@@ -621,43 +661,49 @@ end
 function StoryEffectRenderer:newLanceDeparture(definition, positions)
   assert(self._lanceDeparture == nil, "a Lance departure already owns the cut-in resources")
   local model = self:newSceneModel("lance_departure", 1, { model = assert(definition.model) })
-  local function realize(frames)
-    local realized = {}
-    for _, frame in ipairs(assert(frames)) do
-      realized[#realized + 1] = {
-        image = self.pool:sharedImage(frame.path, "clamp", "clamp"),
-        width = frame.width,
-        height = frame.height,
-        offsetX = frame.offsetX,
-        offsetY = frame.offsetY,
-      }
-    end
-    return realized
-  end
-  -- One authoritative sequence contract: the generated record carries both
-  -- required sequences, each frame owning its duration. The renderer
-  -- realizes GPU images per sequence and forwards the same record to the
-  -- leaf, which derives its own frame clock; there is no second logical
-  -- contract to drift.
+  -- Incremental admission on the live pool: sprite realization rolls back
+  -- only its own leases on failure.
+  local pool = assert(self.pool, "story effect renderer is disposed")
   ---@type table<integer, { frames: { duration: integer }[], playMode: string?, loopStartFrameIdx: integer? }>
-  local sequences = definition.trainerSequences
+  local sequences = assert(definition.trainerSequences, "the departure carries its trainer sequences")
   assert(type(sequences) == "table", "the departure carries its trainer sequences")
-  local trainerBySequence = {}
-  for _, sequence in ipairs({ 1, 3 }) do
-    local entry = sequences[sequence]
-    assert(type(entry) == "table", "the departure carries trainer sequence " .. sequence)
-    local frames = entry.frames
-    assert(type(frames) == "table", "trainer sequence frames are required")
-    trainerBySequence[sequence] = realize(frames)
-  end
-  local flyerFrame = assert(definition.flyer)
-  local flyer = {
-    image = self.pool:sharedImage(flyerFrame.path, "clamp", "clamp"),
-    width = flyerFrame.width,
-    height = flyerFrame.height,
-    offsetX = flyerFrame.offsetX,
-    offsetY = flyerFrame.offsetY,
-  }
+  local trainerBySequence, flyer = pool:admit(function()
+    local function realize(frames)
+      local realized = {}
+      for _, frame in ipairs(assert(frames)) do
+        realized[#realized + 1] = {
+          image = pool:sharedImage(frame.path, "clamp", "clamp"),
+          width = frame.width,
+          height = frame.height,
+          offsetX = frame.offsetX,
+          offsetY = frame.offsetY,
+        }
+      end
+      return realized
+    end
+    -- One authoritative sequence contract: the generated record carries both
+    -- required sequences, each frame owning its duration. The renderer
+    -- realizes GPU images per sequence and forwards the same record to the
+    -- leaf, which derives its own frame clock; there is no second logical
+    -- contract to drift.
+    local bySequence = {}
+    for _, sequence in ipairs({ 1, 3 }) do
+      local entry = sequences[sequence]
+      assert(type(entry) == "table", "the departure carries trainer sequence " .. sequence)
+      local frames = entry.frames
+      assert(type(frames) == "table", "trainer sequence frames are required")
+      bySequence[sequence] = realize(frames)
+    end
+    local flyerFrame = assert(definition.flyer)
+    local flyerSprite = {
+      image = pool:sharedImage(flyerFrame.path, "clamp", "clamp"),
+      width = flyerFrame.width,
+      height = flyerFrame.height,
+      offsetX = flyerFrame.offsetX,
+      offsetY = flyerFrame.offsetY,
+    }
+    return bySequence, flyerSprite
+  end)
   local record = { trainerBySequence = trainerBySequence, trainer = trainerBySequence[1], flyer = flyer }
   self._lanceDeparture = record
   local renderer = self
@@ -753,22 +799,28 @@ end
 
 -- Claim the Arceus montage's prepared images. The layers are the source's own
 -- rasterized screen records; the sprite is the application's own cell frame.
+-- Incremental admission on the live pool: a failed layer rolls back only its
+-- own lease, never resident scene art.
 ---@param definition table<string, unknown> the generated montage definition
 ---@return table<string, unknown> handle
 function StoryEffectRenderer:newMontage(definition)
   assert(type(definition) == "table" and type(definition.layers) == "table", "a montage definition is required")
-  local images = { layers = {}, sprite = nil }
-  for fileId, layer in pairs(definition.layers) do
-    images.layers[fileId] =
-      { image = self.pool:sharedImage(layer.path, "clamp", "clamp"), width = layer.width, height = layer.height }
-  end
-  if definition.sprite ~= nil then
-    images.sprite = {
-      image = self.pool:sharedImage(definition.sprite.path, "clamp", "clamp"),
-      width = definition.sprite.width,
-      height = definition.sprite.height,
-    }
-  end
+  local pool = assert(self.pool, "story effect renderer is disposed")
+  local images = pool:admit(function()
+    local realized = { layers = {}, sprite = nil }
+    for fileId, layer in pairs(definition.layers) do
+      realized.layers[fileId] =
+        { image = pool:sharedImage(layer.path, "clamp", "clamp"), width = layer.width, height = layer.height }
+    end
+    if definition.sprite ~= nil then
+      realized.sprite = {
+        image = pool:sharedImage(definition.sprite.path, "clamp", "clamp"),
+        width = definition.sprite.width,
+        height = definition.sprite.height,
+      }
+    end
+    return realized
+  end)
   self._montageImages = images
   local renderer = self
   local handle = {}
@@ -780,9 +832,83 @@ end
 
 -- Paint the montage the scene publishes this tick: the visible source layers in
 -- their own priority order under the scene's blend level, then the application's
--- own sprite at its source position. Montage pixels realize on the first
--- cinematic use from the stored definition -- never at field entry -- so only
--- the Arceus scene pays for its layers and sprite.
+-- own sprite at its source position. Ready-only: montage pixels realize on the
+-- first cinematic admission through trySharedImage (never at field entry), so a
+-- pending layer draws nothing this frame instead of blocking the cinematic;
+-- only the Arceus scene pays for its layers and sprite.
+---@param definition table<string, unknown>?
+---@return boolean whether the montage painted this tick
+function StoryEffectRenderer:tryMontage(definition)
+  if self._montageImages ~= nil then
+    return true
+  end
+  if type(definition) ~= "table" or type(definition.layers) ~= "table" then
+    return false
+  end
+  local pool = assert(self.pool, "story effect renderer is disposed")
+  local snap = pool:checkpoint()
+  local ok, realized = pcall(function()
+    local images = { layers = {}, sprite = nil }
+    for fileId, layer in pairs(definition.layers) do
+      local handle = pool:trySharedImage(layer.path, "clamp", "clamp")
+      if handle == nil then
+        return nil
+      end
+      images.layers[fileId] = { image = handle, width = layer.width, height = layer.height }
+    end
+    if definition.sprite ~= nil then
+      local spriteHandle = pool:trySharedImage(definition.sprite.path, "clamp", "clamp")
+      if spriteHandle == nil then
+        return nil
+      end
+      images.sprite = {
+        image = spriteHandle,
+        width = definition.sprite.width,
+        height = definition.sprite.height,
+      }
+    end
+    return images
+  end)
+  if not ok then
+    pool:rollbackTo(snap)
+    error(realized, 0)
+  end
+  if realized == nil then
+    return false
+  end
+  self._montageImages = realized
+  return true
+end
+
+-- Enroll montage demand when a cinematic is active, without realizing it.
+-- The definition stays owned here; callers never reach into montage state.
+---@param presentation table<string, unknown>?
+function StoryEffectRenderer:requestActiveMontage(presentation)
+  if type(presentation) ~= "table" or presentation.cinematic == nil then
+    return
+  end
+  self:requestMontage(self._montageDefinition)
+end
+---@param definition table<string, unknown>?
+function StoryEffectRenderer:requestMontage(definition)
+  if self._montageImages ~= nil then
+    return
+  end
+  if type(definition) ~= "table" or type(definition.layers) ~= "table" then
+    return
+  end
+  local pool = assert(self.pool, "story effect renderer is disposed")
+  if pool.prefetchShared == nil then
+    return
+  end
+  for _, layer in pairs(definition.layers) do
+    pcall(pool.prefetchShared, pool, layer.path, "clamp", "clamp")
+  end
+  if definition.sprite ~= nil then
+    pcall(pool.prefetchShared, pool, definition.sprite.path, "clamp", "clamp")
+  end
+end
+
 ---@param status LegendEventScene.CinematicPresentation?
 ---@return boolean whether the montage painted this tick
 function StoryEffectRenderer:drawMontage(status)
@@ -792,7 +918,12 @@ function StoryEffectRenderer:drawMontage(status)
     if definition == nil or status == nil or status.layers == nil then
       return false
     end
-    self:newMontage(definition)
+    -- Ready-only admission: pending layers keep the previous (empty) frame
+    -- instead of blocking the cinematic draw.
+    self:requestMontage(definition)
+    if not self:tryMontage(definition) then
+      return false
+    end
     images = self._montageImages
   end
   if images == nil or status == nil then

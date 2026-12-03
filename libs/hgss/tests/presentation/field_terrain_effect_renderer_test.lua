@@ -74,13 +74,33 @@ local function newRenderer(poolCalls)
       poolCalls.builds = (poolCalls.builds or 0) + 1
       return fn()
     end,
+    admit = function(_, fn)
+      poolCalls.builds = (poolCalls.builds or 0) + 1
+      return fn()
+    end,
     meshFor = function()
+      poolCalls.meshes = (poolCalls.meshes or 0) + 1
+      return { mesh = {}, center = { 0, 0, 0 } }
+    end,
+    tryMeshFor = function()
       poolCalls.meshes = (poolCalls.meshes or 0) + 1
       return { mesh = {}, center = { 0, 0, 0 } }
     end,
     sharedImage = function()
       return { image = {}, palette = nil, indexed = false }
     end,
+    trySharedImage = function()
+      return { image = {}, palette = nil, indexed = false }
+    end,
+    heldImage = function()
+      return { image = {}, palette = nil, indexed = false }
+    end,
+    prefetchGeometry = function() end,
+    prefetchShared = function() end,
+    checkpoint = function()
+      return { meshes = 0, triangles = 0, leases = 0, meshKeys = {}, pooledKeys = {}, imageTokens = {}, prefetch = {} }
+    end,
+    rollbackTo = function() end,
   }
   local effects = {
     tall_grass = { model = MODEL, placementOffset = { x = 0, y = 0, z = 0.625 } },

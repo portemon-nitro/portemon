@@ -124,10 +124,14 @@ function PreparedFieldEntry.new(options)
   }, PreparedFieldEntry)
 end
 
----@private releases owned resources in runtime teardown order; the selected queue is borrowed, never released
+---@private releases owned resources in runtime teardown order (coverage,
+---loader, image owner); the selected queue is borrowed, never released.
+---Pending staged tasks release before their loader/image owner so no
+---acquisition strands across cancellation.
 function PreparedFieldEntry:_releaseOwned()
   local loader = self._loader
   local imageAssets = self._ownsImageAssets and self._imageAssets or nil
+  local task = self._task
   local coverageTask = self._coverageTask
   local coverage = self._coverage
   self._loader = nil
@@ -137,9 +141,20 @@ function PreparedFieldEntry:_releaseOwned()
   self._task = nil
   self._coverageTask = nil
   self._coverage = nil
+  -- Pending scene and coverage tasks own acquisitions (scene runtimes,
+  -- collisions, queue interests) until publication; cancel them before the
+  -- loader/image owner they borrowed so retries never leak. A taken result
+  -- already cleared _task, so any outstanding task here is untaken and
+  -- loader-unowned.
+  if task ~= nil and type(task.release) == "function" then
+    pcall(task.release, task)
+  end
   if coverageTask ~= nil then
     coverageTask:release()
   end
+  -- Resident coverage holds leases on the session image owner, so it
+  -- releases before the loader and the image owner (mirroring
+  -- FieldRuntime/_releaseOwned teardown order).
   if coverage ~= nil then
     coverage:release()
   end
@@ -414,7 +429,6 @@ function PreparedFieldEntry:take()
     _imageAssets = imageAssets,
     _ownsImageAssets = ownsImageAssets,
     _coverage = coverage,
-    _ownsCoverage = coverage ~= nil,
     _claimed = false,
     _released = false,
   }
@@ -457,7 +471,6 @@ function PreparedFieldEntry:take()
     self._imageAssets = nil
     self._ownsImageAssets = false
     self._coverage = nil
-    self._ownsCoverage = false
     return {
       mapLoader = assert(claimedLoader),
       assetPreparation = assert(claimedQueue),
@@ -470,7 +483,9 @@ function PreparedFieldEntry:take()
   -- runtime adopted it). After a claim the runtime owns the resources and
   -- this is a no-op. An adopted image owner is returned to its composer
   -- undisposed; only an entry-built owner is disposed here. An unclaimed
-  -- prepared coverage is released with the transfer.
+  -- prepared coverage is released with the transfer. Teardown order mirrors
+  -- the runtime: resident coverage returns its leases before the loader
+  -- releases its scenes, and the entry-owned image owner disposes last.
   function transfer:dispose()
     if self._claimed or self._released then
       return
@@ -478,22 +493,22 @@ function PreparedFieldEntry:take()
     self._released = true
     local loaderToRelease = self._mapLoader
     local poolToRelease = self._ownsImageAssets and self._imageAssets or nil
-    local coverageToRelease = self._ownsCoverage and self._coverage or nil
+    -- A non-nil coverage is owned until claim/release; no separate flag.
+    local coverageToRelease = self._coverage
     self._mapLoader = nil
     self._assetPreparation = nil
     self._decoded = nil
     self._imageAssets = nil
     self._ownsImageAssets = false
     self._coverage = nil
-    self._ownsCoverage = false
+    if coverageToRelease ~= nil then
+      coverageToRelease:release()
+    end
     if loaderToRelease ~= nil then
       loaderToRelease:release()
     end
     if poolToRelease ~= nil then
       poolToRelease:dispose()
-    end
-    if coverageToRelease ~= nil then
-      coverageToRelease:release()
     end
   end
   return transfer

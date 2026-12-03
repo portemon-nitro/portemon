@@ -23,13 +23,13 @@ PokemonCenterHealRenderer.__index = PokemonCenterHealRenderer
 ---@return PokemonCenterHealRenderer
 function PokemonCenterHealRenderer.new(options, pool)
   assert(type(options) == "table" and type(options.definition) == "table", "healing definition is required")
-  assert(pool and pool.meshFor and pool.sharedImage and pool.build, "healing asset pool is required")
+  assert(pool and pool.meshFor and pool.sharedImage and pool.admit, "healing asset pool is required")
   local definition = options.definition
   local descriptor = assert(definition.models and definition.models[1], "healing ball model is missing")
   local modelDefinition = ModelDefinition.fromNitroDescriptor(descriptor, { key = "pokemon-center-heal:ball" })
   local wraps = SceneDescriptor.wrapByMaterial(descriptor.materials)
   local renderMeshesById = {}
-  pool:build(function()
+  pool:admit(function()
     for _, mesh in ipairs(modelDefinition.meshes) do
       local resource = pool:meshFor(mesh.geometry)
       mesh.center = resource.center

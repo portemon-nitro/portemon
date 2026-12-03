@@ -611,4 +611,96 @@ function T.saved_demand_failure_is_terminal()
   entry:dispose()
 end
 
+-- Unclaimed outdoor transfer teardown releases resident coverage before the
+-- loader: coverage leases must return before the loader releases its scenes,
+-- exactly once, and a claimed transfer never releases live resources. The
+-- entry-owned image owner (production path) disposes last; the test fixture
+-- adopts its pool, so only coverage-before-loader is asserted here while
+-- the production order is fixed in transfer:dispose.
+function T.unclaimed_outdoor_transfer_releases_coverage_before_loader_and_pool()
+  local FieldCoverage = require("libs.hgss.src.world.FieldCoverage")
+  local originalBegin = FieldCoverage.begin
+  local order = {}
+  local stagedCoverage = {}
+  function stagedCoverage:release()
+    order[#order + 1] = "coverage"
+  end
+  local coverageTask = { advances = 0, ready = false }
+  function coverageTask:advance(workUnits)
+    self.advances = self.advances + (workUnits or 0)
+    self.ready = true
+    return 0
+  end
+  function coverageTask:isReady()
+    return self.ready
+  end
+  function coverageTask:takeResult()
+    assert(self.ready, "staged coverage result is not ready")
+    return stagedCoverage
+  end
+  function coverageTask:release()
+    order[#order + 1] = "coverage-task"
+  end
+  rawset(FieldCoverage, "begin", function(_)
+    return coverageTask
+  end)
+  local ok, err = pcall(function()
+    local log = {}
+    local target = { mapId = BEDROOM_ID, fieldX = 96, fieldZ = 192, outdoor = true }
+    local entry, builds = stagedEntry(log, nil, nil, target)
+    Assert.isTrue(pollUntilReady(entry, builds, 40), "the outdoor destination must stage scene and coverage")
+    local transfer = entry:take()
+    local loader = transfer._mapLoader
+    local loaderRelease = loader.release
+    function loader:release(...)
+      order[#order + 1] = "loader"
+      return loaderRelease(self, ...)
+    end
+    transfer:dispose()
+    Assert.deepEqual(
+      order,
+      { "coverage", "loader" },
+      "unclaimed coverage releases before the loader, exactly once each"
+    )
+    Assert.isTrue(transfer._coverage == nil, "dispose clears the unclaimed coverage")
+    Assert.isTrue(transfer._mapLoader == nil, "dispose clears the unclaimed loader")
+    -- A claimed transfer owns nothing after claim: dispose is a no-op.
+    local log2 = {}
+    local entry2, builds2 = stagedEntry(log2, nil, nil, target)
+    Assert.isTrue(pollUntilReady(entry2, builds2, 40), "the second outdoor destination must stage")
+    local transfer2 = entry2:take()
+    local claimed = transfer2:claim({ versionId = "heartgold", mapId = BEDROOM_ID, fieldX = 96, fieldZ = 192 })
+    transfer2:dispose()
+    Assert.isTrue(claimed.coverage ~= nil, "claim moves the staged coverage to the runtime")
+    claimed.coverage:release()
+  end)
+  rawset(FieldCoverage, "begin", originalBegin)
+  if not ok then
+    error(err, 0)
+  end
+end
+
+-- Cancelling while the staged scene task is still pending releases the task
+-- before its loader/image owner: no acquisition strands across the retry,
+-- no late publication occurs, and the next Continue stages cleanly.
+function T.dispose_while_map_task_pending_releases_the_task()
+  local log = {}
+  local entry, builds = stagedEntry(log)
+  local ready, failure = entry:poll()
+  Assert.isNil(failure, "the first poll must not fail")
+  Assert.isFalse(ready, "the staged scene stays pending until marked ready")
+  Assert.equal(#builds, 1, "the first poll starts exactly one staged scene task")
+  local task = builds[1].task
+  Assert.isFalse(builds[1].released, "the pending task owns its acquisitions until released")
+  entry:dispose()
+  Assert.isTrue(builds[1].released, "cancelling mid-staging releases the pending task")
+  Assert.equal(task, builds[1].task, "the released task is the outstanding staged load")
+  -- A second entry (the retry) stages cleanly with no late publication from
+  -- the discarded task.
+  local log2 = {}
+  local retry, builds2 = stagedEntry(log2)
+  Assert.isTrue(pollUntilReady(retry, builds2), "the next Continue stages cleanly after cancellation")
+  retry:dispose()
+end
+
 return { tests = T }

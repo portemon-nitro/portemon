@@ -39,6 +39,24 @@ local function pool()
     build = function(_, fn)
       return fn()
     end,
+    admit = function(_, fn)
+      return fn()
+    end,
+    tryMeshFor = function(_, path)
+      return { mesh = { path = path }, center = { 0, 0, 0 } }
+    end,
+    trySharedImage = function()
+      return { image = {}, palette = nil, indexed = false }
+    end,
+    heldImage = function(_, path)
+      return { image = { path = path }, palette = nil, indexed = false }
+    end,
+    prefetchGeometry = function() end,
+    prefetchShared = function() end,
+    checkpoint = function()
+      return { meshes = 0, triangles = 0, leases = 0, meshKeys = {}, pooledKeys = {}, imageTokens = {}, prefetch = {} }
+    end,
+    rollbackTo = function() end,
     meshFor = function()
       return { mesh = {}, center = { 0, 0, 0 } }
     end,

@@ -160,16 +160,21 @@ local handoffPhases = {
 -- Observes the Oak -> FieldState ownership transfer without answering
 -- readiness differently: wraps FieldState.new, latches the first field
 -- construction with a testClock timestamp taken before the constructor does
--- any handoff work, then delegates to production. The latch must fire
--- exactly once per entry; production no longer routes the Oak handoff
--- through FieldPreparationState, so watching that state would observe a
--- route the game never takes.
+-- any handoff work, then delegates to production. Every construction is
+-- counted so a double handoff cannot pass the single-entry assertion;
+-- production no longer routes the Oak handoff through
+-- FieldPreparationState, so watching that state would observe a route the
+-- game never takes. The user-observed handoff intent is earlier: the first
+-- required-urgency PreparedFieldEntry poll from the final black cover (see
+-- installCommonStubs), which precedes this construction while the cover
+-- stays presented. Timing assertions must anchor at that intent timestamp,
+-- not here.
 local function watchHandoff(onHandoff)
   local originalNew = FieldState.new
   local handoff = { count = 0, ts = nil }
   FieldState.new = function(game, fieldOptions)
-    if handoff.count == 0 then
-      handoff.count = 1
+    handoff.count = handoff.count + 1
+    if handoff.ts == nil then
       handoff.ts = testClock.now()
       if onHandoff ~= nil then
         onHandoff(handoff.count)
@@ -183,12 +188,15 @@ local function watchHandoff(onHandoff)
   return handoff
 end
 
--- Drives the Oak intro from the installed Main Menu. With exitOnHandoff the
--- driver returns as soon as the handoff latch fires (the timestamp is
--- already captured inside the installing update); otherwise it drives
--- until the live runtime exists, mimicking the old post-runtime
--- measurement boundary for the timing regression.
-local function driveOak(handoff, exitOnHandoff)
+-- Drives the Oak intro from the installed Main Menu with genuine frames:
+-- every update is followed by a draw so cover frames are actually
+-- presented while pending (the handoff cover must stay visible during the
+-- readiness wait) and the later FieldState draw can acknowledge the
+-- destination through its real owner. With exitOnHandoff the driver
+-- returns as soon as the field constructs; otherwise it drives until the
+-- live runtime exists. Wall-clock update/draw durations accumulate into
+-- context.maxUpdateMs/maxDrawMs for the performance run.
+local function driveOak(handoff, exitOnHandoff, context)
   local interactive = {
     greeting = true,
     oak_welcome = true,
@@ -216,6 +224,7 @@ local function driveOak(handoff, exitOnHandoff)
       return
     end
     local view = current.view and current:view() or nil
+    local updateStart = love.timer.getTime()
     if view == nil then
       tick(1)
     elseif view.phase == "name_edit" then
@@ -228,10 +237,15 @@ local function driveOak(handoff, exitOnHandoff)
     else
       tick(1)
     end
-    local after = App.state and App.state.state or nil
-    local afterView = after and after.view and after:view() or nil
-    if afterView ~= nil and handoffPhases[afterView.phase] then
-      App.draw()
+    if context ~= nil then
+      local updateMs = (love.timer.getTime() - updateStart) * 1000
+      context.maxUpdateMs = math.max(context.maxUpdateMs or 0, updateMs)
+    end
+    local drawStart = love.timer.getTime()
+    App.draw()
+    if context ~= nil then
+      local drawMs = (love.timer.getTime() - drawStart) * 1000
+      context.maxDrawMs = math.max(context.maxDrawMs or 0, drawMs)
     end
   end
   error("Oak did not reach the opening field")
@@ -269,38 +283,56 @@ local function waitForRuntime()
 end
 
 -- Settles the transferred field to the usable-bedroom end condition:
--- House 2F active, no runtime error, destination presentation acknowledged,
--- map-entry initialization done, explicit lock released. Each stage asserts
--- it was actually reached instead of merely exhausting its loop: the end
--- timestamp alone never proves usable presentation.
+-- House 2F active, no runtime error, destination presentation acknowledged
+-- by the real draw owner, map-entry initialization done, explicit lock
+-- released, and the covered-entry reveal finished. Each stage asserts it
+-- was actually reached instead of merely exhausting its loop. Real updates
+-- and draws drive every stage: the test never acknowledges presentation
+-- itself, so a broken draw owner or an incomplete world cannot pass.
 -- Returns the testClock end timestamp.
 local function settleBedroom()
   local runtime = waitForRuntime()
   for _ = 1, 240 do
     tick(1)
+    App.draw()
     if runtime.runtimeMap.mapSymbol == HOUSE_2F then
       break
     end
   end
   Assert.equal(runtime.runtimeMap.mapSymbol, HOUSE_2F, "the opening must land in Player's House 2F")
   Assert.isNil(runtime.errorText)
-  local acknowledged = false
-  for _ = 1, 240 do
+  -- The real FieldState draw acknowledges the destination once the world
+  -- presents (see FieldState:draw -> acknowledgeDestinationPresentation).
+  -- Poll for the map-entry controller leaving its presentation gate via
+  -- genuine frames instead of acknowledging from the test.
+  local presented = false
+  for _ = 1, 480 do
     tick(1)
-    if runtime:destinationWorldPresentable() then
-      runtime:acknowledgeDestinationPresentation()
-      acknowledged = true
+    App.draw()
+    local stage = runtime.session.mapEntryStage
+    if stage == nil or stage ~= "await_presentation" then
+      presented = true
+      break
+    end
+    if runtime.errorText ~= nil then
       break
     end
   end
-  Assert.isTrue(acknowledged, "the bedroom destination presentation must be acknowledged")
+  Assert.isTrue(presented, "the bedroom destination must present through real draws")
   local unlocked = false
-  for _ = 1, 240 do
+  for _ = 1, 480 do
     if runtime.session.mapEntryStage == nil and not runtime.scripts.scheduler:explicitPlayerLocked() then
-      unlocked = true
-      break
+      -- One more genuine presented frame after control unlocks: an
+      -- acknowledged-but-never-drawn bedroom cannot pass.
+      tick(1)
+      App.draw()
+      if runtime.session.mapEntryStage == nil and not runtime.scripts.scheduler:explicitPlayerLocked() then
+        unlocked = true
+        break
+      end
     end
     tick(1)
+    App.draw()
   end
   Assert.isTrue(unlocked, "the bedroom must reach controllable state with map entry done and no explicit lock")
   Assert.isNil(runtime.errorText, "the bedroom entry must complete without a readiness failure")
@@ -373,35 +405,38 @@ local function installCommonStubs(context, original)
   end)
   -- Location-demand tracing for the ordering tests: every metadata-loader
   -- location enrollment is logged with its urgency and timestamp, then
-  -- served by production. Pre-handoff "near" entries prove speculative
+  -- served by production. The recorder forwards every argument
+  -- (including the neighbor options table) so Continue urgency cannot be
+  -- silently dropped. Pre-handoff "near" entries prove speculative
   -- enrollment; post-handoff "required" entries prove the authoritative
   -- transfer gate still promotes the same closure.
-  FieldMapLoader.requestLocation = function(loader, idOrSymbol, fieldX, fieldZ, urgency)
+  FieldMapLoader.requestLocation = function(loader, idOrSymbol, fieldX, fieldZ, urgency, options)
     context.locationCalls = context.locationCalls or {}
     context.locationCalls[#context.locationCalls + 1] = {
       symbol = idOrSymbol,
       urgency = urgency,
+      options = options,
       ts = testClock.now(),
     }
-    return original.locationRequest(loader, idOrSymbol, fieldX, fieldZ, urgency)
+    return original.locationRequest(loader, idOrSymbol, fieldX, fieldZ, urgency, options)
   end
-  -- Deterministic delayed scene-preparation simulation for the handoff
-  -- fallback test: while the gate is armed, the prepared entry answers
-  -- its first required-urgency polls pending without advancing the staged
-  -- scene task. Required polls only happen at the final black handoff (the
-  -- intro polls with near urgency), so the intro and the staged load keep
-  -- progressing while the handoff cover stays presented, then the transfer
-  -- completes once the injected delay drains. Withholding mandatory
-  -- pre-Oak planning metadata instead would describe an unreachable route:
-  -- NewGamePreparationState requires planning before Oak can be composed.
+  -- Handoff-intent timestamp and deterministic delay gate. The first
+  -- required-urgency entry poll is the observable handoff intent: Oak holds
+  -- the final black cover and polls required only from there (the intro
+  -- polls near otherwise). Latch the intent timestamp before delegating so
+  -- the measured interval includes the readiness wait that follows; the
+  -- delayed test's injected clock advance lands here, not at FieldState.new.
   local innerEntryPoll = PreparedFieldEntry.poll
   local innerFieldNew = FieldState.new
-  PreparedFieldEntry.poll = function(entry, urgency)
+  PreparedFieldEntry.poll = function(entry, urgency, ...)
+    if urgency == "required" and context.handoffIntentTs == nil then
+      context.handoffIntentTs = testClock.now()
+    end
     if context.gateScene and urgency == "required" and (context.requiredPollsHeld or 0) < 3 then
       context.requiredPollsHeld = (context.requiredPollsHeld or 0) + 1
       return false
     end
-    return innerEntryPoll(entry, urgency)
+    return innerEntryPoll(entry, urgency, ...)
   end
   FieldState.new = function(game, fieldOptions)
     context.fieldConstructions = context.fieldConstructions + 1
@@ -535,15 +570,24 @@ function T.tests.warm_new_game_entry_reaches_the_bedroom_without_a_corpus_build(
     context.fieldConstructions = 0
     waitForMenu()
     press("a")
-    driveOak(handoff, true)
+    driveOak(handoff, true, context)
     Assert.equal(handoff.count, 1, "the handoff observation must fire exactly once per entry")
-    local handoffTime = assert(handoff.ts, "the handoff timestamp must be captured at the ownership transfer")
+    -- Observable handoff intent: the first required-urgency entry poll from
+    -- the final black cover, which precedes FieldState construction while
+    -- the cover stays presented. The interval must include this wait.
+    local handoffTime =
+      assert(context.handoffIntentTs, "the handoff intent timestamp must precede the first required readiness check")
+    Assert.isTrue(
+      handoff.ts == nil or handoffTime <= handoff.ts,
+      "handoff intent precedes field construction while the cover stays presented"
+    )
     local endTime = settleBedroom()
     local entrySeconds = endTime - handoffTime
     Assert.isTrue(
       entrySeconds < WARM_ENTRY_BUDGET_SECONDS,
       "warm Oak handoff to usable bedroom frame must complete in under 2.0 seconds, measured "
         .. string.format("%.2f", entrySeconds)
+        .. string.format(" (max update %.1fms, max draw %.1fms)", context.maxUpdateMs or 0, context.maxDrawMs or 0)
     )
     Assert.equal(
       context.fieldConstructions,
@@ -578,11 +622,12 @@ function T.tests.warm_new_game_entry_reaches_the_bedroom_without_a_corpus_build(
 end
 
 -- Deterministic timing-boundary regression: a test-local manual clock and
--- an injected readiness delay D prove the measured interval starts at the
--- Oak -> FieldState ownership transfer. The manual clock only
--- advances by the injected D at the handoff latch, so a timer that begins
--- after the runtime exists measures ~0 while the corrected timer measures
--- D. No real sleeping, no production API.
+-- an injected readiness delay D prove the measured interval starts at handoff
+-- intent (the first required-urgency entry poll from the final black cover),
+-- not at FieldState construction. The manual clock advances by D at the
+-- construction latch; the intent timestamp precedes it, so a timer anchored
+-- at intent measures D while a post-runtime timer measures ~0. No real
+-- sleeping, no production API.
 function T.tests.handoff_timer_includes_pre_runtime_readiness_delay()
   local injectedDelay = 120.0
   local manual = { now = 1000.0 }
@@ -625,14 +670,19 @@ function T.tests.handoff_timer_includes_pre_runtime_readiness_delay()
     driveImportToMenu(context, AcceptanceHarness.defaultVersion())
     context.trace.calls = {}
     press("a")
-    driveOak(handoff, false)
+    driveOak(handoff, false, context)
     Assert.equal(handoff.count, 1, "the handoff observation must fire exactly once per entry")
-    local handoffTime = assert(handoff.ts, "the handoff timestamp must be captured at the ownership transfer")
+    local handoffTime =
+      assert(context.handoffIntentTs, "the handoff intent timestamp must precede the first required readiness check")
+    Assert.isTrue(
+      handoffTime <= assert(handoff.ts, "construction must follow handoff intent"),
+      "a broken timer anchored at construction would start after the injected readiness wait"
+    )
     local oldStyleTime = testClock.now()
     local endTime = settleBedroom()
-    -- Corrected measurement boundary (timestamp at the Oak -> FieldState
-    -- ownership transfer): it includes the injected
-    -- pre-runtime delay by construction.
+    -- Corrected measurement boundary (handoff intent before the first
+    -- required readiness check): it includes the injected pre-runtime
+    -- delay by construction.
     local newDuration = endTime - handoffTime
     Assert.isTrue(
       newDuration >= injectedDelay,
@@ -684,9 +734,10 @@ function T.tests.later_new_game_enrolls_opening_closure_during_oak_before_handof
     context.locationCalls = {}
     waitForMenu()
     press("a")
-    driveOak(handoff, true)
+    driveOak(handoff, true, context)
     Assert.equal(handoff.count, 1, "the handoff observation must fire exactly once per entry")
-    local handoffTime = assert(handoff.ts, "the handoff timestamp must be captured at the ownership transfer")
+    local handoffTime =
+      assert(context.handoffIntentTs, "the handoff intent timestamp must precede the first required readiness check")
     local early = callsBefore(context.trace.calls, handoffTime)
     Assert.isTrue(
       #callsFor(early, "requestMilestone", "field-planning", "near") >= 1,
@@ -760,10 +811,14 @@ function T.tests.pending_scene_preparation_during_handoff_still_transfers_withou
     context.requiredPollsHeld = 0
     waitForMenu()
     press("a")
-    driveOak(handoff, true)
+    driveOak(handoff, true, context)
     Assert.equal(handoff.count, 1, "Oak must complete and transfer despite the held scene preparation")
     Assert.equal(context.requiredPollsHeld, 3, "the injected handoff delay must have engaged before the transfer")
-    local handoffTime = assert(handoff.ts, "the handoff timestamp must be captured at the ownership transfer")
+    -- The intent timestamp precedes the held readiness wait, so the
+    -- interval proves the cover stayed presented through the delay instead
+    -- of freezing: driveOak drew genuine frames on every update above.
+    local handoffTime =
+      assert(context.handoffIntentTs, "the handoff intent timestamp must precede the held readiness wait")
     local endTime = settleBedroom()
     local entrySeconds = endTime - handoffTime
     Assert.isTrue(

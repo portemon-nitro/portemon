@@ -115,7 +115,11 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   local items = {}
   local drewEffect = false
   local completedThisTick = false
-  for _ = 1, 64 do
+  -- Ready-only admission: pending models hold their source frame, so the
+  -- loop yields to the worker between ticks instead of stalling the first
+  -- draw. The deadline bounds the wait.
+  local moveDeadline = (love.timer and love.timer.getTime or os.clock)() + 30
+  for _ = 1, 512 do
     cue:updateFixed()
     local requests = cue:effectPresentations()
     for _, id in ipairs(renderer:updateFixed(requests)) do
@@ -123,11 +127,18 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
       completedThisTick = true
     end
     renderer:drawItems(requests, runtimeMap, items)
+    if love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.005)
+    end
     Assert.isFalse(completedThisTick and #items > 0, "a completed source effect is inactive on its terminal frame")
     drewEffect = drewEffect or #items > 0
     if finished then
       break
     end
+    if not drewEffect and love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.01)
+    end
+    Assert.isTrue((love.timer and love.timer.getTime or os.clock)() < moveDeadline, "Rock Smash must admit its art")
   end
   Assert.isTrue(drewEffect, "the live cue request creates compiled Rock Smash draw items")
   Assert.isTrue(finished, "the live cue completes after its generated model animation lifetime")
@@ -139,13 +150,16 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
       effectFinished = true
     end)
     local drewMove = false
-    for _ = 1, 64 do
+    for _ = 1, 512 do
       cue:updateFixed()
       local requests = cue:effectPresentations()
       for _, id in ipairs(renderer:updateFixed(requests)) do
         cue:reportEffectCompletion(id)
       end
       renderer:drawItems(requests, runtimeMap, items)
+    if love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.005)
+    end
       for _, item in ipairs(items) do
         drewMove = drewMove or item.fieldEffect == moveEffect.move
       end
@@ -168,13 +182,16 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   })
   Assert.equal(cue:effectPresentations()[1].id, scentId, "Sweet Scent keeps its follower-owned request identity")
   local drewScent = false
-  for _ = 1, 64 do
+  for _ = 1, 512 do
     cue:updateFixed()
     local requests = cue:effectPresentations()
     for _, id in ipairs(renderer:updateFixed(requests)) do
       cue:reportEffectCompletion(id)
     end
     renderer:drawItems(requests, runtimeMap, items)
+    if love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.005)
+    end
     for _, item in ipairs(items) do
       drewScent = drewScent or item.fieldEffect == "sweet_scent"
     end
@@ -199,13 +216,16 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   })
   Assert.equal(cue:effectPresentations()[1].id, flyModelId, "follower Fly keeps its source effect identity")
   local drewFlyModel = false
-  for _ = 1, 64 do
+  for _ = 1, 512 do
     cue:updateFixed()
     local requests = cue:effectPresentations()
     for _, id in ipairs(renderer:updateFixed(requests)) do
       cue:reportEffectCompletion(id)
     end
     renderer:drawItems(requests, runtimeMap, items)
+    if love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.005)
+    end
     for _, item in ipairs(items) do
       drewFlyModel = drewFlyModel or item.fieldEffect == "fly_with_follower"
     end
@@ -256,8 +276,23 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   Assert.isTrue(waterRequests[1].loop)
   Assert.equal(waterRequests[1].rotationDegrees, 90)
   Assert.deepEqual(waterRequests[1].anchor.worldPosition, { x = 2.5, y = 0, z = 2.5 })
-  renderer:updateFixed(waterRequests)
-  renderer:drawItems(waterRequests, runtimeMap, items)
+  -- Ready-only admission: retry genuine draws until the worker admits the
+  -- loop model instead of stalling the first frame.
+  local waterDeadline = (love.timer and love.timer.getTime or os.clock)() + 30
+  while true do
+    renderer:updateFixed(waterRequests)
+    renderer:drawItems(waterRequests, runtimeMap, items)
+    if #items > 0 then
+      break
+    end
+    Assert.isTrue(
+      (love.timer and love.timer.getTime or os.clock)() < waterDeadline,
+      "the compiled Whirlpool model must admit its art"
+    )
+    if love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.01)
+    end
+  end
   Assert.isTrue(#items > 0, "the compiled Whirlpool model reaches the live GPU draw path")
   for _ = 1, 3 do
     cue:updateFixed()
@@ -291,13 +326,16 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   })
   local drewSplash = false
   local drewWaterfallLoop = false
-  for _ = 1, 64 do
+  for _ = 1, 512 do
     cue:updateFixed()
     local requests = cue:effectPresentations()
     for _, id in ipairs(renderer:updateFixed(requests)) do
       cue:reportEffectCompletion(id)
     end
     renderer:drawItems(requests, runtimeMap, items)
+    if love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.005)
+    end
     for _, item in ipairs(items) do
       if item.fieldEffect == "waterfall_splash" then
         drewSplash = true
@@ -332,7 +370,30 @@ function T.compiled_rock_smash_produces_live_field_draw_items(scope, context)
   Assert.equal(attachmentRequest.rotationAxis, "y")
   Assert.equal(attachmentRequest.anchorMode, "front")
   renderer:updateFixed({ attachmentRequest })
-  renderer:drawItems({ attachmentRequest }, runtimeMap, items)
+  -- Ready-only admission: retry genuine draws until the worker admits the
+  -- static attachment instead of stalling the first frame.
+  local attachmentDeadline = (love.timer and love.timer.getTime or os.clock)() + 30
+  while true do
+    renderer:drawItems({ attachmentRequest }, runtimeMap, items)
+    local found = false
+    for _, item in ipairs(items) do
+      if item.fieldEffect == "rock_climb_attachment" then
+        found = true
+        break
+      end
+    end
+    if found then
+      break
+    end
+    Assert.isTrue(
+      (love.timer and love.timer.getTime or os.clock)() < attachmentDeadline,
+      "the source Rock Climb attachment must admit its art"
+    )
+    if love.timer ~= nil and love.timer.sleep ~= nil then
+      love.timer.sleep(0.01)
+    end
+    renderer:updateFixed({ attachmentRequest })
+  end
   local drewAttachment = false
   for _, item in ipairs(items) do
     drewAttachment = drewAttachment or item.fieldEffect == "rock_climb_attachment"

@@ -48,14 +48,14 @@ local function spriteBounds(aabb)
   }
 end
 
-local function materials(model, pool)
+local function materialsTry(model, pool)
   local out = {}
   for _, record in ipairs(model.materials) do
     local wrap = SceneDescriptor.wrap(record)
-    -- Sampling handles bind the exact palette through the shared 3D
-    -- sampler instead of rendering index bytes; straight art carries
-    -- no palette and samples unchanged.
-    local handle = pool:sharedImage(record.texture, wrap.x, wrap.y)
+    local handle = pool:trySharedImage(record.texture, wrap.x, wrap.y)
+    if handle == nil then
+      return nil
+    end
     out[record.id] = {
       id = record.id,
       name = record.name,
@@ -69,12 +69,18 @@ local function materials(model, pool)
   return out
 end
 
-local function prepareStatic(model, pool)
+local function prepareStaticTry(model, pool)
   assert(type(model.batches) == "table" and type(model.materials) == "table", "static emote art is incomplete")
-  local materialById = materials(model, pool)
+  local materialById = materialsTry(model, pool)
+  if materialById == nil then
+    return nil
+  end
   local batches = {}
   for _, batch in ipairs(model.batches) do
-    local mesh = pool:meshFor(batch.geometry)
+    local mesh = pool:tryMeshFor(batch.geometry)
+    if mesh == nil then
+      return nil
+    end
     local isBillboard = batch.transformMode == PoseContract.BILLBOARD
     batches[#batches + 1] = {
       mesh = mesh.mesh,
@@ -97,17 +103,31 @@ local function prepareStatic(model, pool)
   return { batches = batches }
 end
 
-local function prepareAnimated(kind, model, pool)
+local function prepareAnimatedTry(kind, model, pool)
   local animations = model.animations
   assert(type(animations) == "table" and #animations == 1, "animated emote art requires one clip")
   local clip = animations[1]
   local definition = ModelDefinition.fromNitroDescriptor(model, { key = "field-emote:" .. kind })
   local renderMeshesById, boundsByRenderMesh = {}, {}
   for _, mesh in ipairs(definition.meshes) do
-    local resource = pool:meshFor(mesh.geometry)
+    local resource = pool:tryMeshFor(mesh.geometry)
+    if resource == nil then
+      return nil
+    end
     renderMeshesById[mesh.id] = resource.mesh
     boundsByRenderMesh[resource.mesh] = spriteBounds(resource.bounds)
     mesh.center = resource.center
+  end
+  -- Borrow every material texture now so the later instance bind is
+  -- ready-only (heldImage): a pending texture holds the whole kind pending
+  -- instead of failing the draw bind.
+  if type(model.materials) == "table" and pool.trySharedImage ~= nil then
+    for _, record in ipairs(model.materials) do
+      local wrap = SceneDescriptor.wrap(record)
+      if pool:trySharedImage(record.texture, wrap.x, wrap.y) == nil then
+        return nil
+      end
+    end
   end
   return {
     definition = definition,
@@ -124,7 +144,7 @@ end
 ---@return FieldActorEmoteRenderer
 function FieldActorEmoteRenderer.new(modelsByKind, pool)
   assert(type(modelsByKind) == "table", "field emote renderer requires its compiled models by kind")
-  assert(pool and pool.meshFor and pool.sharedImage and pool.build, "field emote renderer requires an asset pool")
+  assert(pool and pool.meshFor and pool.sharedImage and pool.admit, "field emote renderer requires an asset pool")
   -- Construction stores the immutable compiled models only: each emote kind
   -- realizes its GPU resources on first actual draw, so a bedroom that
   -- shows no emote materializes no emote art.
@@ -134,15 +154,17 @@ function FieldActorEmoteRenderer.new(modelsByKind, pool)
   )
 end
 
--- Realize one emote kind on first use: static art prepares its batches,
--- animated art its model and clip. A kind with no compiled model keeps the
--- historical skip (decoded emote kinds draw nothing until a proven source
--- model is compiled); a present model with an unsupported shape still fails
--- loudly instead of drawing half-built art.
+-- Nonblocking admission probe for one emote kind: returns the prepared art
+-- when resident or when the worker already holds every payload, nil while
+-- any geometry/texture is still pending. Pending kinds keep their partial
+-- progress (already-realized meshes/handles stay published for the next
+-- tick); only a terminal failure rolls back this kind's own delta, never
+-- earlier kinds. Draw paths use this and skip pending kinds instead of
+-- stalling the frame; admission owners pre-enroll with requestKind.
 ---@param self FieldActorEmoteRenderer
 ---@param kind string
----@return table<string, unknown>? prepared, nil when the kind has no compiled model
-local function ensureKind(self, kind)
+---@return table<string, unknown>? prepared, nil when pending or when the kind has no compiled model
+local function tryEnsureKind(self, kind)
   local ready = self.prepared[kind]
   if ready ~= nil then
     return ready
@@ -153,20 +175,86 @@ local function ensureKind(self, kind)
     return nil
   end
   assert(type(model) == "table", "field emote model for " .. tostring(kind) .. " is invalid")
-  local pool = assert(self.pool, "field emote renderer is disposed")
-  if model.kind == "static" then
-    ready = pool:build(function()
-      return prepareStatic(model, pool)
-    end)
-  elseif model.kind == "nitro-dynamic" then
-    ready = pool:build(function()
-      return prepareAnimated(kind, model, pool)
-    end)
-  else
+  if model.kind ~= "static" and model.kind ~= "nitro-dynamic" then
     error("field emote model for " .. tostring(kind) .. " has unsupported kind " .. tostring(model.kind))
   end
-  self.prepared[kind] = ready
-  return ready
+  local pool = assert(self.pool, "field emote renderer is disposed")
+  local snap = pool:checkpoint()
+  local ok, result = pcall(function()
+    if model.kind == "static" then
+      return prepareStaticTry(model, pool)
+    end
+    return prepareAnimatedTry(kind, model, pool)
+  end)
+  if not ok then
+    pool:rollbackTo(snap)
+    error(result, 0)
+  end
+  if result == nil then
+    return nil
+  end
+  self.prepared[kind] = result
+  return result
+end
+
+-- Enroll worker demand for one emote kind without realizing anything: the
+-- staged admission owner calls this before the controller starts the
+-- source-time effect so the first draw usually finds it ready.
+---@param kind string
+function FieldActorEmoteRenderer:requestKind(kind)
+  local modelsByKind = assert(self.modelsByKind, "field emote renderer is disposed")
+  local pool = assert(self.pool, "field emote renderer is disposed")
+  if self.prepared[kind] ~= nil then
+    return
+  end
+  local model = modelsByKind[kind]
+  if model == nil then
+    return
+  end
+  if type(model.batches) == "table" then
+    for _, batch in ipairs(model.batches) do
+      if pool.prefetchGeometry ~= nil then
+        pool:prefetchGeometry(batch.geometry)
+      end
+    end
+  end
+  if type(model.materials) == "table" then
+    for _, record in ipairs(model.materials) do
+      if pool.prefetchShared ~= nil then
+        local wrap = SceneDescriptor.wrap(record)
+        pool:prefetchShared(record.texture, wrap.x, wrap.y)
+      end
+    end
+  end
+  -- Animated definitions resolve meshes through ModelDefinition; enroll the
+  -- descriptor geometries directly when batches are absent.
+  if model.kind == "nitro-dynamic" and type(model.meshes) == "table" and pool.prefetchGeometry ~= nil then
+    for _, mesh in ipairs(model.meshes) do
+      if mesh.geometry ~= nil then
+        pool:prefetchGeometry(mesh.geometry)
+      end
+    end
+  end
+end
+
+-- Enroll demand for every emote kind active in this frame's records.
+-- Called from the field update before draw so pending art compiles while
+-- the effect holds its presentation (not its source) clock.
+---@param records table[]
+function FieldActorEmoteRenderer:requestEmotes(records)
+  if type(records) ~= "table" then
+    return
+  end
+  local seen = {}
+  for _, record in ipairs(records) do
+    local kind = record.activeEmoteKind
+    if kind ~= nil and not seen[kind] then
+      seen[kind] = true
+      pcall(function()
+        self:requestKind(kind)
+      end)
+    end
+  end
 end
 
 local function drawStatic(prepared, anchorTransform, actorId, items)
@@ -215,6 +303,13 @@ local function animatedInstance(renderer, actorId, kind, prepared)
     local pool = renderer.pool
     local function resolveImage(path, materialId)
       local wrap = assert(prepared.wraps[materialId], "missing field emote material wrap")
+      -- Ready-only bind: tryEnsureKind already borrowed every texture, so a
+      -- live draw never starts worker work. A missing borrow is an admission
+      -- ordering failure, never a reason to block the frame.
+      local okHeld, held = pcall(pool.heldImage, pool, path, wrap.x, wrap.y)
+      if okHeld then
+        return held
+      end
       return pool:sharedImage(path, wrap.x, wrap.y)
     end
     local instance = ModelInstance.new(prepared.definition, { resolveImage = resolveImage })
@@ -242,7 +337,10 @@ local function drawAnimated(entry, prepared, tick, anchorTransform, actorId, ite
 end
 
 -- records: FieldActorManager:drawRecords() output. Returns the draw items of
--- every record whose activeEmoteKind has compiled art. Animated items are
+-- every record whose activeEmoteKind has compiled art. Ready-only: kinds
+-- whose art is still pending draw nothing this frame instead of waiting for
+-- the worker; the update admission (requestEmotes) keeps enrolling them so
+-- the effect appears once ready without losing source frames. Animated items are
 -- live per-actor views valid until the next call.
 function FieldActorEmoteRenderer:drawItems(records)
   assert(type(records) == "table", "field emote renderer requires the actor draw records")
@@ -251,7 +349,7 @@ function FieldActorEmoteRenderer:drawItems(records)
   for _, record in ipairs(records) do
     local kind = record.activeEmoteKind
     if kind ~= nil and record.world then
-      local prepared = ensureKind(self, kind)
+      local prepared = tryEnsureKind(self, kind)
       if prepared ~= nil then
         local tick = record.activeEmoteTick
         local anchor = FieldActorEmote.ANCHOR_OFFSET

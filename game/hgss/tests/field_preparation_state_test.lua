@@ -1,8 +1,9 @@
 -- Focused ownership for deferred field-entry planning: the preparation
 -- state polls its planning and runtime prerequisites with no loader,
--- builds its planning loader exactly once after readiness, overlaps
--- target demand with a pending runtime, never retries a failed build,
--- and never releases the borrowed loader on disposal.
+-- builds its planning loader exactly once after readiness (New Game only),
+-- stages Continue through exactly one PreparedFieldEntry with no second
+-- planning loader, overlaps target demand with a pending runtime, never
+-- retries a failed build, and never releases the borrowed loader on disposal.
 
 local Assert = require("tests.support.Assert")
 local FieldPreparationState = require("game.hgss.src.field.FieldPreparationState")
@@ -243,7 +244,11 @@ function T.construction_builds_no_loader_while_readiness_is_pending()
     Assert.equal(builds, 0, "pending core never builds the planning loader")
     pending = false
     settle(state)
-    Assert.equal(builds, 1, "readiness builds the planning loader exactly once")
+    -- Continue stages through exactly one prepared entry and never builds
+    -- the metadata-only planning loader; that loader belongs to the New
+    -- Game handoff only.
+    Assert.equal(builds, 0, "Continue never builds a second planning loader")
+    Assert.equal(#entryStub.entries, 1, "readiness stages exactly one Continue destination")
     Assert.equal(state.phase, "done")
     state:dispose()
   end)
@@ -252,31 +257,25 @@ end
 function T.geometry_polling_reuses_the_single_built_loader()
   withStagedEntry(function(FieldPreparationState)
     local builds = 0
-    local geometryPolls = 0
-    local geometryReady = false
-    local backing = {}
     local state = FieldPreparationState.new(continueOptions({
       createLoader = function()
         builds = builds + 1
-        local loader = readyGeometryLoader(backing)
-        function loader:requestLocation(_, _, _, _)
-          geometryPolls = geometryPolls + 1
-          return geometryReady
-        end
-        return loader
+        return readyGeometryLoader({})
       end,
     }))
     settle(state)
-    Assert.equal(builds, 1, "readiness builds the planning loader exactly once")
-    Assert.equal(state.phase, "location")
+    -- Continue never builds the metadata-only planning loader: the single
+    -- staged entry owns destination demand, so polling reuses it.
+    Assert.equal(builds, 0, "Continue never builds the planning loader")
+    Assert.equal(#entryStub.entries, 1, "Continue stages exactly one destination")
+    local staged = entryStub.entries[1]
+    local pollsAfterSettle = staged.polls
+    Assert.isTrue(pollsAfterSettle >= 1, "geometry polling reuses the staged entry")
     for _ = 1, 5 do
       state:update(1 / 60)
     end
-    Assert.equal(builds, 1, "geometry polling never rebuilds the loader")
-    Assert.isTrue(geometryPolls >= 5, "geometry polling reuses the retained loader")
-    geometryReady = true
-    settle(state)
-    Assert.equal(builds, 1, "transfer still owns exactly one loader")
+    Assert.equal(builds, 0, "geometry polling never builds a planning loader")
+    Assert.equal(#entryStub.entries, 1, "geometry polling never stages a second entry")
     Assert.equal(state.phase, "done")
     state:dispose()
   end)
@@ -284,26 +283,20 @@ end
 
 function T.geometry_demand_requires_neighbor_cells_for_save_entry()
   withStagedEntry(function(FieldPreparationState)
-    local seenOptions = {}
+    local builds = 0
     local state = FieldPreparationState.new(continueOptions({
       createLoader = function()
-        local loader = readyGeometryLoader({})
-        function loader:requestLocation(_, _, _, _, options)
-          seenOptions[#seenOptions + 1] = options
-          return true
-        end
-        return loader
+        builds = builds + 1
+        return readyGeometryLoader({})
       end,
     }))
     settle(state)
-    Assert.isTrue(#seenOptions >= 1, "geometry polling demands the entry location")
-    for _, options in ipairs(seenOptions) do
-      Assert.equal(
-        type(options) == "table" and options.neighborUrgency or nil,
-        "required",
-        "save entry holds the field until neighbor cells stage"
-      )
-    end
+    -- Neighbor staging lives inside the single staged entry (which enrolls
+    -- the destination plus the required neighbor closure); the preparation
+    -- state itself performs no second planning traversal.
+    Assert.equal(builds, 0, "Continue performs no planning-loader traversal")
+    Assert.equal(#entryStub.entries, 1, "Continue stages exactly one destination")
+    Assert.equal(entryStub.entries[1].lastUrgency, "required", "Continue staging demands at required urgency")
     Assert.equal(state.phase, "done")
     state:dispose()
   end)
@@ -409,8 +402,13 @@ function T.gamepad_b_cancels_each_pending_field_preparation_once_without_late_tr
 end
 
 function T.failed_loader_build_raises_directly()
+  -- The metadata-only planning loader belongs to the New Game handoff;
+  -- a failed build there raises directly instead of latching a failed phase.
   local builds = 0
-  local state = FieldPreparationState.new(continueOptions({
+  local log = {}
+  local calls = {}
+  local gates = { planning = true, runtime = true }
+  local state = FieldPreparationState.new(newGameOptions(gates, log, calls, { ready = true }, {
     createLoader = function()
       builds = builds + 1
       error("injected world metadata failure", 0)
@@ -674,7 +672,10 @@ function T.continue_demands_its_destination_while_runtime_is_still_pending()
     local state = FieldPreparationState.new(continueGatedOptions(gates, log, storeCalls, loaderCalls, behavior))
     settle(state)
     Assert.equal(storeCalls.loads or 0, 1, "the saved record loads without waiting for the runtime")
-    Assert.isTrue((loaderCalls.requests or 0) >= 1, "entry-closure readiness starts destination demand")
+    Assert.equal(loaderCalls.builds or 0, 0, "Continue never builds a planning loader for destination demand")
+    Assert.equal(#entryStub.entries, 1, "entry-closure readiness stages the destination entry")
+    Assert.isTrue(entryStub.entries[1].polls >= 1, "entry-closure readiness starts destination demand")
+    Assert.equal(entryStub.entries[1].lastUrgency, "required", "Continue staging demands at required urgency")
     Assert.equal(loaderCalls.transfers or 0, 0, "a pending runtime never transfers early")
     Assert.equal(state.phase, "location", "the state waits on the destination while runtime is pending")
     behavior.ready = true

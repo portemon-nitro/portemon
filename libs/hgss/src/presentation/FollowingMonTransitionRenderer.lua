@@ -71,9 +71,6 @@ local function prepareStatic(descriptor, pool)
   local materialById = {}
   for _, record in ipairs(descriptor.materials) do
     local wrap = SceneDescriptor.wrap(record)
-    -- Sampling handles bind the exact palette through the shared 3D
-    -- sampler instead of rendering index bytes; straight art carries
-    -- no palette and samples unchanged.
     local handle = pool:sharedImage(record.texture, wrap.x, wrap.y)
     materialById[record.id] = {
       id = record.id,
@@ -112,6 +109,95 @@ local function prepareStatic(descriptor, pool)
   return { staticBatches = batches }
 end
 
+-- Nil while geometry/texture is pending.
+---@param descriptor table<string, unknown>
+---@param pool table<string, unknown>
+---@return table<string, unknown>?
+local function prepareStaticTry(descriptor, pool)
+  assert(type(descriptor.materials) == "table", "transition companion model requires its materials")
+  assert(type(descriptor.batches) == "table", "transition companion model requires its batches")
+  local materialById = {}
+  for _, record in ipairs(descriptor.materials) do
+    local wrap = SceneDescriptor.wrap(record)
+    local handle = pool:trySharedImage(record.texture, wrap.x, wrap.y)
+    if handle == nil then
+      return nil
+    end
+    materialById[record.id] = {
+      id = record.id,
+      name = record.name,
+      image = handle and handle.image or nil,
+      palette = handle and handle.palette or nil,
+      indexed = handle and handle.indexed or nil,
+      texMatrix = { 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+      wrap = wrap,
+    }
+  end
+  local batches = {}
+  for _, batch in ipairs(descriptor.batches) do
+    local mesh = pool:tryMeshFor(batch.geometry)
+    if mesh == nil then
+      return nil
+    end
+    local isBillboard = batch.transformMode == PoseContract.BILLBOARD
+    if batch.transformMode ~= nil and not isBillboard then
+      error("unknown transition companion transform mode " .. tostring(batch.transformMode))
+    end
+    batches[#batches + 1] = {
+      mesh = mesh.mesh,
+      material = materialById[batch.material],
+      center = mesh.center,
+      isBillboard = isBillboard,
+      baseTransform = batch.baseTransform,
+      alphaClass = batch.alphaClass,
+      cullMode = batch.cullMode,
+      polygonAlpha = batch.polygonAlpha / FixedPoint.RGB5_MAX,
+      polygonMode = batch.polygonMode,
+      polygonId = batch.polygonId,
+      translucentDepthWrite = batch.translucentDepthWrite,
+      depthEqual = batch.depthEqual,
+      lightMask = batch.lightMask,
+      fogEnabled = batch.fogEnabled,
+    }
+  end
+  return { staticBatches = batches }
+end
+
+-- Nil while geometry is pending.
+---@param descriptor table<string, unknown>
+---@param part string
+---@param pool table<string, unknown>
+---@return table<string, unknown>?
+local function prepareDynamicTry(descriptor, part, pool)
+  local nitroDescriptor = descriptor --[[@as ModelDefinition.Descriptor]]
+  local definition = ModelDefinition.fromNitroDescriptor(nitroDescriptor, { key = EFFECT_TAG .. ":" .. part })
+  local renderMeshesById = {}
+  for _, mesh in ipairs(definition.meshes) do
+    local resource = pool:tryMeshFor(mesh.geometry)
+    if resource == nil then
+      return nil
+    end
+    renderMeshesById[mesh.id] = resource.mesh
+    mesh.center = resource.center
+  end
+  -- Borrow every material texture now so the later instance bind is
+  -- ready-only (heldImage).
+  if type(descriptor.materials) == "table" and pool.trySharedImage ~= nil then
+    for _, record in ipairs(descriptor.materials) do
+      local wrap = SceneDescriptor.wrap(record)
+      if pool:trySharedImage(record.texture, wrap.x, wrap.y) == nil then
+        return nil
+      end
+    end
+  end
+  return {
+    definition = definition,
+    descriptor = descriptor,
+    renderMeshesById = renderMeshesById,
+    wraps = SceneDescriptor.wrapByMaterial(descriptor.materials),
+  }
+end
+
 ---@param descriptor table<string, unknown>
 ---@param part string
 ---@param pool table<string, unknown>
@@ -146,7 +232,7 @@ end
 ---@return FollowingMonTransitionRenderer
 function FollowingMonTransitionRenderer.new(options, pool)
   assert(type(options) == "table" and type(options.transition) == "table", "transition definition is required")
-  assert(pool and pool.meshFor and pool.sharedImage and pool.build, "transition asset pool is required")
+  assert(pool and pool.meshFor and pool.sharedImage and pool.admit, "transition asset pool is required")
   local transition = options.transition
   local placementOffset = assert(
     type(transition.placementOffset) == "table" and transition.placementOffset,
@@ -175,7 +261,7 @@ local function ensurePart(self, part)
   local initialDescriptor, animatedDescriptor = partDescriptors(transition)
   local descriptor = part == "initial" and initialDescriptor or part == "animated" and animatedDescriptor or nil
   assert(descriptor ~= nil, "transition renderer is missing " .. tostring(part))
-  resource = pool:build(function()
+  resource = pool:admit(function()
     if isStatic(descriptor) then
       return prepareStatic(descriptor, pool)
     end
@@ -183,6 +269,95 @@ local function ensurePart(self, part)
   end)
   self.resources[part] = resource
   return resource
+end
+
+-- Nonblocking probe for one transition part: resident or fully worker-ready
+-- parts realize immediately, pending parts return nil without waiting.
+---@param self FollowingMonTransitionRenderer
+---@param part string
+---@return table<string, unknown>? resource, nil while pending
+local function tryEnsurePart(self, part)
+  local resource = self.resources[part]
+  if resource ~= nil then
+    return resource
+  end
+  local transition = assert(self.transition, "transition renderer is disposed")
+  local pool = assert(self.pool, "transition renderer is disposed")
+  local initialDescriptor, animatedDescriptor = partDescriptors(transition)
+  local descriptor = part == "initial" and initialDescriptor or part == "animated" and animatedDescriptor or nil
+  assert(descriptor ~= nil, "transition renderer is missing " .. tostring(part))
+  local snap = pool:checkpoint()
+  local ok, result = pcall(function()
+    if isStatic(descriptor) then
+      return prepareStaticTry(descriptor, pool)
+    end
+    return prepareDynamicTry(descriptor, part, pool)
+  end)
+  if not ok then
+    pool:rollbackTo(snap)
+    error(result, 0)
+  end
+  if result == nil then
+    return nil
+  end
+  self.resources[part] = result
+  return result
+end
+
+-- Enroll worker demand for one transition part without realizing it.
+---@param part string
+function FollowingMonTransitionRenderer:requestPart(part)
+  if self.resources[part] ~= nil then
+    return
+  end
+  local transition = assert(self.transition, "transition renderer is disposed")
+  local pool = assert(self.pool, "transition renderer is disposed")
+  local ok, initialDescriptor, animatedDescriptor = pcall(partDescriptors, transition)
+  if not ok then
+    return
+  end
+  local descriptor = part == "initial" and initialDescriptor or part == "animated" and animatedDescriptor or nil
+  if descriptor == nil then
+    return
+  end
+  if type(descriptor.batches) == "table" and pool.prefetchGeometry ~= nil then
+    for _, batch in ipairs(descriptor.batches) do
+      if batch.geometry ~= nil then
+        pcall(pool.prefetchGeometry, pool, batch.geometry)
+      end
+    end
+  end
+  if type(descriptor.materials) == "table" and pool.prefetchShared ~= nil then
+    for _, record in ipairs(descriptor.materials) do
+      local okWrap, wrap = pcall(SceneDescriptor.wrap, record)
+      if okWrap then
+        pcall(pool.prefetchShared, pool, record.texture, wrap.x, wrap.y)
+      end
+    end
+  end
+end
+
+-- Enroll demand for every part active in the controller status.
+---@param status table<string, unknown>?
+function FollowingMonTransitionRenderer:requestParts(status)
+  if type(status) ~= "table" then
+    return
+  end
+  local parts = {}
+  for _, effect in ipairs(type(status.instances) == "table" and status.instances or {}) do
+    local part = effect.phase == "prelude" and "initial" or effect.phase == "animated" and "animated" or nil
+    if part ~= nil then
+      parts[part] = true
+    end
+  end
+  if type(status.balls) == "table" and next(status.balls) ~= nil then
+    parts["initial"] = true
+  end
+  for part in pairs(parts) do
+    pcall(function()
+      self:requestPart(part)
+    end)
+  end
 end
 
 -- Builds one mutable part instance. The animated instance plays its source
@@ -199,6 +374,14 @@ function FollowingMonTransitionRenderer:newInstance(part)
   end
   local function resolveImage(path, materialId)
     local wrap = assert(resource.wraps[materialId], "missing transition material wrap")
+    -- Ready-only bind after admission borrowed every texture.
+    if self.pool.heldImage ~= nil then
+      local okHeld, held = pcall(self.pool.heldImage, self.pool, path, wrap.x, wrap.y)
+      if okHeld then
+        return held
+      end
+      return self.pool:sharedImage(path, wrap.x, wrap.y)
+    end
     return self.pool:sharedImage(path, wrap.x, wrap.y)
   end
   local instance = ModelInstance.new(resource.definition, {
@@ -335,8 +518,11 @@ function FollowingMonTransitionRenderer:drawItems(status, runtimeMap, items)
     else
       error("unknown transition phase " .. tostring(effect.phase))
     end
-    local resource = ensurePart(self, part)
-    if resource.staticBatches ~= nil then
+    local resource = tryEnsurePart(self, part)
+    if resource == nil then
+      -- Pending part draws nothing this frame; requestParts keeps enrolling
+      -- it so the transition appears once ready without dropping its phase.
+    elseif resource.staticBatches ~= nil then
       drawStatic(resource, transform, part, items)
     else
       local modelInstance = part == "initial" and effect.initialInstance or effect.animatedInstance
@@ -348,7 +534,10 @@ function FollowingMonTransitionRenderer:drawItems(status, runtimeMap, items)
       local point = FieldCoordinates.fieldToWorld(runtimeMap, ball.fieldX, ball.fieldZ, ball.worldY)
       local ballOffset = assert(ball.offset, "follower ball offset is required")
       local transform = Matrix4.translate(point.x + ballOffset.x, point.y + ballOffset.y, point.z + ballOffset.z)
-      drawStatic(ensurePart(self, "initial"), transform, "initial", items)
+      local initial = tryEnsurePart(self, "initial")
+      if initial ~= nil then
+        drawStatic(initial, transform, "initial", items)
+      end
     end
   end
   return items
