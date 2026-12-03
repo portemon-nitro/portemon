@@ -3937,19 +3937,35 @@ local function translateAimed(self, event)
     true
   )
 end
+-- Semi-invulnerable charge strikes voice their own move-script setup line
+-- (Fly "flew up high!", Dig "burrowed its way under the ground!", and
+-- siblings) instead of the generic Charge subscript line. The cause key
+-- names the executing move; only the status move CHARGE and unknown keys
+-- keep the generic "began charging power!" triple.
+local CHARGE_SETUP_MOVES = {
+  RAZOR_WIND = true,
+  SOLAR_BEAM = true,
+  SKULL_BASH = true,
+  SKY_ATTACK = true,
+  FLY = true,
+  DIG = true,
+  DIVE = true,
+  BOUNCE = true,
+  SHADOW_FORCE = true,
+}
 local function translateCharged(self, event)
   local targetValue = (event.payload --[[@as table<string, unknown>]]).target
   assert(type(targetValue) == "number", "charged event names its battler")
   local target = targetValue --[[@as integer]]
   local address = self._addressing[target]
   local side = address == "wild" and "wild" or address == "foe" and "foe" or "own"
-  enqueueMessage(
-    self,
-    messageText(self, "battle/narration/charged/" .. side, { combatName(self, target) }),
-    false,
-    30,
-    true
-  )
+  local cause = event.cause --[[@as table<string, unknown>?]]
+  local moveKey = type(cause) == "table" and cause.key or nil
+  local key = "battle/narration/charged/" .. side
+  if type(moveKey) == "string" and CHARGE_SETUP_MOVES[moveKey] == true then
+    key = "battle/narration/charged/" .. moveKey .. "/" .. side
+  end
+  enqueueMessage(self, messageText(self, key, { combatName(self, target) }), false, 30, true)
 end
 local function translateProtected(self, event)
   local target = (event.payload --[[@as table<string, unknown>]]).target

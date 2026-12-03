@@ -412,6 +412,45 @@ function T.source_effect_bg_replaces_bg3_and_restores_the_previous_plane_on_remo
   Assert.deepEqual({ scene:backgroundRaster():pixel(1, 0) }, { 200, 0, 0, 255 }, "removal restores the persistent BG3")
 end
 
+function T.effect_bg_layer_accepts_a_smaller_native_canvas_than_the_persistent_plane()
+  -- Retail effect backdrops replace BG3 with their own canvas: the
+  -- persistent battle plane is 512x256 for scrolling while several effect
+  -- backgrounds (including FLY's sky) decode to 256x256. The replacement
+  -- stays visible as-is; only the 256x192 viewport must be covered.
+  local colors = {}
+  for index = 0, 15 do
+    colors[index + 1] = { r = 0, g = 0, b = 0 }
+  end
+  colors[2] = { r = 22, g = 44, b = 66 }
+  local tiles = string.char(0x11) .. string.rep("\0", 31)
+  local function entriesFor(width, height)
+    local entries = {}
+    for _ = 1, (width / 8) * (height / 8) do
+      entries[#entries + 1] = { tile = 0, flipH = false, flipV = false, palette = 0 }
+    end
+    return entries
+  end
+  local scene = BattleScene.new()
+  scene:installBackground({
+    characters = tiles,
+    colorMode = "4bpp",
+    map = { width = 512, height = 256, entries = entriesFor(512, 256) },
+    palette = { colors = colors },
+  })
+  scene:installBackgroundLayer("battle-background-layer-3", {
+    character = { depth = 3, tiles = tiles },
+    screen = { width = 256, height = 256, entries = entriesFor(256, 256) },
+    palette = { colors = colors },
+  })
+  local raster = scene:backgroundRaster()
+  Assert.equal(raster.width, 256, "the smaller effect canvas replaces the persistent plane")
+  Assert.equal(raster.height, 256, "the smaller effect canvas keeps its own height")
+  scene:removeBackgroundLayer("battle-background-layer-3")
+  local restored = scene:backgroundRaster()
+  Assert.equal(restored.width, 512, "removal restores the persistent 512-wide plane")
+  Assert.equal(restored.height, 256, "removal restores the persistent plane height")
+end
+
 function T.effect_bg_layer_accepts_decoded_battle_background_resource_slots()
   local colors = {}
   for index = 0, 15 do

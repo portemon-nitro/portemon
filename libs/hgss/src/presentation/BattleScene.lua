@@ -2259,9 +2259,16 @@ function BattleScene:installBackgroundLayer(key, payload)
   assert(payload.character.depth == 3, "battle effect backgrounds use 4bpp tiled characters")
   assert(type(payload.character.tiles) == "string", "effect BG character slots carry packed tile bytes")
   local screen = payload.screen
-  local base = assert(self._background, "effect layers require the persistent BG3 scene")
-  local baseMap = base.map --[[@as table<string, unknown>]]
-  assert(screen.width == baseMap.width and screen.height == baseMap.height, "effect layers share the native canvas")
+  assert(type(screen) == "table", "effect layers carry their staged screen")
+  assert(self._background ~= nil, "effect layers require the persistent BG3 scene")
+  -- Retail effect backdrops replace BG3 with their own canvas: the
+  -- persistent battle plane is 512x256 for scrolling while several effect
+  -- backgrounds (including FLY's sky) decode to 256x256. The replacement
+  -- renders as-is over the 256x192 viewport, so no canvas equality with
+  -- the persistent plane is required. NitroBg3 still enforces tile
+  -- alignment and entry coverage for the staged screen itself.
+  assert(type(screen.width) == "number", "effect layers carry their screen width")
+  assert(type(screen.height) == "number", "effect layers carry their screen height")
   self._backgroundLayers[#self._backgroundLayers + 1] = {
     key = key,
     rasterizer = NitroBg3.new({

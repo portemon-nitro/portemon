@@ -993,8 +993,30 @@ function T.failure_replay_and_called_move_branches_stay_single_shot()
       }),
     })
     Assert.equal(countStarts(started, "RAZOR_WIND"), 2, "charge and strike halves stay distinct")
-    Assert.isTrue(textsContain(texts, "charging power"), "the charge half narrates its setup")
+    Assert.isTrue(textsContain(texts, "whipped"), "the charge half narrates its retail setup")
     Assert.isTrue(textsContain(texts, "used Razor Wind"), "the strike half announces its attack")
+  end
+  do
+    local _, texts = runBranch("fly-charge", {
+      branchEvent({
+        sequence = 1,
+        kind = "charged",
+        cause = "FLY",
+        actionId = 16,
+        effectKey = "FLY",
+        move = { selected = "FLY", executed = "FLY", phase = "charge" },
+        payload = { target = 1 },
+        seed = 107,
+        execution = branchExecution(
+          "FLY",
+          "charge-start",
+          { combatant = 1, activation = 1 },
+          { combatant = 1, activation = 1 },
+          { { combatant = 1, activation = 1 } }
+        ),
+      }),
+    })
+    Assert.isTrue(textsContain(texts, "flew"), "the Fly charge narrates its retail setup")
   end
   do
     local started, texts = runBranch("spread", {
