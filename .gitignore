@@ -65,3 +65,4 @@ opencode.json
 .agents/tmp/portemon-android/
 .worktrees
 .DS_Store
+*.pyc

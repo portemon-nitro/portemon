@@ -23,7 +23,7 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.h sta
 diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm stage/src/common/ios.mm
 --- a/src/common/ios.mm	2023-12-03 09:44:36.000000000 -0300
 +++ b/src/common/ios.mm	2026-12-02 21:31:27.112895648 -0300
-@@ -254,6 +254,306 @@
+@@ -254,6 +254,397 @@
  
  @end // LoveAudioInterruptionListener
  
@@ -33,6 +33,7 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +// thread; the terminal result is consumed exactly once via pollRomPicker.
 +// No Lua state is retained across asynchronous work.
 +#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
++#include <dlfcn.h>
 +#include <mutex>
 +
 +@interface PortemonRomPickerDelegate : NSObject <UIDocumentPickerDelegate>
@@ -151,7 +152,15 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +		publishTerminal(requestId, "error", "", "", "no foreground presenter is available for the file picker");
 +		return;
 +	}
-+	NSArray *types = @[ UTTypeData, UTTypeZIPArchive ];
++	dlopen("/System/Library/Frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers", RTLD_LAZY);
++	Class utTypeClass = NSClassFromString(@"UTType");
++	id dataType = [utTypeClass typeWithIdentifier:@"public.data"];
++	id zipType = [utTypeClass typeWithIdentifier:@"public.zip-archive"];
++	NSMutableArray *types = [NSMutableArray array];
++	if (dataType != nil)
++		[types addObject:dataType];
++	if (zipType != nil)
++		[types addObject:zipType];
 +	UIDocumentPickerViewController *controller = [[UIDocumentPickerViewController alloc]
 +		initForOpeningContentTypes:types asCopy:YES];
 +	controller.allowsMultipleSelection = NO;
@@ -208,12 +217,12 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +			[input open];
 +			if ([input streamStatus] == NSStreamStatusError)
 +			{
-+				readError = [[input streamError]];
++				readError = [input streamError];
 +				return;
 +			}
 +			if (![manager createFileAtPath:partialPath contents:nil attributes:nil])
 +			{
-+				readError = [[NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil]];
++				readError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil];
 +				return;
 +			}
 +			NSOutputStream *output = [NSOutputStream outputStreamToFileAtPath:partialPath append:NO];
@@ -224,7 +233,7 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +				NSInteger got = [input read:buffer maxLength:sizeof(buffer)];
 +				if (got < 0)
 +				{
-+					readError = [[input streamError]];
++					readError = [input streamError];
 +					break;
 +				}
 +				if (got == 0)
@@ -232,9 +241,9 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +				NSInteger wrote = [output write:buffer maxLength:(NSUInteger) got];
 +				if (wrote != got)
 +				{
-+					readError = [[output streamError]];
++					readError = [output streamError];
 +					if (readError == nil)
-+						readError = [[NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil]];
++						readError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil];
 +					break;
 +				}
 +			}
@@ -327,10 +336,92 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +
 +@end
 +
++@interface PortemonSceneDelegate : NSObject <UIWindowSceneDelegate>
++@end
++
++static UIWindowScene *gActiveWindowScene = nil;
++
++static void attachWindowToActiveScene(UIWindow *window)
++{
++	if (window == nil || gActiveWindowScene == nil)
++		return;
++	if (window.windowScene != gActiveWindowScene)
++	{
++		window.windowScene = gActiveWindowScene;
++		[window makeKeyAndVisible];
++	}
++}
++
++@implementation PortemonSceneDelegate
++
+++ (void)load
++{
++	NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
++	[center addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
++		if ([note.object isKindOfClass:[UIWindow class]])
++			attachWindowToActiveScene((UIWindow *) note.object);
++	}];
++	[center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
++		if ([note.object isKindOfClass:[UIWindow class]])
++			attachWindowToActiveScene((UIWindow *) note.object);
++	}];
++}
++
++- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions
++{
++	(void) session;
++	(void) connectionOptions;
++	if ([scene isKindOfClass:[UIWindowScene class]])
++	{
++		gActiveWindowScene = (UIWindowScene *) scene;
++		for (UIWindow *window in [UIApplication sharedApplication].windows)
++			attachWindowToActiveScene(window);
++	}
++}
++
++- (void)sceneDidBecomeActive:(UIScene *)scene
++{
++	if ([scene isKindOfClass:[UIWindowScene class]])
++	{
++		gActiveWindowScene = (UIWindowScene *) scene;
++		for (UIWindow *window in [UIApplication sharedApplication].windows)
++			attachWindowToActiveScene(window);
++	}
++	id<UIApplicationDelegate> appDelegate = [UIApplication sharedApplication].delegate;
++	if ([appDelegate respondsToSelector:@selector(applicationDidBecomeActive:)])
++		[appDelegate applicationDidBecomeActive:[UIApplication sharedApplication]];
++}
++
++- (void)sceneWillResignActive:(UIScene *)scene
++{
++	(void) scene;
++	id<UIApplicationDelegate> appDelegate = [UIApplication sharedApplication].delegate;
++	if ([appDelegate respondsToSelector:@selector(applicationWillResignActive:)])
++		[appDelegate applicationWillResignActive:[UIApplication sharedApplication]];
++}
++
++- (void)sceneDidEnterBackground:(UIScene *)scene
++{
++	(void) scene;
++	id<UIApplicationDelegate> appDelegate = [UIApplication sharedApplication].delegate;
++	if ([appDelegate respondsToSelector:@selector(applicationDidEnterBackground:)])
++		[appDelegate applicationDidEnterBackground:[UIApplication sharedApplication]];
++}
++
++- (void)sceneWillEnterForeground:(UIScene *)scene
++{
++	(void) scene;
++	id<UIApplicationDelegate> appDelegate = [UIApplication sharedApplication].delegate;
++	if ([appDelegate respondsToSelector:@selector(applicationWillEnterForeground:)])
++		[appDelegate applicationWillEnterForeground:[UIApplication sharedApplication]];
++}
++
++@end
++
  namespace love
  {
  namespace ios
-@@ -494,6 +794,67 @@
+@@ -494,6 +885,82 @@
  	}
  }
  
@@ -359,12 +450,20 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +		state.phase = PickerPhase::Accepted;
 +		requestId = state.requestId;
 +	}
-+	dispatch_async(dispatch_get_main_queue(), ^{
-+		@autoreleasepool
-+		{
-+			presentPickerOnMain(requestId);
-+		}
-+	});
++	std::string reqId = requestId;
++	if ([NSThread isMainThread])
++	{
++		presentPickerOnMain(reqId);
++	}
++	else
++	{
++		dispatch_async(dispatch_get_main_queue(), ^{
++			@autoreleasepool
++			{
++				presentPickerOnMain(reqId);
++			}
++		});
++	}
 +	return true;
 +}
 +
@@ -386,12 +485,19 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/common/ios.mm st
 +	state.terminalRelativePath.clear();
 +	state.terminalDisplayName.clear();
 +	state.terminalMessage.clear();
-+	dispatch_async(dispatch_get_main_queue(), ^{
-+		@autoreleasepool
-+		{
-+			releasePickerUI();
-+		}
-+	});
++	if ([NSThread isMainThread])
++	{
++		releasePickerUI();
++	}
++	else
++	{
++		dispatch_async(dispatch_get_main_queue(), ^{
++			@autoreleasepool
++			{
++				releasePickerUI();
++			}
++		});
++	}
 +	return true;
 +}
 +
@@ -423,7 +529,7 @@ diff -u -r -N love-6eb8d546736d5915a8b5af30b2cf33456dfdcb1a/src/modules/system/w
 +	auto filesystem = Module::getInstance<filesystem::Filesystem>(Module::M_FILESYSTEM);
 +	std::string requestId, message;
 +	luax_catchexcept(L, [&]() {
-+		love::ios::openRomPicker(filesystem->getSaveDirectory().c_str(), requestId, message);
++		love::ios::openRomPicker(filesystem != nullptr ? filesystem->getSaveDirectory() : nullptr, requestId, message);
 +	});
 +	if (requestId.empty())
 +	{

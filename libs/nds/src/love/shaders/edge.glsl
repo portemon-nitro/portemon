@@ -102,7 +102,7 @@ uniform Image u_renderState;
 #ifdef EXACT_FOG_STATE
 uniform Image u_translucentState;
 #endif
-uniform vec2 u_stateSize; // the state target's actual width/height (not its reciprocal)
+uniform highp vec2 u_stateSize; // the state target's actual width/height (not its reciprocal)
 uniform int u_edgeRadiusPx; // integer sampling distance: the rounded field logical pixel scale, >= 1
 uniform vec3 u_edgeColors[8];
 uniform bool u_antialiasEnabled;
@@ -136,7 +136,7 @@ vec2 statePixelCenter(vec2 uv)
 // center pixel (which would suppress a silhouette at the screen boundary).
 // Only the RGB channels are read here (the edge/fog pass never samples the
 // alpha is zero; compact translucent ownership lives in a separate target.
-vec3 rearPlaneState()
+highp vec3 rearPlaneState()
 {
   return vec3(1.0, 16777215.0, 0.0);
 }
@@ -144,17 +144,28 @@ vec3 rearPlaneState()
 // Sample the render-state texture at a snapped, clamped pixel center. Off-
 // screen samples return the rear-plane state; only in-bounds neighbor
 // positions are clamped to the state texture edge (see marked below).
-vec3 stateSample(vec2 uv)
+highp vec3 stateSample(vec2 uv)
 {
   if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) {
     return rearPlaneState();
   }
+#ifdef RENDER_STATE_RGBA8
+  highp vec4 raw = Texel(u_renderState, statePixelCenter(uv));
+  float rb = floor(raw.r * 255.0 + 0.5);
+  float polyId = mod(rb, 128.0) / 63.0;
+  highp float depth = floor(raw.g * 255.0 + 0.5) * 65536.0
+                    + floor(raw.b * 255.0 + 0.5) * 256.0
+                    + floor(raw.a * 255.0 + 0.5);
+  float fog = rb >= 127.5 ? 1.0 : 0.0;
+  return vec3(polyId, depth, fog);
+#else
   return Texel(u_renderState, statePixelCenter(uv)).rgb;
+#endif
 }
 
-bool marked(vec2 centerUv, vec2 offset, float centerId, float centerDepth)
+bool marked(vec2 centerUv, vec2 offset, float centerId, highp float centerDepth)
 {
-  vec3 neighborSample = stateSample(centerUv + offset);
+  highp vec3 neighborSample = stateSample(centerUv + offset);
   bool differentId = abs(neighborSample.r - centerId) > 0.5 / CLEAR_POLYGON_ID;
   // Strictly less, no tolerance -- the marked pixel must be in front.
   bool centerInFront = centerDepth < neighborSample.g;
@@ -182,13 +193,13 @@ uniform vec4 u_fogTable4;
 uniform vec4 u_fogTable5;
 uniform vec4 u_fogTable6;
 uniform vec4 u_fogTable7;
-uniform float u_fogOffsetDepth;
+uniform highp float u_fogOffsetDepth;
 uniform float u_fogShift;
 uniform float u_fogAlpha;
 
 // melonDS CalculateFogDensity's numeric domain (SoftRenderer3D, GPU3D_Soft.cpp).
 const float FOG_DEPTH_QUANTUM = 4.0;      // (z >> 2) before applying fogShift
-const float FOG_INTERVAL_SPAN = 131072.0; // 0x20000: one density-table interval's width, and the interpolation-fraction domain
+const highp float FOG_INTERVAL_SPAN = 131072.0; // 0x20000: one density-table interval's width, and the interpolation-fraction domain
 const float FOG_TABLE_LAST_ID = 32.0;     // out-of-range densityId clamps here (densityFrac forced to 0)
 const float FOG_DENSITY_SATURATE = 127.0; // raw density >= this saturates to FOG_BLEND_DOMAIN
 const float FOG_BLEND_DOMAIN = 128.0;     // density's own domain (0..128) and the blend equations' divisor
@@ -319,9 +330,9 @@ vec4 applyFog(vec4 src, float fogGate, float depth)
 vec4 effect(vec4 color, Image tex, vec2 uv, vec2 screen_coords)
 {
   vec4 scene = Texel(tex, uv);
-  vec3 center = stateSample(uv);
+  highp vec3 center = stateSample(uv);
   float centerId = center.r;
-  float centerDepth = center.g;
+  highp float centerDepth = center.g;
 #ifdef EXACT_FOG_STATE
   vec4 translucent = Texel(u_translucentState, statePixelCenter(uv));
   float centerFogGate = translucent.a > 0.0 ? translucent.b : center.b;
@@ -410,7 +421,7 @@ vec4 effect(vec4 color, Image tex, vec2 uv, vec2 screen_coords)
 
   // Scene and state are sampled at the same pixel; the background candidate
   // is fogged with its own gate and depth, exactly once.
-  vec3 backgroundState = stateSample(backgroundUv);
+  highp vec3 backgroundState = stateSample(backgroundUv);
   vec4 background = Texel(tex, backgroundUv);
   vec4 backgroundFogged = applyFog(background, backgroundState.b, backgroundState.g);
 

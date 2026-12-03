@@ -203,6 +203,9 @@ local function textInputHost(host)
     return host
   end
   local function setTextInput(_, enabled)
+    if enabled and love.system ~= nil and love.system.getOS() == "iOS" then
+      return
+    end
     love.keyboard.setTextInput(enabled)
   end
   return {

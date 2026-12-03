@@ -70,7 +70,10 @@ print(apple_url)
 print(apple_commit)
 PY
 )"
-mapfile -t pin_fields <<< "$pin_info"
+pin_fields=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] && pin_fields+=("$line")
+done <<< "$pin_info"
 [[ ${#pin_fields[@]} -eq 4 ]] || { echo "stage_apple: invalid dependency pins" >&2; exit 1; }
 love_url="${pin_fields[0]}"
 love_sha="${pin_fields[1]}"
